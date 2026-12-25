@@ -49,6 +49,16 @@ pub trait Used: ComponentHandle + Sized {
         self.send(WindowEvent::KeyReleased { text });
     }
 
+    /// One long press.
+    fn hold(&self, key: impl Into<SharedString>, repeats: u32) {
+        let text = key.into();
+        self.send(WindowEvent::KeyPressed { text: text.clone() });
+        for _ in 0..repeats {
+            self.send(WindowEvent::KeyPressRepeated { text: text.clone() });
+        }
+        self.send(WindowEvent::KeyReleased { text });
+    }
+
     fn with(&self, held: &[Key], key: impl Into<SharedString>) {
         for held in held {
             let text = (*held).into();

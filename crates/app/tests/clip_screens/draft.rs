@@ -1,23 +1,31 @@
 //! A text that is edited in parts. Slint lays out a text field anew with every letter that is
 //! typed, which takes most of a second for 1 MB. So the field holds a long text only near the
-//! view, and this holds all of it, with its own steps to undo.
+//! view, and this holds all of it, with the selection and its own steps to undo.
 //!
 //! Nothing here knows about the window. The feature moves this file to `src/` as it is.
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 /// A text up to this many bytes is in the field as a whole.
 pub const WHOLE: usize = 32 * 1024;
-/// How much of a longer one is there on each side of the view, at least and at most. The editor
-/// asks for a new part when typing made one much larger.
-const REACH: (usize, usize) = (12 * 1024, 128 * 1024);
+/// How many bytes of a longer one are there on each side of the view, at least and at most. The
+/// editor asks for a new part when typing made one much larger.
+const REACH: (usize, usize) = (12 * 1024, 512 * 1024);
 /// How far from there a part looks for the end of a line to stop at.
 const LINE: usize = 4 * 1024;
 
 #[derive(Default)]
 pub struct Draft {
+    /// Its lines end with "\n", unless the original had several kinds of ends.
     text: String,
+    /// Every line of the original ended with "\r\n".
+    returns: bool,
     part: Range<usize>,
+    /// The two ends of the selection, which may lie outside of the part.
+    anchor: usize,
+    cursor: usize,
     done: Vec<Step>,
     undone: Vec<Step>,
 }
@@ -26,22 +34,57 @@ struct Step {
     at: usize,
     old: String,
     new: String,
+    /// Where the cursor was before it.
+    before: usize,
     /// A letter was typed, or something was deleted.
     typed: bool,
 }
 
 impl Draft {
-    pub fn new(text: String) -> Draft {
+    pub fn new(original: &str) -> Draft {
+        let count = |end: &str| original.matches(end).count();
+        let both = count("\r\n");
+        let returns = both > 0 && both == count("\n") && both == count("\r");
         let mut draft = Draft {
-            text,
+            text: if returns {
+                original.replace("\r\n", "\n")
+            } else {
+                original.into()
+            },
+            returns,
             ..Draft::default()
         };
         draft.show(0, 0);
         draft
     }
 
+    /// Another program has saved this. The selection stays where it was, as far as there is
+    /// still text. What was done before cannot be undone any more.
+    pub fn reload(&mut self, original: &str) {
+        let (anchor, cursor) = (self.anchor, self.cursor);
+        *self = Draft::new(original);
+        self.select(anchor, cursor);
+    }
+
+    /// For finding something in it. To save it, take `saved`.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The text as the clip gets it. If nothing was changed, it is the original to the byte.
+    pub fn saved(&self) -> String {
+        self.copied(0..self.text.len())
+    }
+
+    /// A part of it for the clipboard, with the line ends of the original.
+    pub fn copied(&self, range: Range<usize>) -> String {
+        let text = &self.text[range];
+        if self.returns {
+            // A tool may have written "\r\n" into the field.
+            text.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            text.into()
+        }
     }
 
     /// What the field holds, in bytes of the whole text.
@@ -49,12 +92,63 @@ impl Draft {
         self.part.clone()
     }
 
-    /// Moves the part to `at`. `page` is about how many bytes fit on the screen.
+    pub fn anchor(&self) -> usize {
+        self.anchor
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
+    }
+
+    /// The only way to set the selection, so that it always lies in the text and between two
+    /// characters.
+    pub fn select(&mut self, anchor: usize, cursor: usize) {
+        self.anchor = self.text.floor_char_boundary(anchor);
+        self.cursor = self.text.floor_char_boundary(cursor);
+    }
+
+    pub fn go(&mut self, to: usize, extend: bool) {
+        self.select(if extend { self.anchor } else { to }, to);
+    }
+
+    /// The field has this selection now. One that reaches out of the part is there only up to
+    /// the edge, and does not become shorter by that.
+    pub fn select_in_part(&mut self, anchor: usize, cursor: usize) {
+        let (near_anchor, near_cursor) = (self.near(self.anchor), self.near(self.cursor));
+        if (anchor, cursor) == (near_anchor, near_cursor) {
+            return;
+        }
+        // Somebody holds Shift, and the other end is still far away.
+        let keeps = anchor == near_anchor && anchor != cursor;
+        self.select(if keeps { self.anchor } else { anchor }, cursor);
+    }
+
+    /// Whether the field cannot show all of the selection, or not even the cursor.
+    pub fn is_far(&self) -> bool {
+        self.near(self.anchor) != self.anchor || self.near(self.cursor) != self.cursor
+    }
+
+    /// The place in the part that is next to it.
+    fn near(&self, at: usize) -> usize {
+        at.clamp(self.part.start, self.part.end)
+    }
+
+    /// Moves the part to `at`. `page` is about how many letters fit on the screen.
     pub fn show(&mut self, at: usize, page: usize) {
-        let reach = (2 * page).clamp(REACH.0, REACH.1);
         self.part = if self.text.len() <= WHOLE {
             0..self.text.len()
         } else {
+            let at = self.text.floor_char_boundary(at);
+            // A joined emoji is one letter of up to 25 bytes and more.
+            let from = self.text.floor_char_boundary(at.saturating_sub(REACH.0));
+            let to = self.text.ceil_char_boundary(at.saturating_add(REACH.0));
+            let letters = self.text[from..to].graphemes(true).count().max(1);
+            let reach = 2 * page.saturating_mul(to - from) / letters;
+            let reach = reach.clamp(REACH.0, REACH.1);
             self.stop_before(at.saturating_sub(reach))..self.stop_after(at.saturating_add(reach))
         };
     }
@@ -83,46 +177,71 @@ impl Draft {
         stop.map_or(at, |stop| at + stop + 1)
     }
 
-    /// A person changed the text in the field to this.
-    pub fn typed(&mut self, field: &str) {
-        let length = self.text.len();
+    /// A person changed the text in the field to this, and its cursor is at `cursor` of it now.
+    pub fn typed(&mut self, field: &str, cursor: usize) {
         let part = self.part();
-        self.step(part.clone(), field, true);
+        let selection = self.selection();
+        if self.is_far() {
+            // The field could only change what it holds of the selection.
+            let before = &self.text[part.start..self.near(selection.start)];
+            let after = &self.text[self.near(selection.end)..part.end];
+            let rest = field.strip_prefix(before);
+            if let Some(new) = rest.and_then(|rest| rest.strip_suffix(after)) {
+                self.step(selection, new, None);
+                return;
+            }
+        }
+        let length = self.text.len();
+        self.step(part.clone(), field, Some(cursor));
         self.part = part.start..part.end + self.text.len() - length;
+        let cursor = part.start.saturating_add(cursor);
+        self.select(cursor, cursor);
     }
 
-    /// Puts `new` in the place of a range of the whole text. Call `show` after it.
+    /// Puts `new` in the place of a range of the whole text, with the cursor after it. Call
+    /// `show` after it.
     pub fn change(&mut self, range: Range<usize>, new: &str) {
-        self.step(range, new, false);
+        self.step(range, new, None);
     }
 
-    fn step(&mut self, range: Range<usize>, new: &str, typed: bool) {
+    /// Puts it in the place of the selection. Call `show` after it.
+    pub fn paste(&mut self, text: &str) {
+        self.step(self.selection(), &text.replace("\r\n", "\n"), None);
+    }
+
+    /// `typed` is the place of the cursor in `new` if a person typed it.
+    fn step(&mut self, range: Range<usize>, new: &str, typed: Option<usize>) {
         let old = &self.text[range.clone()];
-        let same = |a: &str, b: &str| a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
-        // The bytes before it are the same, so it is the start of a character in both or in none.
-        let head = old.floor_char_boundary(same(old, new));
-        let (old, new) = (&old[head..], &new[head..]);
         let alike = |(a, b): &(u8, u8)| a == b;
-        let ends = old.bytes().rev().zip(new.bytes().rev());
+        // What stands after the cursor was there before. Among equal letters only that tells which
+        // of them is the new one.
+        let most = new.len() - typed.unwrap_or(0).min(new.len());
+        let ends = old.bytes().rev().zip(new.bytes().rev()).take(most);
         let tail = ends.take_while(alike).count();
         let tail = old.len() - old.ceil_char_boundary(old.len() - tail);
-        let new = &new[..new.len() - tail];
+        let (old, rest) = (&old[..old.len() - tail], &new[..new.len() - tail]);
+        // The bytes before it are the same, so it is the start of a character in both or in none.
+        let head = old.bytes().zip(rest.bytes()).take_while(alike).count();
+        let head = old.floor_char_boundary(head);
+        let (old, rest) = (&old[head..], &rest[head..]);
         let step = Step {
             at: range.start + head,
-            old: old[..old.len() - tail].to_string(),
-            new: new.to_string(),
+            old: old.to_string(),
+            new: rest.to_string(),
+            before: self.cursor,
             // More at once is pasted, which is a step of its own.
-            typed: typed && new.chars().count() <= 1,
+            typed: typed.is_some() && rest.chars().count() <= 1,
         };
-        if step.old.is_empty() && step.new.is_empty() {
-            return;
+        let end = range.start + new.len();
+        if !step.old.is_empty() || !step.new.is_empty() {
+            self.text
+                .replace_range(step.at..step.at + step.old.len(), &step.new);
+            self.undone.clear();
+            if let Some(step) = self.join(step) {
+                self.done.push(step);
+            }
         }
-        self.text
-            .replace_range(step.at..step.at + step.old.len(), &step.new);
-        self.undone.clear();
-        if let Some(step) = self.join(step) {
-            self.done.push(step);
-        }
+        self.select(end, end);
     }
 
     /// Letters typed one after the other are one step, and so are letters deleted that way.
@@ -150,24 +269,25 @@ impl Draft {
         Some(step)
     }
 
-    /// Where the cursor goes, or `None` if there is nothing to undo. Call `show` after it.
-    pub fn undo(&mut self) -> Option<usize> {
-        let step = self.done.pop()?;
-        self.text
-            .replace_range(step.at..step.at + step.new.len(), &step.old);
-        let cursor = step.at + step.old.len();
-        self.undone.push(step);
-        Some(cursor)
+    /// Puts the cursor where it was before the last step. Call `show` after it.
+    pub fn undo(&mut self) {
+        if let Some(step) = self.done.pop() {
+            self.text
+                .replace_range(step.at..step.at + step.new.len(), &step.old);
+            self.select(step.before, step.before);
+            self.undone.push(step);
+        }
     }
 
-    /// The same for what was undone last.
-    pub fn redo(&mut self) -> Option<usize> {
-        let step = self.undone.pop()?;
-        self.text
-            .replace_range(step.at..step.at + step.old.len(), &step.new);
-        let cursor = step.at + step.new.len();
-        self.done.push(step);
-        Some(cursor)
+    /// Puts the cursor after what was undone last. Call `show` after it.
+    pub fn redo(&mut self) {
+        if let Some(step) = self.undone.pop() {
+            self.text
+                .replace_range(step.at..step.at + step.old.len(), &step.new);
+            let end = step.at + step.new.len();
+            self.select(end, end);
+            self.done.push(step);
+        }
     }
 }
 
@@ -191,45 +311,235 @@ fn any_changes_can_be_undone_and_done_again() {
         "aa",
     ];
     let start = "Grüße, 東京.\n\n".repeat(4_000);
-    let (mut draft, mut texts) = (Draft::new(start.clone()), vec![start]);
-    for _ in 0..500 {
+    let (mut draft, mut texts) = (Draft::new(&start), vec![start]);
+    let (mut undone, mut redone) = (0, 0);
+    for _ in 0..800 {
+        let was = draft.text().to_string();
+        if any(4) == 0 {
+            draft.undo();
+            assert!(texts.iter().any(|text| text == draft.text()));
+            if draft.text() != was {
+                undone += 1;
+                if any(2) == 0 {
+                    draft.redo();
+                    assert_eq!(draft.text(), was);
+                    redone += 1;
+                }
+            }
+            continue;
+        }
         draft.show(any(draft.text().len()), any(9_000));
         let part = draft.part();
         assert!(part.len() < draft.text().len());
         let field = &draft.text()[part.clone()];
         let from = field.floor_char_boundary(any(field.len()));
         let to = field.ceil_char_boundary((from + any(12)).min(field.len()));
-        let field = [&field[..from], words[any(words.len())], &field[to..]].concat();
-        let whole = [
-            &draft.text()[..part.start],
-            &field,
-            &draft.text()[part.end..],
-        ]
-        .concat();
+        let word = words[any(words.len())];
+        let field = [&field[..from], word, &field[to..]].concat();
+        let whole = [&was[..part.start], &field, &was[part.end..]].concat();
         if any(4) == 0 {
-            draft.change(part, &field);
+            draft.change(part.start + from..part.start + to, word);
         } else {
-            draft.typed(&field);
+            draft.select(part.start + from, part.start + to);
+            draft.typed(&field, from + word.len());
             assert_eq!(&draft.text()[draft.part()], field);
         }
         assert_eq!(draft.text(), whole);
-        texts.push(whole);
+        assert_eq!(draft.cursor(), part.start + from + word.len());
+        if whole != was {
+            texts.push(whole.clone());
+            // What was undone before is gone, because its places are not right any more.
+            draft.redo();
+            assert_eq!(draft.text(), whole);
+        }
     }
-    while draft.undo().is_some() {
+    assert!(undone > 50 && redone > 20, "{undone} {redone}");
+    while !draft.undone.is_empty() {
+        draft.redo();
+    }
+    let last = draft.text().to_string();
+    while !draft.done.is_empty() {
+        draft.undo();
         assert!(texts.iter().any(|text| text == draft.text()));
     }
     assert_eq!(draft.text(), texts[0]);
-    while draft.redo().is_some() {}
-    assert_eq!(draft.text(), texts[500]);
+    while !draft.undone.is_empty() {
+        draft.redo();
+    }
+    assert_eq!(draft.text(), last);
+}
+
+/// Undoes everything and lists the text and the cursor after each step.
+#[cfg(test)]
+fn undone(draft: &mut Draft) -> Vec<(String, usize)> {
+    let mut steps = Vec::new();
+    while !draft.done.is_empty() {
+        draft.undo();
+        steps.push((draft.text().to_string(), draft.cursor()));
+    }
+    steps
+}
+
+#[cfg(test)]
+fn steps(steps: &[(&str, usize)]) -> Vec<(String, usize)> {
+    let steps = steps.iter();
+    steps.map(|(text, at)| (text.to_string(), *at)).collect()
 }
 
 #[test]
 fn letters_typed_in_a_row_are_one_step() {
-    let mut draft = Draft::new("ab".into());
-    for text in ["axb", "axyb", "axy\nb", "axy\nzb", "axy\nb", "axyb"] {
-        draft.typed(text);
+    let mut draft = Draft::new("ab");
+    draft.go(1, false);
+    for (text, cursor) in [
+        ("axb", 2),
+        ("axyb", 3),
+        ("axy\nb", 4),
+        ("axy\nzb", 5),
+        ("axy\nb", 4),
+        ("axyb", 3),
+    ] {
+        draft.typed(text, cursor);
     }
-    let mut undo = || draft.undo().map(|_| draft.text().to_string());
-    let steps: Vec<_> = std::iter::from_fn(&mut undo).collect();
-    assert_eq!(steps, ["axy\nzb", "axy\nb", "axyb", "ab"]);
+    assert_eq!(
+        undone(&mut draft),
+        steps(&[("axy\nzb", 5), ("axy\nb", 4), ("axyb", 3), ("ab", 1)])
+    );
+    // A replacement is a step of its own, and so are the letters after it.
+    draft.change(0..1, "one");
+    draft.typed("onesb", 4);
+    assert_eq!(undone(&mut draft), steps(&[("oneb", 3), ("ab", 1)]));
+}
+
+#[test]
+fn letters_deleted_in_a_row_come_back_in_their_order() {
+    let mut draft = Draft::new("abcdef");
+    draft.go(2, false);
+    for text in ["abdef", "abef", "abf"] {
+        draft.typed(text, 2);
+    }
+    assert_eq!(undone(&mut draft), steps(&[("abcdef", 2)]));
+    draft.redo();
+    assert_eq!((draft.text(), draft.cursor()), ("abf", 2));
+
+    let mut draft = Draft::new("abcdef");
+    draft.go(4, false);
+    for (text, cursor) in [("abcef", 3), ("abef", 2), ("aef", 1)] {
+        draft.typed(text, cursor);
+    }
+    assert_eq!(undone(&mut draft), steps(&[("abcdef", 4)]));
+}
+
+#[test]
+fn a_step_among_equal_letters_is_where_the_cursor_was() {
+    for (old, before, new, after) in [
+        ("hello", 3, "helllo", 4),
+        ("\n\n\n\n\n\n", 1, "\n\n\n\n\n\n\n", 2),
+        ("aaaa", 2, "aaa", 1),
+        ("aaaa", 2, "aaa", 2),
+    ] {
+        let mut draft = Draft::new(old);
+        draft.go(before, false);
+        draft.typed(new, after);
+        draft.undo();
+        assert_eq!((draft.text(), draft.cursor()), (old, before));
+        draft.redo();
+        assert_eq!((draft.text(), draft.cursor()), (new, after));
+    }
+}
+
+#[test]
+fn a_place_outside_of_the_text_or_in_a_letter_is_moved() {
+    let mut draft = Draft::new("aé日b");
+    draft.select(usize::MAX, 2);
+    assert_eq!(draft.selection(), 1..7);
+    draft.select_in_part(5, 90);
+    assert_eq!(draft.selection(), 3..7);
+    // A shorter text came from another program.
+    draft.reload("日日");
+    assert_eq!(draft.selection(), 3..6);
+    draft.change(draft.selection(), "");
+    assert_eq!(draft.text(), "日");
+}
+
+#[test]
+fn a_selection_may_reach_out_of_the_part() {
+    let text = "one line\n".repeat(10_000);
+    let mut draft = Draft::new(&text);
+    draft.select(0, text.len());
+    draft.show(45_000, 100);
+    let part = draft.part();
+    assert!(draft.is_far());
+    // The field has as much of it as it holds, and Shift moves only the end at the cursor.
+    draft.select_in_part(part.start, part.end);
+    assert_eq!(draft.selection(), 0..text.len());
+    draft.select_in_part(part.start, part.end - 5);
+    assert_eq!(draft.selection(), 0..part.end - 5);
+    draft.select_in_part(part.start + 7, part.start + 7);
+    assert_eq!(draft.selection(), part.start + 7..part.start + 7);
+    assert!(!draft.is_far());
+
+    // A letter that replaces what the field had of it replaces all of it.
+    for (field, left) in [("x", "x"), ("", "")] {
+        draft.select(0, text.len());
+        draft.typed(field, field.len());
+        assert_eq!((draft.text(), draft.cursor()), (left, left.len()));
+        draft.undo();
+        assert_eq!(draft.text(), text);
+        draft.show(45_000, 100);
+    }
+    let (start, end) = (part.start - 100, part.start + 50);
+    let kept = &text[end..part.end];
+    draft.select(end, start);
+    draft.typed(&format!("日{kept}"), 3);
+    assert_eq!(draft.text(), [&text[..start], "日", &text[end..]].concat());
+    assert_eq!(draft.cursor(), start + 3);
+}
+
+#[test]
+fn line_ends_are_saved_as_they_came() {
+    for original in [
+        "one\r\ntwo\r\n",
+        "one\ntwo",
+        "one\r\ntwo\nthree",
+        "one\rtwo\r\nthree",
+        "\r\n",
+        "one\r",
+        "one",
+        "",
+    ] {
+        assert_eq!(Draft::new(original).saved(), original);
+    }
+    let mut draft = Draft::new("one\r\ntwo");
+    assert_eq!(draft.text(), "one\ntwo");
+    draft.typed("onetwo", 3);
+    assert_eq!(draft.saved(), "onetwo");
+    draft.undo();
+    draft.go(usize::MAX, false);
+    draft.paste("\r\nthree\nfour");
+    assert_eq!(draft.saved(), "one\r\ntwo\r\nthree\r\nfour");
+    assert_eq!(draft.copied(3..7), "\r\ntwo");
+    let mut draft = Draft::new("one\ntwo\n");
+    draft.go(usize::MAX, false);
+    draft.paste("three\r\n");
+    assert_eq!(draft.saved(), "one\ntwo\nthree\n");
+}
+
+/// The view needs at least two pages on each side to roll, however many bytes a letter has.
+#[test]
+fn a_part_has_enough_letters() {
+    for letter in ["a", "я", "日", "🇯🇵", "👨‍👩‍👧‍👦"] {
+        let text = format!("{}\n", letter.repeat(60)).repeat(1_500);
+        let mut draft = Draft::new(&text);
+        let middle = text.floor_char_boundary(text.len() / 2);
+        for page in [1_500, 10_000] {
+            draft.show(middle, page);
+            let part = draft.part();
+            for side in [part.start..middle, middle..part.end] {
+                let letters = text[side].graphemes(true).count();
+                assert!(letters > 2 * page * 9 / 10, "{letter} {page} {letters}");
+            }
+        }
+        draft.show(middle, 1_500);
+        assert!(draft.part().len() < 6 * 1_500 * letter.len() + 40_000);
+    }
 }

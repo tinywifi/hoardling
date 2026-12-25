@@ -15,7 +15,7 @@ use hoardling::edit_view::{self, Find};
 use hoardling::lang::Lang;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::language::ColorScheme;
-use slint::platform::Key;
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 slint::slint! {
@@ -30,6 +30,7 @@ slint::slint! {
     export component Stage inherits Frame {
         public function open() { screen.open(); }
         public function find() { screen.find(); }
+        out property <bool> searching: screen.searching;
 
         screen := EditorScreen { }
     }
@@ -82,54 +83,61 @@ struct Edited {
     original: String,
     formatted: bool,
     found: Find,
-    /// The cursor when the screen wanted something last.
-    cursor: i32,
+    /// Stands for the clipboard of the system. `None` is a picture or nothing at all.
+    clipboard: Option<String>,
+    /// Another program holds the clipboard open.
+    refuses: bool,
 }
 
 impl Edited {
     fn new(text: &str, lang: &Lang) -> Edited {
         Edited {
             lang: Lang::new(lang.code(), &[]),
-            draft: Draft::new(text.into()),
+            draft: Draft::new(text),
             original: text.into(),
             formatted: false,
             found: Find::default(),
-            cursor: 0,
+            clipboard: None,
+            refuses: false,
         }
     }
 
-    fn act(
-        &mut self,
-        editor: &Editor,
-        what: EditorAct,
-        at: i32,
-        from: i32,
-        to: i32,
-        page: i32,
-    ) -> EditorPart {
-        self.cursor = to;
-        let count = |number: i32| usize::try_from(number).unwrap_or(0);
-        let (mut at, mut anchor, mut cursor) = (count(at), count(from), count(to));
-        let selection = anchor.min(cursor)..anchor.max(cursor);
+    fn act(&mut self, editor: &Editor, what: EditorAct, page: i32) -> EditorPart {
+        let selection = self.draft.selection();
         let wanted = editor.get_wanted();
         let mut go_from = None;
         match what {
             EditorAct::Show => {}
             EditorAct::Undo | EditorAct::Redo => {
-                let undo = what == EditorAct::Undo;
-                let done = if undo {
-                    self.draft.undo()
+                if what == EditorAct::Undo {
+                    self.draft.undo();
                 } else {
-                    self.draft.redo()
-                };
-                (anchor, cursor) = done.map_or((anchor, cursor), |to| (to, to));
+                    self.draft.redo();
+                }
                 self.tell(editor);
             }
-            EditorAct::Erase => {
-                (anchor, cursor) = (selection.start, selection.start);
-                self.draft.change(selection, "");
-                self.tell(editor);
+            EditorAct::All => {
+                self.draft.select(0, usize::MAX);
+                return self.part();
             }
+            EditorAct::Copy => {
+                self.copy();
+                return self.part();
+            }
+            EditorAct::Cut => {
+                if self.copy() {
+                    self.draft.change(selection, "");
+                    self.tell(editor);
+                }
+            }
+            EditorAct::Paste => {
+                if let Some(text) = &self.clipboard {
+                    self.draft.paste(text);
+                    self.tell(editor);
+                }
+            }
+            EditorAct::Before => self.draft.go(selection.start, false),
+            EditorAct::After => self.draft.go(selection.end, false),
             EditorAct::Previous => {
                 self.look(editor);
                 go_from = self.found.previous(selection.start);
@@ -146,7 +154,6 @@ impl Edited {
                     Ok(Some((_, to))) => {
                         self.draft.change(selection, &replacement);
                         self.tell(editor);
-                        (anchor, cursor) = (to, to);
                         go_from = self.found.next(to);
                     }
                     Ok(None) => {
@@ -160,10 +167,10 @@ impl Edited {
                 let (text, case) = (self.draft.text(), editor.get_match_case());
                 match edit_view::replace_all(text, &wanted, case, &editor.get_replacement()) {
                     Ok((new, count)) => {
+                        let cursor = self.draft.cursor();
                         self.draft.change(0..self.draft.text().len(), &new);
+                        self.draft.go(cursor, false);
                         self.tell(editor);
-                        let end = self.draft.text().floor_char_boundary(cursor);
-                        (anchor, cursor) = (end, end);
                         editor.set_status(edit_view::replaced_sentence(count, &self.lang).into());
                     }
                     Err(error) => editor.set_status(error.sentence(&self.lang).into()),
@@ -172,25 +179,36 @@ impl Edited {
         }
         if let Some(index) = go_from {
             let place = self.found.get(index).unwrap();
-            (anchor, cursor) = (place.start, place.end);
+            self.draft.select(place.start, place.end);
             editor.set_status(self.found.status(Some(index), &self.lang).into());
         }
-        if what != EditorAct::Show {
-            at = cursor;
-        }
-        self.draft.show(at, count(page));
-        self.part(anchor, cursor)
+        self.view(self.draft.cursor(), page)
     }
 
-    fn part(&self, anchor: usize, cursor: usize) -> EditorPart {
+    /// Whether the clipboard has the selection now. Cut only takes away what is there.
+    fn copy(&mut self) -> bool {
+        let selection = self.draft.selection();
+        let copied = !selection.is_empty() && !self.refuses;
+        if copied {
+            self.clipboard = Some(self.draft.copied(selection));
+        }
+        copied
+    }
+
+    fn view(&mut self, at: usize, page: i32) -> EditorPart {
+        self.draft.show(at, usize::try_from(page).unwrap_or(0));
+        self.part()
+    }
+
+    fn part(&self) -> EditorPart {
         let part = self.draft.part();
         EditorPart {
             text: self.draft.text()[part.clone()].into(),
             start: part.start as i32,
             end: part.end as i32,
             total: self.draft.text().len() as i32,
-            anchor: anchor as i32,
-            cursor: cursor as i32,
+            anchor: self.draft.anchor() as i32,
+            cursor: self.draft.cursor() as i32,
         }
     }
 
@@ -212,13 +230,25 @@ impl Edited {
 
     /// Everything that is said about the text.
     fn tell(&mut self, editor: &Editor) {
-        editor.set_counts(edit_view::counts_line(self.draft.text(), &self.lang).into());
-        let save = edit_view::save(&self.original, self.draft.text(), self.formatted);
+        let text = self.draft.saved();
+        editor.set_counts(edit_view::counts_line(&text, &self.lang).into());
+        let save = edit_view::save(&self.original, &text, self.formatted);
         editor.set_note(save.warning(&self.lang).unwrap_or_default().into());
         if editor.get_finding() {
             self.look(editor);
         }
     }
+
+    /// Another program has saved this.
+    fn reload(&mut self, text: &str) {
+        self.draft.reload(text);
+        self.original = text.into();
+    }
+}
+
+/// A place from the window, which is never below 0.
+fn place(at: i32) -> usize {
+    usize::try_from(at).unwrap_or(0)
 }
 
 struct Fixture {
@@ -249,23 +279,36 @@ impl Fixture {
             }
         };
         let run = with(stage.as_weak(), &edited);
-        editor.on_act(move |what, at, anchor, cursor, page| {
+        editor.on_act(move |what, page| {
             let mut part = EditorPart::default();
-            run(&mut |editor, edited| part = edited.act(editor, what, at, anchor, cursor, page));
+            run(&mut |editor, edited| part = edited.act(editor, what, page));
             part
         });
         let shared = edited.clone();
-        editor.on_typed(move |text| {
+        editor.on_go(move |to, extend, page| {
+            let mut edited = shared.borrow_mut();
+            edited.draft.go(place(to), extend);
+            let cursor = edited.draft.cursor();
+            edited.view(cursor, page)
+        });
+        let shared = edited.clone();
+        editor.on_view(move |at, page| shared.borrow_mut().view(place(at), page));
+        let shared = edited.clone();
+        editor.on_selected(move |anchor, cursor| {
             let draft = &mut shared.borrow_mut().draft;
-            draft.typed(&text);
+            draft.select_in_part(place(anchor), place(cursor));
+            draft.is_far()
+        });
+        let shared = edited.clone();
+        editor.on_typed(move |text, cursor| {
+            let draft = &mut shared.borrow_mut().draft;
+            draft.typed(&text, place(cursor));
             draft.text().len() as i32
         });
         let run = with(stage.as_weak(), &edited);
         editor.on_rested(move || run(&mut |editor, edited| edited.tell(editor)));
         let run = with(stage.as_weak(), &edited);
         editor.on_searched(move || run(&mut |editor, edited| edited.look(editor)));
-        let log = calls.clone();
-        editor.on_copied(move |from, to| log.borrow_mut().push(format!("copied {from} {to}")));
         let log = calls.clone();
         editor.on_finished(move || log.borrow_mut().push("finished".into()));
         let log = calls.clone();
@@ -277,9 +320,10 @@ impl Fixture {
 
         editor.set_loads(1);
         stage.show().unwrap();
-        stage.send(slint::platform::WindowEvent::WindowActiveChanged(true));
+        stage.send(WindowEvent::WindowActiveChanged(true));
         stage.invoke_open();
-        wait(1);
+        // Nothing can be confirmed before that.
+        wait(600);
         Fixture {
             stage,
             edited,
@@ -295,14 +339,26 @@ impl Fixture {
         self.edited.borrow().draft.text().to_string()
     }
 
-    /// Another text, as after a save in the other program.
+    /// Another clip, or the same one after a save in the other program.
     fn load(&self, text: &str) {
-        let edited = Edited::new(text, &self.edited.borrow().lang);
-        *self.edited.borrow_mut() = edited;
         let editor = self.editor();
+        if editor.get_outside().is_empty() {
+            let edited = Edited::new(text, &self.edited.borrow().lang);
+            *self.edited.borrow_mut() = edited;
+        } else {
+            self.edited.borrow_mut().reload(text);
+        }
         self.edited.borrow_mut().tell(&editor);
         editor.set_loads(editor.get_loads() + 1);
         wait(1);
+    }
+
+    fn cursor(&self) -> usize {
+        self.edited.borrow().draft.cursor()
+    }
+
+    fn clipboard(&self) -> Option<String> {
+        self.edited.borrow().clipboard.clone()
     }
 
     fn field(&self) -> ElementHandle {
@@ -331,6 +387,13 @@ impl Fixture {
     fn calls(&self) -> Vec<String> {
         self.calls.take()
     }
+}
+
+/// Something else is shown now, and the time in which nothing can be confirmed has passed. It begins
+/// with the next frame.
+fn settle() {
+    wait(1);
+    wait(600);
 }
 
 /// So long that the field holds only a part of it. Every line can be told from the others.
@@ -564,14 +627,14 @@ fn a_selection_may_be_larger_than_the_field() {
     let stage = &fixture.stage;
     stage.with(&[Key::Control], "a");
     stage.with(&[Key::Control], "c");
-    assert_eq!(fixture.calls(), [format!("copied 0 {}", text.len())]);
+    assert_eq!(fixture.clipboard().as_ref(), Some(&text));
     // Rolling must not lose it.
+    fixture.edited.borrow_mut().clipboard = None;
     stage.roll(-3000.0);
     stage.with(&[Key::Control], "c");
-    assert_eq!(fixture.calls(), [format!("copied 0 {}", text.len())]);
+    assert_eq!(fixture.clipboard().as_ref(), Some(&text));
     stage.write("x");
     assert_eq!(fixture.text(), "x");
-    stage.with(&[Key::Control], "z");
     stage.with(&[Key::Control], "z");
     assert_eq!(fixture.text(), text);
 
@@ -600,6 +663,331 @@ fn a_short_text_may_grow_long_by_pasting() {
     stage.with(&[Key::Control], "z");
     stage.with(&[Key::Control], "z");
     assert_eq!(fixture.text(), text.repeat(2));
+}
+
+#[test]
+fn only_what_is_there_can_be_pasted() {
+    i_slint_backend_testing::init_no_event_loop();
+    for text in [long_text(), "short".to_string()] {
+        let fixture = Fixture::on_this_platform(&text, &Lang::new("en", &[]));
+        let stage = &fixture.stage;
+        stage.with(&[Key::Control], "a");
+        // A picture is on the clipboard.
+        stage.with(&[Key::Control], "v");
+        assert_eq!(fixture.text(), text);
+        stage.with(&[Key::Control], Key::Return);
+        assert_eq!(fixture.text(), text);
+
+        fixture.edited.borrow_mut().clipboard = Some("one\r\ntwo".into());
+        stage.with(&[Key::Control], "v");
+        assert_eq!(fixture.text(), "one\ntwo");
+        assert_eq!(fixture.held(), "one\ntwo");
+        stage.write("!");
+        stage.with(&[Key::Control], "z");
+        stage.with(&[Key::Control], "z");
+        assert_eq!(fixture.text(), text);
+    }
+}
+
+#[test]
+fn cut_takes_away_only_what_the_clipboard_has() {
+    i_slint_backend_testing::init_no_event_loop();
+    for text in [long_text(), "short".to_string()] {
+        let fixture = Fixture::on_this_platform(&text, &Lang::new("en", &[]));
+        let stage = &fixture.stage;
+        stage.with(&[Key::Control], "a");
+        fixture.edited.borrow_mut().refuses = true;
+        stage.with(&[Key::Control], "x");
+        assert_eq!((fixture.text(), fixture.clipboard()), (text.clone(), None));
+
+        // Another program has the text, so it is only copied.
+        fixture.edited.borrow_mut().refuses = false;
+        fixture.editor().set_outside("Elsewhere".into());
+        settle();
+        stage.with(&[Key::Control], "a");
+        stage.with(&[Key::Control], "x");
+        assert_eq!(
+            (fixture.text(), fixture.clipboard()),
+            (text.clone(), Some(text.clone()))
+        );
+
+        fixture.edited.borrow_mut().clipboard = None;
+        fixture.editor().set_outside("".into());
+        settle();
+        stage.with(&[Key::Control], "a");
+        stage.with(&[Key::Control], "x");
+        assert_eq!(
+            (fixture.text(), fixture.clipboard()),
+            (String::new(), Some(text))
+        );
+        // Without a selection there is nothing to take, and the clipboard keeps what it has.
+        stage.with(&[Key::Control], "x");
+        assert!(fixture.clipboard().is_some_and(|text| !text.is_empty()));
+    }
+}
+
+/// The letter comes as a capital then.
+#[test]
+fn keys_do_the_same_with_caps_lock() {
+    let text = long_text();
+    let fixture = Fixture::new(&text);
+    let stage = &fixture.stage;
+    stage.write("x");
+    stage.with(&[Key::Control], "Z");
+    assert_eq!(fixture.text(), text);
+    stage.with(&[Key::Control], "Y");
+    assert_eq!(fixture.text(), format!("x{text}"));
+    stage.with(&[Key::Control], "Z");
+    stage.with(&[Key::Control], "A");
+    stage.with(&[Key::Control], "C");
+    assert_eq!(fixture.clipboard().as_ref(), Some(&text));
+    stage.with(&[Key::Control], "X");
+    assert_eq!(fixture.text(), "");
+    stage.with(&[Key::Control], "V");
+    assert_eq!(fixture.text(), text);
+    stage.with(&[Key::Control], "F");
+    assert_eq!(fixture.described(), FIND);
+}
+
+#[test]
+fn a_shorter_text_from_outside_moves_the_cursor_into_it() {
+    let text = long_text();
+    let shorter = &text[..text.len() - 100];
+    // In the second one, the old place would lie inside of a letter.
+    i_slint_backend_testing::init_no_event_loop();
+    for new in [shorter.to_string(), format!("{shorter}{}", "é".repeat(200))] {
+        let fixture = Fixture::on_this_platform(&text, &Lang::new("en", &[]));
+        let stage = &fixture.stage;
+        stage.with(&[Key::Control], Key::End);
+        stage.with(&[Key::Shift], Key::LeftArrow);
+        fixture.editor().set_outside("Elsewhere".into());
+        wait(1);
+        fixture.load(&new);
+        stage.with(&[Key::Control], "c");
+        fixture.editor().set_outside("".into());
+        settle();
+        stage.with(&[Key::Control, Key::Shift], Key::Home);
+        let cursor = fixture.edited.borrow().draft.selection().end;
+        assert!(cursor > new.len() - 400, "{cursor}");
+        stage.write("x");
+        assert_eq!(fixture.text(), format!("x{}", &new[cursor..]));
+    }
+}
+
+#[test]
+fn an_arrow_leaves_a_far_selection_at_its_end() {
+    let text = long_text();
+    let fixture = Fixture::new(&text);
+    let stage = &fixture.stage;
+    for (key, to) in [
+        (Key::LeftArrow, 0),
+        (Key::RightArrow, text.len()),
+        (Key::UpArrow, 0),
+        (Key::DownArrow, text.len()),
+        (Key::PageUp, 0),
+        (Key::PageDown, text.len()),
+    ] {
+        stage.with(&[Key::Control], "a");
+        stage.press(key);
+        assert_eq!(fixture.edited.borrow().draft.selection(), to..to, "{key:?}");
+        stage.write("x");
+        assert_eq!(fixture.text().find('x'), Some(to));
+        stage.with(&[Key::Control], "z");
+        assert_eq!(fixture.text(), text);
+    }
+}
+
+#[test]
+fn a_tool_cannot_write_into_a_text_that_is_open_elsewhere() {
+    i_slint_backend_testing::init_no_event_loop();
+    for text in [long_text(), "short".to_string()] {
+        let fixture = Fixture::on_this_platform(&text, &Lang::new("en", &[]));
+        fixture.editor().set_outside("Elsewhere".into());
+        wait(1);
+        fixture.field().set_accessible_value("dictated");
+        wait(1);
+        assert_eq!(fixture.text(), text);
+        let held = fixture.held();
+        assert!(text.contains(&held) && held.len() >= text.len().min(10_000));
+        fixture.editor().set_outside("".into());
+        settle();
+        let held = fixture.held();
+        fixture
+            .field()
+            .set_accessible_value(format!("dictated {held}"));
+        wait(1);
+        assert_eq!(fixture.text(), format!("dictated {text}"));
+    }
+}
+
+#[test]
+fn a_held_or_a_second_enter_writes_nothing_into_the_text() {
+    let fixture = Fixture::new("one two");
+    let stage = &fixture.stage;
+    let unchanged = |what: &str| {
+        stage.press(Key::Return);
+        stage.hold(Key::Return, 3);
+        assert_eq!(fixture.text(), "one two", "{what}");
+        assert_eq!(fixture.described(), TEXT, "{what}");
+        wait(600);
+        // It is still the same press.
+        stage.send(WindowEvent::KeyPressRepeated {
+            text: Key::Return.into(),
+        });
+        assert_eq!(fixture.text(), "one two", "{what}");
+        stage.press(Key::Return);
+        assert_eq!(fixture.text(), "\none two", "{what}");
+        stage.with(&[Key::Control], "z");
+    };
+    fixture.tab_to("Set a title");
+    stage.hold(Key::Return, 3);
+    unchanged("title");
+
+    stage.invoke_open();
+    unchanged("opened from the list");
+
+    stage.invoke_find();
+    fixture.tab_to("Find and replace");
+    stage.hold(Key::Return, 3);
+    assert!(!fixture.editor().get_finding());
+    unchanged("closed the search");
+
+    fixture.editor().set_question("Do you?".into());
+    settle();
+    stage.press(Key::Return);
+    assert_eq!(fixture.calls(), ["answered false"]);
+    fixture.editor().set_question("".into());
+    wait(1);
+    unchanged("cancelled");
+
+    fixture.editor().set_outside("Elsewhere".into());
+    settle();
+    fixture.tab_to("Finish editing");
+    stage.hold(Key::Return, 3);
+    assert_eq!(fixture.calls(), ["finished"]);
+    fixture.editor().set_outside("".into());
+    wait(1);
+    unchanged("finished");
+}
+
+#[test]
+fn a_held_enter_and_a_double_click_replace_once() {
+    let fixture = Fixture::new("port 80, port 81, port 82");
+    let stage = &fixture.stage;
+    stage.invoke_find();
+    stage.write("port");
+    fixture.tab_to(REPLACE);
+    stage.write("Port");
+    stage.hold(Key::Return, 5);
+    assert_eq!(fixture.text(), "port 80, port 81, port 82");
+    stage.hold(Key::Return, 5);
+    assert_eq!(fixture.text(), "Port 80, port 81, port 82");
+
+    let fixture = Fixture::on_this_platform("banana", &Lang::new("en", &[]));
+    let stage = &fixture.stage;
+    stage.invoke_find();
+    stage.write("a");
+    fixture.tab_to(REPLACE);
+    stage.write("aa");
+    stage.click_on("Replace all");
+    stage.click_on("Replace all");
+    assert_eq!(fixture.text(), "baanaanaa");
+    wait(600);
+    stage.click_on("Replace all");
+    assert_eq!(fixture.text(), "baaaanaaaanaaaa");
+}
+
+#[test]
+fn the_buttons_of_the_search_know_its_keys() {
+    let fixture = Fixture::new("port 80, port 81");
+    let stage = &fixture.stage;
+    assert!(!stage.get_searching());
+    stage.invoke_find();
+    wait(1);
+    assert!(stage.get_searching());
+    stage.write("port");
+    fixture.tab_to(REPLACE);
+    stage.write("Port");
+    stage.click_on("Replace all");
+    assert_eq!(fixture.text(), "Port 80, Port 81");
+    stage.with(&[Key::Control], "z");
+    assert_eq!(fixture.text(), "port 80, port 81");
+    stage.with(&[Key::Control], "y");
+    assert_eq!(fixture.text(), "Port 80, Port 81");
+    stage.press(Key::F3);
+    assert!(stage.says("1 of 2") || stage.says("2 of 2"));
+    // The footer must not change when somebody goes to another window for a moment.
+    stage.send(WindowEvent::WindowActiveChanged(false));
+    assert!(stage.get_searching());
+    stage.send(WindowEvent::WindowActiveChanged(true));
+
+    for label in ["Replace all", "Previous", "Find and replace"] {
+        stage.invoke_find();
+        fixture.tab_to(label);
+        assert!(stage.get_searching(), "{label}");
+        // The first one closes the box with the description, which came with Tab.
+        stage.press(Key::Escape);
+        assert!(fixture.editor().get_finding(), "{label}");
+        stage.press(Key::Escape);
+        assert!(!fixture.editor().get_finding(), "{label}");
+        assert!(!stage.get_searching(), "{label}");
+        assert_eq!(fixture.described(), TEXT, "{label}");
+        assert!(fixture.calls().is_empty(), "{label}");
+    }
+    stage.press(Key::Escape);
+    assert_eq!(fixture.calls(), ["left"]);
+}
+
+#[test]
+fn f3_shows_what_it_found() {
+    let text = format!("tea\n{}tea", "\n".repeat(200));
+    let fixture = Fixture::new(&text);
+    let stage = &fixture.stage;
+    // There is nothing to look for yet.
+    stage.press(Key::F3);
+    assert_eq!(fixture.described(), FIND);
+    stage.write("tea");
+    stage.press(Key::Escape);
+    assert!(!fixture.editor().get_finding());
+
+    let top = || fixture.field().absolute_position().y;
+    stage.press(Key::F3);
+    wait(1);
+    let first = top();
+    assert!(fixture.editor().get_finding());
+    assert!(stage.says("1 of 2"), "{:?}", stage.sentences());
+    assert_eq!(fixture.described(), TEXT);
+    stage.press(Key::F3);
+    assert!(stage.says("2 of 2"));
+    // The place is 200 lines further down, and comes into view.
+    assert!(top() < first - 2_500.0, "{first} {}", top());
+    stage.with(&[Key::Shift], Key::F3);
+    assert!(stage.says("1 of 2"));
+    assert_eq!(top(), first);
+    stage.write("juice");
+    assert!(fixture.text().starts_with("juice\n"));
+    stage.press(Key::F3);
+    stage.press(Key::F3);
+    stage.write("");
+    fixture.editor().set_wanted("cake".into());
+    stage.press(Key::F3);
+    assert!(stage.says("Not found"));
+}
+
+#[test]
+fn a_line_of_windows_is_joined_with_one_key() {
+    let fixture = Fixture::new("one\r\ntwo\r\nthree");
+    let stage = &fixture.stage;
+    let counts = "13 characters, 3 words, 3 lines, 15 bytes";
+    assert!(stage.says(counts), "{:?}", stage.sentences());
+    stage.press(Key::DownArrow);
+    stage.press(Key::Home);
+    stage.press(Key::Backspace);
+    assert_eq!(fixture.held(), "onetwo\nthree");
+    stage.press(Key::Return);
+    stage.press(Key::Return);
+    let saved = fixture.edited.borrow().draft.saved();
+    assert_eq!(saved, "one\r\n\r\ntwo\r\nthree");
 }
 
 #[test]
@@ -633,7 +1021,7 @@ fn a_text_in_another_program_is_only_shown() {
     let lang = Lang::new("en", &[]);
     let sentence = lang.say("editor.outside", &[("program", "Visual Studio Code")]);
     fixture.editor().set_outside(sentence.as_str().into());
-    wait(1);
+    settle();
     assert!(stage.says(&sentence));
     assert_eq!(fixture.field().accessible_read_only(), Some(true));
     let before = fixture.text();
@@ -652,8 +1040,7 @@ fn a_text_in_another_program_is_only_shown() {
     }
     let pointed = || {
         stage.click(300.0, 250.0);
-        stage.press(Key::F3);
-        fixture.edited.borrow().cursor
+        fixture.cursor()
     };
     let was = pointed();
     assert!(was > 20_000, "{was}");
@@ -665,7 +1052,7 @@ fn a_text_in_another_program_is_only_shown() {
     stage.press(Key::Return);
     assert_eq!(fixture.calls(), ["finished"]);
     fixture.editor().set_outside("".into());
-    wait(1);
+    settle();
     // The second click in the same place has selected something.
     stage.press(Key::LeftArrow);
     stage.write("x");
@@ -679,10 +1066,15 @@ fn an_encrypted_history_asks_before_it_writes_a_file() {
     let lang = Lang::new("en", &[]);
     let question = lang.say("editor.ask", &[("program", "Visual Studio Code")]);
     fixture.editor().set_question(question.as_str().into());
-    wait(1);
+    wait(4);
     assert!(stage.says(&question));
-    // The key that asked is still down for a moment, and nothing may open by that.
+    // The key that asked is still down for a moment, and nothing may open by that. Neither may a
+    // click that was meant for what stood there before.
     assert_eq!(fixture.described(), "Cancel");
+    stage.click_on("Open in Visual Studio Code");
+    stage.press(Key::Return);
+    assert!(fixture.calls().is_empty());
+    wait(600);
     stage.press(Key::Return);
     assert_eq!(fixture.calls(), ["answered false"]);
     fixture.tab_to("Open in Visual Studio Code");
