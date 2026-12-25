@@ -256,6 +256,8 @@ fn own_ids(chains: &[TextChain]) -> Vec<String> {
 
 /// What stands on the right.
 struct Shown {
+    /// The clip that it was made from.
+    text: String,
     steps: Vec<Transform>,
     /// All of it, also when the screen has only the start.
     result: String,
@@ -494,7 +496,7 @@ impl Bench {
         } else if !all.is_empty() {
             // A step that was added has its result already.
             let made = match before {
-                Some(before) if before.steps == all => Ok(before.result),
+                Some(before) if before.steps == all && before.text == *text => Ok(before.result),
                 _ => chain(text, &all),
             };
             match made {
@@ -503,6 +505,7 @@ impl Bench {
                     let code = self.code || all.last().is_some_and(|tool| json.contains(tool));
                     result = self.side("result", &made, code, made == *text);
                     shown = Some(Shown {
+                        text: text.clone(),
                         steps: all.clone(),
                         result: made,
                     });
@@ -1149,6 +1152,19 @@ fn what_is_shown_is_what_is_pasted() {
     assert!(fixture.says(&loud));
     fixture.press(Key::Return);
     assert_eq!(fixture.pasted().len(), 3);
+}
+
+#[test]
+fn a_result_belongs_to_its_clip() {
+    let fixture = Fixture::new(Some("first clip"));
+    fixture.press(Key::DownArrow);
+    assert!(fixture.says("FIRST CLIP"));
+    fixture.bench.borrow_mut().text = Some("second clip".into());
+    fixture.bench.borrow_mut().show(&fixture.screen());
+    turns();
+    assert!(fixture.says("SECOND CLIP"));
+    fixture.press(Key::Return);
+    assert_eq!(fixture.pasted(), ["SECOND CLIP"]);
 }
 
 #[test]
