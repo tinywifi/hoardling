@@ -86,6 +86,7 @@ history = "The clips of this history are added to yours. Clips you already have 
 export = "The clips in this file are added to your history. Clips you already have are merged. Nothing changes if you cancel."
 
 [say.transfer]
+offer-ditto = "Hoardling found the clips of Ditto on this computer. Import them? You can also do this later with \"Import from Ditto\"."
 other-computers = "Also bring in lists of files on other computers. Opening or pasting one connects to that computer, which can then try to misuse your sign-in. Turn this on only if you know where the file comes from."
 stopping = "Stopping. Your history will stay as it was."
 cancelled = "The import was cancelled. Your history is as it was."
