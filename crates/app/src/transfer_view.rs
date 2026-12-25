@@ -313,7 +313,8 @@ impl Import {
     }
 }
 
-/// Where Ditto keeps its database, from `%APPDATA%` and the folders in
+/// The core's `ditto::usual_places` looks in the same two places; it is used instead once the
+/// app turns the `ditto` feature on. Where Ditto keeps its database, from `%APPDATA%` and the folders in
 /// `%LOCALAPPDATA%\Packages`. Nothing is read.
 pub fn ditto_places(roaming: Option<&Path>, packages: &[PathBuf]) -> Vec<PathBuf> {
     let installed = roaming.map(|folder| folder.join("Ditto").join("Ditto.db"));
@@ -433,7 +434,12 @@ pub struct Restore {
 pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Restore {
     let mut files = files;
     files.sort_by_key(|f| std::cmp::Reverse(f.made));
-    let newest = files.iter().position(|f| f.clips.is_some());
+    let opens = files.iter().position(|f| f.clips.is_some());
+    // An empty one is proposed only when no other holds anything.
+    let newest = files
+        .iter()
+        .position(|f| f.clips.is_some_and(|n| n > 0))
+        .or(opens);
     // The same measure as the one `backup_plan` keeps a backup by.
     let before_loss = newest.and_then(|at| {
         let held = files[at].clips?;
@@ -445,6 +451,7 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
     });
     let why = match (before_loss, newest) {
         (Some(_), _) => "transfer.restore.before-loss",
+        (None, Some(_)) if newest != opens => "transfer.restore.newest-with-clips",
         (None, Some(_)) => "transfer.restore.newest",
         (None, None) if files.is_empty() => "transfer.restore.no-backups",
         (None, None) => "transfer.restore.none-opens",
@@ -721,6 +728,43 @@ mod tests {
             assert!(question.contains('?'), "{question}");
             assert!(question.contains(lang.label(entry)), "{question}");
         }
+    }
+
+    #[test]
+    fn words_say_what_happens_in_plain_terms() {
+        let done = Import::Done {
+            added: 0,
+            merged: 0,
+            skipped: vec!["its name is missing or too long", "there are too many"],
+        };
+        let skipped = &done.lines(&en())[1];
+        assert!(skipped.contains("unusable name"), "{skipped}");
+        assert!(!skipped.contains("format"), "{skipped}");
+        let label = en().say("transfer.other-computers", &[]);
+        assert!(!label.contains('.'), "{label}");
+        let warning = en().say("transfer.other-computers-warning", &[]);
+        assert!(warning.contains("sign-in"), "{warning}");
+        let now = SystemTime::UNIX_EPOCH;
+        let de = Lang::new("de", &[]);
+        let later = now + Duration::from_secs(60);
+        assert_eq!(age(&de, later, now), "mit einem Zeitpunkt in der Zukunft");
+        let list = restore_list(&en(), vec![backup(1, Some(3), later)], later);
+        let question = restore_question(&en(), &list.rows[0], 9).join(" ");
+        assert!(
+            question.contains("This replaces your history. The old one is kept beside it."),
+            "{question}"
+        );
+    }
+
+    #[test]
+    fn an_empty_backup_is_not_proposed_over_one_with_clips() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let files = vec![backup(1, Some(0), now), backup(2, Some(15), now)];
+        let list = restore_list(&en(), files, now);
+        assert_eq!(list.proposed, Some(1));
+        assert!(list.why.contains("holds clips"), "{}", list.why);
+        let empty = restore_list(&en(), vec![backup(1, Some(0), now)], now);
+        assert_eq!(empty.proposed, Some(0));
     }
 
     fn clip(formats: Vec<Format>) -> Incoming {

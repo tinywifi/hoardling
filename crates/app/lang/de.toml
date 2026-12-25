@@ -713,7 +713,8 @@ export = "Die Clips aus dieser Datei kommen zu Ihrem Verlauf hinzu. Clips, die S
 
 [say.transfer]
 offer-ditto = "Hoardling hat die Clips von Ditto auf diesem Computer gefunden. Möchten Sie sie importieren? Sie können das auch später mit „Aus Ditto importieren“ tun."
-other-computers = "Auch Dateilisten von anderen Computern übernehmen. Wenn Sie eine öffnen oder einfügen, verbindet sich Ihr Computer mit dem anderen, und dieser kann versuchen, Ihre Anmeldung zu missbrauchen. Schalten Sie dies nur ein, wenn Sie wissen, woher die Datei stammt."
+other-computers = "Auch Dateilisten von anderen Computern übernehmen"
+other-computers-warning = "Wenn Sie eine öffnen oder einfügen, verbindet sich Ihr Computer mit dem anderen, und dieser kann versuchen, Ihre Anmeldung zu missbrauchen. Schalten Sie dies nur ein, wenn Sie wissen, woher die Datei stammt."
 stopping = "Wird angehalten. Ihr Verlauf bleibt, wie er war."
 cancelled = "Der Import wurde abgebrochen. Ihr Verlauf ist wie vorher."
 again = "Um die Dateilisten von anderen Computern zu übernehmen, importieren Sie dieselbe Datei noch einmal und schalten Sie diese Auswahl ein."
@@ -722,8 +723,8 @@ again = "Um die Dateilisten von anderen Computern zu übernehmen, importieren Si
 too-large = "zu groß: {count}"
 nothing = "ohne Inhalt: {count}"
 empty = "leer: {count}"
-name = "unbrauchbarer Formatname: {count}"
-too-many = "zu viele Formate: {count}"
+name = "Teile mit unbrauchbarem Namen: {count}"
+too-many = "wegen zu großer Anzahl ausgelassene Teile: {count}"
 formatted = "beschädigter formatierter Text: {count}"
 picture = "beschädigtes Bild: {count}"
 files = "beschädigte Dateiliste: {count}"
@@ -756,17 +757,18 @@ csv = "CSV für Tabellen"
 
 [say.transfer.restore]
 newest = "Dies ist die neueste Sicherung, die sich öffnen lässt."
+newest-with-clips = "Dies ist die neueste Sicherung, die Clips enthält."
 before-loss = "Diese Sicherung enthält weit mehr Clips als die neueste. Sie stammt wohl aus der Zeit, bevor Clips verloren gingen."
 no-backups = "Es wurden keine Sicherungen gefunden. Wählen Sie einen anderen Ordner oder eine andere Datei."
 none-opens = "Keine dieser Sicherungen lässt sich öffnen. Wählen Sie einen anderen Ordner oder eine andere Datei."
 unreadable = "lässt sich nicht öffnen"
 question = "Die Sicherung ({age}) mit {clips} wiederherstellen?"
 present = "Ihr Verlauf enthält jetzt {clips}. Was nach der Sicherung kopiert wurde, ist nicht in ihr enthalten."
-kept = "Ihr jetziger Verlauf wird daneben aufbewahrt und also nicht gelöscht."
+kept = "Dies ersetzt Ihren Verlauf. Der alte wird daneben aufbewahrt."
 
 [say.transfer.age]
 now = "vor weniger als einer Minute"
-future = "vor einem Zeitpunkt in der Zukunft"
+future = "mit einem Zeitpunkt in der Zukunft"
 
 [say.transfer.found]
 one = "{count} Clip gefunden."
