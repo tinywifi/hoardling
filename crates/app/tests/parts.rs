@@ -22,7 +22,7 @@ slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Describe, Described, Descriptions, Help } from "../ui/describe.slint";
     import { Fade, ScrollMark } from "../ui/list.slint";
-    import { Button, Choice, EntryList, Keys, Link, Notice, Number, Switch, Table, TextLine } from "../ui/parts.slint";
+    import { Button, Choice, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine } from "../ui/parts.slint";
 
     export { Describe, Help, Keys, Theme }
 
@@ -357,6 +357,29 @@ slint::slint! {
                     text: "Sync is off.";
                     opens: true;
                     opened => { root.did("bar"); }
+                }
+
+                // The same in a row and in a marked one.
+                for marked in [false, true]: Rectangle {
+                    height: Theme.row;
+                    border-radius: Theme.radius;
+                    background: marked ? Theme.accent : Theme.surface;
+
+                    HorizontalLayout {
+                        padding-left: Theme.gap;
+                        padding-right: Theme.gap;
+                        spacing: Theme.gap;
+                        HorizontalLayout {
+                            spacing: 4px;
+
+                            Dot { marked: marked; }
+
+                            QuietLabel {
+                                text: "failed";
+                                color: marked ? Theme.on-accent : Theme.wrong;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3623,6 +3646,34 @@ fn a_notice_opens_what_it_names() {
     drawn.samples.set_fresh(true);
     wait(1);
     assert_eq!(plain.accessible_live_region(), polite);
+}
+
+#[test]
+fn what_went_wrong_can_be_seen() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let drawn = Drawn::on(&screen, scheme);
+        let theme = drawn.samples.global::<Theme>();
+        let wrong = rgb(theme.get_wrong());
+        for ground in [theme.get_surface(), theme.get_hover(), theme.get_marked()] {
+            let ratio = contrast(wrong, rgb(ground));
+            assert!(ratio >= 4.5, "{ratio} in {scheme:?}");
+        }
+        let dots = ElementHandle::find_by_element_type_name(&drawn.samples, "Dot");
+        let dots: Vec<_> = dots.collect();
+        assert_eq!(dots.len(), 2);
+        for (dot, ground) in dots
+            .iter()
+            .zip([theme.get_surface(), theme.get_on_accent()])
+        {
+            let middle = area_of(dot).height / 2.0;
+            assert_eq!(drawn.colour(dot, 4.0, middle), wrong);
+            // What lies around it, on the marked row too.
+            assert_eq!(drawn.colour(dot, 4.0, middle - 4.0), rgb(ground));
+            assert!(contrast(wrong, rgb(ground)) >= 4.5);
+        }
+    }
 }
 
 struct Screen(Rc<MinimalSoftwareWindow>);

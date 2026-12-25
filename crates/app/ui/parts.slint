@@ -45,6 +45,29 @@ component Part inherits Described {
     describes-itself: Describe.in-place;
 }
 
+// Stands before a short word such as "failed" and never alone.
+export component Dot inherits Rectangle {
+    in property <color> ink: Theme.wrong;
+    // On a marked row the ink needs a ground of its own.
+    in property <bool> marked;
+
+    width: 8px;
+
+    Rectangle {
+        width: 8px;
+        height: 8px;
+        border-radius: self.height / 2;
+        background: root.marked ? Theme.on-accent : transparent;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: self.height / 2;
+            background: root.ink;
+        }
+    }
+}
+
 // Something to click inside of a control, which does not hear of the click itself.
 component Touch inherits TouchArea {
     pointer-event(event) => {
