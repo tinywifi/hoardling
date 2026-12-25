@@ -1179,6 +1179,48 @@ fn damage_to_the_clips_is_not_blamed_on_the_index() {
 }
 
 #[test]
+fn a_clip_that_damage_keeps_from_being_saved_or_removed_is_noted() {
+    type Work = fn(&mut Store) -> bool;
+    let save: Work = |s| s.add(&text("filler new", 1000)).is_err();
+    let remove: Work = |s| s.delete_now(&[ClipId(1)]).is_err();
+    let expire: Work = |s| {
+        let rule = Expiry {
+            max_clips: Some(600),
+            max_age_days: None,
+        };
+        while s.expire(&rule, 0).unwrap() {}
+        s.recent(u32::MAX, None).is_ok_and(|left| left.len() > 600)
+    };
+    for (what, table, at, work) in [
+        ("save", "clips", 100, save),
+        ("save", "formats", 100, save),
+        ("save", "clips_seq", 100, save),
+        ("remove", "formats", 0, remove),
+        ("expire", "formats", 0, expire),
+    ] {
+        // With the search index in use, and after it was found damaged as well.
+        for broken_index in [false, true] {
+            let what = format!("{what} {table} {broken_index}");
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("clips.db");
+            drop(filled_store(&path, 700));
+            damage_page(&path, table, at);
+            if broken_index {
+                break_index(&path, BROKEN_INDEX[0]);
+            }
+            let mut store = Store::open(&path).unwrap().store;
+            assert!(!store.is_damaged().unwrap(), "{what}: nothing met it yet");
+            assert!(work(&mut store), "{what}: it worked");
+            assert!(store.is_damaged().unwrap(), "{what}: not noted");
+            drop(store);
+            let mut store = Store::open(&path).unwrap().store;
+            assert!(store.is_damaged().unwrap(), "{what}: forgotten");
+            assert_eq!(compact_to_the_end(&mut store).1, CleanUp::Damaged);
+        }
+    }
+}
+
+#[test]
 fn a_search_with_a_nul_is_not_blamed_on_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");

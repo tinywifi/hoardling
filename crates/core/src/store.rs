@@ -4,6 +4,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
+use std::cell::Cell;
 use std::fmt;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -34,7 +35,8 @@ const INDEX_FILLED: i64 = 0;
 const REWRITTEN_KEY: &str = "rewritten";
 // Set when the index was filled again without clips that could not be read.
 const GAPS_KEY: &str = "gaps";
-// Set for good when damage keeps `compact` from doing all of its work.
+// Set for good when damage keeps `compact` from doing all of its work, or a clip
+// from being saved, changed or removed.
 const DAMAGED_KEY: &str = "damaged";
 const FREE_PAGES_PER_DELETE: u32 = 256;
 // How long a step that goes clip by clip holds the write lock before it stops.
@@ -464,27 +466,48 @@ impl Store {
     // can be the cause of, it runs once more without the index. The mark that
     // the index is damaged is part of that second transaction, so damage in any
     // other table is never blamed on the index.
+    //
+    // Damage that is met while the index is out of use lies in what the clips
+    // need, and is noted for `is_damaged`.
     pub(crate) fn write<T>(
         &self,
         work: impl Fn(&Connection) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        let may_use_index = Cell::new(true);
         let run = |without_index: bool| {
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
             if without_index {
                 mark_index_damaged(&tx)?;
             }
+            // Asked with the lock held, so nobody can change it before `work`.
+            may_use_index.set(index_works(&tx)?);
             let done = work(&tx)?;
             tx.commit()?;
             Ok(done)
         };
-        match run(false) {
+        let done = match run(false) {
             Err(Error::Db(e))
                 if self.go_on_after(&e, may_be_the_index) && index_works(&self.conn)? =>
             {
                 run(true)
             }
             done => done,
+        };
+        if let Err(Error::Db(e)) = &done
+            && !may_use_index.get()
+            && self.go_on_after(e, is_damage)
+        {
+            // The caller gets the error that came first.
+            let _ = self.note_damage();
         }
+        done
+    }
+
+    fn note_damage(&self) -> Result<(), Error> {
+        if !self.is_damaged()? {
+            set_meta(&self.conn, DAMAGED_KEY, 1)?;
+        }
+        Ok(())
     }
 
     // Whether an error is of a kind that the caller can go on after. Everything
@@ -766,13 +789,14 @@ impl Store {
         self.all_done()
     }
 
-    /// Whether damage in the file keeps deleted text in it, or leaves it without
-    /// an index for its searches. That stays so, and [`Store::compact`] cannot
-    /// mend it. Offer the person [`Store::set_aside`] and a new history then,
+    /// Whether damage in the file keeps deleted text in it, leaves it without an
+    /// index for its searches, or has kept a clip from being saved, changed or
+    /// removed. That stays so, and [`Store::compact`] cannot mend it. Offer the person [`Store::set_aside`] and a new history then,
     /// with the clips that [`Rescue`](crate::Rescue) can still read.
     ///
-    /// This only reads a note that the clean-up has made, so ask at every start.
-    /// Damage that nothing has come upon yet is not known.
+    /// This only reads a note that was made when the damage was met, so ask at
+    /// every start and after an error of `add`. Damage that nothing has come upon
+    /// yet is not known.
     pub fn is_damaged(&self) -> Result<bool, Error> {
         Ok(meta(&self.conn, DAMAGED_KEY)?.is_some())
     }
@@ -1018,7 +1042,7 @@ impl Store {
             }
             pages /= 2;
         }
-        set_meta(&self.conn, DAMAGED_KEY, 1)?;
+        self.note_damage()?;
         Ok(false)
     }
 
@@ -1787,6 +1811,7 @@ mod tests {
             assert!(matches!(failed, Err(Error::Db(e))
                 if e.sqlite_error_code() == Some(ErrorCode::ConstraintViolation)));
             assert!(store.index_is_whole().unwrap(), "{sql}");
+            assert!(!store.is_damaged().unwrap(), "{sql}");
         }
 
         let mut add = |text: &str| {
@@ -1811,5 +1836,6 @@ mod tests {
             .unwrap();
         assert!(!add("two"));
         assert_eq!(store.recent(10, None).unwrap().len(), 2);
+        assert!(!store.is_damaged().unwrap());
     }
 }
