@@ -1,4 +1,5 @@
 pub mod backup_plan;
+pub mod buffers;
 pub mod cli;
 pub mod cli_output;
 pub mod edit_view;
