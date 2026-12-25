@@ -63,7 +63,7 @@ fn open(text: &str, lang: &str) -> Fixture {
     let show = move |room: i32| {
         let stage = weak.unwrap();
         let screen = stage.global::<Qr>();
-        match qr_picture(&text, room.max(0) as u32) {
+        match qr_picture(&text, room.max(0) as u32, &lang) {
             Ok(picture) => {
                 let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
                     &picture.pixels,
@@ -232,7 +232,7 @@ fn pictures() {
     let folder = picture_folder();
     let screen = screen();
     let letter = "The van with the shelves comes on Saturday 17 January at 4 pm. The crew needs the key to the north door and a parking permit for two vans. Please keep the loading bay free for about three hours, and call extension 214 if anything changes. ";
-    let states: [(&str, &str, (u32, u32), &str); 6] = [
+    let states: [(&str, &str, (u32, u32), &str); 7] = [
         ("wifi", WIFI, (720, 440), "en"),
         (
             "address",
@@ -242,6 +242,7 @@ fn pictures() {
         ),
         ("long-text", &letter.repeat(4), (720, 440), "en"),
         ("too-long", &letter.repeat(40), (720, 440), "en"),
+        ("too-long-de", &letter.repeat(40), (720, 440), "de"),
         ("small", WIFI, (480, 260), "de"),
         ("too-small", &letter.repeat(12), (480, 260), "de"),
     ];

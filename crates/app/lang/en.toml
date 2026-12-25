@@ -53,6 +53,12 @@ every = "How often"
 folder = "Folder"
 keep = "Backups to keep"
 
+# How numbers and times are written. The months stand in one line, from the first to the last.
+[say.write]
+thousands = ","
+months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
+moment = "{day} {month} {year}, {time}"
+
 [say.note]
 not-measured = "not measured yet"
 always-on = "This is always on."
@@ -587,3 +593,66 @@ changed = "Changed: {old}. Now: {new}"
 code = "QR code"
 hint = "Point the camera of your phone at it."
 too-small = "There is no room for the code here. Make the window larger."
+
+[say.edit]
+too-many-places = "Too many places to search. Type more of what you look for."
+not-found = "Not found"
+place = "{number} of {count}"
+place-more = "{number} of {count} found, not all of the text was searched"
+search-too-long = "The search text is too long. Search for a shorter part of it."
+result-too-long = "The result would be longer than 64 MB. Nothing was replaced."
+nothing-replaced = "Nothing to replace."
+no-text = "Only text can be compared, and at least one of the two clips has none."
+same-text = "Both texts are the same."
+same-lines = "The lines are the same. Only the line endings differ."
+too-many-lines = "These two texts have more than {most} lines together, which is too many to compare."
+rough = "The comparison took too long, so some equal lines may show as removed and added."
+no-code = "There is no text to show as a QR code."
+loses-formatting = "Saving keeps only the plain text, so this clip loses its formatting."
+
+[say.edit.found]
+one = "{count} found"
+other = "{count} found"
+
+[say.edit.found-more]
+one = "{count} found, not all of the text was searched"
+other = "{count} found, not all of the text was searched"
+
+[say.edit.replaced]
+one = "{count} match replaced."
+other = "{count} matches replaced."
+
+[say.edit.folded]
+one = "{count} line is the same"
+other = "{count} lines are the same"
+
+[say.edit.code-too-long]
+one = "This text is too long for a QR code. It has {count} byte, and up to {most} always fit."
+other = "This text is too long for a QR code. It has {count} bytes, and up to {most} always fit."
+
+[say.edit.characters]
+one = "{count} character"
+other = "{count} characters"
+
+[say.edit.words]
+one = "{count} word"
+other = "{count} words"
+
+[say.edit.lines]
+one = "{count} line"
+other = "{count} lines"
+
+[say.edit.bytes]
+one = "{count} byte"
+other = "{count} bytes"
+
+[say.external]
+unsupported = "Only text and PNG images can be edited in another program, and only up to the maximum clip size."
+full = "The disk is full, so the clip was not opened. Free up space, then try again."
+not-private = "The drive cannot keep the file from other accounts, so the clip was not opened. That needs a drive with NTFS on Windows or APFS on macOS."
+no-file = "The clip could not be written to a file, so it was not opened. Try again."
+no-program = "The clip could not be opened in another program. Choose a program in the settings under “Program for editing”."
+batch-file = "A batch file cannot edit clips. Choose the program itself in the settings under “Program for editing”."
+not-utf8 = "What you saved is not UTF-8 text, so the clip was not changed. Save it again as UTF-8. Your file is still here: {path}"
+not-png = "What you saved is not a PNG image, so the clip was not changed. Save it again as PNG. Your file is still here: {path}"
+too-large = "What you saved is larger than the maximum clip size, so the clip was not changed. Make it smaller and save it again. Your file is still here: {path}"

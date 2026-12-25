@@ -55,7 +55,9 @@ In the file:
    [Unicode plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html).
    A form that stands for more than one number must not leave out `{count}`; the check allows
    that for `zero`, `one` and `two`, so change it if your rule needs that.
-4. Run the check.
+4. Look at `[say.write]`, which says how numbers and times are written. `months` has to have
+   twelve parts with spaces between them.
+5. Run the check.
 
 ### The check
 

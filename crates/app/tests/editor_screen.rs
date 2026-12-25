@@ -76,8 +76,8 @@ fn words(lang: &Lang, program: &str) -> EditorWords {
 }
 
 /// The clip that is being edited. The feature needs the same.
-#[derive(Default)]
 struct Edited {
+    lang: Lang,
     draft: Draft,
     original: String,
     formatted: bool,
@@ -87,11 +87,14 @@ struct Edited {
 }
 
 impl Edited {
-    fn new(text: &str) -> Edited {
+    fn new(text: &str, lang: &Lang) -> Edited {
         Edited {
+            lang: Lang::new(lang.code(), &[]),
             draft: Draft::new(text.into()),
             original: text.into(),
-            ..Edited::default()
+            formatted: false,
+            found: Find::default(),
+            cursor: 0,
         }
     }
 
@@ -150,7 +153,7 @@ impl Edited {
                         self.look(editor);
                         go_from = self.found.next(selection.start);
                     }
-                    Err(error) => editor.set_status(error.sentence().into()),
+                    Err(error) => editor.set_status(error.sentence(&self.lang).into()),
                 }
             }
             EditorAct::ReplaceAll => {
@@ -161,16 +164,16 @@ impl Edited {
                         self.tell(editor);
                         let end = self.draft.text().floor_char_boundary(cursor);
                         (anchor, cursor) = (end, end);
-                        editor.set_status(edit_view::replaced_sentence(count).into());
+                        editor.set_status(edit_view::replaced_sentence(count, &self.lang).into());
                     }
-                    Err(error) => editor.set_status(error.sentence().into()),
+                    Err(error) => editor.set_status(error.sentence(&self.lang).into()),
                 }
             }
         }
         if let Some(index) = go_from {
             let place = self.found.get(index).unwrap();
             (anchor, cursor) = (place.start, place.end);
-            editor.set_status(self.found.status(Some(index)).into());
+            editor.set_status(self.found.status(Some(index), &self.lang).into());
         }
         if what != EditorAct::Show {
             at = cursor;
@@ -202,16 +205,16 @@ impl Edited {
         let status = if nothing {
             String::new()
         } else {
-            self.found.status(None)
+            self.found.status(None, &self.lang)
         };
         editor.set_status(status.into());
     }
 
     /// Everything that is said about the text.
     fn tell(&mut self, editor: &Editor) {
-        editor.set_counts(edit_view::counts_line(self.draft.text()).into());
+        editor.set_counts(edit_view::counts_line(self.draft.text(), &self.lang).into());
         let save = edit_view::save(&self.original, self.draft.text(), self.formatted);
-        editor.set_note(save.warning().unwrap_or_default().into());
+        editor.set_note(save.warning(&self.lang).unwrap_or_default().into());
         if editor.get_finding() {
             self.look(editor);
         }
@@ -232,7 +235,7 @@ impl Fixture {
 
     fn on_this_platform(text: &str, lang: &Lang) -> Fixture {
         let stage = Stage::new().unwrap();
-        let edited = Rc::new(RefCell::new(Edited::new(text)));
+        let edited = Rc::new(RefCell::new(Edited::new(text, lang)));
         let calls = Rc::new(RefCell::new(Vec::new()));
         let editor = stage.global::<Editor>();
         editor.set_words(words(lang, "Visual Studio Code"));
@@ -294,7 +297,8 @@ impl Fixture {
 
     /// Another text, as after a save in the other program.
     fn load(&self, text: &str) {
-        *self.edited.borrow_mut() = Edited::new(text);
+        let edited = Edited::new(text, &self.edited.borrow().lang);
+        *self.edited.borrow_mut() = edited;
         let editor = self.editor();
         self.edited.borrow_mut().tell(&editor);
         editor.set_loads(editor.get_loads() + 1);
@@ -751,10 +755,15 @@ fn long_words_stay_in_a_small_window() {
     stage.invoke_find();
     stage.write("nirgends");
     check("find");
-    fixture
-        .editor()
-        .set_status(edit_view::ReplaceError::SearchTooLong.sentence().into());
-    check("sentence");
+    let most = lang.number(1_000_000);
+    for sentence in [
+        edit_view::ReplaceError::SearchTooLong.sentence(&lang),
+        lang.say("edit.too-many-places", &[]),
+        lang.say("edit.place-more", &[("number", &most), ("count", &most)]),
+    ] {
+        fixture.editor().set_status(sentence.into());
+        check("sentence");
+    }
     for help in [
         &mut words.find,
         &mut words.wanted,
@@ -859,11 +868,12 @@ fn pictures() {
             true,
             (720, 440),
             &english,
-            &|fixture, _| {
+            &|fixture, lang| {
                 fixture.stage.invoke_find();
                 fixture.stage.write("word");
                 fixture.editor().set_replacement("term".into());
-                fixture.stage.click_on("Replace all");
+                let button = lang.say("editor.replace-all", &[]);
+                fixture.stage.click_on(&button);
             },
         ),
         (
@@ -872,12 +882,12 @@ fn pictures() {
             false,
             (720, 440),
             &english,
-            &|fixture, _| {
+            &|fixture, lang| {
                 fixture.stage.invoke_find();
                 fixture
                     .editor()
                     .set_wanted(LETTER.replace('\n', " ").into());
-                let sentence = edit_view::ReplaceError::SearchTooLong.sentence();
+                let sentence = edit_view::ReplaceError::SearchTooLong.sentence(lang);
                 fixture.editor().set_status(sentence.into());
             },
         ),
@@ -953,7 +963,13 @@ fn pictures() {
             },
         ),
     ];
-    for (name, text, code, (width, height), lang, prepare) in states {
+    // The sentences that are not written on a control, once more in German.
+    let twice = ["find", "replaced", "too-long", "formatting"];
+    let pictures = states.into_iter().flat_map(|state| {
+        let also = (twice.contains(&state.0)).then_some((state, &german, "-de"));
+        [(state, state.4, "")].into_iter().chain(also)
+    });
+    for ((name, text, code, (width, height), _, prepare), lang, ending) in pictures {
         for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
             for scale in [1.0, 2.0] {
                 let fixture = Fixture::on_this_platform(text, lang);
@@ -971,7 +987,7 @@ fn pictures() {
                 prepare(&fixture, lang);
                 wait(1);
                 draw(&screen);
-                let file = format!("{name}-{theme}-{}.png", (scale * 100.0) as u32);
+                let file = format!("{name}{ending}-{theme}-{}.png", (scale * 100.0) as u32);
                 save(&screen, &folder.join(file));
             }
         }
