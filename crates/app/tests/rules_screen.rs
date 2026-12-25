@@ -3523,6 +3523,20 @@ fn pictures() {
         settings.skip_patterns.insert(1, pattern("(salary|bonus"));
         settings
     };
+    let keys = || {
+        let mut settings = lived_in();
+        settings.skip_patterns.push(pattern(ready("keys").pattern));
+        settings
+    };
+    let spaced = || {
+        let mut settings = lived_in();
+        settings.clean_replace.push(CleanReplace {
+            pattern: "tel. ".into(),
+            replace: "phone ".into(),
+            app: None,
+        });
+        settings
+    };
     let mail = "Hi Mira, please book the train with 4111 1111 1111 1111, valid until 04/28. The seats are in coach 7. Thanks!";
     let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5de}\u{5d9}\u{5e8}\u{5d4}, \u{5d4}\u{5db}\u{5e8}\u{5d8}\u{5d9}\u{5e1} \u{5d4}\u{5d5}\u{5d0} 5500 0000 0000 0004 \u{5d5}\u{5d4}\u{5e8}\u{5db}\u{5d1}\u{5ea} \u{5de}\u{5d2}\u{5d9}\u{5e2}\u{5d4} \u{5d1}-14:20";
 
@@ -3719,6 +3733,27 @@ fn pictures() {
             }),
         ),
         (
+            "test-long-address",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(|f| {
+                let page = "k7Qm2xVb9T".repeat(12);
+                let link = format!("https://shop.example.org/{page}?utm_source=newsletter");
+                f.test(typed(&link), from("firefox.exe"));
+            }),
+        ),
+        (
+            "test-long-word",
+            normal,
+            "en",
+            keys(),
+            Box::new(|f| {
+                let key = format!("sk-proj-{}", "Ab3dEf6hIj9kLmNoPqRs".repeat(30));
+                f.test(typed(&key), from("Slack.exe"));
+            }),
+        ),
+        (
             "test-formats",
             normal,
             "en",
@@ -3813,6 +3848,28 @@ fn pictures() {
             broken(),
             Box::new(|f| {
                 f.enter("text");
+                f.press(Key::DownArrow);
+            }),
+        ),
+        (
+            "small-long-address",
+            (480, 260),
+            "de",
+            lived_in(),
+            Box::new(|f| {
+                let page = "k7Qm2xVb9T".repeat(24);
+                let link = format!("https://shop.example.org/{page}?utm_source=newsletter");
+                f.test(typed(&link), from("firefox.exe"));
+            }),
+        ),
+        (
+            "clean-spaces",
+            normal,
+            "en",
+            spaced(),
+            Box::new(|f| {
+                f.enter("clean");
+                f.times(CLEAN_SWITCHES.len(), Key::Tab);
                 f.press(Key::DownArrow);
             }),
         ),
