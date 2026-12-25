@@ -3,7 +3,8 @@ use crate::lock::{create, settle_folder};
 use crate::store::{ENDINGS, aside_name, free_name, move_history, with_ending};
 use std::collections::BTreeSet;
 use std::fs::{File, remove_file};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 // It also holds the clips that are deleted after the update, so it cannot stay
@@ -13,6 +14,9 @@ pub(crate) const WHY: &str = "before-update";
 // It has this name until the layout is changed. After a crash before that, the next
 // try makes a new one in its place and needs no room for both.
 const UNFINISHED: &str = ".before-update-new";
+// SQLite stores nothing here. Without a write-ahead log these bytes carry its lock,
+// and on Windows nobody else can then read them.
+const LOCKED: Range<u64> = 1 << 30..(1 << 30) + 512;
 
 /// Copies the history as it is, byte for byte, so an encrypted one stays that and
 /// opens with the key file beside the copy. The caller holds the write lock, and
@@ -52,7 +56,8 @@ fn copy_files(history: &Path, copy: &Path) -> io::Result<()> {
             file => file?,
         };
         let copied = create(&with_ending(copy, ending)).and_then(|mut to| {
-            io::copy(&mut &from, &mut to)?;
+            let gap = if ending.is_empty() { LOCKED } else { 0..0 };
+            copy_without(&from, &mut to, gap)?;
             to.sync_all()
         });
         // As in `is_plain`: closing it would drop the locks of the store.
@@ -60,6 +65,17 @@ fn copy_files(history: &Path, copy: &Path) -> io::Result<()> {
         std::mem::forget(from);
         copied?;
     }
+    Ok(())
+}
+
+// Leaves out what lies in the gap. The files have to be new or at their start.
+fn copy_without(mut from: &File, to: &mut File, gap: Range<u64>) -> io::Result<()> {
+    if from.metadata()?.len() > gap.end {
+        io::copy(&mut from.take(gap.start), to)?;
+        from.seek(SeekFrom::Start(gap.end))?;
+        to.seek(SeekFrom::Start(gap.end))?;
+    }
+    io::copy(&mut from, to)?;
     Ok(())
 }
 
@@ -144,6 +160,24 @@ mod tests {
     use super::*;
     use crate::{Store, lock};
     use rusqlite::Connection;
+
+    #[test]
+    fn the_locked_bytes_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        std::fs::write(&from, "0123456789").unwrap();
+        for (gap, copied) in [
+            (0..0, "0123456789"),
+            (3..5, "012\0\x0056789"),
+            (8..12, "0123456789"),
+            (10..12, "0123456789"),
+        ] {
+            let to = dir.path().join("to");
+            let mut file = File::create(&to).unwrap();
+            copy_without(&File::open(&from).unwrap(), &mut file, gap).unwrap();
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), copied);
+        }
+    }
 
     #[test]
     fn a_copy_stays_for_7_days() {
