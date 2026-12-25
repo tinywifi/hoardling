@@ -1505,6 +1505,11 @@ impl Fixture {
         }
     }
 
+    /// To the end of the text in a field. On a Mac the key End does not do that.
+    fn to_the_end(&self) {
+        self.press(Key::RightArrow);
+    }
+
     fn write(&self, text: &str) {
         for letter in text.chars() {
             self.hit(letter);
@@ -2060,7 +2065,7 @@ fn a_rule_that_cannot_be_used_says_so_where_it_is() {
     fixture.enter("apps");
     fixture.times(3, Key::DownArrow);
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.times(8, Key::Backspace);
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().skip_apps[3], "backup.exe");
@@ -2143,7 +2148,7 @@ fn a_rule_is_known_by_its_id_and_not_by_its_row() {
     fixture.enter("text");
     fixture.times(2, Key::DownArrow);
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.write("x");
 
     // Another window or the settings file puts one before it.
@@ -2180,7 +2185,7 @@ fn what_was_typed_is_handed_over_before_the_page_changes() {
     let fixture = Fixture::new(lived_in());
     fixture.enter("apps");
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.write("2");
     fixture.click(&fixture.part(AccessibleRole::ListItem, "Text, 3 rules"));
     assert_eq!(fixture.settings().skip_apps[0], "KeePassXC.exe2");
@@ -2190,7 +2195,7 @@ fn what_was_typed_is_handed_over_before_the_page_changes() {
     fixture.enter("text");
     fixture.times(2, Key::DownArrow);
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.write("s");
     fixture.click(&fixture.part(AccessibleRole::ListItem, "Card numbers"));
     let patterns = fixture.settings().skip_patterns;
@@ -2417,11 +2422,13 @@ fn the_test_shows_the_cleaned_text_and_what_was_not_checked() {
     let link = "https://www.bahn.de/buchung?from=Berlin&utm_source=newsletter";
     fixture.test(typed(link), from("firefox.exe"));
     assert!(fixture.says("https://www.bahn.de/buchung?from=Berlin"));
+    assert!(fixture.says("the text that is saved") && fixture.says("not checked"));
+    // The font decides whether they are in sight before.
+    fixture.press(Key::PageDown);
     let desk = fixture.desk.borrow();
     for note in ["rules.note-no-title", "rules.note-app-only"] {
         assert!(fixture.says(&desk.lang.say(note, &[])), "{note}");
     }
-    assert!(fixture.says("the text that is saved") && fixture.says("not checked"));
 }
 
 #[test]
@@ -2819,7 +2826,7 @@ fn the_key_that_deletes_letters_spares_the_rule() {
     fixture.frame.global::<Keys>().set_is_mac(true);
     fixture.enter("apps");
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.hit(Key::Backspace);
     fixture.hit(Key::Return);
     fixture.hit(Key::Backspace);
@@ -3189,7 +3196,7 @@ fn spaces_belong_to_a_pattern_and_not_to_a_name() {
     // The space at the end of a ready-made one survives a change.
     fixture.press(Key::UpArrow);
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.write("x");
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().clean_replace[0].pattern, r"(?m)^\$ x");
@@ -3214,7 +3221,7 @@ fn a_new_clean_up_rule_waits_for_its_replacement() {
     fixture.press(Key::Backtab);
     let field = fixture.part(AccessibleRole::TextInput, "Pattern");
     assert_eq!(field.accessible_value().unwrap(), "teh (");
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.times(2, Key::Backspace);
     fixture.press(Key::Return);
     assert!(!wrong(&fixture));
@@ -3231,7 +3238,8 @@ fn a_new_clean_up_rule_waits_for_its_replacement() {
     fixture.press(Key::Return);
     assert_eq!(cleaned(&fixture).as_deref(), Some("the cat"));
     fixture.press(Key::Backtab);
-    fixture.press(Key::Backspace);
+    fixture.to_the_end();
+    fixture.times(3, Key::Backspace);
     fixture.press(Key::Return);
     assert_eq!(cleaned(&fixture), None);
     // Whoever closes it means it like this.
@@ -3422,8 +3430,8 @@ fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
     picture.write_image_data(&bytes).unwrap();
 }
 
-/// Whether the row of pixels at `middle` ends with an ellipsis, which has nothing but its dots at
-/// the foot of the letters.
+/// Whether the row of pixels at `middle` ends with an ellipsis, whose dots are lower than any letter
+/// is high.
 fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, across: Range<f32>, middle: f32) -> bool {
     let rows = middle as usize - 7..middle as usize + 7;
     // Between two letters or lines, whatever stands there.
@@ -3439,9 +3447,8 @@ fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, across: Range<f32>, middl
     let Some(&(last, ..)) = inked.last() else {
         return false;
     };
-    let bottom = inked.iter().map(|(_, _, low)| *low).max().unwrap();
     let mut end = inked.iter().filter(|(x, ..)| x + 6 > last);
-    end.all(|(_, top, _)| top + 3 > bottom)
+    end.all(|(_, top, low)| low - top < 4)
 }
 
 #[test]
