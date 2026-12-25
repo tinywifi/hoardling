@@ -3196,7 +3196,7 @@ fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
 }
 
 /// Whether the last thing to see in a stretch of a line is the mark for a text that goes on. All of
-/// its ink is near the foot of the letters.
+/// its ink is below the middle of the line, and every letter reaches above it.
 fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, area: Area) -> bool {
     let (left, right) = (area.x as usize, (area.x + area.width) as usize);
     let rows = area.y as usize + 2..(area.y + area.height) as usize - 2;
@@ -3206,10 +3206,10 @@ fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, area: Area) -> bool {
         .filter(|(x, y)| picture[y * width + x] != paper)
         .collect();
     let last = inked.iter().map(|(x, _)| *x).max().unwrap();
-    let foot = inked.iter().map(|(_, y)| *y).max().unwrap();
+    let middle = (area.y + area.height / 2.0) as usize;
     // One dot and the gap before it. In some fonts all three are not much wider than a letter.
     let mut end = inked.iter().filter(|(x, _)| x + 4 > last);
-    end.all(|(_, y)| y + 7 > foot)
+    end.all(|(_, y)| *y > middle)
 }
 
 #[test]
