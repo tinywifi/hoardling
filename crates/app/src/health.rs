@@ -2,14 +2,73 @@
 //! and pasting, with one sentence and one thing to do for each problem.
 
 use crate::help;
+use crate::lang::Lang;
 use hoardling_sys::{Blocked, HotkeyProblem, Pasted};
 
+/// Holds no words but those of the hotkeys, so that the others follow a change of the language.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Problem {
-    pub sentence: String,
-    pub todo: &'static str,
+pub enum Problem {
+    /// The settings that could not be read, by their ids in `help`. Empty when the whole file
+    /// could not. `None` stands for a key we do not know, which is something a person typed.
+    Settings(Vec<Option<&'static str>>),
+    Listener(ListenerFault),
+    /// A copy was missed, and the listener was started again.
+    MissedCopy,
+    Hotkey {
+        sentence: String,
+        todo: &'static str,
+    },
+    Pasting(Blocked),
+}
+
+impl Problem {
+    /// What does not work.
+    pub fn sentence(&self, lang: &Lang) -> String {
+        match self {
+            Problem::Settings(ids) => {
+                let names = ids.iter().map(|id| match id.and_then(help::entry) {
+                    Some(entry) => lang.say("status.quoted", &[("name", lang.label(entry))]),
+                    None => lang.say("status.privacy-rule", &[]),
+                });
+                let what = names
+                    .reduce(|first, last| {
+                        lang.say("status.and", &[("first", &first), ("last", &last)])
+                    })
+                    .unwrap_or_else(|| lang.say("status.settings-file", &[]));
+                lang.say("status.what.settings", &[("what", &what)])
+            }
+            Problem::Hotkey { sentence, .. } => sentence.clone(),
+            other => lang.say(&format!("status.what.{}", other.key()), &[]),
+        }
+    }
+
+    /// What to do about it.
+    pub fn todo(&self, lang: &Lang) -> String {
+        match self {
+            Problem::Hotkey { todo, .. } => todo.to_string(),
+            other => lang.say(&format!("status.todo.{}", other.key()), &[]),
+        }
+    }
+
     /// The window offers to open the settings beside this one.
-    pub open_settings: bool,
+    pub fn open_settings(&self) -> bool {
+        matches!(self, Problem::Settings(_) | Problem::Hotkey { .. })
+    }
+
+    /// The name of the kind, under which the language files have its sentences.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Problem::Settings(_) => "settings",
+            Problem::Listener(ListenerFault::NotStarted) => "not-started",
+            Problem::Listener(ListenerFault::ClipboardBusy) => "clipboard-busy",
+            Problem::MissedCopy => "missed-copy",
+            Problem::Hotkey { .. } => "hotkey",
+            Problem::Pasting(Blocked::NeedsPermission) => "needs-permission",
+            Problem::Pasting(Blocked::ElevatedTarget) => "elevated-target",
+            Problem::Pasting(Blocked::NoTarget) => "no-target",
+            Problem::Pasting(Blocked::NotInFront) => "not-in-front",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -92,7 +151,7 @@ impl Health {
             Event::Recording(state) => {
                 self.status.paused = state == Recording::Paused;
                 self.status.recording = match state {
-                    Recording::BrokenRule(rules) => Some(broken_rule(&rules)),
+                    Recording::BrokenRule(rules) => Some(Problem::Settings(known_settings(&rules))),
                     Recording::On | Recording::Paused => None,
                 };
             }
@@ -100,9 +159,9 @@ impl Health {
             Event::ListenerFailed(fault) => {
                 if fault == ListenerFault::NotStarted {
                     self.stopped = true;
-                    self.status.listener = Some(listener_problem(fault));
+                    self.status.listener = Some(Problem::Listener(fault));
                 } else if !self.stopped {
-                    self.status.listener = Some(listener_problem(fault));
+                    self.status.listener = Some(Problem::Listener(fault));
                 }
             }
             Event::ListenerStarted => {
@@ -129,7 +188,7 @@ impl Health {
             }
             Event::Pasted(Pasted::Sent) => self.status.pasting = None,
             Event::Pasted(Pasted::OnlyCopied(why)) => {
-                self.status.pasting = Some(paste_problem(why));
+                self.status.pasting = Some(Problem::Pasting(why));
             }
             Event::Woke { change } | Event::Shown { change } => return self.look(change),
         }
@@ -140,10 +199,7 @@ impl Health {
         let missed =
             known(change).is_some_and(|now| self.seen.replace(now).is_some_and(|seen| seen != now));
         if missed && !self.stopped {
-            self.status.listener = Some(problem(
-                "A copy was missed, so Hoardling started watching the clipboard again.",
-                "Copy it again if it is not in the list.",
-            ));
+            self.status.listener = Some(Problem::MissedCopy);
         }
         if missed || self.stopped {
             Action::RestartListener
@@ -157,52 +213,12 @@ fn known(change: i64) -> Option<i64> {
     (change != 0).then_some(change)
 }
 
-fn problem(sentence: impl Into<String>, todo: &'static str) -> Problem {
-    Problem {
-        sentence: sentence.into(),
-        todo,
-        open_settings: false,
-    }
-}
-
-/// Only names from our own help get into the sentence: an unknown key is
-/// something a person typed.
-fn broken_rule(rules: &[String]) -> Problem {
-    let names: Vec<String> = rules
-        .iter()
-        .map(|rule| {
-            let key = rule.rsplit('.').next().unwrap_or(rule);
-            help::entry(&key.replace('_', "-")).map_or_else(
-                || "a privacy rule".to_string(),
-                |entry| format!("“{}”", entry.label),
-            )
-        })
-        .collect();
-    let what = if names.is_empty() {
-        "the settings file".to_string()
-    } else {
-        names.join(" and ")
+fn known_settings(rules: &[String]) -> Vec<Option<&'static str>> {
+    let id = |rule: &String| {
+        let key = rule.rsplit('.').next().unwrap_or(rule);
+        help::entry(&key.replace('_', "-")).map(|entry| entry.id)
     };
-    Problem {
-        open_settings: true,
-        ..problem(
-            format!("Recording is paused, because {what} could not be read."),
-            "Correct it in the settings, or choose to record anyway.",
-        )
-    }
-}
-
-fn listener_problem(fault: ListenerFault) -> Problem {
-    match fault {
-        ListenerFault::NotStarted => problem(
-            "Hoardling cannot watch the clipboard, so new copies are not saved.",
-            "Quit Hoardling and start it again.",
-        ),
-        ListenerFault::ClipboardBusy => problem(
-            "Another program kept the clipboard open, so a copy was not saved.",
-            "Copy it again.",
-        ),
-    }
+    rules.iter().map(id).collect()
 }
 
 fn hotkey_problem(command: &str, keys: &str, why: HotkeyProblem) -> Problem {
@@ -215,39 +231,20 @@ fn hotkey_problem(command: &str, keys: &str, why: HotkeyProblem) -> Problem {
         HotkeyProblem::Reserved => "is reserved by the system",
         HotkeyProblem::NotAKey => "uses keys that cannot be a hotkey",
     };
-    Problem {
-        open_settings: true,
-        ..problem(
-            format!("{name} does not work: it {why}."),
-            "Choose other keys in the settings.",
-        )
-    }
-}
-
-fn paste_problem(why: Blocked) -> Problem {
-    match why {
-        Blocked::NeedsPermission => problem(
-            "Hoardling is not allowed to paste into other apps.",
-            "Allow Hoardling under Accessibility in the system settings.",
-        ),
-        Blocked::ElevatedTarget => problem(
-            "The app runs as administrator, so the clip was copied but not pasted.",
-            "Paste it with Ctrl+V.",
-        ),
-        Blocked::NoTarget => problem(
-            "There was no window to paste into, so the clip was only copied.",
-            "Click where it belongs and paste it there.",
-        ),
-        Blocked::NotInFront => problem(
-            "The window did not come to the front, so the clip was only copied.",
-            "Click that window and paste.",
-        ),
+    Problem::Hotkey {
+        sentence: format!("{name} does not work: it {why}."),
+        todo: "Choose other keys in the settings.",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn english(problem: &Problem) -> (String, String) {
+        let lang = Lang::new("en", &[]);
+        (problem.sentence(&lang), problem.todo(&lang))
+    }
 
     fn seen(change: i64) -> Health {
         let mut health = Health::default();
@@ -315,8 +312,8 @@ mod tests {
     fn a_busy_clipboard_is_said_until_a_copy_gets_through() {
         let mut health = seen(1);
         health.handle(Event::ListenerFailed(ListenerFault::ClipboardBusy));
-        let problem = health.status().listener.clone().unwrap();
-        assert!(problem.sentence.contains("kept the clipboard open"));
+        let (sentence, _) = english(health.status().listener.as_ref().unwrap());
+        assert!(sentence.contains("kept the clipboard open"));
         assert_eq!(health.handle(Event::Shown { change: 1 }), Action::Nothing);
         health.handle(Event::Copied { change: 2 });
         assert_eq!(health.status().listener, None);
@@ -383,12 +380,47 @@ mod tests {
             "skip_hunter2".into(),
         ])));
         let problem = health.status().recording.clone().unwrap();
-        assert!(!health.status().paused && problem.open_settings);
-        assert!(problem.sentence.contains("Apps to leave out"));
-        assert!(!problem.sentence.contains("hunter2"));
+        assert!(!health.status().paused && problem.open_settings());
+        assert_eq!(
+            english(&problem).0,
+            "Recording is paused, because “Apps to leave out” and a privacy rule could not be read."
+        );
+        assert!(!format!("{problem:?}").contains("hunter2"));
+        let german = problem.sentence(&Lang::new("de", &[]));
+        assert!(
+            german.contains("„Ausgeschlossene Apps“ und eine"),
+            "{german}"
+        );
+        assert_eq!(
+            english(&Problem::Settings(Vec::new())).0,
+            "Recording is paused, because the settings file could not be read."
+        );
 
         health.handle(Event::Recording(Recording::On));
         assert_eq!(*health.status(), Status::default());
+    }
+
+    /// A key that the file does not have comes back as itself.
+    #[test]
+    fn every_problem_has_its_words() {
+        let lang = Lang::new("en", &[]);
+        for problem in [
+            Problem::Settings(Vec::new()),
+            Problem::Listener(ListenerFault::NotStarted),
+            Problem::Listener(ListenerFault::ClipboardBusy),
+            Problem::MissedCopy,
+            Problem::Pasting(Blocked::NeedsPermission),
+            Problem::Pasting(Blocked::ElevatedTarget),
+            Problem::Pasting(Blocked::NoTarget),
+            Problem::Pasting(Blocked::NotInFront),
+        ] {
+            for said in [problem.sentence(&lang), problem.todo(&lang)] {
+                assert!(
+                    !said.starts_with("status.") && !said.contains('{'),
+                    "{said}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -401,20 +433,17 @@ mod tests {
             (Blocked::NotInFront, "to the front"),
         ] {
             health.handle(Event::Pasted(Pasted::OnlyCopied(why)));
-            let problem = health.status().pasting.clone().unwrap();
-            assert!(problem.sentence.contains(word), "{why:?}");
-            assert!(problem.sentence.ends_with('.') && problem.todo.ends_with('.'));
+            let (sentence, todo) = english(health.status().pasting.as_ref().unwrap());
+            assert!(sentence.contains(word), "{why:?}");
+            assert!(sentence.ends_with('.') && todo.ends_with('.'));
         }
         health.handle(Event::Hotkeys(vec![(
             "no such command".into(),
             "Ctrl+9".into(),
             HotkeyProblem::Reserved,
         )]));
-        assert!(
-            health.status().hotkeys[0]
-                .sentence
-                .starts_with("The hotkey Ctrl+9 does not work")
-        );
-        assert!(health.status().hotkeys[0].todo.contains("other keys"));
+        let (sentence, todo) = english(&health.status().hotkeys[0]);
+        assert!(sentence.starts_with("The hotkey Ctrl+9 does not work"));
+        assert!(todo.contains("other keys"));
     }
 }
