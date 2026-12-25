@@ -12,7 +12,7 @@ use crate::{
     read_only_address,
 };
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, ffi, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ffi, params};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
@@ -34,6 +34,10 @@ pub struct Outcome {
     /// Why something was left out, once for each clip and also for each format of a
     /// clip that came without it.
     pub skipped: Vec<&'static str>,
+    /// All of it is in, but now the drive has no room left. Tell the person to make
+    /// some at once: until then nothing can be saved, and the history may not open at
+    /// the next start.
+    pub drive_full: bool,
 }
 
 /// Why nothing was imported. The history is as it was before.
@@ -92,7 +96,7 @@ impl Store {
     ) -> Result<Outcome, ImportError<E>> {
         let (read, progress) = (RefCell::new(read), RefCell::new(progress));
         let stopped = Cell::new(None);
-        let done = self.write(|tx| {
+        let mut done = self.write(|tx| {
             let mut goes_on = progress.borrow_mut();
             let mut intake = Intake {
                 conn: tx,
@@ -129,7 +133,11 @@ impl Store {
         }
         // The log is as long as all that was imported. After a cancelled import it
         // still holds what the person did not want here.
-        self.ignore(self.empty_log());
+        let emptied = self.empty_log();
+        if let (Ok(outcome), Err(Error::Db(e))) = (&mut done, &emptied) {
+            outcome.drive_full = e.sqlite_error_code() == Some(ErrorCode::DiskFull);
+        }
+        self.ignore(emptied);
         done.map_err(|e| stopped.take().unwrap_or(ImportError::Store(e)))
     }
 

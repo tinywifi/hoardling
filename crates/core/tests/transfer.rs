@@ -76,7 +76,7 @@ fn came(added: u64, merged: u64) -> Outcome {
     Outcome {
         added,
         merged,
-        skipped: Vec::new(),
+        ..Outcome::default()
     }
 }
 
