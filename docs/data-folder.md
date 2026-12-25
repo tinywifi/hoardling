@@ -91,13 +91,15 @@ Three more files lie beside the history `hoardling.db`:
 
 Scheduled backups go into a folder you choose. Hoardling does not change who can open that
 folder, but on a drive of your own computer only you can open the backup files in it. There
-are three exceptions:
+are four exceptions:
 
 - On a drive that cannot keep files private, everyone can open them.
 - While Hoardling runs as administrator, they have the permissions of their folder.
 - On Windows, backups on a network drive have the permissions of their folder. Your account
   can have another identity on that computer, and a file that only lets in the one from here
   could not be opened by you either.
+- On a Mac, a backup takes over the access list (`chmod +a`) of its folder if that list is meant
+  for new files too, and the accounts in the list may then be able to open it.
 
 To restore a backup from an NTFS drive on another computer, make your account there its owner
 and give it full control first.
