@@ -190,8 +190,10 @@ impl Look {
 /// apps and windows of this one have nothing to do with it.
 pub(super) fn remote_source(declared: Option<String>) -> Source {
     let app = declared.map(installed).unwrap_or_default();
-    // Another device: the field that `Source` gets for such copies is set here.
-    settle(Some((app, Seen::Missing)), Front::Unknown, false)
+    Source {
+        remote: true,
+        ..settle(Some((app, Seen::Missing)), Front::Unknown, false)
+    }
 }
 
 fn describe(app: &NSRunningApplication) -> Running {
@@ -470,7 +472,7 @@ mod tests {
         assert_eq!((source.program, source.path), (None, None));
         assert_eq!(source.front, App::default());
         assert_eq!(source.window_title, Seen::Missing);
-        assert!(!source.guessed);
+        assert!(source.remote && !source.guessed);
         let source = remote_source(Some("com.apple.Chess".to_string()));
         assert_eq!(source.program.as_deref(), Some("Chess"));
     }

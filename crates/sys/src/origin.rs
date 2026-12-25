@@ -47,6 +47,7 @@ pub(crate) fn settle(owner: Option<(App, Seen)>, front: Front, title_wanted: boo
         window_title: title,
         page_address: Seen::Missing,
         guessed,
+        remote: false,
     }
 }
 
@@ -166,6 +167,7 @@ mod tests {
             window_title,
             page_address: Seen::Missing,
             guessed: false,
+            remote: false,
         }
     }
 

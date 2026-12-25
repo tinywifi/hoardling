@@ -171,6 +171,7 @@ mod tests {
             window_title: Seen::Text("Inbox".into()),
             page_address: Seen::Text("https://example.com/".into()),
             guessed: false,
+            remote: false,
         }
     }
 

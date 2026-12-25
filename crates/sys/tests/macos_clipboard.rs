@@ -297,6 +297,7 @@ fn a_copy_from_another_device_has_no_app_of_this_one() {
         ("com.apple.is-remote-clipboard", b""),
     ]]);
     let copied = read().expect("read").expect("a capture");
+    assert!(copied.source.remote);
     assert_eq!(copied.source.program, None);
     assert_eq!(copied.source.front, App::default());
     assert_eq!(names(&copied.capture), ["text/plain"]);
