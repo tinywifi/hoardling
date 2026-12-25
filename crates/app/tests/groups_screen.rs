@@ -188,11 +188,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Where should the new group go?",
         "Wohin soll die neue Gruppe?",
     ),
-    (
-        "title-move-into",
-        "Move “{}” into",
-        "„{}“ verschieben nach",
-    ),
+    ("title-move-into", "Move “{}” into", "„{}“ verschieben nach"),
     (
         "title-move-clips",
         "Move {} clips to a group",
@@ -203,11 +199,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
         "Name of the new group",
         "Name der neuen Gruppe",
     ),
-    (
-        "title-new-name",
-        "New name for “{}”",
-        "Neuer Name für „{}“",
-    ),
+    ("title-new-name", "New name for “{}”", "Neuer Name für „{}“"),
     ("all-clips", "All clips", "Alle Clips"),
     ("top", "Top level", "Oberste Ebene"),
     ("new", "New group “{}”", "Neue Gruppe „{}“"),
@@ -479,7 +471,9 @@ impl State {
             rows[first].line_above = true;
         }
         let start = self.start.or(self.open).map(|id| id.to_string());
-        let started = rows.iter().position(|row| start.as_deref() == Some(&*row.id));
+        let started = rows
+            .iter()
+            .position(|row| start.as_deref() == Some(&*row.id));
         let best = if word.is_empty() {
             started.unwrap_or(0)
         } else {
@@ -666,7 +660,11 @@ fn picked(frame: &Frame, state: &RefCell<State>, id: &str) {
         Pick::MoveInto(_) => "group into",
     };
     let typed = state.borrow().typed.clone();
-    let id = if id == "new" { format!("new {typed}") } else { id.into() };
+    let id = if id == "new" {
+        format!("new {typed}")
+    } else {
+        id.into()
+    };
     state.borrow_mut().calls.push(format!("{call} {id}"));
 }
 
@@ -764,7 +762,9 @@ fn connect(frame: &Frame, state: &Rc<RefCell<State>>) {
         let frame = weak.unwrap();
         let id = frame.global::<Groups>().get_marked_id();
         let mut changed = now.borrow_mut();
-        changed.calls.push(format!("deleted {id}, clips {with_clips}"));
+        changed
+            .calls
+            .push(format!("deleted {id}, clips {with_clips}"));
         let gone: Vec<i64> = changed
             .inside(id.parse().unwrap())
             .iter()
@@ -1072,7 +1072,12 @@ fn groups_are_changed_with_the_mouse() {
         format!("Move “{}” into", isolated("Cooking"))
     );
     // A group has no place in itself.
-    assert!(fixture.rows().iter().all(|row| row.id != "9" && row.id != "10"));
+    assert!(
+        fixture
+            .rows()
+            .iter()
+            .all(|row| row.id != "9" && row.id != "10")
+    );
     fixture.click(&fixture.built()[2]);
     fixture.click(&fixture.button("Move it here, Enter"));
     assert_eq!(fixture.calls(), ["group into 8"]);
@@ -1207,7 +1212,12 @@ fn deleting_asks_about_the_clips_and_starts_on_no() {
     let fixture = Fixture::new();
     fixture.go_to(2);
     fixture.press(Key::Delete);
-    let question: Vec<String> = fixture.screen().get_question().iter().map(String::from).collect();
+    let question: Vec<String> = fixture
+        .screen()
+        .get_question()
+        .iter()
+        .map(String::from)
+        .collect();
     let path = format!("{} \u{203a} {}", isolated("Work"), isolated("Clients"));
     assert_eq!(
         question,
@@ -1331,7 +1341,10 @@ fn the_group_for_new_clips_is_marked_in_words() {
     assert_eq!(fixture.calls(), ["open nowhere"]);
     // Such a line can only be opened, and the footer offers nothing else.
     let keys = fixture.frame.get_keys();
-    assert_eq!(keys.iter().map(|hint| hint.key).collect::<Vec<_>>(), ["Enter", "Esc"]);
+    assert_eq!(
+        keys.iter().map(|hint| hint.key).collect::<Vec<_>>(),
+        ["Enter", "Esc"]
+    );
     fixture.press(Key::Delete);
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
     assert_eq!(fixture.now().actions.row_count(), 1);
@@ -1369,7 +1382,11 @@ fn many_groups() -> Vec<Group> {
     (1..=300)
         .map(|id| {
             let parent = if id % 10 == 1 { 0 } else { id - 1 };
-            let parent = if id % 10 > 6 { id - id % 10 + 1 } else { parent };
+            let parent = if id % 10 > 6 {
+                id - id % 10 + 1
+            } else {
+                parent
+            };
             group(id, parent.max(0), &format!("Project {id}"), id as u64)
         })
         .collect()
@@ -1584,7 +1601,13 @@ fn pictures() {
         }
     };
     let many = |state: &mut State| {
-        let clients = ["Hofmann & Söhne", "Brightwater", "Atelier Nord", "Kestrel", "Ostwind"];
+        let clients = [
+            "Hofmann & Söhne",
+            "Brightwater",
+            "Atelier Nord",
+            "Kestrel",
+            "Ostwind",
+        ];
         state.groups = (0..300)
             .map(|at: i64| match at % 5 {
                 0 => {

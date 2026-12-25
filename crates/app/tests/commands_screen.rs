@@ -172,7 +172,8 @@ fn is_rtl(text: &str) -> bool {
 
 /// The letters of the label that were typed, as the screen takes them.
 fn hits(label: &str, marks: &[Range<usize>]) -> ModelRc<Hit> {
-    let part = |from: usize, to: usize| label.chars().skip(from).take(to - from).collect::<String>();
+    let part =
+        |from: usize, to: usize| label.chars().skip(from).take(to - from).collect::<String>();
     let hits = marks.iter().map(|mark| Hit {
         upto: part(0, mark.end).into(),
         text: part(mark.start, mark.end).into(),
@@ -349,8 +350,7 @@ impl Fixture {
         let (weak, state) = (frame.as_weak(), list.clone());
         commands.on_moved(move |id| {
             let hints = state.borrow().footer(&id);
-            weak.unwrap()
-                .set_keys(ModelRc::new(VecModel::from(hints)));
+            weak.unwrap().set_keys(ModelRc::new(VecModel::from(hints)));
         });
         let log = calls.clone();
         frame.on_escaped(move || log.borrow_mut().push("escaped".into()));
@@ -628,7 +628,10 @@ fn the_letters_that_were_typed_are_marked() {
     let row = fixture.row("paste-plain");
     let hits: Vec<_> = row.hits.iter().map(|hit| (hit.upto, hit.text)).collect();
     let expected = [("Paste as plain", "plain"), ("Paste as plain text", "text")];
-    assert_eq!(hits, expected.map(|(upto, text)| (upto.into(), text.into())));
+    assert_eq!(
+        hits,
+        expected.map(|(upto, text)| (upto.into(), text.into()))
+    );
 
     // One area for each, behind the letters and not beside them.
     let label = area_of(&fixture.by_id("Entry::label")[0]);
@@ -651,7 +654,10 @@ fn a_mark_follows_a_label_from_the_right() {
     row.hits = hits(&row.label, std::slice::from_ref(&(0..5)));
     row.heading = "".into();
     fixture.list.borrow().rows.set_vec([row]);
-    fixture.frame.global::<Commands>().invoke_settle(-1, 0, true);
+    fixture
+        .frame
+        .global::<Commands>()
+        .invoke_settle(-1, 0, true);
     wait(1);
     let label = area_of(&fixture.by_id("Entry::label")[0]);
     let mark = area_of(&fixture.by_id("Entry::mark")[0]);
@@ -844,7 +850,10 @@ fn everything_finds_room_in_the_smallest_window() {
     row.text = [&*row.text; 4].join(" ").into();
     row.note = "Ctrl+Shift+Enter".into();
     fixture.list.borrow().rows.set_vec([row.clone()]);
-    fixture.frame.global::<Commands>().invoke_settle(-1, 0, true);
+    fixture
+        .frame
+        .global::<Commands>()
+        .invoke_settle(-1, 0, true);
     wait(1);
 
     // The key gives way to the label in the row, and still stands at the top of the right side.
@@ -918,12 +927,18 @@ fn a_label_that_is_too_long_ends_with_a_mark() {
     let theme = fixture.frame.global::<Theme>();
     theme.set_wanted(ColorScheme::Light);
     fixture.type_text(">unpin");
-    for (label, cut) in [("Pin", false), ("Remove all of the empty lines on every copy", true)] {
+    for (label, cut) in [
+        ("Pin", false),
+        ("Remove all of the empty lines on every copy", true),
+    ] {
         let mut row = fixture.list.borrow().rows.row_data(0).unwrap_or_default();
         row.label = label.into();
         row.hits = ModelRc::default();
         fixture.list.borrow().rows.set_vec([row]);
-        fixture.frame.global::<Commands>().invoke_settle(-1, 0, true);
+        fixture
+            .frame
+            .global::<Commands>()
+            .invoke_settle(-1, 0, true);
         wait(1);
         let area = area_of(&fixture.by_id("Entry::label")[0]);
         assert_eq!(ends_with_dots(&draw(&screen), 720, area), cut, "{label}");
