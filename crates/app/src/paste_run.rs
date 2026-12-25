@@ -2,17 +2,17 @@
 //! for other programs, so it belongs on the thread that owns the clipboard.
 
 use crate::settings::Settings;
-use hoardling_core::template::{self, TooLarge, Values};
+use hoardling_core::template::{self, MAX_FILLED, TooLarge, Values};
 use hoardling_core::transform::Transform;
 use hoardling_core::{Capture, ClipId, Format, Kind};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error};
 use std::collections::VecDeque;
-use std::iter;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use std::{fmt, iter};
 
 const TEXT: &str = "text/plain";
 const HTML: &str = "text/html";
@@ -32,6 +32,8 @@ const TAKING: Duration = Duration::from_millis(100);
 const MODIFIERS_HELD: Duration = Duration::from_secs(1);
 const MOST_LEFT: usize = 500;
 const TYPED_UNASKED: usize = 2000;
+// Browsers stop nesting elements at some depth and put the rest side by side.
+const MOST_NESTED: usize = 100;
 
 /// What the system does for a paste. The app fills this in with the functions of `hoardling_sys`.
 pub trait System {
@@ -269,46 +271,74 @@ pub fn as_chosen(clip: Vec<Format>, plain: bool, settings: &Settings) -> Vec<For
     clip.formats
 }
 
-/// One clip made of others.
+/// What is pasted in place of the chosen clips.
+#[derive(Debug)]
 pub struct Combined {
     /// Empty when nothing could be used.
     pub formats: Vec<Format>,
     pub left_out: usize,
 }
 
-/// Clips without text are left out. HTML is kept if all the others have it.
+/// Why clips could not be joined. Nothing may be pasted then.
+#[derive(Debug, PartialEq, Eq)]
+pub enum JoinError<E> {
+    Read(E),
+    /// Text and HTML together would be larger than `template::MAX_FILLED`.
+    TooLarge,
+}
+
+impl<E: fmt::Display> fmt::Display for JoinError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            JoinError::Read(error) => write!(f, "{error}"),
+            JoinError::TooLarge => write!(
+                f,
+                "together the clips are larger than {} MiB",
+                MAX_FILLED / (1024 * 1024)
+            ),
+        }
+    }
+}
+
+impl<E: std::error::Error> std::error::Error for JoinError<E> {}
+
+/// Clips without text are left out. HTML is kept if all the others have it, and if each of them can
+/// stand beside the rest.
 pub fn join<E>(
     clips: impl IntoIterator<Item = Result<Vec<Format>, E>>,
     separator: &str,
-) -> Result<Combined, E> {
-    let mut text: Option<String> = None;
-    let mut html = Some(Vec::new());
+) -> Result<Combined, JoinError<E>> {
+    let separator = separator.replace("\r\n", "\n").replace('\r', "\n");
+    let separator = separator.replace('\n', LINE_END);
+    let between = markup(&separator);
+    let mut text = String::new();
+    let mut html = Some(String::new());
     let mut left_out = 0;
     for clip in clips {
-        let clip = clip?;
+        let clip = clip.map_err(JoinError::Read)?;
         let Some(part) = text_of(&clip) else {
             left_out += 1;
             continue;
         };
-        html = html.zip(data(&clip, HTML)).map(|(mut all, part)| {
-            if text.is_some() {
-                all.extend(markup(separator).bytes());
+        html = html.and_then(|mut all| {
+            let part = std::str::from_utf8(data(&clip, HTML)?).ok()?;
+            if !text.is_empty() {
+                all += &between;
             }
-            all.extend(part);
-            all
+            is_complete(part).then(|| all + part)
         });
-        text = Some(match text {
-            Some(all) => all + separator + part,
-            None => part.to_string(),
-        });
+        if !text.is_empty() {
+            text += &separator;
+        }
+        text += part;
+        if text.len() + html.as_ref().map_or(0, String::len) > MAX_FILLED {
+            return Err(JoinError::TooLarge);
+        }
     }
-    let text = text.map(|text| format(TEXT, text));
-    let html = html.filter(|_| text.is_some());
-    let formats = text.into_iter().chain(html.map(|html| format(HTML, html)));
-    Ok(Combined {
-        formats: formats.collect(),
-        left_out,
-    })
+    let html = html.filter(|_| !text.is_empty());
+    let mut formats = only_text(text);
+    formats.extend(html.map(|html| format(HTML, html)));
+    Ok(Combined { formats, left_out })
 }
 
 fn markup(separator: &str) -> String {
@@ -316,9 +346,90 @@ fn markup(separator: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    let lines = escaped.replace("\r\n", "\n").replace(['\r', '\n'], "<br>");
+    let lines = escaped.replace(LINE_END, "<br>");
     // Otherwise a tab or a second space would not show.
     format!("<span style=\"white-space:pre-wrap\">{lines}</span>")
+}
+
+/// Whether a piece of HTML leaves its neighbours alone: it closes what it opens, in order, and has
+/// only elements whose effect ends there. A whole page, a comment or anything unknown is refused,
+/// since the text of a clip is always right.
+fn is_complete(html: &str) -> bool {
+    // Chrome puts this before every copy on macOS.
+    let html = html.strip_prefix("<meta charset='utf-8'>").unwrap_or(html);
+    let html = html.to_ascii_lowercase();
+    let mut open: Vec<&str> = Vec::new();
+    for tag in html.split('<').skip(1) {
+        let end = tag.strip_prefix('/');
+        let Some(name) = read_tag(end.unwrap_or(tag)) else {
+            return false;
+        };
+        if end.is_some() {
+            if open.pop() != Some(name) {
+                return false;
+            }
+            continue;
+        }
+        if !is_allowed(name, open.last().copied().unwrap_or_default()) {
+            return false;
+        }
+        if matches!(name, "br" | "col" | "hr" | "img" | "wbr") {
+            continue;
+        }
+        if open.len() == MOST_NESTED {
+            return false;
+        }
+        open.push(name);
+    }
+    open.is_empty()
+}
+
+fn is_allowed(name: &str, parent: &str) -> bool {
+    match name {
+        "caption" | "colgroup" | "tbody" | "tfoot" | "thead" => parent == "table",
+        "col" => parent == "colgroup",
+        "tr" => matches!(parent, "table" | "tbody" | "tfoot" | "thead"),
+        "td" | "th" => parent == "tr",
+        "a" | "abbr" | "article" | "aside" | "b" | "bdi" | "bdo" | "big" | "blockquote" | "br"
+        | "center" | "cite" | "code" | "dd" | "del" | "dfn" | "div" | "dl" | "dt" | "em"
+        | "figcaption" | "figure" | "font" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        | "header" | "hr" | "i" | "img" | "ins" | "kbd" | "li" | "main" | "mark" | "nav" | "ol"
+        | "p" | "pre" | "q" | "s" | "samp" | "section" | "small" | "span" | "strike" | "strong"
+        | "sub" | "sup" | "table" | "time" | "tt" | "u" | "ul" | "var" | "wbr" => !matches!(
+            parent,
+            "colgroup" | "table" | "tbody" | "tfoot" | "thead" | "tr"
+        ),
+        _ => false,
+    }
+}
+
+// The name of a tag. `tag` begins after `<` or `</` and goes on after the tag. Nothing is given for
+// a tag that programs could read in different ways.
+fn read_tag(tag: &str) -> Option<&str> {
+    let (name, mut rest) = tag.split_at(tag.find(|c: char| !c.is_ascii_alphanumeric())?);
+    loop {
+        let next = rest.trim_ascii_start();
+        if next.starts_with('>') || next.starts_with("/>") {
+            return Some(name);
+        }
+        let is_name = |c: char| c.is_ascii_alphanumeric() || "-_:.".contains(c);
+        let length = next.find(|c| !is_name(c))?;
+        if length == 0 || next.len() == rest.len() {
+            return None;
+        }
+        rest = &next[length..];
+        let Some(value) = rest.strip_prefix('=') else {
+            continue;
+        };
+        rest = match value.chars().next()? {
+            quote @ ('"' | '\'') => value[1..].split_once(quote)?.1,
+            _ => {
+                let ends = |c: char| c.is_ascii_whitespace() || "\"'`=>".contains(c);
+                let length = value.find(ends).filter(|length| *length > 0)?;
+                &value[length..]
+            }
+        };
+    }
 }
 
 /// Clips to paste one after another. The clips are fixed when it is made.
@@ -578,6 +689,14 @@ fn format(name: &str, data: impl Into<Vec<u8>>) -> Format {
     }
 }
 
+// An empty text would only wipe the clipboard.
+fn only_text(text: String) -> Vec<Format> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    vec![format(TEXT, text)]
+}
+
 fn data<'a>(clip: &'a [Format], name: &str) -> Option<&'a [u8]> {
     let format = clip.iter().find(|format| format.name == name)?;
     Some(&format.data)
@@ -597,6 +716,8 @@ mod tests {
     use std::convert::Infallible;
 
     const PNG: &str = "image/png";
+    // Not `LINE_END`, so that a wrong value there is noticed.
+    const BREAK: &str = if cfg!(windows) { "\r\n" } else { "\n" };
     const NOW: Values = Values {
         now: 1_798_229_045_678,
         offset_minutes: 420,
@@ -651,12 +772,22 @@ mod tests {
 
     #[test]
     fn joined_uses_the_chosen_separator() {
-        for separator in ["\n", "\t", ", ", "", " | \r\n"] {
+        let two_breaks = format!(" |{BREAK}{BREAK}");
+        for (separator, between) in [
+            ("\n", BREAK),
+            ("\r\n", BREAK),
+            ("\r", BREAK),
+            ("\t", "\t"),
+            (", ", ", "),
+            ("", ""),
+            (" |\r\n\n", two_breaks.as_str()),
+        ] {
             let all = joined(
-                &[&[(TEXT, "a ")], &[(TEXT, "é\n")], &[(TEXT, "c")]],
+                &[&[(TEXT, "a ")], &[(TEXT, "é\n")], &[(TEXT, "c\r\n")]],
                 separator,
             );
-            let expected = format!("a {separator}é\n{separator}c");
+            // The line breaks of the clips stay as they were copied.
+            let expected = format!("a {between}é\n{between}c\r\n");
             assert_eq!(all.formats, clip(&[(TEXT, &expected)]));
             assert_eq!(all.left_out, 0);
         }
@@ -672,11 +803,100 @@ mod tests {
             " <&>\r\n",
         );
         let html = "<b>a</b><span style=\"white-space:pre-wrap\"> &lt;&amp;&gt;<br></span><i>b</i>";
-        assert_eq!(both.formats, clip(&[(TEXT, "a <&>\r\nb"), (HTML, html)]));
+        let text = format!("a <&>{BREAK}b");
+        assert_eq!(both.formats, clip(&[(TEXT, &text), (HTML, html)]));
         let one = joined(&[&[(TEXT, "a"), (HTML, "<b>a</b>")], &[(TEXT, "b")]], ",");
         assert_eq!(one.formats, clip(&[(TEXT, "a,b")]));
         let other = joined(&[&[(TEXT, "a")], &[(TEXT, "b"), (HTML, "<b>b</b>")]], ",");
         assert_eq!(other.formats, clip(&[(TEXT, "a,b")]));
+    }
+
+    #[test]
+    fn html_that_changes_its_neighbours_is_not_joined() {
+        let deep = ["<b>", "</b>"]
+            .map(|tag| tag.repeat(MOST_NESTED + 1))
+            .concat();
+        for piece in [
+            "one<!-- x",
+            "one<!-- x -->",
+            "<!doctype html>one",
+            "one<style>",
+            "<style>b{color:red}</style>one",
+            "one<textarea>",
+            "<title>one</title>",
+            "<script>one</script>",
+            "<template>one</template>",
+            "<html><head></head><body>one</body></html>",
+            "<div style=\"display:none\">one",
+            "<b>one",
+            "<a href=\"https://example.org/\">one",
+            "one</div>",
+            "<b><i>one</b></i>",
+            "<b/>one",
+            "<tr><td>a1</td><td>b1</td></tr>",
+            "<td>one</td>",
+            "<table><tr><td>one</td></tr>",
+            "<table><td>one</td></table>",
+            "<table><b><tr><td>one</td></tr></b></table>",
+            "<table><b>one</b></table>",
+            "<select><option>one</select>",
+            "<o:p>one</o:p>",
+            "1 < 2",
+            "one<b",
+            "<b title=\"one>one</b>",
+            "<b ='x>'>one</b>",
+            "<b a= b='x>'>one</b>",
+            "<b a=b='x>'>one</b>",
+            "<b a='x'b='y'>one</b>",
+            "<b title=it's>one</b>",
+            &deep,
+        ] {
+            let pieces = [("one", piece), ("two", "<b>two</b>")];
+            let [a, b] = pieces.map(|(text, html)| [(TEXT, text), (HTML, html)]);
+            for order in [[&a[..], &b], [&b, &a]] {
+                let all = joined(&order, " ");
+                assert_eq!(all.formats.len(), 1, "{piece}");
+                assert_eq!(all.formats[0].name, TEXT);
+            }
+        }
+    }
+
+    #[test]
+    fn html_that_is_complete_is_joined() {
+        for piece in [
+            "",
+            "one &amp; <br> two > one<BR/>",
+            "<P CLASS=x>one</p>",
+            "<div style=\"color: red\" data-x='a > b' hidden>one <b>two</b></div >",
+            "<a href=https://example.org/>one</a>",
+            "<ul>\n<li>one</li>\r\n<li><img src='a.png' alt=\"\"></li>\n</ul>",
+            "<table border=0><colgroup><col width=10></colgroup>\n<tbody>\n<tr><td>a1</td>\
+             <th><table><tr><td>b1</td></tr></table></th></tr></tbody></table>",
+            "<meta charset='utf-8'><span>one</span>",
+        ] {
+            let all = joined(&[&[(TEXT, "a"), (HTML, piece)]], " ");
+            assert_eq!(all.formats, clip(&[(TEXT, "a"), (HTML, piece)]));
+        }
+    }
+
+    #[test]
+    fn a_joined_paste_has_a_limit() {
+        let half = "a".repeat(MAX_FILLED / 2);
+        let with_html = [(TEXT, "b"), (HTML, half.as_str())];
+        let fits = [&[(TEXT, &half[2..])][..], &[(TEXT, "b")]];
+        assert_eq!(joined(&fits, "-").formats[0].data.len(), half.len());
+        let join = |clips: &[&[(&str, &str)]], separator: &str| {
+            join::<Infallible>(clips.iter().map(|formats| Ok(clip(formats))), separator)
+        };
+        let error = join(&[&with_html, &with_html], "-").unwrap_err();
+        assert_eq!(error, JoinError::TooLarge);
+        assert_eq!(
+            error.to_string(),
+            "together the clips are larger than 16 MiB"
+        );
+        let text = [(TEXT, half.as_str())];
+        assert_eq!(join(&[&text, &text], "").unwrap().left_out, 0);
+        assert!(join(&[&text, &text], "-").is_err());
     }
 
     #[test]
@@ -702,8 +922,10 @@ mod tests {
 
     #[test]
     fn a_clip_that_cannot_be_read_stops_the_join() {
-        let clips = [Ok(clip(&[(TEXT, "a")])), Err("broken")];
-        assert_eq!(join(clips, ",").err(), Some("broken"));
+        let clips = || [Ok(clip(&[(TEXT, "a")])), Err("broken")];
+        let error = join(clips(), ",").unwrap_err();
+        assert_eq!(error, JoinError::Read("broken"));
+        assert_eq!(error.to_string(), "broken");
     }
 
     #[test]
