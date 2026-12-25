@@ -1077,6 +1077,7 @@ place = "Änderung {number} von {count}"
 removed = "Entfernt: {text}"
 added = "Hinzugefügt: {text}"
 changed = "Geändert: {old}. Jetzt: {new}"
+cut = "{text}, gekürzt"
 
 [say.qr]
 code = "QR-Code"
@@ -1145,3 +1146,8 @@ batch-file = "Eine Batchdatei kann keine Clips bearbeiten. Wählen Sie in den Ei
 not-utf8 = "Was Sie gespeichert haben, ist kein Text in UTF-8, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als UTF-8. Ihre Datei liegt noch hier: {path}"
 not-png = "Was Sie gespeichert haben, ist kein PNG-Bild, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als PNG. Ihre Datei liegt noch hier: {path}"
 too-large = "Was Sie gespeichert haben, ist größer als die maximale Clipgröße, deshalb wurde der Clip nicht geändert. Verkleinern Sie es und speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
+not-stored = "Was Sie gespeichert haben, konnte nicht übernommen werden, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
+
+[say.external.left]
+one = "Eine Datei vom Bearbeiten in einem anderen Programm enthält Änderungen, die dem Clip fehlen, und wurde deshalb nicht gelöscht. Sie liegt hier: {files}"
+other = "{count} Dateien vom Bearbeiten in einem anderen Programm enthalten Änderungen, die den Clips fehlen, und wurden deshalb nicht gelöscht. Sie liegen hier: {files}"

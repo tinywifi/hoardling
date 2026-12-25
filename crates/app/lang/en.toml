@@ -452,6 +452,7 @@ place = "Change {number} of {count}"
 removed = "Removed: {text}"
 added = "Added: {text}"
 changed = "Changed: {old}. Now: {new}"
+cut = "{text}, shortened"
 
 [say.qr]
 code = "QR code"
@@ -520,3 +521,8 @@ batch-file = "A batch file cannot edit clips. Choose the program itself in the s
 not-utf8 = "What you saved is not UTF-8 text, so the clip was not changed. Save it again as UTF-8. Your file is still here: {path}"
 not-png = "What you saved is not a PNG image, so the clip was not changed. Save it again as PNG. Your file is still here: {path}"
 too-large = "What you saved is larger than the maximum clip size, so the clip was not changed. Make it smaller and save it again. Your file is still here: {path}"
+not-stored = "What you saved could not be stored, so the clip was not changed. Save it again. Your file is still here: {path}"
+
+[say.external.left]
+one = "A file from editing in another program holds changes that the clip does not have, so it was not deleted. It is here: {files}"
+other = "{count} files from editing in another program hold changes that the clips do not have, so they were not deleted. They are here: {files}"
