@@ -136,6 +136,8 @@ struct Known {
     elevation: Option<Elevation>,
     prompt: Option<Prompt>,
     removable: bool,
+    /// The folder of this copy has the file `portable`.
+    portable: bool,
     clips: u64,
     size: String,
     sync: bool,
@@ -383,6 +385,11 @@ fn facts(lang: &Lang, known: &Known) -> Vec<StatusFact> {
     let version = env!("CARGO_PKG_VERSION");
     let mut last = fact("version", SharedString::new());
     last.value = match (&known.newer, &known.checked) {
+        // The download is the setup, which would put a second copy beside this one.
+        (Some(newer), _) if known.portable => value(
+            "version-newer-portable",
+            &[("version", version), ("newer", newer)],
+        ),
         (Some(newer), _) => {
             last.act = words(lang, "download");
             value("version-newer", &[("version", version), ("newer", newer)])
@@ -502,6 +509,7 @@ fn well(lang: &Lang) -> Known {
         elevation: None,
         prompt: None,
         removable: false,
+        portable: false,
         clips: 1204,
         size: row.size,
         sync: false,
@@ -884,6 +892,18 @@ fn a_newer_version_and_a_pause_have_their_actions() {
     assert_eq!(fixture.focused(), "Download it");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["act paused", "fact version"]);
+
+    fixture.show(Known {
+        newer: Some("9.1.0".into()),
+        portable: true,
+        ..well(&fixture.lang)
+    });
+    assert!(!fixture.buttons().contains(&"Download it".into()));
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(fixture.reads(&format!(
+        "Version: {version}, and 9.1.0 is out. Extract the new portable zip over the folder of this \
+         copy."
+    )));
 }
 
 #[test]

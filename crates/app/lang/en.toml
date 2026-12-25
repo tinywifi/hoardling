@@ -502,6 +502,7 @@ sync-off = "off"
 sync-on = "on"
 version-newest = "{version}, the newest"
 version-newer = "{version}, and {newer} is out"
+version-newer-portable = "{version}, and {newer} is out. Extract the new portable zip over the folder of this copy."
 version-unknown = "{version}, not compared with the newest"
 version-failed = "{version}, but looking for a newer one failed. It is tried again later."
 

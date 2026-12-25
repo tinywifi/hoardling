@@ -1124,6 +1124,7 @@ sync-off = "ausgeschaltet"
 sync-on = "eingeschaltet"
 version-newest = "{version}, die neueste"
 version-newer = "{version}, und {newer} ist erschienen"
+version-newer-portable = "{version}, und {newer} ist erschienen. Entpacken Sie die neue portable ZIP-Datei in den Ordner dieser Kopie."
 version-unknown = "{version}, nicht mit der neuesten verglichen"
 version-failed = "{version}, aber die Suche nach einer neueren ist fehlgeschlagen. Sie wird später wiederholt."
 
