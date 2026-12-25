@@ -48,6 +48,26 @@ pub(crate) fn settle(owner: Option<(App, Seen)>, front: Front, title_wanted: boo
         page_address: Seen::Missing,
         guessed,
         remote: false,
+        private: false,
+    }
+}
+
+/// Whether two copies can come from the same program. One whose program cannot be named can come
+/// from any.
+pub fn may_be_same_program(a: &Source, b: &Source) -> bool {
+    // The app in front stands in for an owner that is not known. macOS never knows one, so it has
+    // to do there, but only next to another that was found the same way.
+    let is_stand_in = |source: &Source| {
+        let front = &source.front;
+        source.guessed && (&source.program, &source.path) == (&front.program, &front.path)
+    };
+    let both = is_stand_in(a) && is_stand_in(b);
+    if is_stand_in(a) != is_stand_in(b) || both && !cfg!(target_os = "macos") {
+        return true;
+    }
+    match (&a.path, &b.path) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.program.is_none() || b.program.is_none() || a.program == b.program,
     }
 }
 
@@ -168,7 +188,39 @@ mod tests {
             page_address: Seen::Missing,
             guessed: false,
             remote: false,
+            private: false,
         }
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_named_can_be_any() {
+        let of = |owner: Option<&str>, front: &str| {
+            let owner = owner.map(|name| (app(name), Seen::Missing));
+            settle(owner, Front::Other(app(front), text("Letter")), true)
+        };
+        let (vault, mail) = (
+            of(Some("vault.exe"), "mail.exe"),
+            of(Some("mail.exe"), "x.exe"),
+        );
+        assert!(may_be_same_program(&vault, &vault));
+        assert!(may_be_same_program(&vault, &of(Some("vault.exe"), "x.exe")));
+        assert!(!may_be_same_program(&vault, &mail));
+
+        assert!(may_be_same_program(&vault, &Source::default()));
+        let only_named = Source {
+            path: None,
+            ..vault.clone()
+        };
+        assert!(may_be_same_program(&vault, &only_named));
+        assert!(!may_be_same_program(&mail, &only_named));
+
+        let unknown = of(None, "mail.exe");
+        assert!(may_be_same_program(&vault, &unknown));
+        assert!(may_be_same_program(&unknown, &vault));
+        assert!(may_be_same_program(&unknown, &unknown));
+        // Nothing else is ever known on macOS.
+        let is_other = !may_be_same_program(&unknown, &of(None, "x.exe"));
+        assert_eq!(is_other, cfg!(target_os = "macos"));
     }
 
     #[test]

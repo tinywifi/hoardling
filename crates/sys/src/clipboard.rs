@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hoardling_core::{Capture, Format, Origin, Source, Wanted, is_blank_text};
+use hoardling_core::{Capture, Format, Origin, Seen, Source, Wanted, is_blank_text};
 
 use crate::Error;
 
@@ -165,6 +165,16 @@ impl From<NotSaved> for Error {
         let (NotSaved::TooLarge(error) | NotSaved::Other(error)) = not_saved;
         error
     }
+}
+
+/// Only names the program that the copy came from.
+pub(crate) fn tell_private(want: &dyn Fn(&Source) -> Wanted, source: Source) {
+    want(&Source {
+        window_title: Seen::Missing,
+        page_address: Seen::Missing,
+        private: true,
+        ..source
+    });
 }
 
 pub(crate) fn assemble(

@@ -2,7 +2,8 @@ use super::front::Watch;
 use super::origin;
 use crate::clipboard::item_names::{self, MAX_ITEMS};
 use crate::clipboard::{
-    NoData, NotSaved, Raised, Reads, Taken, assemble, read_within, reads_for_all, wait,
+    NoData, NotSaved, Raised, Reads, Taken, assemble, read_within, reads_for_all, tell_private,
+    wait,
 };
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
@@ -127,9 +128,9 @@ impl Drop for Listener {
 /// for the app that offered it until macOS gives up on that, and the first read can
 /// wait for the user to answer the system's paste permission prompt.
 ///
-/// `want` is asked before any data is, and only about copies that are not marked
-/// private. It is asked about every app that can have made the copy, and does not
-/// know the address of a page yet. It can be asked again.
+/// `want` is asked before any data is. It is asked about every app that can have made
+/// the copy, and does not know the address of a page yet. It can be asked again. Of a
+/// copy that is marked private it only hears.
 ///
 /// Gives up after a while, or later if the system may be asking the person.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
@@ -349,12 +350,30 @@ fn read_pasteboard(
         .iter()
         .map(|item| item.types().iter().map(|t| t.to_string()).collect())
         .collect();
-    if items.is_empty() || has_private_item(&types) {
+    let item_with = |ty: &str| types.iter().position(|types| types.iter().any(|t| t == ty));
+    if items.is_empty() || item_with(OWN_TYPE).is_some() {
+        return Ok(None);
+    }
+    if has_private_item(&types) {
+        // The name that the app left with it is not read either.
+        let has_name = [SOURCE_TYPE, REMOTE_TYPE]
+            .iter()
+            .any(|ty| item_with(ty).is_some());
+        let sources = match has_name {
+            true => vec![Source::default()],
+            false if unseen => origin::sources_now(before, None, false),
+            false => origin::sources(before, None, false).unwrap_or_default(),
+        };
+        // Another copy has an event of its own, and perhaps another app.
+        if pb.changeCount() == before {
+            for source in sources {
+                tell_private(want, source);
+            }
+        }
         return Ok(None);
     }
 
     let mut reads = Reads::default();
-    let item_with = |ty: &str| types.iter().position(|types| types.iter().any(|t| t == ty));
     let declared = item_with(SOURCE_TYPE)
         .and_then(|at| read_data(&items[at], SOURCE_TYPE, MAX_NAME_BYTES, &mut reads).ok())
         .map(|id| String::from_utf8_lossy(&id).into_owned())
@@ -439,10 +458,16 @@ fn read_pasteboard(
             source.page_address = address.clone();
         }
     }
-    if is_private_by_now(&pb) {
+    let is_private = is_private_by_now(&pb);
+    let changed = pb.changeCount() != before;
+    if is_private {
+        if !changed {
+            for source in sources {
+                tell_private(want, source);
+            }
+        }
         return Ok(None);
     }
-    let changed = pb.changeCount() != before;
     match judge(access, reads.tried, reads.got, changed) {
         Verdict::Denied => return Err(nothing_read(&reads).into()),
         Verdict::Changed => return Ok(None),

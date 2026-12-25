@@ -2,7 +2,7 @@
 
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
-use crate::clipboard::{Taken, assemble, reads_for_all};
+use crate::clipboard::{Taken, assemble, reads_for_all, tell_private};
 use crate::{
     Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
 };
@@ -47,6 +47,8 @@ impl Default for Fake {
 struct State {
     /// With the apps that can have made the copy.
     copied: Option<(Capture, Vec<Source>)>,
+    /// The apps that can have made a copy that is marked private.
+    private: Vec<Source>,
     written: Vec<Format>,
     number: i64,
     /// The number after our own last write.
@@ -74,6 +76,16 @@ impl Fake {
     pub fn copy(&self, capture: Capture, sources: Vec<Source>) {
         let mut state = self.state();
         state.copied = Some((capture, sources));
+        state.private.clear();
+        state.number += 1;
+    }
+
+    /// Stands in for one of these apps marking what is there as private, or copying something that
+    /// is marked from the start.
+    pub fn mark_private(&self, sources: Vec<Source>) {
+        let mut state = self.state();
+        state.copied = None;
+        state.private = sources;
         state.number += 1;
     }
 
@@ -243,8 +255,12 @@ impl Clipboard for Fake {
             return Err(Error::Os("refused for a test".into()));
         }
         let (copied, number) = (state.copied.clone(), state.number);
+        let private = state.private.clone();
         // `want` may ask us something.
         drop(state);
+        for source in private {
+            tell_private(want, source);
+        }
         let Some((capture, mut sources)) = copied else {
             return Ok(None);
         };
@@ -326,6 +342,7 @@ impl Clipboard for Fake {
         }
         state.written = formats.to_vec();
         state.copied = None;
+        state.private.clear();
         state.number += 1;
         state.own = (!formats.is_empty()).then_some(state.number);
         Ok(())
@@ -381,6 +398,7 @@ mod tests {
             page_address: Seen::Text("https://example.com/".into()),
             guessed: false,
             remote: false,
+            private: false,
         }
     }
 
@@ -438,6 +456,26 @@ mod tests {
         assert!(!fake.holds_own_copy());
         fake.write(&[]).unwrap();
         assert!(!fake.holds_own_copy());
+    }
+
+    #[test]
+    fn of_a_private_copy_only_the_program_is_told() {
+        let fake = Fake::default();
+        fake.copy(capture(), vec![source("Vault")]);
+        fake.mark_private(vec![source("Vault")]);
+        let heard = RefCell::new(Vec::new());
+        let want = |source: &Source| {
+            heard.borrow_mut().push(source.clone());
+            Wanted::All
+        };
+        assert_eq!(fake.read(&want, Fields::default()).unwrap(), None);
+        let expected = Source {
+            window_title: Seen::Missing,
+            page_address: Seen::Missing,
+            private: true,
+            ..source("Vault")
+        };
+        assert!(heard.into_inner() == [expected]);
     }
 
     #[test]

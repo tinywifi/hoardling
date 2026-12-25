@@ -428,7 +428,9 @@ fn a_private_write_has_the_marks_and_keeps_them() {
     assert!(has(history, &[0; 4]) && has(cloud, &[0; 4]));
     assert!(has(CF_UNICODETEXT, &utf16z("wiped")));
     assert!(clipboard::holds_own_copy());
-    assert!(read().unwrap().is_none());
+    let of_ours = |_: &Source| panic!("it is private, but it is ours");
+    let read = clipboard::read(&of_ours, Fields::default());
+    assert!(read.unwrap().is_none());
 
     // It is ours, so it is not refused, and it is as private as before.
     let kept = keep::keep().unwrap().unwrap();

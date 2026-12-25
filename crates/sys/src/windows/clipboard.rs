@@ -31,7 +31,7 @@ use windows::core::{PCWSTR, w};
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
 use super::wake::Callback;
-use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, wait};
+use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, tell_private, wait};
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
 
@@ -203,8 +203,8 @@ pub fn may_be_unfinished() -> bool {
 /// has to wait out a stuck owner and retry) when another program holds the
 /// clipboard or renders slowly.
 ///
-/// `want` is asked before any data is, and only about copies that are not marked
-/// private. It does not know the address of a page yet, and it can be asked again.
+/// `want` is asked before any data is. It does not know the address of a page yet,
+/// and it can be asked again. Of a copy that is marked private it only hears.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
     find(want, with).map_err(Error::from)
 }
@@ -222,8 +222,17 @@ pub(super) fn find(
         let Some(private) = is_private(ids, sequence)? else {
             continue;
         };
+        if private {
+            // SAFETY: plain query.
+            let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+            // A newer copy has an event of its own, and perhaps another program.
+            if !is_ours && is_same_copy(sequence) {
+                tell_private(want, look.source(false));
+            }
+            return Ok(None);
+        }
         // SAFETY: plain query.
-        if private || unsafe { CountClipboardFormats() } == 0 {
+        if unsafe { CountClipboardFormats() } == 0 {
             return Ok(None);
         }
         let mut source = look.source(with.title);
