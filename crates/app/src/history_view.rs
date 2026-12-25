@@ -2,6 +2,7 @@
 //! person first, what the footer says afterwards, and which clip is chosen then.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use hoardling_core::{ClipId, Error, Pin, Row as Clip, Store, UNDO_MS};
 
@@ -243,6 +244,108 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "Kept clips are listed in their usual place.",
         "Behaltene Clips stehen an ihrem gewohnten Platz.",
     ),
+    ("expiry-never", "Never", "Nie"),
+    (
+        "expiry-after-minutes.one",
+        "After {count} minute",
+        "Nach {count} Minute",
+    ),
+    (
+        "expiry-after-minutes.other",
+        "After {count} minutes",
+        "Nach {count} Minuten",
+    ),
+    (
+        "expiry-after-hours.one",
+        "After {count} hour",
+        "Nach {count} Stunde",
+    ),
+    (
+        "expiry-after-hours.other",
+        "After {count} hours",
+        "Nach {count} Stunden",
+    ),
+    (
+        "expiry-after-days.one",
+        "After {count} day",
+        "Nach {count} Tag",
+    ),
+    (
+        "expiry-after-days.other",
+        "After {count} days",
+        "Nach {count} Tagen",
+    ),
+    (
+        "expires-minutes.one",
+        "Expires in {count} minute",
+        "Läuft in {count} Minute ab",
+    ),
+    (
+        "expires-minutes.other",
+        "Expires in {count} minutes",
+        "Läuft in {count} Minuten ab",
+    ),
+    (
+        "expires-hours.one",
+        "Expires in {count} hour",
+        "Läuft in {count} Stunde ab",
+    ),
+    (
+        "expires-hours.other",
+        "Expires in {count} hours",
+        "Läuft in {count} Stunden ab",
+    ),
+    (
+        "expires-days.one",
+        "Expires in {count} day",
+        "Läuft in {count} Tag ab",
+    ),
+    (
+        "expires-days.other",
+        "Expires in {count} days",
+        "Läuft in {count} Tagen ab",
+    ),
+    ("expires-now", "Expires now", "Läuft jetzt ab"),
+    (
+        "expiry-set.one",
+        "{count} clip will expire, choose “Never” to stop that.",
+        "{count} Clip läuft ab. Wählen Sie „Nie“, um das zu verhindern.",
+    ),
+    (
+        "expiry-set.other",
+        "{count} clips will expire, choose “Never” to stop that.",
+        "{count} Clips laufen ab. Wählen Sie „Nie“, um das zu verhindern.",
+    ),
+    (
+        "expiry-removed.one",
+        "{count} clip no longer expires at a set time.",
+        "{count} Clip läuft nicht mehr zu einer festen Zeit ab.",
+    ),
+    (
+        "expiry-removed.other",
+        "{count} clips no longer expire at a set time.",
+        "{count} Clips laufen nicht mehr zu einer festen Zeit ab.",
+    ),
+    (
+        "time-empty",
+        "Type a time, such as “3 days” or “2 h”.",
+        "Geben Sie eine Zeit ein, zum Beispiel „3 Tage“ oder „2 Std“.",
+    ),
+    (
+        "time-unknown",
+        "That is not a time. Type a whole number and a unit, such as “3 days” or “2 h”.",
+        "Das ist keine Zeit. Geben Sie eine ganze Zahl und eine Einheit ein, zum Beispiel „3 Tage“ oder „2 Std“.",
+    ),
+    (
+        "time-zero",
+        "The time has to be at least one minute.",
+        "Die Zeit muss mindestens eine Minute sein.",
+    ),
+    (
+        "time-long",
+        "That is too far ahead. Use at most 3650 days.",
+        "Das liegt zu weit in der Zukunft. Verwenden Sie höchstens 3650 Tage.",
+    ),
 ];
 
 /// A sentence for a person: what `Lang::say` or `Lang::count` takes.
@@ -334,6 +437,7 @@ pub enum Command {
     Unpin,
     ShowKept,
     KeptFirst,
+    SetExpiry,
 }
 
 /// What the commands need to know besides the chosen clips.
@@ -354,6 +458,9 @@ pub struct State {
 pub enum Step {
     Do(Change),
     /// Show the sentences with "No" chosen. Only "Yes" applies the change.
+    /// Show `choice_label` for each of `EXPIRY_CHOICES` and a field for a typed time, then call
+    /// `expiry`.
+    Expiry(Vec<ClipId>),
     Ask {
         question: Vec<Say>,
         change: Change,
@@ -387,6 +494,11 @@ pub enum Change {
     ShowKept(bool),
     /// Nothing for the store: the setting `kept_first`.
     KeptFirst(bool),
+    /// `at` in milliseconds; `None` takes the expiry time away.
+    Expire {
+        ids: Vec<ClipId>,
+        at: Option<i64>,
+    },
 }
 
 impl Change {
@@ -419,6 +531,10 @@ impl Change {
                 store.set_pin(ids, *pin)?;
                 count(ids)
             }
+            Change::Expire { ids, at } => {
+                store.set_expires_at(ids, *at)?;
+                count(ids)
+            }
             Change::ShowKept(_) | Change::KeptFirst(_) => None,
         })
     }
@@ -435,7 +551,10 @@ impl Change {
     // The clips the change names, which may leave their place in the list.
     fn ids(&self) -> &[ClipId] {
         match self {
-            Change::Delete { ids, .. } | Change::Keep { ids, .. } | Change::Pin { ids, .. } => ids,
+            Change::Delete { ids, .. }
+            | Change::Keep { ids, .. }
+            | Change::Pin { ids, .. }
+            | Change::Expire { ids, .. } => ids,
             _ => &[],
         }
     }
@@ -448,7 +567,12 @@ pub fn start(command: Command, chosen: &[Clip], state: &State) -> Result<Step, S
     };
     let needs_clip = matches!(
         command,
-        Command::Delete | Command::Keep | Command::PinTop | Command::PinBottom | Command::Unpin
+        Command::Delete
+            | Command::Keep
+            | Command::PinTop
+            | Command::PinBottom
+            | Command::Unpin
+            | Command::SetExpiry
     );
     if needs_clip && chosen.is_empty() {
         return Err(Say::new("no-clip"));
@@ -471,6 +595,7 @@ pub fn start(command: Command, chosen: &[Clip], state: &State) -> Result<Step, S
         Command::PinTop => pin(Some(Pin::Top), "pinned-top-already"),
         Command::PinBottom => pin(Some(Pin::Bottom), "pinned-bottom-already"),
         Command::Unpin => pin(None, "not-pinned"),
+        Command::SetExpiry => Ok(Step::Expiry(ids(&|_| true))),
         Command::ShowKept => Ok(Step::Do(Change::ShowKept(!state.kept_only))),
         Command::KeptFirst => Ok(Step::Do(Change::KeptFirst(!state.kept_first))),
         Command::Delete => {
@@ -564,7 +689,9 @@ pub fn footer(
             Some(Pin::Bottom) => "pinned-bottom",
             None => "unpinned",
         }),
-        Change::Keep { .. } | Change::Pin { .. } => None,
+        Change::Expire { at: Some(_), .. } if n > 0 => counted("expiry-set"),
+        Change::Expire { at: None, .. } if n > 0 => counted("expiry-removed"),
+        Change::Keep { .. } | Change::Pin { .. } | Change::Expire { .. } => None,
         Change::ShowKept(true) => Some(Say::new("kept-only-on")),
         Change::ShowKept(false) => Some(Say::new("kept-only-off")),
         Change::KeptFirst(true) => Some(Say::new("kept-first-on")),
@@ -619,6 +746,91 @@ pub fn listed(pinned: &[Clip], kept: &[Clip], page: &[Clip]) -> Vec<Clip> {
         .chain(at(Pin::Bottom))
         .cloned()
         .collect()
+}
+
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
+const LONGEST: u64 = 3650 * DAY;
+
+pub const EXPIRY_CHOICES: [Option<Duration>; 5] = [
+    None,
+    Some(Duration::from_secs(HOUR)),
+    Some(Duration::from_secs(DAY)),
+    Some(Duration::from_secs(7 * DAY)),
+    Some(Duration::from_secs(30 * DAY)),
+];
+
+// In the largest unit that fits, rounded up.
+fn span(secs: u64, [minutes, hours, days]: [&'static str; 3]) -> Say {
+    let m = secs.div_ceil(MINUTE);
+    if m < 60 {
+        Say::counted(minutes, m)
+    } else if m.div_ceil(60) < 24 {
+        Say::counted(hours, m.div_ceil(60))
+    } else {
+        Say::counted(days, secs.div_ceil(DAY))
+    }
+}
+
+pub fn choice_label(after: Option<Duration>) -> Say {
+    let Some(after) = after else {
+        return Say::new("expiry-never");
+    };
+    let keys = [
+        "expiry-after-minutes",
+        "expiry-after-hours",
+        "expiry-after-days",
+    ];
+    span(after.as_secs(), keys)
+}
+
+/// A typed time such as "3 days", "2 h" or "2 Std.". The error is what to tell the person.
+pub fn typed_time(typed: &str) -> Result<Duration, Say> {
+    let typed = typed.trim().to_lowercase();
+    if typed.is_empty() {
+        return Err(Say::new("time-empty"));
+    }
+    let end = typed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(typed.len());
+    let (number, unit) = typed.split_at(end);
+    let unit = unit.trim();
+    let each = match unit.strip_suffix('.').unwrap_or(unit) {
+        "m" | "min" | "mins" | "minute" | "minutes" | "minuten" => MINUTE,
+        "h" | "hr" | "hrs" | "hour" | "hours" | "std" | "stunde" | "stunden" => HOUR,
+        "d" | "day" | "days" | "t" | "tag" | "tage" | "tagen" => DAY,
+        "w" | "week" | "weeks" | "woche" | "wochen" => 7 * DAY,
+        _ => return Err(Say::new("time-unknown")),
+    };
+    if number.is_empty() {
+        return Err(Say::new("time-unknown"));
+    }
+    // Digits only, so parsing fails only when the number is too large.
+    let secs = number.parse::<u64>().ok().and_then(|n| n.checked_mul(each));
+    match secs {
+        Some(0) => Err(Say::new("time-zero")),
+        Some(secs) if secs <= LONGEST => Ok(Duration::from_secs(secs)),
+        _ => Err(Say::new("time-long")),
+    }
+}
+
+/// The change for a choice or a typed time.
+pub fn expiry(ids: Vec<ClipId>, after: Option<Duration>, now: i64) -> Change {
+    let at = after.map(|after| {
+        let ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
+        now.saturating_add(ms)
+    });
+    Change::Expire { ids, at }
+}
+
+/// What the row of a clip with an expiry time says.
+pub fn expires(at: i64, now: i64) -> Say {
+    if at <= now {
+        return Say::new("expires-now");
+    }
+    let keys = ["expires-minutes", "expires-hours", "expires-days"];
+    span(at.abs_diff(now).div_ceil(1000), keys)
 }
 
 #[cfg(test)]
@@ -972,5 +1184,66 @@ mod tests {
         let ids = |rows: Vec<Clip>| rows.iter().map(|c| c.id.0).collect::<Vec<_>>();
         assert_eq!(ids(listed(&pinned, &kept, &all[..3])), [3, 1, 6, 4, 5]);
         assert_eq!(ids(listed(&pinned, &[], &all[..3])), [3, 6, 4, 5]);
+    }
+
+    #[test]
+    fn typed_times_in_both_languages() {
+        let secs = |typed| {
+            typed_time(typed)
+                .map(|d| d.as_secs())
+                .map_err(|say| say.key)
+        };
+        assert_eq!(secs("3 days"), Ok(3 * DAY));
+        assert_eq!(secs(" 2 h "), Ok(2 * HOUR));
+        assert_eq!(secs("2h"), Ok(2 * HOUR));
+        assert_eq!(secs("2 Std."), Ok(2 * HOUR));
+        assert_eq!(secs("1 Stunde"), Ok(HOUR));
+        assert_eq!(secs("5 Minuten"), Ok(5 * MINUTE));
+        assert_eq!(secs("3 TAGE"), Ok(3 * DAY));
+        assert_eq!(secs("2 Wochen"), Ok(14 * DAY));
+        assert_eq!(secs("3650 d"), Ok(LONGEST));
+        assert_eq!(secs(""), Err("time-empty"));
+        for bad in ["soon", "3", "-1 h", "1.5 h", "1 day 2 h", "3 months", "h 3"] {
+            assert_eq!(secs(bad), Err("time-unknown"), "{bad}");
+        }
+        assert_eq!(secs("0 h"), Err("time-zero"));
+        assert_eq!(secs("3651 d"), Err("time-long"));
+        assert_eq!(secs("99999999999999999999 d"), Err("time-long"));
+    }
+
+    #[test]
+    fn an_expiry_is_set_removed_and_said_on_the_row() {
+        let (mut store, ids) = stored(&["a"]);
+        let marked = list(&[ids[0].0]);
+        let Ok(Step::Expiry(chosen)) = start(Command::SetExpiry, &marked, &state()) else {
+            panic!("no choices");
+        };
+        let three_days = EXPIRY_CHOICES[2].map(|day| day * 3);
+        let set = expiry(chosen.clone(), three_days, 1_000);
+        assert_eq!(set.apply(&mut store).unwrap(), Some(1));
+        let at = store.details(ids[0]).unwrap().unwrap().expires_at.unwrap();
+        assert_eq!(expires(at, 1_000).english(), "Expires in 3 days");
+        assert_eq!(expires(at, at - 3_600_000).german(), "Läuft in 1 Stunde ab");
+        assert_eq!(
+            expires(at, at - 90 * 60_000).english(),
+            "Expires in 2 hours"
+        );
+        assert_eq!(expires(at, at - 1).english(), "Expires in 1 minute");
+        assert_eq!(expires(at, at).english(), "Expires now");
+        assert_eq!(footer(&set, Some(1), "", 0, 0).unwrap().key, "expiry-set");
+
+        expiry(chosen, None, 1_000).apply(&mut store).unwrap();
+        assert_eq!(store.details(ids[0]).unwrap().unwrap().expires_at, None);
+        let labels: Vec<String> = EXPIRY_CHOICES.map(|c| choice_label(c).english()).into();
+        assert_eq!(
+            labels,
+            [
+                "Never",
+                "After 1 hour",
+                "After 1 day",
+                "After 7 days",
+                "After 30 days"
+            ]
+        );
     }
 }
