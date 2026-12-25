@@ -45,7 +45,8 @@ export component Calm inherits FocusScope {
     // Whatever has to be read before it is answered, for example the page and the text of its question.
     in property <string> page;
 
-    property <bool> fresh: true;
+    // Also for a frame that takes keys before Slint sees them.
+    out property <bool> fresh: true;
     // The page that the key went down on, or none.
     property <int> began: -1;
 
@@ -140,7 +141,7 @@ export component Chord inherits VerticalLayout {
 
 // Something to click that acts only after a field has handed over what was typed, and only on a whole
 // click of its own.
-component Press inherits TouchArea {
+export component Press inherits TouchArea {
     // What it stands for. A list that changes may give the same control to another entry while the
     // pointer is down on it.
     in property <string> subject;
