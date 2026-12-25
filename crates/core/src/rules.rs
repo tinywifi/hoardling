@@ -9,7 +9,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::bounded::{self, Clock, Exceeded, Replacer};
 use crate::markup::{self, NoText};
-use crate::{Capture, address, clip};
+use crate::{Capture, Format, address, clip};
 
 const SCAN_LIMIT: usize = 256 * 1024;
 // Where patterns look for text. The others count only without plain text.
@@ -1159,6 +1159,31 @@ impl Rules {
         if let Some(found) = self.left_out_by(s).next() {
             return Verdict::No { rule: found.rule };
         }
+        self.patterns_allow(c, s)
+    }
+
+    /// Whether the patterns let a text pass that is no copy of its own, such as one
+    /// read from a picture that `app` copied. Those for other apps are tried, too, if
+    /// nobody can tell which app it was. No other rules are asked. A text that is not
+    /// judged in time, or not to its end, does not pass.
+    pub fn allows_text(&self, text: &str, app: &App) -> bool {
+        let c = Capture {
+            formats: vec![Format {
+                name: TEXTS[0].into(),
+                data: text.into(),
+            }],
+            source_app: None,
+            at: 0,
+        };
+        let s = Source {
+            program: app.program.clone(),
+            path: app.path.clone(),
+            ..Source::default()
+        };
+        self.patterns_allow(&c, &s) == Verdict::Yes
+    }
+
+    fn patterns_allow(&self, c: &Capture, s: &Source) -> Verdict {
         let patterns: Vec<_> = self.patterns.iter().filter(|p| p.may_be_for(s)).collect();
         let Some(first) = patterns.first() else {
             return Verdict::Yes;
@@ -1272,7 +1297,6 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Format;
 
     fn clip(text: &str, app: Option<&str>) -> Capture {
         Capture {
@@ -1533,6 +1557,44 @@ mod tests {
             assert_eq!(skip.allows(&clip("x", None), &s), verdict, "{s:?}");
             assert_eq!(skip.allows(&clip("hunter2", None), &s), secret, "{s:?}");
         }
+    }
+
+    #[test]
+    fn text_from_a_picture_is_judged_by_patterns_alone() {
+        let r = rules(RuleSpec {
+            skip_apps: strs(&["paint"]),
+            only_apps: strs(&["word"]),
+            skip_patterns: vec![
+                pat("secret", None),
+                pat("hunter2", Some("chrome")),
+                pat("token", Some("com.google.Chrome")),
+            ],
+            ..Default::default()
+        });
+        let named = |program: &str| App {
+            program: Some(program.into()),
+            path: None,
+        };
+        for (text, from, passes) in [
+            ("x", named("paint.exe"), true),
+            ("x", App::default(), true),
+            ("a secret", named("paint.exe"), false),
+            ("hunter2", named("paint.exe"), true),
+            ("hunter2", named("chrome.exe"), false),
+            ("hunter2", App::default(), false),
+            // A stored clip has the name of its app, but not the identifier.
+            ("token", named("Google Chrome"), false),
+            ("token", app("Notes", "com.apple.Notes"), true),
+        ] {
+            assert_eq!(r.allows_text(text, &from), passes, "{text} {from:?}");
+        }
+        let long = "x".repeat(SCAN_LIMIT + 1);
+        assert!(!r.allows_text(&long, &App::default()));
+        let late = Rules {
+            time: Duration::ZERO,
+            ..r
+        };
+        assert!(!late.allows_text("x", &App::default()));
     }
 
     #[test]
