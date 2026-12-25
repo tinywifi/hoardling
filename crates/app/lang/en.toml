@@ -86,7 +86,7 @@ hotkey-needed = "{key} is needed in other apps; hold Ctrl, Alt or the Windows ke
 hotkey-needed-mac = "{key} is needed in other apps; hold Control, Option or Command with it, or use an F key"
 hotkey-copies = "Other apps use this key to copy, cut or paste, and will no longer get it."
 hotkey-altgr = "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
-hotkey-shortcut = "Other programs lose this shortcut while Hoardling runs."
+hotkey-shortcut = "Other apps lose this shortcut while Hoardling runs."
 
 [say.settings]
 sections = "Sections"
@@ -201,7 +201,7 @@ cut-off = "The connection to the other computer was lost. Check the network and 
 [say.sync.why]
 not-paired = "That computer is no longer paired with this one. Pair them again first."
 no-kind = "Only text, images and files can be sent, and this clip has none of them. Choose another clip."
-app = "The clip comes from an app on the list of apps that are never sent, so it stays here. If you take the app off the list, all its clips can be sent, not only this one."
+app = "The clip comes from an app under \"Never send from these apps\", so it stays here. If you take the app off the list, all its clips can be sent, not only this one."
 only-by-hand = "Clips go to the other computer only when you send them. Send it yourself, or turn on \"Send every copy\" for that computer."
 wipe = "The clip is to be wiped after one paste, so no copy of it is sent. Turn that off only if the clip may stay on both computers."
 public-address = "The address of the other computer is not on a local network. Pair it again over your own network."
@@ -212,7 +212,7 @@ unreadable = "One of the files is gone, cannot be read or is a folder. Copy the 
 kind-off-text = "Sending text to the other computer is turned off here. Turn it on under \"What is sent\"."
 kind-off-images = "Sending images to the other computer is turned off here. Turn it on under \"What is sent\"."
 kind-off-files = "Sending files to the other computer is turned off here. Turn it on under \"What is sent\"."
-app-unknown = "It cannot be told if the clip comes from an app that is never sent, so it does not go by itself. Send it yourself if it may go."
+app-unknown = "Hoardling cannot tell if the clip comes from an app under \"Never send from these apps\", so it is not sent automatically. Send it yourself if it may go."
 received = "The clip came from another computer, so it does not go on by itself. Send it yourself if it should go there."
 
 [say.sync.refusal]
@@ -256,7 +256,7 @@ sending = "Sending to {name}. Press Esc to stop."
 [say.sync.notice]
 not-reached = "Clips did not reach {name}."
 refused = "Files from {name} were not saved."
-too-large = "A clip from {name} was larger than your limit and was not kept. Raise \"Largest clip\" to keep such clips."
+too-large = "A clip from {name} was larger than your limit and was not kept. Raise \"Maximum clip size\" to keep such clips."
 not-saved = "The change could not be saved and is lost at the next start. Check that the data folder can be written to."
 kind-off = "Clips from {name} were not kept."
 
@@ -272,7 +272,7 @@ not-sent = "Not sent to it: {kinds}."
 accepts = "Accepted from it: {kinds}."
 accepts-nothing = "Nothing is accepted from it."
 not-accepted = "Not accepted from it: {kinds}."
-every-copy = "New copies of these kinds go to it by themselves. A copy stays here if its app is never sent or cannot be told, if it is wiped after one paste, or if it is over 64 MB, a folder or a shortcut."
+every-copy = "New copies of these kinds are sent to it automatically. A copy stays here if its app is under \"Never send from these apps\" or cannot be told, if it is wiped after one paste, or if it is over 64 MB, a folder or a shortcut."
 by-hand = "Clips go to it only when you send them."
 never-reached = "Not reached since Hoardling started."
 reached-now = "Reached just now."
@@ -297,7 +297,7 @@ question = "Forget {name}? Nothing is sent to it any more, and nothing from it i
 [say.sync.target]
 no-picture = "Only the text is sent. The picture stays on this computer."
 no-pictures = "Where a clip holds text and a picture, only the text is sent."
-unsure-clip = "Hoardling cannot tell if this clip comes from an app that is never sent. Check it before you send it."
+unsure-clip = "Hoardling cannot tell if this clip comes from an app under \"Never send from these apps\". Check it before you send it."
 
 [say.sync.step]
 offering = "Type one of these addresses, the port and the code on the other computer. If it cannot connect, allow Hoardling in the firewall of this computer."
@@ -339,8 +339,8 @@ one = "{count} of {total} clips cannot go there."
 other = "{count} of {total} clips cannot go there."
 
 [say.sync.target.unsure]
-one = "Hoardling cannot tell if {count} of these clips comes from an app that is never sent. Check it before you send."
-other = "Hoardling cannot tell if {count} of these clips come from an app that is never sent. Check them before you send."
+one = "Hoardling cannot tell if {count} of these clips comes from an app under \"Never send from these apps\". Check it before you send."
+other = "Hoardling cannot tell if {count} of these clips come from an app under \"Never send from these apps\". Check them before you send."
 
 [say.sync.button]
 open-folder = "Open the folder"
@@ -497,7 +497,7 @@ left-title = "The window title matches, so the copy is left out."
 left-address = "The web address matches, so the copy is left out."
 left-text = "The text matches, so the copy is left out."
 left-text-unshown = "The text matches, so the copy is left out. The place cannot be shown."
-left-unreadable = "This could not be found out about the copy, so the rule counts and leaves it out."
+left-unreadable = "It could not be found out if this rule matches. To be safe, the copy is left out."
 left-slow = "Checking took too long, so the copy is left out. Simplify the patterns or copy less."
 clean-changes = "This clean-up rule changes the text."
 clean-stopped = "This clean-up rule takes too long or makes the text too long, so the text is not cleaned. Make it simpler."
@@ -508,7 +508,7 @@ not-saved-slow = "This copy would not be saved, because checking took too long. 
 not-saved-unreadable = "This copy would not be saved, because its text cannot be checked. Copy it as plain text."
 not-saved-long = "This text would not be saved, because it is too long to check. Copy less at once."
 not-saved-empty = "This copy would not be saved, because no format is left. Change the formats kept."
-saved-partly = "This copy would be saved. Only its first 256 KiB were checked, so look at the rest."
+saved-partly = "This copy would be saved. Only its first 256 KB were checked, so look at the rest."
 saved = "This copy would be saved."
 note-not-utf8 = "The text is not valid UTF-8, so it is not cleaned up."
 note-unjudged = "HTML and RTF that come with plain text are saved without being checked by your text patterns."
@@ -516,4 +516,4 @@ note-titles-not-allowed = "Window rules do nothing until you allow Hoardling to 
 note-no-title = "The window title is not known, so window rules were not tried."
 note-addresses-not-allowed = "Web page rules do nothing until you allow Hoardling to read addresses."
 note-no-address = "The web address is not known, so web page rules were not tried."
-note-app-only = "The path of the app and the app in front are not known, so rules for them could not be tried as they ran. A copy from another device that names no app passes the apps to leave out."
+note-app-only = "The path of the app and the app in front are not known, so rules for them could not be tried here. A copy from another device that names no app is not caught by the apps to leave out."
