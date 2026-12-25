@@ -831,12 +831,19 @@ fn percent_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Waits for one machine to pair with, on a port of its own. It ends after one attempt, whatever
-/// comes of it, and `done` gets the result. If it is stopped before anyone connects, `done` is
-/// not called. The caller saves the list.
+/// comes of it, and `done` gets the result. If it is stopped before anyone connects, neither
+/// `connected` nor `done` is called. The caller saves the list.
+///
+/// `connected` is called once somebody has connected and the port is closed. The code is of no
+/// more use then, and it is not known yet who it is. It has to return soon.
+///
+/// `done` can get `Ok` even after a stop, if the exchange was over just before. The two are paired
+/// then.
 pub fn offer_pair(
     peers: &Peers,
     my_name: &str,
     code: &str,
+    connected: impl FnOnce() + Send + 'static,
     done: impl FnOnce(Result<PeerId, PairError>) + Send + 'static,
 ) -> io::Result<Listener> {
     let (theirs, my_name, code) = (peers.clone(), my_name.to_string(), code.to_string());
@@ -845,6 +852,7 @@ pub fn offer_pair(
             return;
         };
         drop(socket);
+        connected();
         let work = move || {
             let stop = || shared.stopped();
             let wire = Wire::new(stream, &stop, SILENCE, SILENCE);
@@ -2617,7 +2625,7 @@ mod tests {
     fn try_pairing(desk: &Machine, laptop: &Machine, codes: [&str; 2]) -> (Paired, Paired) {
         let (tell, offered) = mpsc::channel();
         let done = move |r| tell.send(r).unwrap();
-        let listener = offer_pair(&desk.peers, "desk", codes[0], done).unwrap();
+        let listener = offer_pair(&desk.peers, "desk", codes[0], || {}, done).unwrap();
         let (tell, joined) = mpsc::channel();
         let done = move |r| tell.send(r).unwrap();
         let to = here(listener.port());
@@ -2664,20 +2672,39 @@ mod tests {
         let (tell, told) = mpsc::channel();
         let again = tell.clone();
         let done = move |r: Paired| tell.send(r).unwrap();
-        let listener = offer_pair(&m.peers, "desk", &new_code(), done).unwrap();
+        let listener = offer_pair(&m.peers, "desk", &new_code(), || {}, done).unwrap();
         let port = listener.port();
         listener.stop();
         assert!(refuses(port));
         assert!(told.try_recv().is_err());
 
         let done = move |r: Paired| again.send(r).unwrap();
-        let listener = offer_pair(&m.peers, "desk", &new_code(), done).unwrap();
+        let listener = offer_pair(&m.peers, "desk", &new_code(), || {}, done).unwrap();
         let _silent = TcpStream::connect(here(listener.port())).unwrap();
         thread::sleep(Duration::from_millis(300));
         listener.stop();
         let result = told.recv_timeout(Duration::from_secs(1)).unwrap();
         let cancelled = matches!(result, Err(PairError::Net(SendError::Cancelled)));
         assert!(cancelled, "{result:?}");
+    }
+
+    #[test]
+    fn code_can_be_hidden_once_somebody_has_connected() {
+        let m = machine();
+        let (tell, told) = mpsc::channel();
+        let (give, port) = mpsc::channel();
+        let end = tell.clone();
+        let connected = move || tell.send(Some(refuses(port.recv().unwrap()))).unwrap();
+        let done = move |_: Paired| end.send(None).unwrap();
+        let listener = offer_pair(&m.peers, "desk", &new_code(), connected, done).unwrap();
+        give.send(listener.port()).unwrap();
+        assert!(told.recv_timeout(Duration::from_millis(200)).is_err());
+
+        let somebody = TcpStream::connect(here(listener.port())).unwrap();
+        let closed = told.recv_timeout(Duration::from_secs(5));
+        assert_eq!(closed, Ok(Some(true)));
+        drop(somebody);
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok(None));
     }
 
     // The interface drops the listener as soon as it hears the result.
@@ -2690,7 +2717,7 @@ mod tests {
             listener.recv().unwrap().stop();
             tell.send(()).unwrap();
         };
-        let listener = offer_pair(&m.peers, "desk", "bad code", done).unwrap();
+        let listener = offer_pair(&m.peers, "desk", "bad code", || {}, done).unwrap();
         let _stream = TcpStream::connect(here(listener.port())).unwrap();
         hand_over.send(listener).unwrap();
         told.recv_timeout(Duration::from_secs(3)).unwrap();
