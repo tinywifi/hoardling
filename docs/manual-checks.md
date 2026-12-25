@@ -74,7 +74,7 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Copy a very large range in the spreadsheet. Go to Notepad at once, press the
   hotkey and Enter, click into another window and press the hotkey again.
   **Expected:** nothing is pasted into the other window, and Hoardling says that
-  the clip was only copied.
+  the clip was not pasted.
 - [ ] Copy a very large range in the spreadsheet, pause recording at once, copy a
   password and end the pause. **Expected:** the password is not in the list, and
   the next copy is.
@@ -240,6 +240,10 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   the right text.
 - [ ] Set a wait before pasting and switch apps during it. Then copy a password
   during it. **Expected:** nothing is pasted in either case.
+- [ ] Copy a very large range in the spreadsheet, choose a clip for one text
+  document at once, and click another document of the same app within two seconds.
+  **Known:** the clip can go into the second one, since only apps are told apart
+  here. Note whether it does.
 - [ ] Use a Dvorak, a French and a Japanese keyboard if you have them, and paste.
   **Expected:** it pastes and nothing else happens.
 - [ ] "Type the clip" into a password field, a remote console and Spotlight, with
