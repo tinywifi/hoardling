@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use hoardling_core::{ClipId, Error, Row as Clip, Store, UNDO_MS};
+use hoardling_core::{ClipId, Error, Pin, Row as Clip, Store, UNDO_MS};
 
 /// The sentences, under the keys they get in the `[say]` table of the language files after
 /// `history.`: key, English, German.
@@ -138,6 +138,111 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "{count} deleted clips removed for good.",
         "{count} gelöschte Clips endgültig entfernt.",
     ),
+    (
+        "pinned-top-already",
+        "The clip is already pinned to the top.",
+        "Der Clip ist schon oben angeheftet.",
+    ),
+    (
+        "pinned-bottom-already",
+        "The clip is already pinned to the bottom.",
+        "Der Clip ist schon unten angeheftet.",
+    ),
+    (
+        "not-pinned",
+        "No chosen clip is pinned.",
+        "Keiner der ausgewählten Clips ist angeheftet.",
+    ),
+    (
+        "kept-key.one",
+        "{count} clip kept, {key} removes the mark.",
+        "{count} Clip wird behalten, {key} entfernt die Markierung.",
+    ),
+    (
+        "kept-key.other",
+        "{count} clips kept, {key} removes the mark.",
+        "{count} Clips werden behalten, {key} entfernt die Markierung.",
+    ),
+    (
+        "kept-command.one",
+        "{count} clip kept, “Keep” again removes the mark.",
+        "{count} Clip wird behalten, erneut „Behalten“ entfernt die Markierung.",
+    ),
+    (
+        "kept-command.other",
+        "{count} clips kept, “Keep” again removes the mark.",
+        "{count} Clips werden behalten, erneut „Behalten“ entfernt die Markierung.",
+    ),
+    (
+        "unkept-key.one",
+        "{count} clip no longer kept, {key} keeps it again.",
+        "{count} Clip wird nicht mehr behalten, {key} behält ihn wieder.",
+    ),
+    (
+        "unkept-key.other",
+        "{count} clips no longer kept, {key} keeps them again.",
+        "{count} Clips werden nicht mehr behalten, {key} behält sie wieder.",
+    ),
+    (
+        "unkept-command.one",
+        "{count} clip no longer kept, “Keep” keeps it again.",
+        "{count} Clip wird nicht mehr behalten, „Behalten“ behält ihn wieder.",
+    ),
+    (
+        "unkept-command.other",
+        "{count} clips no longer kept, “Keep” keeps them again.",
+        "{count} Clips werden nicht mehr behalten, „Behalten“ behält sie wieder.",
+    ),
+    (
+        "pinned-top.one",
+        "{count} clip pinned to the top, “Unpin” puts it back.",
+        "{count} Clip oben angeheftet, „Lösen“ setzt ihn zurück.",
+    ),
+    (
+        "pinned-top.other",
+        "{count} clips pinned to the top, “Unpin” puts them back.",
+        "{count} Clips oben angeheftet, „Lösen“ setzt sie zurück.",
+    ),
+    (
+        "pinned-bottom.one",
+        "{count} clip pinned to the bottom, “Unpin” puts it back.",
+        "{count} Clip unten angeheftet, „Lösen“ setzt ihn zurück.",
+    ),
+    (
+        "pinned-bottom.other",
+        "{count} clips pinned to the bottom, “Unpin” puts them back.",
+        "{count} Clips unten angeheftet, „Lösen“ setzt sie zurück.",
+    ),
+    (
+        "unpinned.one",
+        "{count} clip unpinned, pin it again to hold it in place.",
+        "{count} Clip gelöst. Heften Sie ihn wieder an, um ihn festzuhalten.",
+    ),
+    (
+        "unpinned.other",
+        "{count} clips unpinned, pin them again to hold them in place.",
+        "{count} Clips gelöst. Heften Sie sie wieder an, um sie festzuhalten.",
+    ),
+    (
+        "kept-only-on",
+        "Only kept and pinned clips are shown. Use the command again to see all.",
+        "Nur behaltene und angeheftete Clips werden angezeigt. Wählen Sie den Befehl erneut, um alle zu sehen.",
+    ),
+    (
+        "kept-only-off",
+        "All clips are shown.",
+        "Alle Clips werden angezeigt.",
+    ),
+    (
+        "kept-first-on",
+        "Kept clips are listed first.",
+        "Behaltene Clips stehen oben.",
+    ),
+    (
+        "kept-first-off",
+        "Kept clips are listed in their usual place.",
+        "Behaltene Clips stehen an ihrem gewohnten Platz.",
+    ),
 ];
 
 /// A sentence for a person: what `Lang::say` or `Lang::count` takes.
@@ -223,6 +328,12 @@ pub enum Command {
     UndoDelete,
     ForgetDeleted,
     ClearHistory,
+    Keep,
+    PinTop,
+    PinBottom,
+    Unpin,
+    ShowKept,
+    KeptFirst,
 }
 
 /// What the commands need to know besides the chosen clips.
@@ -234,6 +345,9 @@ pub struct State {
     pub clearable: u64,
     /// How many deleted clips are still in the history file.
     pub waiting: u64,
+    /// The list shows kept and pinned clips only.
+    pub kept_only: bool,
+    pub kept_first: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,12 +375,25 @@ pub enum Change {
     Forget {
         count: u64,
     },
+    Keep {
+        ids: Vec<ClipId>,
+        on: bool,
+    },
+    Pin {
+        ids: Vec<ClipId>,
+        pin: Option<Pin>,
+    },
+    /// Nothing for the store: the query gets `kept`.
+    ShowKept(bool),
+    /// Nothing for the store: the setting `kept_first`.
+    KeptFirst(bool),
 }
 
 impl Change {
     /// The only place that writes to the store. Returns how many clips it was; `None` after
     /// `Undo` means there was nothing to bring back.
     pub fn apply(&self, store: &mut Store) -> Result<Option<u64>, Error> {
+        let count = |ids: &[ClipId]| Some(ids.len() as u64);
         Ok(match self {
             Change::Delete { ids, undo: true } => Some(store.delete(ids)? as u64),
             Change::Delete { ids, undo: false } => Some(store.delete_now(ids)? as u64),
@@ -282,6 +409,17 @@ impl Change {
                 store.end_undo()?;
                 None
             }
+            Change::Keep { ids, on } => {
+                for id in ids {
+                    store.set_keep(*id, *on)?;
+                }
+                count(ids)
+            }
+            Change::Pin { ids, pin } => {
+                store.set_pin(ids, *pin)?;
+                count(ids)
+            }
+            Change::ShowKept(_) | Change::KeptFirst(_) => None,
         })
     }
 
@@ -289,6 +427,7 @@ impl Change {
     pub fn taken_back_by(&self) -> Option<&'static str> {
         match self {
             Change::Delete { undo: true, .. } | Change::Clear { undo: true } => Some("undo-delete"),
+            Change::Keep { .. } => Some("keep"),
             _ => None,
         }
     }
@@ -296,7 +435,7 @@ impl Change {
     // The clips the change names, which may leave their place in the list.
     fn ids(&self) -> &[ClipId] {
         match self {
-            Change::Delete { ids, .. } => ids,
+            Change::Delete { ids, .. } | Change::Keep { ids, .. } | Change::Pin { ids, .. } => ids,
             _ => &[],
         }
     }
@@ -304,12 +443,38 @@ impl Change {
 
 /// `chosen` are the marked clips, or else the highlighted one, in the order of the list.
 pub fn start(command: Command, chosen: &[Clip], state: &State) -> Result<Step, Say> {
+    let ids = |of: &dyn Fn(&Clip) -> bool| -> Vec<ClipId> {
+        chosen.iter().filter(|c| of(c)).map(|c| c.id).collect()
+    };
+    let needs_clip = matches!(
+        command,
+        Command::Delete | Command::Keep | Command::PinTop | Command::PinBottom | Command::Unpin
+    );
+    if needs_clip && chosen.is_empty() {
+        return Err(Say::new("no-clip"));
+    }
+    let pin = |to: Option<Pin>, refusal| {
+        let ids = ids(&|c| c.pin != to);
+        if ids.is_empty() {
+            Err(Say::new(refusal))
+        } else {
+            Ok(Step::Do(Change::Pin { ids, pin: to }))
+        }
+    };
     match command {
+        // One rule for a mixed choice: all get the mark; only when all have it, all lose it.
+        Command::Keep => {
+            let on = !chosen.iter().all(|c| c.keep);
+            let ids = ids(&|c| c.keep != on);
+            Ok(Step::Do(Change::Keep { ids, on }))
+        }
+        Command::PinTop => pin(Some(Pin::Top), "pinned-top-already"),
+        Command::PinBottom => pin(Some(Pin::Bottom), "pinned-bottom-already"),
+        Command::Unpin => pin(None, "not-pinned"),
+        Command::ShowKept => Ok(Step::Do(Change::ShowKept(!state.kept_only))),
+        Command::KeptFirst => Ok(Step::Do(Change::KeptFirst(!state.kept_first))),
         Command::Delete => {
-            if chosen.is_empty() {
-                return Err(Say::new("no-clip"));
-            }
-            let ids = chosen.iter().map(|c| c.id).collect();
+            let ids = ids(&|_| true);
             let change = Change::Delete {
                 ids,
                 undo: state.undo,
@@ -383,6 +548,27 @@ pub fn footer(
             Some(_) => counted("brought-back"),
         },
         Change::Forget { count } => Some(Say::counted("forgotten", *count)),
+        Change::Keep { on, .. } if n > 0 => {
+            let name = match (on, key.is_empty()) {
+                (true, false) => "kept-key",
+                (true, true) => "kept-command",
+                (false, false) => "unkept-key",
+                (false, true) => "unkept-command",
+            };
+            let mut say = Say::counted(name, n);
+            say.values.push(("key", key.to_string()));
+            Some(say)
+        }
+        Change::Pin { pin, .. } if n > 0 => counted(match pin {
+            Some(Pin::Top) => "pinned-top",
+            Some(Pin::Bottom) => "pinned-bottom",
+            None => "unpinned",
+        }),
+        Change::Keep { .. } | Change::Pin { .. } => None,
+        Change::ShowKept(true) => Some(Say::new("kept-only-on")),
+        Change::ShowKept(false) => Some(Say::new("kept-only-off")),
+        Change::KeptFirst(true) => Some(Say::new("kept-first-on")),
+        Change::KeptFirst(false) => Some(Say::new("kept-first-off")),
     }
 }
 
@@ -417,16 +603,36 @@ pub fn after(
         .map(|c| c.id)
 }
 
+/// The history list: clips pinned to the top, then `kept`, then `page`, then clips pinned to the
+/// bottom. `pinned` is `Store::pinned`. `kept` is every kept clip while kept clips come first,
+/// and empty otherwise.
+pub fn listed(pinned: &[Clip], kept: &[Clip], page: &[Clip]) -> Vec<Clip> {
+    let at = |end| pinned.iter().filter(move |c| c.pin == Some(end));
+    let kept = kept.iter().filter(|c| c.pin.is_none());
+    let first: HashSet<ClipId> = kept.clone().map(|c| c.id).collect();
+    let rest = page
+        .iter()
+        .filter(|c| c.pin.is_none() && !first.contains(&c.id));
+    at(Pin::Top)
+        .chain(kept)
+        .chain(rest)
+        .chain(at(Pin::Bottom))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hoardling_core::{Capture, Format, Kind, Pin};
+    use hoardling_core::{Capture, Format, Kind};
 
     fn state() -> State {
         State {
             undo: true,
             clearable: 3,
             waiting: 2,
+            kept_only: false,
+            kept_first: false,
         }
     }
 
@@ -670,5 +876,101 @@ mod tests {
         assert_eq!(delete(&[5, 4, 3, 2, 1], &[], 3), None);
         // All loaded clips went and older ones came: stay at the same place.
         assert_eq!(delete(&[5, 4, 3, 2, 1], &[9, 8, 7], 3), Some(7));
+    }
+
+    #[test]
+    fn keep_marks_all_and_removes_only_when_all_have_it() {
+        let mut chosen = list(&[2, 1]);
+        chosen[0].keep = true;
+        let marked = done(Command::Keep, &chosen, &state());
+        assert_eq!(
+            marked,
+            Change::Keep {
+                ids: vec![ClipId(1)],
+                on: true
+            }
+        );
+        chosen[1].keep = true;
+        let removed = done(Command::Keep, &chosen, &state());
+        let ids = vec![ClipId(2), ClipId(1)];
+        assert_eq!(removed, Change::Keep { ids, on: false });
+    }
+
+    #[test]
+    fn pins_change_only_the_clips_that_differ() {
+        let mut chosen = list(&[3, 2, 1]);
+        chosen[0].pin = Some(Pin::Top);
+        chosen[1].pin = Some(Pin::Bottom);
+        let top = done(Command::PinTop, &chosen, &state());
+        let ids = vec![ClipId(2), ClipId(1)];
+        assert_eq!(
+            top,
+            Change::Pin {
+                ids,
+                pin: Some(Pin::Top)
+            }
+        );
+        let unpin = done(Command::Unpin, &chosen, &state());
+        let ids = vec![ClipId(3), ClipId(2)];
+        assert_eq!(unpin, Change::Pin { ids, pin: None });
+        let refused = |command, chosen: &[Clip]| start(command, chosen, &state()).unwrap_err().key;
+        assert_eq!(refused(Command::PinTop, &chosen[..1]), "pinned-top-already");
+        assert_eq!(refused(Command::Unpin, &chosen[2..]), "not-pinned");
+        assert_eq!(refused(Command::Keep, &[]), "no-clip");
+    }
+
+    #[test]
+    fn keep_and_pin_reach_the_store() {
+        let (mut store, ids) = stored(&["a", "b"]);
+        let keep = Change::Keep {
+            ids: ids.clone(),
+            on: true,
+        };
+        assert_eq!(keep.apply(&mut store).unwrap(), Some(2));
+        let pin = Change::Pin {
+            ids: vec![ids[0]],
+            pin: Some(Pin::Top),
+        };
+        pin.apply(&mut store).unwrap();
+        assert!(store.row(ids[1]).unwrap().unwrap().keep);
+        assert_eq!(store.pinned().unwrap()[0].id, ids[0]);
+
+        let said = footer(&keep, Some(2), "Ctrl+K", 0, 0).unwrap();
+        assert_eq!(said.english(), "2 clips kept, Ctrl+K removes the mark.");
+        assert_eq!(keep.taken_back_by(), Some("keep"));
+        assert_eq!(footer(&pin, Some(1), "", 0, 0).unwrap().key, "pinned-top");
+    }
+
+    #[test]
+    fn highlight_stays_in_place_when_its_clip_moves_away() {
+        let before = list(&[5, 4, 3]);
+        let pin = Change::Pin {
+            ids: vec![ClipId(4)],
+            pin: Some(Pin::Top),
+        };
+        let now = list(&[4, 5, 3]);
+        assert_eq!(after(&pin, &before, &now, Some(ClipId(4))), Some(ClipId(3)));
+        let keep = Change::Keep {
+            ids: vec![ClipId(4)],
+            on: true,
+        };
+        assert_eq!(
+            after(&keep, &before, &before, Some(ClipId(4))),
+            Some(ClipId(4))
+        );
+    }
+
+    #[test]
+    fn kept_first_lists_all_kept_clips() {
+        let mut all = list(&[6, 5, 4, 3, 2, 1]);
+        all[1].pin = Some(Pin::Bottom);
+        all[3].pin = Some(Pin::Top);
+        all[5].keep = true;
+        let pinned = vec![all[3].clone(), all[1].clone()];
+        // The kept clip 1 is further down than the loaded page.
+        let kept = vec![all[1].clone(), all[3].clone(), all[5].clone()];
+        let ids = |rows: Vec<Clip>| rows.iter().map(|c| c.id.0).collect::<Vec<_>>();
+        assert_eq!(ids(listed(&pinned, &kept, &all[..3])), [3, 1, 6, 4, 5]);
+        assert_eq!(ids(listed(&pinned, &[], &all[..3])), [3, 6, 4, 5]);
     }
 }
