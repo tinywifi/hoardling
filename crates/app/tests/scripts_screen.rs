@@ -33,10 +33,10 @@ slint::slint! {
     export { ChangeKind, ChangeLine, ChangeRow, Help, ScriptChange, ScriptList, ScriptRow, ScriptWords, Theme }
 
     export component Frame inherits Window {
-        out property <bool> previewing: screen.previewing;
-        out property <bool> can-run: screen.can-run;
-        out property <bool> can-edit: screen.can-edit;
-        out property <bool> can-switch: screen.can-switch;
+        out property <bool> previewing: ScriptList.previewing;
+        out property <bool> can-run: ScriptList.can-run;
+        out property <bool> can-edit: ScriptList.can-edit;
+        out property <bool> can-switch: ScriptList.can-switch;
         callback escaped();
 
         public function open() { screen.open(); }

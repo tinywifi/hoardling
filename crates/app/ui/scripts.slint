@@ -85,6 +85,12 @@ export global ScriptList {
     callback apply();
     callback discard();
     callback open-setting();
+
+    // For the footer.
+    out property <bool> previewing: !self.preview.is-empty;
+    out property <bool> can-edit: !self.previewing && self.rows.length > 0;
+    out property <bool> can-run: self.can-edit && self.rows[self.current].can-run;
+    out property <bool> can-switch: self.can-edit && !self.off;
 }
 
 component Toggle inherits TouchArea {
@@ -258,13 +264,9 @@ export component ScriptsScreen inherits Rectangle {
         }
     }
 
-    // For the footer of the frame.
-    out property <bool> previewing: !ScriptList.preview.is-empty;
+    property <bool> previewing: ScriptList.previewing;
     property <int> count: ScriptList.rows.length;
     property <ScriptRow> marked: ScriptList.rows[ScriptList.current];
-    out property <bool> can-run: !root.previewing && root.count > 0 && root.marked.can-run;
-    out property <bool> can-edit: !root.previewing && root.count > 0;
-    out property <bool> can-switch: root.can-edit && !ScriptList.off;
 
     background: Theme.surface;
 
@@ -332,7 +334,7 @@ export component ScriptsScreen inherits Rectangle {
                     ScriptList.run(root.marked.help.label);
                 }
             }
-        } else if Keys.alone(event) && event.text == " " && root.can-switch {
+        } else if Keys.alone(event) && event.text == " " && ScriptList.can-switch {
             if !event.repeat {
                 ScriptList.switch(root.marked.help.label, !root.marked.on);
             }
