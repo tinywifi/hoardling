@@ -1097,15 +1097,17 @@ fn a_tool_that_comes_under_the_pointer_is_not_used() {
     wait(500);
     fixture.click_times(&row, 1);
     assert_eq!(fixture.picked(), "lower case");
-    let chains = vec![own("Tidy", &["trim", "upper"]), own("Late", &["trim"])];
-    fixture
-        .bench
-        .borrow_mut()
-        .take_chains(&fixture.screen(), chains);
+    // Two rows change places. Slint does not count the clicks on a new row together by itself, but
+    // it does if a row only gets other values.
+    let rows = fixture.screen().get_tools();
+    let (lower, title) = (rows.row_data(1).unwrap(), rows.row_data(2).unwrap());
+    rows.set_row_data(1, title);
+    rows.set_row_data(2, lower);
+    fixture.screen().set_current(2);
     turns();
-    let row = fixture.part(AccessibleRole::ListItem, "Late");
+    let row = fixture.part(AccessibleRole::ListItem, "Title Case");
     fixture.click_times(&row, 1);
-    assert_eq!(fixture.picked(), "Late");
+    assert_eq!(fixture.picked(), "Title Case");
     assert!(fixture.pasted().is_empty());
 }
 
@@ -1386,6 +1388,25 @@ fn many_steps_leave_room_for_the_buttons() {
         // It stands after 32 of 60.
         let middle = line().absolute_position().y + line().size().height * 32.5 / 60.0;
         assert!((top - 8.0..top + tall + 8.0).contains(&middle), "{middle}");
+        // And the whole sentence can be read.
+        let failure = fixture.screen().get_failure();
+        let sentence = || fixture.part(AccessibleRole::Text, &failure);
+        while !fixture.frame.get_searching() {
+            fixture.press(Key::Tab);
+        }
+        let paste = say(&fixture.bench.borrow().lang, "paste");
+        let limit = fixture.part(AccessibleRole::Button, &paste);
+        let limit = limit.absolute_position().y;
+        let end = || sentence().absolute_position().y + sentence().size().height;
+        fixture.press(Key::Tab);
+        for _ in 0..4 {
+            fixture.press(Key::End);
+            if end() <= limit {
+                break;
+            }
+            fixture.press(Key::Tab);
+        }
+        assert!(end() <= limit, "{} {limit}", end());
     }
 }
 
@@ -1538,12 +1559,16 @@ fn a_long_text_is_scrolled_by_keyboard() {
     assert_eq!(fixture.pasted(), [text.to_uppercase()]);
 
     // Another result starts at its top.
-    assert!(top(&shown) < before - 50.0);
-    fixture.press(Key::Backspace);
-    fixture.write("title");
-    let result = fixture.screen().get_result().text;
-    assert_ne!(result, shown);
-    assert_eq!(top(&result), before);
+    fixture.times(5, Key::Backspace);
+    fixture.times(3, Key::DownArrow);
+    assert_eq!(fixture.picked(), "Title Case");
+    let title = fixture.screen().get_result().text;
+    fixture.times(2, Key::Tab);
+    fixture.press(Key::PageDown);
+    fixture.times(2, Key::Backtab);
+    assert!(top(&title) < before - 50.0);
+    fixture.times(2, Key::UpArrow);
+    assert_eq!(top(&shown), before);
 }
 
 #[test]
@@ -1737,6 +1762,29 @@ fn pictures() {
             Box::new(|f| f.press(Key::DownArrow)),
         ),
         (
+            "many-steps",
+            normal,
+            "en",
+            Some(guests),
+            Box::new(|f| {
+                for _ in 0..8 {
+                    f.press(Key::DownArrow);
+                    f.with_control(Key::Return);
+                }
+            }),
+        ),
+        (
+            "waiting",
+            normal,
+            "en",
+            Some(guests),
+            Box::new(|f| {
+                f.times(3, Key::DownArrow);
+                f.bench.borrow_mut().slow = true;
+                f.press(Key::DownArrow);
+            }),
+        ),
+        (
             "json",
             normal,
             "en",
@@ -1804,6 +1852,19 @@ fn pictures() {
             "en",
             Some(guests),
             Box::new(|f| f.write("sort")),
+        ),
+        (
+            "small-failed-step",
+            (480, 260),
+            "de",
+            Some(json),
+            Box::new(|f| {
+                for _ in 0..5 {
+                    f.write("json verk");
+                    f.with_control(Key::Return);
+                }
+                f.write("base64 dek");
+            }),
         ),
         (
             "small-steps",
