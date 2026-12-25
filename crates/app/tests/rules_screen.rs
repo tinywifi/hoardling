@@ -393,6 +393,11 @@ impl Rule {
         }
     }
 
+    /// It writes something else into copies, and does not only take from them.
+    fn rewrites(&self) -> bool {
+        matches!(self, Rule::Clean(rule) if !rule.pattern.is_empty() && !rule.replace.is_empty())
+    }
+
     fn write(&mut self, field: usize, text: &str) {
         let name = text.trim().to_string();
         let maybe = (!name.is_empty()).then(|| name.clone());
@@ -476,6 +481,9 @@ struct Kept {
     rule: Rule,
     /// Somebody added it and has not closed it on purpose since.
     unfinished: bool,
+    /// The rule with a text that stood in a field when the window went away. It does not count until
+    /// it is handed over.
+    typed: Option<Rule>,
 }
 
 impl Kept {
@@ -485,6 +493,20 @@ impl Kept {
     fn waits(&self) -> bool {
         let removes = matches!(&self.rule, Rule::Clean(rule) if rule.replace.is_empty());
         self.unfinished && (removes || self.rule.is_blank())
+    }
+
+    /// The rule with another text in one of its fields, or the key of the sentence that says why the
+    /// text is not taken.
+    fn with(&self, field: usize, text: &str) -> Result<Rule, &'static str> {
+        let mut rule = self.rule.clone();
+        rule.write(field, text);
+        // Only a new one may be without its text. What protected something would be gone otherwise.
+        let loses = !self.rule.lacks_something() && rule.lacks_something()
+            || !self.rule.is_blank() && rule.is_blank();
+        match loses && text.trim().is_empty() {
+            true => Err("rules.unfinished"),
+            false => Ok(rule),
+        }
     }
 }
 
@@ -599,6 +621,7 @@ impl Desk {
                         id: self.next_id(),
                         rule,
                         unfinished: false,
+                        typed: None,
                     },
                 });
             }
@@ -831,6 +854,10 @@ impl Desk {
                     true => self.lang.say("rules.unfinished", &[]).into(),
                     false => wrong,
                 },
+                pending: match kept.typed.is_some() && !waits {
+                    true => say(&self.lang, "pending"),
+                    false => "".into(),
+                },
             }
         };
         self.all(list).iter().map(row).collect()
@@ -913,6 +940,7 @@ impl Desk {
                 cost: "".into(),
             },
             value: value.into(),
+            pending: false,
             hint: match key {
                 "only-app" => say(lang, "every-app"),
                 _ => "".into(),
@@ -939,6 +967,15 @@ impl Desk {
                 _ => vec![field("app", name)],
             },
         }
+    }
+
+    /// Those of an open rule. What was typed before the window went away stands there again.
+    fn open_fields(&self, list: &str, kept: &Kept) -> Vec<RuleField> {
+        let mut rows = self.field_rows(list, kept.typed.as_ref().unwrap_or(&kept.rule));
+        for (row, old) in rows.iter_mut().zip(self.field_rows(list, &kept.rule)) {
+            row.pending = row.value != old.value;
+        }
+        rows
     }
 
     fn part_rows(&self, rule: &Rule) -> Vec<RuleSwitch> {
@@ -971,14 +1008,8 @@ impl Desk {
     /// The key of the sentence that says why the text is not taken.
     fn edit(&mut self, id: i32, field: usize, text: &str) -> Result<(), &'static str> {
         let kept = self.kept_mut(id).ok_or("rules-screen.gone")?;
-        let mut rule = kept.rule.clone();
-        rule.write(field, text);
-        // Only a new one may be without its text. What protected something would be gone otherwise.
-        let loses = !kept.rule.lacks_something() && rule.lacks_something()
-            || !kept.rule.is_blank() && rule.is_blank();
-        if loses && text.trim().is_empty() {
-            return Err("rules.unfinished");
-        }
+        let rule = kept.with(field, text)?;
+        kept.typed = None;
         if rule != kept.rule {
             kept.rule = rule;
             self.commit();
@@ -986,15 +1017,43 @@ impl Desk {
         Ok(())
     }
 
-    /// Without Enter or Esc.
-    fn put_aside(&mut self, id: i32) {
+    /// The window went away while this text stands in a field. A new rule takes it, since the person
+    /// may be gone for good. One that is in force goes on as it was, because a letter typed over its
+    /// pattern can match nearly every copy. One for clean-up must not begin to change copies either.
+    fn look_away(&mut self, id: i32, field: usize, text: &str) {
+        let Some(kept) = self.kept_mut(id).filter(|kept| kept.unfinished) else {
+            return;
+        };
+        if let Ok(rule) = kept.with(field, text)
+            && !rule.rewrites()
+        {
+            kept.typed = None;
+            kept.rule = rule;
+            self.commit();
+        }
+    }
+
+    /// Without Enter or Esc. What does not count yet stays with the rule.
+    fn put_aside(&mut self, id: i32, field: Option<usize>, text: &str) {
+        if let Some(field) = field {
+            self.look_away(id, field, text);
+        }
         self.open = 0;
         let Some(kept) = self.kept_mut(id) else {
             return;
         };
+        let typed = field.and_then(|field| kept.with(field, text).ok());
+        kept.typed = typed.filter(|rule| *rule != kept.rule);
         kept.unfinished = kept.waits();
         if kept.unfinished && kept.rule.is_blank() {
             self.remove(id);
+        }
+    }
+
+    /// Back to the text that counts.
+    fn drop_typed(&mut self, id: i32) {
+        if let Some(kept) = self.kept_mut(id) {
+            kept.typed = None;
         }
     }
 
@@ -1034,6 +1093,7 @@ impl Desk {
                 id,
                 rule,
                 unfinished,
+                typed: None,
             }),
             None => return 0,
         }
@@ -1102,6 +1162,7 @@ impl Desk {
         let Some(kept) = self.kept_mut(id) else {
             return;
         };
+        kept.typed = None;
         if kept.unfinished && kept.rule.is_blank() {
             self.remove(id);
             return;
@@ -1274,7 +1335,7 @@ impl Desk {
         if let Some((list, at)) = self.find(self.open) {
             let kept = &self.all(list)[at];
             let same = |a: &RuleField, b: &RuleField| a.help.label == b.help.label;
-            bring(&self.fields, self.field_rows(list, &kept.rule), same);
+            bring(&self.fields, self.open_fields(list, kept), same);
             bring(&self.parts, self.part_rows(&kept.rule), |a, b| a.id == b.id);
         }
         // Without the settings it is not known what to leave out, and no rule is to blame for that.
@@ -1318,7 +1379,7 @@ impl Desk {
         self.parts = Rc::default();
         if let Some((list, at)) = self.find(id) {
             let kept = &self.all(list)[at];
-            self.fields.extend(self.field_rows(list, &kept.rule));
+            self.fields.extend(self.open_fields(list, kept));
             self.parts.extend(self.part_rows(&kept.rule));
         }
         rules.set_fields(self.fields.clone().into());
@@ -1449,12 +1510,20 @@ fn connect(frame: &Frame, desk: &Rc<RefCell<Desk>>) {
         desk.switch_part(id, &part, on);
         desk.draw(&rules);
     });
+    on!(on_looked_away, |desk, rules, id, field, text| {
+        desk.look_away(id, field as usize, &text);
+        desk.draw(&rules);
+    });
+    on!(on_dropped, |desk, rules, id| {
+        desk.drop_typed(id);
+        desk.draw(&rules);
+    });
     on!(on_closed, |desk, rules, id| {
         desk.close(id);
         desk.draw(&rules);
     });
-    on!(on_put_aside, |desk, rules, id| {
-        desk.put_aside(id);
+    on!(on_put_aside, |desk, rules, id, field, text| {
+        desk.put_aside(id, usize::try_from(field).ok(), &text);
         desk.draw(&rules);
     });
     on!(on_removed, |desk, rules, id| {
@@ -3441,6 +3510,27 @@ fn a_clean_up_rule_without_its_replacement_is_only_put_aside() {
         assert_eq!(fixture.listed(), [""; 0], "{way}");
     }
 
+    // Half of a replacement is none either.
+    begin("teh");
+    fixture.press(Key::Return);
+    fixture.write("t");
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    assert_eq!(fixture.cleaned("teh cat"), "teh cat");
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.write("h");
+    fixture.hide();
+    assert_eq!(fixture.cleaned("teh cat"), "teh cat");
+    fixture.enter_list("clean");
+    is_unfinished("teh", "half");
+    fixture.press(Key::Return);
+    let field = fixture.part(AccessibleRole::TextInput, "Replace with");
+    assert_eq!(field.accessible_value().unwrap(), "th");
+    fixture.write("e");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.cleaned("teh cat"), "the cat");
+    fixture.press(Key::Escape);
+    fixture.press(Key::Delete);
+
     // "Undo" brings back what was there, and that did not count.
     begin("teh");
     fixture.press(Key::Return);
@@ -3455,6 +3545,195 @@ fn a_clean_up_rule_without_its_replacement_is_only_put_aside() {
     click(AccessibleRole::ListItem, "teh");
     assert_eq!(fixture.cleaned("teh cat"), " cat");
     assert!(!fixture.says(&missing));
+
+    // A space is a replacement, and counts while the rule is still open.
+    begin("_");
+    fixture.press(Key::Return);
+    fixture.write(" ");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.spot(), RuleSpot::Inside);
+    assert_eq!(fixture.cleaned("a_b"), "a b");
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    assert_eq!(fixture.cleaned("a_b"), "a b");
+}
+
+#[test]
+fn a_change_does_not_count_because_the_window_goes() {
+    let fixture = Fixture::new(lived_in());
+    let pending = say(&fixture.desk.borrow().lang, "pending");
+    type Case = (&'static str, usize, usize, &'static str, fn(&mut Settings));
+    // The kind, the rule, the field, its label, and the settings with the change.
+    let cases: [Case; 8] = [
+        ("apps", 0, 0, "App", |s| s.skip_apps[0] = "t".into()),
+        ("text", 2, 0, "Pattern", |s| {
+            s.skip_patterns[2].pattern = "t".into();
+        }),
+        ("text", 2, 1, "Only in this app", |s| {
+            s.skip_patterns[2].app = Some("t".into());
+        }),
+        ("formats", 1, 0, "App", |s| {
+            s.app_formats[1].app = "t".into()
+        }),
+        ("groups", 0, 0, "Pattern", |s| {
+            s.file_rules[0].pattern = Some("t".into());
+        }),
+        ("groups", 0, 2, "Group", |s| {
+            s.file_rules[0].group = strings(&["t"]);
+        }),
+        ("clean", 0, 0, "Pattern", |s| {
+            s.clean_replace[0].pattern = "t".into();
+        }),
+        ("clean", 0, 1, "Replace with", |s| {
+            s.clean_replace[0].replace = "t".into();
+        }),
+    ];
+    for (kind, rule, field, label, change) in cases {
+        let what = format!("{label} of {kind}");
+        let stands = || {
+            let field = fixture.part(AccessibleRole::TextInput, label);
+            let value = field.accessible_value().unwrap().to_string();
+            (value, fixture.spot())
+        };
+        let go = || {
+            fixture.enter_list(kind);
+            fixture.times(rule, Key::DownArrow);
+        };
+        let write = || {
+            fixture.press(Key::Return);
+            fixture.times(field, Key::Return);
+            let old = stands().0;
+            fixture.write("t");
+            old
+        };
+        let draft = ("t".to_string(), RuleSpot::Draft);
+        go();
+        let old = write();
+        // Behind another window it stays where it is.
+        fixture.send(WindowEvent::WindowActiveChanged(false));
+        assert_eq!(fixture.settings(), lived_in(), "{what}");
+        fixture.send(WindowEvent::WindowActiveChanged(true));
+        assert_eq!(stands(), draft, "{what}");
+        // Hidden, and once more without a look at it.
+        fixture.hide();
+        fixture.hide();
+        assert_eq!(fixture.settings(), lived_in(), "{what}");
+        go();
+        assert!(fixture.says(&pending), "{what}");
+        fixture.press(Key::Return);
+        assert!(!fixture.says(&pending), "{what}");
+        assert_eq!(stands(), draft, "{what}");
+        // Hidden while it stands there again.
+        fixture.hide();
+        go();
+        assert!(fixture.says(&pending), "{what}");
+        // Esc gives it up, and the next one closes the rule.
+        fixture.press(Key::Return);
+        fixture.press(Key::Escape);
+        assert_eq!(stands(), (old, RuleSpot::Inside), "{what}");
+        fixture.press(Key::Escape);
+        assert_eq!(fixture.spot(), RuleSpot::Rule, "{what}");
+        assert!(!fixture.says(&pending), "{what}");
+        fixture.hide();
+        go();
+        assert!(!fixture.says(&pending), "{what}");
+        assert_eq!(fixture.settings(), lived_in(), "{what}");
+        // Enter brings it into force.
+        write();
+        fixture.hide();
+        go();
+        fixture.press(Key::Return);
+        fixture.press(Key::Return);
+        let mut changed = lived_in();
+        change(&mut changed);
+        assert_eq!(fixture.settings(), changed, "{what}");
+        fixture.hide();
+        go();
+        assert!(!fixture.says(&pending), "{what}");
+        fixture.change_elsewhere(lived_in());
+    }
+}
+
+#[test]
+fn a_change_that_waits_is_handed_over_like_any_text() {
+    let fixture = Fixture::new(lived_in());
+    let pending = say(&fixture.desk.borrow().lang, "pending");
+    let acme = r"\bACME-\d{5}\b";
+    let row = format!("{acme}, only in Slack.exe");
+    let pattern = || fixture.settings().skip_patterns[2].pattern.clone();
+    let go = || {
+        fixture.enter("text");
+        fixture.times(2, Key::DownArrow);
+    };
+    let put_aside = || {
+        go();
+        fixture.press(Key::Return);
+        fixture.write("t");
+        fixture.hide();
+        go();
+        assert_eq!(pattern(), acme);
+        assert!(fixture.says(&pending));
+    };
+    let click = |label: &str| fixture.click(&fixture.part(AccessibleRole::ListItem, label));
+    let ways: [(&str, &dyn Fn()); 6] = [
+        ("t", &|| fixture.press(Key::Tab)),
+        ("t", &|| fixture.press(Key::Backtab)),
+        ("t", &|| click(&row)),
+        ("t", &|| click("Card numbers")),
+        ("t", &|| click("Formats, 2 rules")),
+        // The caret is behind it.
+        ("tu", &|| {
+            fixture.write("u");
+            fixture.press(Key::Return);
+        }),
+    ];
+    for (at, (expected, go_on)) in ways.into_iter().enumerate() {
+        put_aside();
+        fixture.press(Key::Return);
+        go_on();
+        assert_eq!(pattern(), expected, "way {at}");
+        fixture.enter("text");
+        assert!(!fixture.says(&pending), "way {at}");
+        fixture.change_elsewhere(lived_in());
+    }
+
+    // It stays with its rule when others change, and when the rule goes and comes back.
+    put_aside();
+    let mut settings = lived_in();
+    settings.skip_patterns.remove(0);
+    fixture.change_elsewhere(settings.clone());
+    assert!(fixture.says(&pending));
+    fixture.press(Key::Delete);
+    assert!(!fixture.says(&pending));
+    fixture.click(&fixture.pointer_word("Undo"));
+    assert!(fixture.says(&pending));
+    assert_eq!(fixture.settings(), settings);
+    fixture.change_elsewhere(lived_in());
+
+    // A window that is behind another one can hide too.
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.write("t");
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    fixture.frame.invoke_leave();
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.frame.invoke_open();
+    fixture.enter("apps");
+    assert!(fixture.says(&pending));
+    // The rule goes on as it was, so nothing is wrong with it.
+    let row = fixture.part(AccessibleRole::ListItem, "KeePassXC.exe");
+    assert_eq!(row.accessible_description().unwrap(), pending);
+    fixture.part(AccessibleRole::ListItem, "Apps and windows, 4 rules");
+    assert_eq!(fixture.settings(), lived_in());
+
+    // Nothing at all is no text to keep.
+    fixture.press(Key::Return);
+    fixture.press(Key::Escape);
+    fixture.write("x");
+    fixture.press(Key::Backspace);
+    fixture.hide();
+    fixture.enter("apps");
+    assert!(!fixture.says(&pending));
+    assert_eq!(fixture.settings(), lived_in());
 }
 
 #[test]
@@ -3762,6 +4041,15 @@ fn pictures() {
         f.hide();
         f.enter_list("clean");
         f.press(Key::DownArrow);
+    };
+    let waiting = |f: &Fixture| {
+        f.enter("text");
+        f.times(2, Key::DownArrow);
+        f.press(Key::Return);
+        f.write("t");
+        f.hide();
+        f.enter("text");
+        f.times(2, Key::DownArrow);
     };
     let mail = "Hi Mira, please book the train with 4111 1111 1111 1111, valid until 04/28. The seats are in coach 7. Thanks!";
     let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5de}\u{5d9}\u{5e8}\u{5d4}, \u{5d4}\u{5db}\u{5e8}\u{5d8}\u{5d9}\u{5e1} \u{5d4}\u{5d5}\u{5d0} 5500 0000 0000 0004 \u{5d5}\u{5d4}\u{5e8}\u{5db}\u{5d1}\u{5ea} \u{5de}\u{5d2}\u{5d9}\u{5e2}\u{5d4} \u{5d1}-14:20";
@@ -4106,12 +4394,20 @@ fn pictures() {
             lived_in(),
             Box::new(unfinished),
         ),
+        ("text-pending", normal, "en", lived_in(), Box::new(waiting)),
         (
             "small-unfinished",
             (480, 260),
             "de",
             lived_in(),
             Box::new(unfinished),
+        ),
+        (
+            "small-pending",
+            (480, 260),
+            "de",
+            lived_in(),
+            Box::new(waiting),
         ),
         (
             "small-test",

@@ -29,6 +29,8 @@ export struct RuleRow {
     detail: string,
     // Why it cannot be used.
     problem: string,
+    // Says that something typed into it does not count yet, and what brings it into force.
+    pending: string,
 }
 
 export struct ReadyRule {
@@ -60,6 +62,8 @@ export struct RuleField {
     hint: string,
     // It is a pattern.
     code: bool,
+    // The value was typed before the window went away, and does not count yet.
+    pending: bool,
 }
 
 export struct RuleSwitch {
@@ -141,11 +145,16 @@ export global Rules {
     // True if the text is taken. The same text may come twice.
     callback edited(rule: int, field: int, text: string) -> bool;
     callback part-switched(rule: int, part: string, on: bool);
+    // The window went behind another one while this text stands in a field, where it stays. Only a new
+    // rule takes it now.
+    callback looked-away(rule: int, field: int, text: string);
+    // Esc gave up what was pending.
+    callback dropped(rule: int);
     // Closed on purpose, with Enter, Esc or a click on its row. A new one that is still empty goes.
     callback closed(rule: int);
-    // The window hides, or the person went on to something else. A rule without all that it needs stays
-    // out of force.
-    callback put-aside(rule: int);
+    // The window hides, or the person went on to something else. The text of this field was not handed
+    // over. It is -1 if there is none. A rule without all that it needs stays out of force.
+    callback put-aside(rule: int, field: int, text: string);
     callback removed(rule: int);
     // Puts the rule back that was removed last.
     callback undone();
@@ -161,7 +170,7 @@ global State {
     // The control in focus, by a name of its own, and what its keys work on.
     in-out property <string> focused;
     in-out property <RuleSpot> spot;
-    // What was typed into the field in focus.
+    // The field of the open rule whose text was not handed over yet, or -1, and that text.
     in-out property <int> field;
     in-out property <string> draft;
     // The rule whose last text was not taken. Its list may be another one by the time somebody looks.
@@ -453,7 +462,7 @@ component RuleRows inherits Described {
             if root.then == Then.close {
                 Rules.closed(open);
             } else if root.then != Then.remove || open != root.rule {
-                Rules.put-aside(open);
+                Rules.put-aside(open, -1, "");
             }
         }
         if root.then == Then.remove {
@@ -481,6 +490,7 @@ component RuleRows inherits Described {
 
     function begin(rule: int) {
         root.turn = -1;
+        State.field = -1;
         Rules.opened(rule);
         State.list = root.list.id;
         State.rule = rule;
@@ -638,7 +648,7 @@ component RuleRows inherits Described {
 
                 accessible-role: list-item;
                 accessible-label: rule.detail.is-empty ? row.name : row.name + ", " + rule.detail;
-                accessible-description: rule.problem;
+                accessible-description: rule.problem.is-empty ? rule.pending : rule.problem;
                 accessible-item-index: row.place;
                 accessible-item-selectable: true;
                 accessible-item-selected: root.current == row.place;
@@ -669,18 +679,22 @@ component RuleRows inherits Described {
                 for field[place] in Rules.fields: TextLine {
                     property <bool> wanted: root.turn == place;
                     property <string> draft: self.accessible-value;
-                    property <RuleSpot> at: !self.focused ? RuleSpot.elsewhere : self.draft != field.value ? RuleSpot.draft : RuleSpot.inside;
+                    property <bool> waiting: self.draft != field.value || field.pending;
+                    property <RuleSpot> at: !self.focused ? RuleSpot.elsewhere : self.waiting ? RuleSpot.draft : RuleSpot.inside;
+                    property <int> moves: Describe.moves;
 
                     help: field.help;
                     value: field.value;
                     hint: field.hint;
                     refusal: Rules.refusal;
-                    preselected: true;
+                    preselected: !field.pending;
                     code: field.code;
                     function keep-draft() {
-                        if self.at == RuleSpot.draft {
+                        if self.waiting {
                             State.field = place;
                             State.draft = self.draft;
+                        } else if State.field == place {
+                            State.field = -1;
                         }
                     }
                     function take(text: string) -> bool {
@@ -699,18 +713,24 @@ component RuleRows inherits Described {
                         self.keep-draft();
                         State.stand("field " + place, self.at);
                     }
-                    // A field notices only a focus that moves on inside the window. When the window
-                    // loses it, the person may be gone for good.
+                    // A field notices only a focus that moves on inside the window.
                     changed focused => {
                         if !self.focused && self.draft != field.value && State.rule == rule.id {
-                            Rules.edited(rule.id, place, self.draft);
+                            Rules.looked-away(rule.id, place, self.draft);
+                        }
+                    }
+                    // And it hands over only what was typed since it is there. Enter moves the focus too.
+                    changed moves => {
+                        if field.pending && !self.focused {
+                            self.take(self.draft);
                         }
                     }
                     init => {
-                        if place == 0 {
+                        if place == 0 || field.pending {
                             self.focus();
-                            State.stand("field 0", RuleSpot.inside);
+                            State.stand("field " + place, field.pending ? RuleSpot.draft : RuleSpot.inside);
                         }
+                        self.keep-draft();
                     }
                     changed wanted => {
                         if self.wanted {
@@ -756,6 +776,8 @@ component RuleRows inherits Described {
 
             // While the rule is open its field says so.
             if State.refused == rule.id && !row.open: Wrong { text: Rules.refusal; }
+
+            if !rule.pending.is-empty && !row.open: Wrong { text: rule.pending; }
 
             if row.replaced && !rule.problem.is-empty: Wrong { text: rule.problem; }
 
@@ -929,7 +951,7 @@ export component RulesScreen inherits Rectangle {
 
     // For another screen and for hiding the window. Nothing is left to do after it, so what was
     // written can be saved and the screen can go. A window that only stands behind another one keeps
-    // the rule open, since people look for names there.
+    // the rule open with what is typed in it, since people look for names there.
     public function leave() {
         root.close-rule();
         Rules.left();
@@ -938,11 +960,8 @@ export component RulesScreen inherits Rectangle {
     function close-rule() {
         let open = State.rule;
         if open != 0 {
-            if State.spot == RuleSpot.draft {
-                Rules.edited(open, State.field, State.draft);
-            }
             State.rule = 0;
-            Rules.put-aside(open);
+            Rules.put-aside(open, State.field, State.draft);
         }
     }
 
@@ -1028,8 +1047,13 @@ export component RulesScreen inherits Rectangle {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(event) => {
+            // The field itself only gives up what was typed since it is there.
             if event.text == Key.Escape && State.rule != 0 {
-                State.close += 1;
+                if State.spot == RuleSpot.draft {
+                    Rules.dropped(State.rule);
+                } else {
+                    State.close += 1;
+                }
                 return accept;
             }
             let pages = event.text == Key.PageUp ? -1 : event.text == Key.PageDown ? 1 : 0;
