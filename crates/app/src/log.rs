@@ -135,16 +135,43 @@ fn append(path: &Path, line: &str) -> io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     let line = format!("{line}\n");
-    let size = fs::metadata(path).map_or(0, |file| file.len());
-    if size + line.len() as u64 > MOST_BYTES {
-        fs::write(path, newer_half(path)?)?;
+    let mut file = open(
+        path,
+        OpenOptions::new().read(true).append(true).create(true),
+    )?;
+    if file.metadata()?.len() + line.len() as u64 > MOST_BYTES {
+        let half = newer_half(&mut file)?;
+        let mut rewrite = open(path, OpenOptions::new().write(true))?;
+        rewrite.set_len(0)?;
+        rewrite.write_all(&half)?;
     }
-    let mut file = OpenOptions::new().append(true).create(true).open(path)?;
     file.write_all(line.as_bytes())
 }
 
-fn newer_half(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
+// Fails on a link. Any program of the person could put one here, to have a protected file written
+// over while Hoardling runs as administrator.
+fn open(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(options, libc::O_NOFOLLOW);
+    // Windows opens the link itself with this, and it is refused below.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        options,
+        windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT.0,
+    );
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(io::Error::other("the log is a link"));
+        }
+    }
+    Ok(file)
+}
+
+fn newer_half(file: &mut File) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::End(-(MOST_BYTES as i64 / 2)))?;
     let mut half = Vec::new();
     file.take(MOST_BYTES / 2).read_to_end(&mut half)?;
@@ -189,6 +216,23 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         let notes: Vec<_> = text.lines().map(|l| l.rsplit(' ').next()).collect();
         assert_eq!(notes, [Some("first"), Some("second")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, other) = (dir.path().join(FILE), dir.path().join("other"));
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        let mut log = Log::at(Some(path.clone()));
+        log.add(line("test", "one"));
+        assert!(!other.exists());
+        // A full log is cut in half, which writes too.
+        let full = "x\n".repeat(MOST_BYTES as usize);
+        fs::write(&other, &full).unwrap();
+        log.add(line("test", "two"));
+        assert_eq!(fs::read_to_string(&other).unwrap(), full);
+        assert_eq!(log.lines.len(), 2);
     }
 
     #[test]
