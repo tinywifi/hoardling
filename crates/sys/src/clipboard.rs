@@ -82,6 +82,9 @@ pub struct Copied {
     /// give that of a newer copy.
     pub number: i64,
     pub too_large: Vec<TooLarge>,
+    /// The other formats that were wanted and are not in the capture: they came too
+    /// slowly, not at all or broken.
+    pub missing: Vec<String>,
 }
 
 impl Copied {
@@ -99,6 +102,7 @@ impl fmt::Debug for Copied {
             .field("source", &self.source)
             .field("others", &self.others.len())
             .field("too_large", &self.too_large)
+            .field("missing", &self.missing)
             .finish()
     }
 }
@@ -156,6 +160,15 @@ pub(crate) fn assemble(
     if formats.is_empty() && !reads.is_empty() {
         return not_saved("the last copy", !too_large.is_empty());
     }
+    let mut missing: Vec<String> = Vec::new();
+    for name in reads {
+        let is_told = formats.iter().any(|format| format.name == name)
+            || too_large.iter().any(|large| large.format == name)
+            || missing.contains(&name);
+        if !is_told {
+            missing.push(name);
+        }
+    }
     let capture = Capture {
         formats,
         source_app: source.program.clone().or_else(|| source.path.clone()),
@@ -170,6 +183,7 @@ pub(crate) fn assemble(
         others,
         number,
         too_large,
+        missing,
     }))
 }
 
@@ -379,6 +393,28 @@ mod tests {
             message(large),
             "the text of the last copy is larger than 80 MB, so it was not saved"
         );
+    }
+
+    #[test]
+    fn what_did_not_come_is_named() {
+        let formats = vec![format("text/plain", b"hi"), format("win:Other", b"1")];
+        // On macOS every file is an item with that name.
+        let reads = [
+            "text/plain",
+            "text/html",
+            "image/png",
+            "text/uri-list",
+            "text/uri-list",
+            "win:Other",
+        ];
+        let mut taken = taken(formats, &reads);
+        taken.too_large.push(TooLarge {
+            format: "image/png".to_string(),
+            bytes: None,
+        });
+        let copied = assemble(taken, Fields::default(), Source::default(), Vec::new());
+        let copied = copied.unwrap().unwrap();
+        assert_eq!(copied.missing, ["text/html", "text/uri-list"]);
     }
 
     #[test]

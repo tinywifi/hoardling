@@ -655,9 +655,10 @@ fn a_text_that_has_arrived_is_saved_without_a_format_that_never_ends() {
     let takes = move |id| Duration::from_secs(if id == rtf { 4 } else { 0 });
     let owner = Owner::slow(items, Duration::ZERO, takes);
     let started = Instant::now();
-    let capture = read_capture();
+    let copied = read().unwrap().unwrap();
     assert!(started.elapsed() < Duration::from_millis(3800));
-    assert_eq!(names(&capture), ["text/plain"]);
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    assert_eq!(copied.missing, ["text/rtf"]);
     assert_eq!(owner.asked(), [CF_UNICODETEXT, rtf]);
 }
 
@@ -672,7 +673,9 @@ fn after_a_second_nothing_more_is_asked_of_a_copy_with_a_text() {
     ];
     let takes = move |id| Duration::from_millis(if id == html { 1200 } else { 0 });
     let owner = Owner::slow(items, Duration::ZERO, takes);
-    assert_eq!(names(&read_capture()), ["text/plain", "text/html"]);
+    let copied = read().unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain", "text/html"]);
+    assert_eq!(copied.missing, ["text/rtf"]);
     assert_eq!(owner.asked(), [CF_UNICODETEXT, html]);
 }
 
@@ -750,7 +753,9 @@ fn broken_bitmap_and_html_header_are_skipped() {
         (format_id("HTML Format"), header.to_vec()),
         (CF_UNICODETEXT, utf16z("hi")),
     ]);
-    assert_eq!(names(&read_capture()), ["text/plain"]);
+    let copied = read().unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    assert_eq!(copied.missing, ["text/html", "image/png"]);
 
     // Nothing is left, and the person has to hear about it.
     raw_set(&[(CF_DIBV5, lying.clone()), (CF_DIB, vec![0; 40])]);

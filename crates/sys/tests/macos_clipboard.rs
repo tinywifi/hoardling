@@ -179,7 +179,9 @@ fn broken_bitmap_is_skipped() {
         ("public.tiff", b"broken too"),
         ("public.utf8-plain-text", b"hi"),
     ]]);
-    assert_eq!(names(&read_capture()), ["text/plain"]);
+    let copied = read().expect("read").expect("a capture");
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    assert_eq!(copied.missing, ["image/png"]);
 
     // Nothing is left, and the person has to hear about it.
     copy_elsewhere(&[&[("public.png", b"broken")]]);
