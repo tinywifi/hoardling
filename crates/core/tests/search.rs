@@ -351,6 +351,43 @@ fn file_lists_are_searched_by_name() {
 }
 
 #[test]
+fn an_app_is_found_by_the_name_that_people_know() {
+    let mut store = Store::in_memory().unwrap();
+    store
+        .add(&clip("one", Some("com.apple.mail"), NOW))
+        .unwrap();
+    store
+        .add(&clip("two", Some("com.google.Chrome"), NOW))
+        .unwrap();
+    assert!(find(&store, "app:chrome") == ["two"] && find(&store, "app:Aperçu").is_empty());
+    store.set_app_name("com.apple.mail", "Aperçu Mail").unwrap();
+    store
+        .set_app_name("com.google.Chrome", "Google Chrome")
+        .unwrap();
+    // The clips from before are found as well.
+    assert_eq!(find(&store, "app:APERÇU"), ["one"]);
+    assert_eq!(find(&store, "one app:\"aperçu m\""), ["one"]);
+    assert_eq!(find(&store, "app:apple.mail"), ["one"]);
+    assert_eq!(find(&store, "app:com."), ["two", "one"]);
+    // The name is another one when the language of the system is.
+    store.set_app_name("com.apple.mail", "Vorschau").unwrap();
+    assert_eq!(find(&store, "app:vorschau"), ["one"]);
+    assert!(find(&store, "app:aperçu").is_empty());
+
+    let one = store.recent(2, None).unwrap()[1].id;
+    store.delete_now(&[one]).unwrap();
+    while store.compact(100).unwrap() != CleanUp::Done {}
+    store
+        .add(&clip("three", Some("com.apple.mail"), NOW))
+        .unwrap();
+    assert!(
+        find(&store, "app:vorschau").is_empty(),
+        "the name is still there"
+    );
+    assert_eq!(find(&store, "app:google"), ["two"]);
+}
+
+#[test]
 #[ignore]
 fn search_speed() {
     let dir = tempfile::tempdir().unwrap();

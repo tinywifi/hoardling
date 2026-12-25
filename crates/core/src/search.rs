@@ -155,6 +155,18 @@ impl Store {
         self.search_budget = budget;
     }
 
+    /// The name that people know an app by, so that `app:` finds its clips by that as
+    /// well. For macOS, where `source_app` holds the identifier.
+    pub fn set_app_name(&mut self, source_app: &str, name: &str) -> Result<(), Error> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO apps (id, name) VALUES (?1, ?2)
+                 ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name",
+            )?
+            .execute([source_app, name])?;
+        Ok(())
+    }
+
     /// Like `search`, with the same 256 KiB limit on the text of each clip, but
     /// says when a match may be missing because of that limit or the budget. The
     /// budget is for searches that look at every clip: patterns, texts of one or
@@ -613,7 +625,13 @@ impl Sql {
         ] {
             if let Some(part) = part {
                 let n = sql.bind(fold(part).into());
-                sql.conds.push(format!("holds(c.{column}, ?{n})"));
+                let mut cond = format!("holds(c.{column}, ?{n})");
+                if column == "source_app" {
+                    cond = format!(
+                        "({cond} OR c.source_app IN (SELECT id FROM apps WHERE holds(name, ?{n})))"
+                    );
+                }
+                sql.conds.push(cond);
             }
         }
         if q.kept {
@@ -1021,7 +1039,7 @@ mod tests {
     #[test]
     fn hits_come_out_of_the_index_newest_first() {
         let store = Store::in_memory().unwrap();
-        for input in ["abc", "kind:text since:1d app:x abc"] {
+        for input in ["abc", "kind:text since:1d window:x abc"] {
             let q = Query::parse(input, 0, 0).unwrap();
             let sql = hits_sql(&q, "abc".into(), ALL_PLACES);
             let text = format!("EXPLAIN QUERY PLAN {}", list_sql(HITS, "t.rowid", &sql, 10));

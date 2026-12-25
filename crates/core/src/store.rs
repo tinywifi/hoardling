@@ -163,6 +163,10 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     // The clips stay as they are. The numbers are INDEX_DAMAGED, with which
     // `compact` makes the index again in small steps, and INDEX_GIVEN_UP.
     "CREATE INDEX clips_used ON clips(used_at, seq) WHERE deleted_at IS NULL;
+    CREATE TABLE apps (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL
+    ) WITHOUT ROWID;
     INSERT INTO meta (key, value)
         SELECT 'reindex', 9223372036854775807 WHERE EXISTS (SELECT 1 FROM clips)
         ON CONFLICT (key) DO UPDATE SET value = excluded.value
@@ -896,6 +900,12 @@ impl Store {
 
     // The index is clean, so what is left lies on free pages and in the log.
     fn end_scrub(&self, pending: i64) -> rusqlite::Result<()> {
+        let unused = self.conn.execute(
+            "DELETE FROM apps WHERE id NOT IN
+                 (SELECT source_app FROM clips WHERE source_app IS NOT NULL)",
+            [],
+        );
+        self.past(is_damage, unused)?;
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         // A delete since the start of this step has changed the count.
         if meta(&tx, SCRUB_KEY)? != Some(pending) {
