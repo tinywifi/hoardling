@@ -136,7 +136,8 @@ pub struct Ran {
     pub step: Step,
     /// When to call `run` again. `None`: not before the settings change.
     pub again_in: Option<Duration>,
-    /// `Trouble::Foreign` the first time that it is so, whatever the step is.
+    /// `Trouble::Foreign` the first time that it is so, whatever the step is. `BackupPlan::foreign`
+    /// says whether it still is.
     pub foreign: Option<Trouble>,
 }
 
@@ -154,7 +155,7 @@ pub struct BackupPlan {
     failure: Option<Failure>,
     /// The backup folder about which `Trouble::NotFlushed` was told.
     unflushed: Option<String>,
-    /// The one about which `Trouble::Foreign` was told.
+    /// The one with files that `Trouble::Foreign` is about.
     foreign: Option<String>,
 }
 
@@ -169,6 +170,12 @@ impl BackupPlan {
             unflushed: None,
             foreign: None,
         }
+    }
+
+    /// The backup folder, for as long as the last look at it found files that `Trouble::Foreign` is
+    /// about. Ends when they are gone, when another folder is chosen, and when backups are off.
+    pub fn foreign(&self) -> Option<&Path> {
+        self.foreign.as_deref().map(Path::new)
     }
 
     /// Makes a backup if one is due and then removes the ones that are too many.
@@ -235,6 +242,7 @@ impl BackupPlan {
     ) -> Ran {
         let Some(interval) = interval(settings.every) else {
             self.failure = None;
+            self.foreign = None;
             // What a crash left would lie there for as long as this is off.
             if self.data_dir.join(COPY_FILE).exists() {
                 let lock = lock_and_read(&self.data_dir, &self.machine);
@@ -250,6 +258,7 @@ impl BackupPlan {
         };
         // Another folder is another try, and is told about afresh.
         self.failure.take_if(|f| f.folder != settings.folder);
+        self.foreign.take_if(|folder| *folder != settings.folder);
         if let Some(failure) = &self.failure {
             // Either way round, so that a clock set back does not stretch the pause.
             let since = match now.duration_since(failure.at) {
@@ -1460,6 +1469,41 @@ mod tests {
         plant();
         let ran = s.plan.run_on(&theirs, &s.settings, at(2), write, check);
         assert_eq!(ran.foreign, Some(Trouble::Foreign));
+    }
+
+    #[test]
+    fn a_folder_has_foreign_files_until_it_is_clean_or_no_longer_the_one() {
+        let mut s = Setup::new(1);
+        let first = s.made(0);
+        let folder = s.settings.folder.clone();
+        let theirs = s.folder.path().join(numbered(&first, 9, seconds(1)));
+        assert_eq!(s.plan.foreign(), None);
+        let still = |s: &mut Setup| {
+            fs::write(&theirs, GOOD).unwrap();
+            s.settings.folder = folder.clone();
+            s.settings.every = Every::Day;
+            // Told once, and still so.
+            assert_eq!(s.run(0).foreign, Some(Trouble::Foreign));
+            assert_eq!(s.run(0).foreign, None);
+            assert_eq!(s.plan.foreign(), Some(Path::new(&folder)));
+        };
+
+        still(&mut s);
+        fs::remove_file(&theirs).unwrap();
+        s.run(0);
+        assert_eq!(s.plan.foreign(), None);
+
+        // Also if the other folder cannot be looked at.
+        still(&mut s);
+        s.settings.folder = format!("{folder}/unplugged");
+        s.run(0);
+        assert_eq!(s.plan.foreign(), None);
+
+        s.plan.failure = None;
+        still(&mut s);
+        s.settings.every = Every::Off;
+        s.run(0);
+        assert_eq!(s.plan.foreign(), None);
     }
 
     // Without owners the file counts as nobody else's.
