@@ -822,7 +822,7 @@ expired = "Der Code wurde nicht rechtzeitig verwendet. Starten Sie das Koppeln n
 same-name = "Ein anderer Computer in der Liste hat denselben Namen. Ist es derselbe Computer wie früher, vergessen Sie den anderen."
 offering-one = "Geben Sie diese Adresse, den Port und den Code auf dem anderen Computer ein. Kann er sich nicht verbinden, erlauben Sie Hoardling in der Firewall dieses Computers."
 connected = "Jemand hat sich verbunden. Der Code wird geprüft."
-same-folder = "Beide Computer verwenden eine Kopie desselben Datenordners und lassen sich deshalb nicht unterscheiden. Beenden Sie Hoardling auf einem davon, löschen Sie sync.key und peers.toml in seinem Datenordner und koppeln Sie neu."
+same-folder = "Beide Computer verwenden eine Kopie desselben Datenordners und lassen sich deshalb nicht unterscheiden. Beenden Sie Hoardling auf einem davon, verschieben Sie sync.key und peers.toml aus seinem Datenordner an einen anderen Ort und koppeln Sie neu."
 
 [say.sync.typed]
 not-an-address = "Eine Adresse besteht aus vier Zahlen von 0 bis 255 mit Punkten dazwischen, etwa 192.168.1.20."

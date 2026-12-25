@@ -196,7 +196,7 @@ expired = "Nobody used the code in time. Start pairing again to get a new one."
 same-name = "Another computer in the list has the same name. If it is the same computer from before, forget the other one."
 offering-one = "Type this address, the port and the code on the other computer. If it cannot connect, allow Hoardling in the firewall of this computer."
 connected = "Somebody has connected. The code is being checked."
-same-folder = "Both computers use a copy of the same data folder, so they cannot be told apart. Quit Hoardling on one of them, delete sync.key and peers.toml in its data folder, and pair again."
+same-folder = "Both computers use a copy of the same data folder, so they cannot be told apart. Quit Hoardling on one of them, move sync.key and peers.toml out of its data folder, and pair again."
 
 [say.sync.typed]
 not-an-address = "An address is four numbers from 0 to 255 with dots between them, like 192.168.1.20."
