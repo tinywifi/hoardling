@@ -1094,7 +1094,7 @@ update-older = "Bleibt das so, sehen Sie auf der Projektseite von Hoardling nach
 [say.status.choice]
 paused = "Die Aufzeichnung ist angehalten."
 paused-since = "Die Aufzeichnung ist seit {since} angehalten."
-administrator = "Hoardling läuft als Administrator, wie Sie es gewählt haben."
+administrator = "Hoardling läuft als Administrator."
 login-rights = "Hoardling wurde beim Anmelden ohne Administratorrechte gestartet."
 declined = "Sie haben Hoardling keine Administratorrechte gegeben."
 removable = "Der Verlauf liegt auf einem Wechseldatenträger."
@@ -1102,7 +1102,7 @@ login-rewritten = "Der Eintrag für den Start beim Anmelden fehlte oder führte 
 
 [say.status.choice-todo]
 paused = "Was Sie kopieren, wird erst wieder gespeichert, wenn Sie die Aufzeichnung fortsetzen."
-administrator = "Zu Ihrer Sicherheit macht es dann keine regelmäßigen Sicherungen, öffnet keine Clips in anderen Programmen, startet keine Programme für Skripte, verwendet in Administratorfenstern weder Ihre Skripte noch Ihre eigenen Tasten zum Einfügen und nimmt von der Befehlszeile nur show, hide und quit an."
+administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, öffnet keine Clips in anderen Programmen, startet keine Programme für Skripte, verwendet in Administratorfenstern weder Ihre Skripte noch Ihre eigenen Tasten zum Einfügen und nimmt von der Befehlszeile nur show, hide und quit an."
 login-rights = "Um in Administratorfenster einzufügen, beenden Sie es und starten Sie es neu."
 declined = "Daher kann es nicht in Administratorfenster einfügen. Um das zu erlauben, beenden Sie es und starten Sie es neu."
 removable = "Beenden Sie Hoardling, bevor Sie ihn entfernen."

@@ -472,7 +472,7 @@ update-older = "If this stays, look for a new version on the Hoardling project p
 [say.status.choice]
 paused = "Recording is paused."
 paused-since = "Recording has been paused since {since}."
-administrator = "Hoardling runs as administrator, as you chose."
+administrator = "Hoardling runs as administrator."
 login-rights = "Hoardling started at login without administrator rights."
 declined = "You did not give Hoardling administrator rights."
 removable = "The history is on a removable drive."
@@ -480,7 +480,7 @@ login-rewritten = "The entry for start at login was missing or led to a program 
 
 [say.status.choice-todo]
 paused = "Nothing you copy is saved until you resume recording."
-administrator = "For your safety it then makes no scheduled backups, edits no clip in another program, starts no programs for scripts, uses neither your scripts nor your own paste keys in administrator windows, and takes only show, hide and quit from the command line."
+administrator = "To be safe it therefore makes no scheduled backups, edits no clip in another program, starts no programs for scripts, uses neither your scripts nor your own paste keys in administrator windows, and takes only show, hide and quit from the command line."
 login-rights = "To paste into administrator windows, quit it and start it again."
 declined = "So it cannot paste into administrator windows. To allow it, quit it and start it again."
 removable = "Quit Hoardling before you take the drive out."
