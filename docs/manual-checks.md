@@ -89,6 +89,9 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 
 ## First: elevated mode, Win+V, the installer again
 
+- [ ] In a normal administrator account, the elevated mode switch can be turned
+  on. **Expected:** it is offered, with no note that an administrator account is
+  needed.
 - [ ] Turn elevated mode on and accept the prompt. **Expected:** the prompt is in
   front, the history is the same, and pasting into an administrator window works.
 - [ ] Turn it on again and decline the prompt. **Expected:** Hoardling stays
