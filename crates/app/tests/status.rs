@@ -4,6 +4,7 @@ mod desk;
 
 use desk::*;
 use hoardling::health::{NotSaved, OpenFolder, Problem};
+use hoardling::keymap::readable;
 use hoardling::settings::{Loaded, PatternRule, Settings};
 use hoardling::startup::LoginEntry;
 use hoardling::worker::{ENDED_EARLY, Job};
@@ -58,10 +59,12 @@ impl App {
         window.global::<Condition>().get_headline().into()
     }
 
+    /// Without the one that says how the machine runs its tests.
     fn points(&self) -> Vec<String> {
         let window = self.window();
         let points = window.global::<Condition>().get_points();
-        points.iter().map(|point| point.id.into()).collect()
+        let ids = points.iter().map(|point| point.id.into());
+        ids.filter(|id| id != "administrator").collect()
     }
 
     /// Empty if there is no such fact.
@@ -356,10 +359,18 @@ fn a_data_folder_that_takes_nothing_is_said_until_a_copy_was_saved() {
     app.see();
     app.until("the answer", |app| app.points() == ["data-folder"]);
     assert_eq!(app.fact("recording"), "");
-    assert_eq!(app.fact("backup"), "could not be looked up");
     fs::remove_file(dir).unwrap();
     app.copy("one");
     app.until("the end of it", |app| app.headline() == WELL);
+}
+
+#[test]
+fn a_fact_that_cannot_be_looked_up_does_not_stay_open() {
+    let app = app(Settings::default());
+    // Nothing can be read there.
+    fs::create_dir(app.dir.path().join("backup-id")).unwrap();
+    app.see();
+    assert_eq!(app.fact("backup"), "could not be looked up");
 }
 
 #[test]
@@ -443,6 +454,8 @@ fn a_paste_that_was_kept_out_is_said_until_the_next_copy() {
     app.until("the next copy", |app| app.headline() == WELL);
 }
 
+/// Windows has no such permission, and a copy that runs as administrator there offers no button.
+#[cfg(not(windows))]
 #[test]
 fn a_permission_that_is_missing_can_be_asked_for() {
     let fake = Fake::default();
@@ -562,12 +575,13 @@ fn a_history_that_is_gone_marks_the_icon_and_is_not_recorded_into() {
 #[test]
 fn the_footer_names_the_button_in_focus() {
     let app = App::open_with(&["one"]);
+    app.view.pause(true);
     app.see();
     let next = ("Tab".to_string(), "next".to_string());
     assert_eq!(app.footer()[0], next);
     app.press(Key::Tab);
     let keys = app.footer();
-    assert_eq!(keys[0], ("Enter".into(), "Copy the facts".into()));
+    assert_eq!(keys[0], (readable("Enter"), "Resume recording".into()));
     assert_eq!((&keys[1], keys[2].1.as_str()), (&next, "back"));
 }
 
