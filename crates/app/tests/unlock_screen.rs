@@ -166,6 +166,9 @@ const OTHER: &str = "something else";
 const HISTORY: &str = "/Users/ada/Library/Application Support/Hoardling/history.db";
 const KEY_FILE: &str = "history.db.key";
 const COPY: &str = "/Users/ada/Library/Application Support/Hoardling/history.db.old";
+/// The other kind, which was set aside with an earlier history.
+const ASIDE_COPY: &str =
+    "/Users/ada/Library/Application Support/Hoardling/history.db.kept-1766700000000.readable";
 const BACKUPS: &str = "/Volumes/Backups";
 
 thread_local! {
@@ -338,6 +341,7 @@ impl Speech {
         let file = match key {
             "gone-backup" | "all-gone" => HISTORY,
             "plain-copy" | "shut.plain-copy" => COPY,
+            "aside-copy" => ASIDE_COPY,
             _ => KEY_FILE,
         };
         let values = [("file", file), ("name", "Touch ID")];
@@ -363,6 +367,7 @@ fn show(sheet: &Sheet, speech: &Speech, view: &View) {
     data.set_more_help(help(&view.more));
     data.set_again_help(help(&view.again));
     data.set_folder_help(help(&view.folder));
+    data.set_use_copy_help(help(&view.use_copy));
     data.set_backup_help(help(&view.backup));
     data.set_aside_help(help(&view.aside));
     data.set_aside_yes_help(help(&view.aside_yes));
@@ -410,6 +415,7 @@ fn case(name: &str) -> (State, Facts<'static>) {
     let mut facts = Facts {
         history: Path::new(HISTORY),
         plain_copy: None,
+        copy_failed: name == "key-missing-copy-failed",
         backups: 0,
         backup_folder: Path::new(BACKUPS),
         damaged: 0,
@@ -423,7 +429,11 @@ fn case(name: &str) -> (State, Facts<'static>) {
     };
     let copy = Some(Path::new(COPY));
     let touch_id = Some(Reader::TouchId);
-    let left = |is_open, last_key| Left { is_open, last_key };
+    let left = |is_open, last_key| Left {
+        is_open,
+        last_key,
+        is_away: name == "failed-away",
+    };
     let state = match name {
         "locked" | "wrong" | "checking" | "shown" => State::Locked,
         "login-refused" => {
@@ -462,11 +472,16 @@ fn case(name: &str) -> (State, Facts<'static>) {
         "gone" => State::Gone,
         "all-gone" => State::AllGone,
         "key-missing" => State::Shut(Shut::KeyMissing),
-        "key-missing-copy" => {
+        "key-missing-copy" | "key-missing-copy-failed" => {
             facts.plain_copy = copy;
             State::Shut(Shut::KeyMissing)
         }
         "key-damaged" => State::Shut(Shut::KeyDamaged),
+        "key-damaged-touch-id" => {
+            facts.reader = touch_id;
+            facts.reader_on = true;
+            State::Shut(Shut::KeyDamaged)
+        }
         "key-does-not-fit" => State::Shut(Shut::KeyDoesNotFit),
         "newer" => State::Shut(Shut::Newer),
         "in-use" => State::Shut(Shut::InUse),
@@ -475,12 +490,20 @@ fn case(name: &str) -> (State, Facts<'static>) {
         "full" => State::Shut(Shut::Full),
         "readable" => State::Readable,
         "aside" => State::Aside(Old::Unknown),
+        "aside-copy" => {
+            facts.plain_copy = copy;
+            State::Aside(Old::Unknown)
+        }
         "aside-readable" => State::Aside(Old::Readable),
         "aside-same-key" => State::Aside(Old::SameKey),
         "home" | "home-password-damaged" => State::Home,
         "home-copy" => {
             facts.plain_copy = copy;
             facts.backups = 5;
+            State::Home
+        }
+        "home-copy-aside" => {
+            facts.plain_copy = Some(Path::new(ASIDE_COPY));
             State::Home
         }
         "home-touch-id" | "home-touch-id-asks" => {
@@ -544,6 +567,11 @@ fn case(name: &str) -> (State, Facts<'static>) {
         "failed-damaged-last-key" => State::Failed(Failed::Damaged(Old::Unknown), left(true, true)),
         "failed-closed" => State::Failed(Failed::InUse, left(false, false)),
         "failed-last-key" => State::Failed(Failed::InUse, left(false, true)),
+        "failed-still-lost" => {
+            facts.plain_copy = copy;
+            State::Failed(Failed::InUse, left(true, true))
+        }
+        "failed-away" => State::Failed(Failed::Unexpected, left(false, true)),
         "failed-copy" => {
             facts.plain_copy = copy;
             State::Failed(Failed::Copy, left(true, false))
@@ -625,6 +653,7 @@ impl Fixture {
         log!(on_use_presence, || "use-presence");
         log!(on_again, || "again");
         log!(on_open_folder, || "open-folder");
+        log!(on_use_copy, || "use-copy");
         log!(on_choose_backup, || "choose-backup");
         log!(on_ask_aside, || "ask-aside");
         log!(on_go_on, || "go-on");
@@ -1221,6 +1250,10 @@ fn nothing_else_begins_while_something_runs() {
     let mut free = Vec::new();
     for (state, keys) in [
         ("damaged", ["shut.aside", "shut.again"].as_slice()),
+        (
+            "key-missing-copy",
+            &["shut.use-copy", "shut.aside", "shut.again"],
+        ),
         ("touch-id", &["presence.use", "forgot", "unlock"]),
         ("gone", &["shut.again", "forgot", "aside.yes"]),
         ("all-gone", &["shut.backup", "aside.yes", "shut.again"]),
@@ -1506,10 +1539,68 @@ fn a_readable_copy_is_named_wherever_it_can_be_left() {
         );
     }
     // The encrypted history may never open again.
-    for state in ["login-refused", "key-missing-copy"] {
+    for state in ["login-refused", "key-missing-copy", "failed-still-lost"] {
         fixture.show(state);
         assert!(fixture.reads(&fixture.say("shut.plain-copy")), "{state}");
     }
+    // Hoardling does not delete this one.
+    fixture.show("home-copy-aside");
+    assert!(fixture.reads(&fixture.say("aside-copy")));
+}
+
+/// It brings the clips back, and a new history does not.
+#[test]
+fn a_readable_copy_is_the_first_choice_where_the_key_is_lost() {
+    let fixture = Fixture::new();
+    let sheet = &fixture.sheet;
+    // The same page without the button, and with it.
+    for before in ["key-missing", "home"] {
+        fixture.show(before);
+        fixture.show("key-missing-copy");
+        assert!(fixture.reads(&fixture.say("shut.copy-has-all")));
+        let use_copy = fixture.say("shut.use-copy");
+        assert_eq!(
+            labels(sheet, AccessibleRole::Button),
+            [
+                &use_copy,
+                "Open the folder",
+                "Start a new history\u{2026}",
+                "Try again"
+            ]
+        );
+        let below = |key: &str| fixture.button(key).absolute_position().y;
+        assert!(below("shut.aside") > below("shut.use-copy"));
+        assert_eq!(fixture.focused(), use_copy, "after {before}");
+        press(sheet, Key::Return);
+        // The frame asks for the focus again.
+        press(sheet, Key::Tab);
+        sheet.invoke_open();
+        wait(5);
+        pause();
+        assert_eq!(fixture.focused(), use_copy);
+        for key in ["shut.use-copy", "shut.aside", "shut.again"] {
+            click(sheet, &fixture.button(key));
+        }
+        assert_eq!(
+            fixture.calls(),
+            ["use-copy", "use-copy", "ask-aside", "again"]
+        );
+    }
+
+    // It was unfinished. The page stays, and the button that had the focus goes.
+    fixture.show("key-missing-copy");
+    press(sheet, Key::Return);
+    assert_eq!(fixture.calls(), ["use-copy"]);
+    fixture.end_asking("key-missing-copy-failed");
+    pause();
+    assert!(fixture.reads(&fixture.say("shut.copy-failed")));
+    assert_eq!(fixture.focused(), "Try again");
+    press(sheet, Key::Return);
+    assert_eq!(fixture.calls(), ["again"]);
+
+    fixture.show("aside-copy");
+    assert!(fixture.reads(&fixture.say("aside.copy")));
+    assert_eq!(fixture.focused(), "Back");
 }
 
 #[test]
@@ -1683,7 +1774,11 @@ fn the_password_counts_while_the_system_asks_for_the_person() {
     ] {
         fixture.show("touch-id-asks");
         fixture.end_asking(state);
-        assert!(fixture.announced().contains(&fixture.say(why)), "{state}");
+        let mut why = fixture.say(why);
+        if state.ends_with("-not-now") {
+            why = format!("{why} {}", fixture.say("presence.password-works"));
+        }
+        assert!(fixture.announced().contains(&why), "{state}");
         assert_eq!(fixture.focused(), "Password", "{state}");
         let buttons = labels(sheet, AccessibleRole::Button);
         let offers = buttons.iter().any(|label| label.starts_with("Use "));
@@ -1795,7 +1890,7 @@ fn stepping_back_from_a_question_leaves_home_free() {
     fixture.show("change-touch-id-asks");
     fixture.calls();
     let mut questions = Questions::default();
-    let given_up = questions.ask();
+    assert!(questions.ask());
     assert!(fixture.data().get_asking() == questions.is_open());
     press(sheet, Key::Escape);
     assert_eq!(fixture.calls(), ["back"]);
@@ -1805,13 +1900,57 @@ fn stepping_back_from_a_question_leaves_home_free() {
     fixture.data().set_asking(questions.is_open());
     wait(5);
 
-    assert!(!questions.answer(given_up));
+    assert!(!questions.answer());
     assert!(fixture.reads(&fixture.say("home.is-on")));
     for switch in all(sheet, AccessibleRole::Switch) {
         assert_eq!(switch.accessible_enabled(), Some(true));
     }
     click_at(sheet, beginning(&fixture.button("change.start")));
     assert_eq!(fixture.calls(), ["open Change"]);
+}
+
+/// The app fills a new page while the system still asks: "I forgot the password" beside the question of
+/// Touch ID, or a password that found the history shut.
+#[test]
+fn a_question_of_the_system_hides_no_other_sentence_than_that_of_its_page() {
+    let fixture = Fixture::new();
+    let mut hidden = Vec::new();
+    for (state, first) in [
+        ("aside", "aside.question"),
+        ("readable", "readable.about"),
+        ("key-damaged", "shut.key-damaged"),
+        ("gone", "gone"),
+        ("key-lost", "home.key-lost"),
+    ] {
+        fixture.show("touch-id-asks");
+        fixture.show(state);
+        assert!(fixture.data().get_asking());
+        if !fixture.reads(&fixture.say(first)) {
+            hidden.push(first);
+        }
+    }
+    assert_eq!(hidden, NOTHING);
+}
+
+/// The sentence about a damaged password comes first there, so the two that start the pause stay the
+/// same.
+#[test]
+fn a_reader_that_comes_late_takes_no_click_beside_a_damaged_password() {
+    let fixture = Fixture::new();
+    let sheet = &fixture.sheet;
+    fixture.show("home-password-damaged");
+    let (state, mut facts) = case("home-password-damaged");
+    facts.reader = Some(Reader::TouchId);
+    let view = unlock_view::view(&fixture.speech.lang, state, &facts);
+    show(sheet, &fixture.speech, &view);
+    wait(5);
+    let late = part(sheet, AccessibleRole::Switch, "Unlock with Touch ID");
+    let late = beginning(&late);
+    click_at(sheet, late);
+    assert_eq!(fixture.calls(), NOTHING);
+    pause();
+    click_at(sheet, late);
+    assert_eq!(fixture.calls(), ["presence true"]);
 }
 
 /// Whether there is a reader is known only a moment after the page is there.
@@ -2124,7 +2263,9 @@ const STATES: &[&str] = &[
     "all-gone",
     "key-missing",
     "key-missing-copy",
+    "key-missing-copy-failed",
     "key-damaged",
+    "key-damaged-touch-id",
     "key-does-not-fit",
     "newer",
     "in-use",
@@ -2133,10 +2274,12 @@ const STATES: &[&str] = &[
     "unreadable",
     "readable",
     "aside",
+    "aside-copy",
     "aside-readable",
     "aside-same-key",
     "home",
     "home-copy",
+    "home-copy-aside",
     "home-touch-id",
     "home-touch-id-asks",
     "home-touch-id-failed",
@@ -2166,6 +2309,8 @@ const STATES: &[&str] = &[
     "failed-closed",
     "failed-damaged-last-key",
     "failed-last-key",
+    "failed-still-lost",
+    "failed-away",
     "failed-copy",
     "failed-aside",
     "failed-backups",
@@ -2173,13 +2318,15 @@ const STATES: &[&str] = &[
 
 fn keys(state: &str) -> Vec<KeyHint> {
     let (state, facts) = case(state);
+    let has_copy = facts.plain_copy.is_some() && !facts.copy_failed;
     let is_over = matches!(state, State::Encrypted | State::Decrypted { .. });
     let keys: &[(&str, &str)] = match state {
         State::Locked => &[("Enter", "unlock"), ("Esc", "close")],
         State::Gone => &[("Enter", "start"), ("Esc", "close")],
+        State::Shut(_) if has_copy => &[("Enter", "use the copy"), ("Esc", "close")],
         State::Shut(_) | State::AllGone => &[("Enter", "try again"), ("Esc", "close")],
         State::Home => &[("Space", "turn on or off"), ("Esc", "back")],
-        State::Readable | State::KeyLost => &[("Esc", "close")],
+        State::Readable => &[("Esc", "close")],
         State::On => &[("Enter", "encrypt"), ("Tab", "next field"), ("Esc", "back")],
         State::Change => &[("Enter", "change"), ("Tab", "next field"), ("Esc", "back")],
         State::Off if facts.opened_by != OpenedBy::Reader && !facts.password_damaged => {
@@ -2242,6 +2389,17 @@ fn colours_warn_and_do_not_recommend() {
     fixture.appear("encrypted");
     settle(&screen);
     assert_eq!(red("message.encrypted"), 0);
+    // It stands for the sentence about the damage meanwhile, and nothing went wrong with it.
+    let (state, mut facts) = case("home-password-damaged");
+    facts.reader = Some(Reader::TouchId);
+    let view = unlock_view::view(&fixture.speech.lang, state, &facts);
+    show(&fixture.sheet, &fixture.speech, &view);
+    settle(&screen);
+    assert!(red("home.password-damaged") > 50);
+    fixture.data().set_asking(true);
+    settle(&screen);
+    assert_eq!(red("presence.waiting"), 0);
+    fixture.data().set_asking(false);
 
     // More than the ring around the one in focus.
     let is_filled = |button: &ElementHandle| {
@@ -2255,6 +2413,10 @@ fn colours_warn_and_do_not_recommend() {
         ("locked", "unlock", true),
         ("locked", "forgot", false),
         ("key-missing", "shut.aside", false),
+        ("key-missing", "shut.again", true),
+        ("key-missing-copy", "shut.use-copy", true),
+        ("key-missing-copy", "shut.aside", false),
+        ("key-missing-copy", "shut.again", false),
         ("aside", "aside.yes", false),
         ("aside", "back", false),
         ("failed-damaged", "shut.aside", false),

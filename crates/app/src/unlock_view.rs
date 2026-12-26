@@ -4,8 +4,8 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use hoardling_core::Error;
 use hoardling_core::lock::{self, DbKey, Found, LockError};
+use hoardling_core::{Error, Store};
 
 use crate::lang::Lang;
 
@@ -98,13 +98,23 @@ impl Shut {
         })
     }
 
-    /// Never one that offers a new history. The only copy of the old one may still wait under another
-    /// name, and beside a new one the next `clean_up` would delete it.
+    /// After `clean_up`. Never one that offers a new history: the only copy of
+    /// the old one may still wait under another name, and beside a new one the next `clean_up` would
+    /// delete it.
     fn after_clean_up(error: &LockError) -> Self {
         match error {
             LockError::InUse | LockError::Busy => Self::InUse,
             LockError::DriveFull => Self::Full,
             _ => Self::Unreadable,
+        }
+    }
+
+    /// After `use_readable_copy`. `None` if the copy is unfinished or damaged, so that the page stays,
+    /// with `Facts::copy_failed`.
+    pub fn after_copy(error: &LockError) -> Option<Self> {
+        match error {
+            LockError::CopyFailed | LockError::Damaged => None,
+            error => Some(Self::after_clean_up(error)),
         }
     }
 
@@ -143,25 +153,35 @@ pub enum Old {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Left {
     pub is_open: bool,
-    /// The key file is lost, so nothing but the store opens the history any more.
+    /// The key file is lost, so nothing but the store opens the history any more. While this is true
+    /// the store must not be dropped, and quitting has to be asked about.
     pub last_key: bool,
+    /// The history itself is not there, as after its drive was pulled out.
+    pub is_away: bool,
 }
 
 impl Left {
     const OPEN: Self = Self {
         is_open: true,
         last_key: false,
+        is_away: false,
     };
 
     /// `key` is the one of the store, which has it also while the history did not open again. If
-    /// nobody can tell, it counts as the last.
+    /// nobody can tell, it counts as the last. To be asked again directly before a store is dropped,
+    /// because the page can have been there for hours.
     pub fn of(history: &Path, key: Option<&DbKey>, is_open: bool) -> Self {
         let opens = |key: &DbKey| lock::unlock_with_login(history, key.bytes()).is_ok();
         Self {
             is_open,
             last_key: key.is_some_and(|key| !opens(key)),
+            is_away: is_away(history),
         }
     }
+}
+
+fn is_away(history: &Path) -> bool {
+    !history.try_exists().unwrap_or(false)
 }
 
 /// Why the encryption or the password was not changed.
@@ -262,43 +282,81 @@ pub fn key_file(history: &Path) -> PathBuf {
     name.into()
 }
 
-/// What there is to open now, and the error for the log if there was one. `None`: nothing has to be
-/// asked, open the history. For the start, for "Try again", and before anything that a click on the
-/// page of a locked or lost history does, because a backup can be back by then. This program must
-/// not have the history open.
-///
-/// `was_encrypted` is one value for as long as the program runs, false at first, and again after
-/// `stay_readable` or a finished `decrypt`, because the person has chosen that. A history that lost its
-/// key file on the way is not opened without a word then.
-pub fn look(history: &Path, was_encrypted: &mut bool) -> (Option<State>, Option<LockError>) {
-    let found = match lock::clean_up(history) {
-        Ok(found) => found,
-        Err(e) => return (Some(State::Shut(Shut::after_clean_up(&e))), Some(e)),
-    };
-    // If nobody can tell, better one question too many than clips that anyone can read.
-    let has_key_file = || key_file(history).try_exists().unwrap_or(true);
-    if found == Found::Plain && !*was_encrypted && !has_key_file() {
-        return (None, None);
+/// Whether this program has seen an encrypted history, so that one that lost its key file on the way is
+/// not opened without a word. One value for as long as the program runs. Only the calls in which the
+/// person chooses a history change it, so nobody has to remember to.
+#[derive(Debug, Default)]
+pub struct WasEncrypted(bool);
+
+impl WasEncrypted {
+    /// What there is to open now, and the error for the log if there was one. `None`: nothing has to
+    /// be asked, open the history. For the start, for "Try again", and before anything that a click on
+    /// the page of a locked or lost history does, because a backup can be back by then. This program
+    /// must not have the history open, nor a closed store that has its last key.
+    pub fn look(&mut self, history: &Path) -> (Option<State>, Option<LockError>) {
+        let found = match lock::clean_up(history) {
+            Ok(found) => found,
+            Err(e) => return (Some(State::Shut(Shut::after_clean_up(&e))), Some(e)),
+        };
+        // If nobody can tell, better one question too many than clips that anyone can read.
+        let has_key_file = || key_file(history).try_exists().unwrap_or(true);
+        if found == Found::Plain && !self.0 && !has_key_file() {
+            return (None, None);
+        }
+        self.0 = true;
+        let state = match found {
+            Found::Plain => match begins_readable(history) {
+                Some(true) => return (Some(State::Readable), None),
+                None => return (Some(State::AllGone), None),
+                // Damaged, and what is missing below is the key file.
+                Some(false) => State::Locked,
+            },
+            Found::Encrypted => State::Locked,
+            Found::KeyOnly => State::Gone,
+        };
+        // No key is like this one, so `WrongKey` says that the file is whole. The line of the login may
+        // be damaged in it: the password opens the history all the same.
+        match lock::unlock_with_login(history, &[0; 32]) {
+            Ok(_) | Err(LockError::WrongKey) => (Some(state), None),
+            Err(e) => {
+                // There is no password to ask for.
+                let why = Shut::after(&e).unwrap_or(Shut::Unreadable);
+                (Some(State::Shut(why)), Some(e))
+            }
+        }
     }
-    *was_encrypted = true;
-    let state = match found {
-        Found::Plain => match begins_readable(history) {
-            Some(true) => return (Some(State::Readable), None),
-            None => return (Some(State::AllGone), None),
-            // Damaged, and what is missing below is the key file.
-            Some(false) => State::Locked,
-        },
-        Found::Encrypted => State::Locked,
-        Found::KeyOnly => State::Gone,
-    };
-    // No key is like this one, so `WrongKey` says that the file is whole. The line of the login may
-    // be damaged in it: the password opens the history all the same.
-    match lock::unlock_with_login(history, &[0; 32]) {
-        Ok(_) | Err(LockError::WrongKey) => (Some(state), None),
-        Err(e) => {
-            // There is no password to ask for.
-            let why = Shut::after(&e).unwrap_or(Shut::Unreadable);
-            (Some(State::Shut(why)), Some(e))
+
+    /// `Store::set_aside`, for a new history that anyone can read. Returns the name of the old one.
+    pub fn set_aside(&mut self, history: &Path) -> Result<PathBuf, Error> {
+        let kept = Store::set_aside(history)?;
+        self.0 = false;
+        Ok(kept)
+    }
+
+    /// After every `encrypt` or `decrypt`. `None` if it was done and the history did not open again:
+    /// `look` tells what comes next. With the last key there is no next, only another try.
+    pub fn after_switch(
+        &mut self,
+        encrypts: bool,
+        refused: Option<&LockError>,
+        left: Left,
+        has_backups: bool,
+    ) -> Option<State> {
+        // `start_anew` keeps an encrypted history that opens, and this one is damaged further inside.
+        let old = if encrypts {
+            Old::Readable
+        } else {
+            Old::Unknown
+        };
+        if let Some(error) = refused {
+            return Some(State::Failed(Failed::after(error, old), left));
+        }
+        self.0 = encrypts;
+        match left {
+            Left { is_open: true, .. } if encrypts => Some(State::Encrypted),
+            Left { is_open: true, .. } => Some(State::Decrypted { has_backups }),
+            Left { last_key: true, .. } => Some(State::Failed(Failed::Unexpected, left)),
+            _ => None,
         }
     }
 }
@@ -342,8 +400,12 @@ pub fn after_opening(error: Error) -> State {
     })
 }
 
-/// Home, or that the key file beside the open history is lost. `key` is the one of the open store.
+/// Home, or that the key file beside the open history is lost, or that both are away with their drive.
+/// `key` is the one of the open store.
 pub fn home(history: &Path, key: &DbKey) -> State {
+    if is_away(history) {
+        return State::Shut(Shut::Unreadable);
+    }
     match lock::unlock_with_login(history, key.bytes()) {
         Err(LockError::KeyFileMissing | LockError::KeyFileDamaged | LockError::WrongKey) => {
             State::KeyLost
@@ -365,8 +427,9 @@ pub enum Check {
 /// On the pages for changing the password and for turning the encryption off. `key` is the one of the
 /// open store, because a key file from elsewhere has a password of its own.
 pub fn check(history: &Path, key: &DbKey, password: &str) -> Check {
-    if home(history, key) == State::KeyLost {
-        return Check::Stopped(State::KeyLost);
+    let state = home(history, key);
+    if state != State::Home {
+        return Check::Stopped(state);
     }
     match lock::unlock(history, password) {
         // Only the line of the password can be damaged now, and nothing can check it any more. The
@@ -377,33 +440,11 @@ pub fn check(history: &Path, key: &DbKey, password: &str) -> Check {
     }
 }
 
-/// After `encrypt` or `decrypt`. `None` if it was done and the history did not open again: `look`
-/// tells what comes next. With the last key there is no next, only another try.
-pub fn after_switch(
-    encrypts: bool,
-    refused: Option<&LockError>,
-    left: Left,
-    has_backups: bool,
-) -> Option<State> {
-    // `start_anew` keeps an encrypted history that opens, and this one is damaged further inside.
-    let old = if encrypts {
-        Old::Readable
-    } else {
-        Old::Unknown
-    };
-    match refused {
-        Some(error) => Some(State::Failed(Failed::after(error, old), left)),
-        None if !left.is_open && left.last_key => Some(State::Failed(Failed::Unexpected, left)),
-        None if !left.is_open => None,
-        None if encrypts => Some(State::Encrypted),
-        None => Some(State::Decrypted { has_backups }),
-    }
-}
-
 /// After `change_password` failed. Trying the new password tells which one holds.
 pub fn after_failed_change(history: &Path, key: &DbKey, new: &str, error: &LockError) -> State {
-    if home(history, key) == State::KeyLost {
-        return State::KeyLost;
+    let state = home(history, key);
+    if state != State::Home {
+        return state;
     }
     match lock::unlock(history, new) {
         Ok(_) => State::PasswordChanged,
@@ -420,19 +461,21 @@ pub fn after_failed_change(history: &Path, key: &DbKey, new: &str, error: &LockE
     }
 }
 
-/// Which question of the system still counts. An answer can come long after the person went on.
+/// Whether an answer of the system still counts. It can come long after the person went on.
 #[derive(Debug, Default)]
 pub struct Questions {
-    last: u64,
     is_open: bool,
+    /// The system has not answered yet, also if nobody waits for it any more.
+    is_out: bool,
 }
 
 impl Questions {
-    /// The number that the answer has to bring back.
-    pub fn ask(&mut self) -> u64 {
-        self.last += 1;
+    /// Whether the system has to be asked now. If not, an older question still stands there, and its
+    /// answer counts for this one: the system refuses a second question beside it.
+    #[must_use]
+    pub fn ask(&mut self) -> bool {
         self.is_open = true;
-        self.last
+        !std::mem::replace(&mut self.is_out, true)
     }
 
     /// The same as `asking` in the window.
@@ -445,13 +488,11 @@ impl Questions {
         self.is_open = false;
     }
 
-    /// Whether this answer counts. If so, it ends the question.
-    pub fn answer(&mut self, number: u64) -> bool {
-        let counts = self.is_open && number == self.last;
-        if counts {
-            self.end();
-        }
-        counts
+    /// For every answer, also an error. Whether it counts.
+    #[must_use]
+    pub fn answer(&mut self) -> bool {
+        self.is_out = false;
+        std::mem::take(&mut self.is_open)
     }
 }
 
@@ -461,10 +502,12 @@ pub struct Facts<'a> {
     pub history: &'a Path,
     /// From `lock::plain_copy`.
     pub plain_copy: Option<&'a Path>,
+    /// The person wanted to go on with it, and it is not complete.
+    pub copy_failed: bool,
     /// How many can be read without a password.
     pub backups: u64,
     pub backup_folder: &'a Path,
-    /// How many histories were set aside as damaged. They go when the history is encrypted.
+    /// How many readable histories were set aside as damaged. They go when the history is encrypted.
     pub damaged: u64,
     pub opened_by: OpenedBy,
     /// `lock::check_key_file` says `KeyFileDamaged`, and `home` that the key fits. Backups wait for a
@@ -497,13 +540,15 @@ pub struct View {
     pub lines: Vec<String>,
     /// The first line says what went wrong.
     pub failed: bool,
-    /// Stands for the first line while the reader asks.
+    /// Stands for the first line while the reader asks. Empty on a page that has nothing to do with it.
     pub waiting: String,
 
     pub back: Words,
     pub more: Words,
     pub again: Words,
     pub folder: Words,
+    /// Comes first, because it brings the clips back.
+    pub use_copy: Words,
     /// With it, a new history begins without a question, because there is nothing to keep.
     pub backup: Words,
     pub aside: Words,
@@ -538,6 +583,21 @@ pub struct View {
     pub forget: String,
 }
 
+/// What to say about a readable copy beside a history that is open and has its key file.
+pub fn left_copy(lang: &Lang, copy: &Path) -> String {
+    // Nobody tries to delete one that was set aside with its history.
+    let key = if is_aside(copy) {
+        "unlock.aside-copy"
+    } else {
+        "unlock.plain-copy"
+    };
+    lang.say(key, &[("file", &copy.to_string_lossy())])
+}
+
+fn is_aside(copy: &Path) -> bool {
+    copy.extension().is_some_and(|ending| ending == "readable")
+}
+
 pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
     let key_file = key_file(facts.history);
     let key_file = key_file.file_name().unwrap_or_default().to_string_lossy();
@@ -567,12 +627,19 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
             Words::default()
         }
     };
+    let not_now = |reader: Reader| {
+        let mut why = reader.say(lang, "not-now");
+        if !facts.password_damaged {
+            why = format!("{why} {}", say("presence.password-works"));
+        }
+        why
+    };
     // Before a password is asked for: why it is.
     let refused = facts.refused.map(|refused| match (refused, facts.reader) {
         (Refused::Login, _) => say("login-refused"),
         // It has no name here.
         (_, None) => say("home.login-failed"),
-        (Refused::ReaderNotNow, Some(reader)) => reader.say(lang, "not-now"),
+        (Refused::ReaderNotNow, Some(reader)) => not_now(reader),
         (Refused::ReaderGone, Some(reader)) => reader.say(lang, "gone"),
         (Refused::Reader, _) => say("presence.failed"),
     });
@@ -581,6 +648,13 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         OpenedBy::Reader if !facts.reader_on => OpenedBy::Password,
         opened_by => opened_by,
     };
+    let lost_key = matches!(
+        state,
+        State::Shut(Shut::KeyMissing | Shut::KeyDamaged | Shut::KeyDoesNotFit)
+    );
+    // One that was set aside belongs to another history.
+    let copy = facts.plain_copy.filter(|copy| !is_aside(copy));
+    let offers_copy = lost_key && copy.is_some() && !facts.copy_failed;
 
     let page = match state {
         State::Locked | State::Gone => Page::Locked,
@@ -619,7 +693,24 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
             say("all-gone-new"),
             say("not-recording"),
         ],
-        State::Shut(why) => vec![say(why.key()), say("not-recording")],
+        State::Shut(why) => {
+            let mut lines = vec![say(why.key())];
+            if facts.copy_failed {
+                lines.insert(0, say("shut.copy-failed"));
+            }
+            // With a line of its own that can be read, only the password is damaged.
+            if why == Shut::KeyDamaged && facts.reader_on {
+                lines.push(say("shut.presence-may-open"));
+            } else if why == Shut::KeyDamaged && facts.login_on {
+                lines.push(say("shut.login-may-open"));
+            }
+            lines.push(say("not-recording"));
+            // Directly above its button.
+            if offers_copy {
+                lines.push(say("shut.copy-has-all"));
+            }
+            lines
+        }
         State::Readable => vec![say("readable.about"), say("readable.choose")],
         State::Aside(old) => {
             let (old, new) = match old {
@@ -627,7 +718,11 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
                 Old::Readable => ("aside.readable", "aside.plain"),
                 Old::SameKey => ("aside.needs-password", "aside.same-key"),
             };
-            vec![say("aside.question"), say(old), say(new)]
+            let mut lines = vec![say("aside.question"), say(old), say(new)];
+            if copy.is_some() {
+                lines.insert(1, say("aside.copy"));
+            }
+            lines
         }
         State::AsideFailed { open } => vec![
             say("aside.failed"),
@@ -700,27 +795,39 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         State::BackupsDeleted => vec![say("message.backups-deleted")],
         State::BackupsKept(kept) => vec![count("message.backups-kept", kept)],
         State::Failed(why, left) => {
-            let mut lines = vec![say(match why {
+            let why = match why {
+                // Whatever went wrong, and nobody knows about the key file.
+                _ if left.is_away => Shut::Unreadable.key(),
                 // Without its key, the old history would be lost beside a new one.
                 Failed::Damaged(_) if left.last_key => "fail.damaged-last-key",
                 why => why.key(),
-            })];
-            if left.is_open {
-                lines.push(say("fail.unchanged"));
-            } else {
-                if left.last_key {
-                    lines.push(say("fail.last-key"));
-                }
-                lines.push(say("not-recording"));
-            }
+            };
+            let then: &[_] = match left {
+                Left { is_away: true, .. } => &["not-recording"],
+                Left {
+                    is_open: true,
+                    last_key: true,
+                    ..
+                } => &["fail.still-lost"],
+                Left { is_open: true, .. } => &["fail.unchanged"],
+                Left { last_key: true, .. } => &["fail.last-key", "not-recording"],
+                _ => &["not-recording"],
+            };
+            let mut lines = vec![say(why)];
+            lines.extend(then.iter().map(|key| say(key)));
             lines
         }
     };
 
+    // Then the copy may be the last thing that opens.
+    let is_lost = match state {
+        State::Failed(_, left) => !left.is_open || left.last_key,
+        State::AsideFailed { open } => !open,
+        _ => matches!(page, Page::Locked | Page::Shut | Page::KeyLost),
+    };
     let copy = facts.plain_copy.and_then(|copy| match page {
-        // It may be the last thing that opens.
-        Page::Locked | Page::Shut | Page::KeyLost => Some(named("shut.plain-copy", copy)),
-        Page::Home | Page::Message => Some(named("plain-copy", copy)),
+        _ if is_lost => Some(named("shut.plain-copy", copy)),
+        Page::Home | Page::Message => Some(left_copy(lang, copy)),
         _ => None,
     });
     let backups = (facts.backups > 0 && matches!(page, Page::Home | Page::On))
@@ -734,7 +841,8 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
             | State::PasswordUnsure
             | State::BackupsKept(_)
             | State::Failed(..)
-    ) || state == State::Home && facts.password_damaged;
+    ) || state == State::Home && facts.password_damaged
+        || matches!(state, State::Shut(_)) && facts.copy_failed;
     let delete = |n: u64| Words {
         label: count("message.delete", n),
         about: String::new(),
@@ -746,7 +854,10 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         notice: notice.join(" "),
         lines,
         failed,
-        waiting: say("presence.waiting"),
+        waiting: match state {
+            State::Locked | State::Home | State::Change | State::Off => say("presence.waiting"),
+            _ => String::new(),
+        },
 
         back: match state {
             State::Readable => words("readable.go-on", ""),
@@ -760,7 +871,9 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
             State::KeyLost => words("off.start", ""),
             State::Encrypted if facts.backups > 0 => delete(facts.backups),
             State::BackupsKept(kept) => delete(kept),
-            State::Failed(Failed::Damaged(_), left) if !left.last_key => words("shut.aside", ""),
+            State::Failed(Failed::Damaged(_), left) if !left.last_key && !left.is_away => {
+                words("shut.aside", "")
+            }
             _ => Words::default(),
         },
         again: words_if(
@@ -768,6 +881,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
             "shut.again",
         ),
         folder: words_if(matches!(state, State::Shut(_) | State::Gone), "shut.folder"),
+        use_copy: words_if(offers_copy, "shut.use-copy"),
         backup: words_if(state == State::AllGone, "shut.backup"),
         aside: words_if(
             matches!(state, State::Shut(why) if why.offers_new()),
@@ -798,19 +912,22 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
             String::new()
         },
         reader: facts.reader.map_or_else(Words::default, |reader| {
-            let mut about = reader.say(lang, "about");
+            let mut about = vec![reader.say(lang, "about")];
+            if !facts.password_damaged {
+                about.push(reader.say(lang, "password"));
+            }
             if reader == Reader::WindowsHello && facts.no_tpm {
-                about = format!("{about} {}", reader.say(lang, "no-tpm"));
+                about.push(reader.say(lang, "no-tpm"));
             }
             Words {
                 label: reader.say(lang, "label"),
-                about,
+                about: about.join(" "),
             }
         }),
         reader_on: facts.reader_on,
         reader_problem: match (facts.refused, facts.reader) {
             (Some(Refused::Login) | None, _) => String::new(),
-            (Some(Refused::ReaderNotNow), Some(reader)) => reader.say(lang, "not-now"),
+            (Some(Refused::ReaderNotNow), Some(reader)) => not_now(reader),
             (Some(Refused::ReaderNotNow | Refused::ReaderGone | Refused::Reader), _) => problem,
         },
         change: words("change.start", ""),
@@ -846,11 +963,9 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::RefCell;
     use std::fs::{self, File};
     use std::io;
-
-    use hoardling_core::Store;
 
     use super::*;
 
@@ -858,26 +973,78 @@ mod tests {
     const OTHER: &str = "something else";
     const CLOSED: Left = Left {
         is_open: false,
-        last_key: false,
+        ..Left::OPEN
     };
     const LAST_KEY: Left = Left {
-        is_open: false,
         last_key: true,
+        ..CLOSED
     };
+    const AWAY: Left = Left {
+        is_away: true,
+        ..LAST_KEY
+    };
+
+    const EVERY: [State; 40] = [
+        State::Locked,
+        State::Gone,
+        State::AllGone,
+        State::Shut(Shut::KeyMissing),
+        State::Shut(Shut::KeyDamaged),
+        State::Shut(Shut::KeyDoesNotFit),
+        State::Shut(Shut::Newer),
+        State::Shut(Shut::InUse),
+        State::Shut(Shut::Full),
+        State::Shut(Shut::Damaged),
+        State::Shut(Shut::Unreadable),
+        State::Readable,
+        State::Aside(Old::Unknown),
+        State::Aside(Old::Readable),
+        State::Aside(Old::SameKey),
+        State::AsideFailed { open: true },
+        State::AsideFailed { open: false },
+        State::Home,
+        State::KeyLost,
+        State::On,
+        State::Change,
+        State::Off,
+        State::Encrypting,
+        State::Decrypting,
+        State::Encrypted,
+        State::Decrypted { has_backups: true },
+        State::PasswordChanged,
+        State::PasswordUnsure,
+        State::BackupsDeleted,
+        State::BackupsKept(3),
+        State::Failed(Failed::InUse, CLOSED),
+        State::Failed(Failed::NoRoom, LAST_KEY),
+        State::Failed(Failed::Full, Left::OPEN),
+        State::Failed(Failed::Damaged(Old::Unknown), Left::OPEN),
+        State::Failed(Failed::Damaged(Old::Unknown), LAST_KEY),
+        State::Failed(Failed::Copy, Left::OPEN),
+        State::Failed(Failed::Link, Left::OPEN),
+        State::Failed(Failed::Unexpected, AWAY),
+        State::Failed(
+            Failed::Unexpected,
+            Left {
+                is_open: true,
+                ..LAST_KEY
+            },
+        ),
+        State::Failed(Failed::Unexpected, Left::OPEN),
+    ];
 
     struct History {
         folder: tempfile::TempDir,
         /// For as long as the program runs.
-        was_encrypted: Cell<bool>,
+        was_encrypted: RefCell<WasEncrypted>,
     }
 
     impl History {
         fn new() -> Self {
             let folder = tempfile::tempdir().unwrap();
-            let was_encrypted = Cell::new(false);
             let history = Self {
                 folder,
-                was_encrypted,
+                was_encrypted: RefCell::default(),
             };
             drop(Store::open(&history.path()).unwrap());
             history
@@ -916,16 +1083,31 @@ mod tests {
 
         /// As the program does it, which also remembers.
         fn look(&self) -> Option<State> {
-            let mut was_encrypted = self.was_encrypted.get();
-            let state = look(&self.path(), &mut was_encrypted).0;
-            self.was_encrypted.set(was_encrypted);
-            state
+            self.was_encrypted.borrow_mut().look(&self.path()).0
         }
 
         /// The program quits and starts.
         fn look_after_a_start(&self) -> Option<State> {
-            self.was_encrypted.set(false);
+            self.was_encrypted.take();
             self.look()
+        }
+
+        /// After a change that was done or not, and both files are as this one left them.
+        fn after_switch(&self, encrypts: bool, refused: Option<&LockError>) {
+            let mut was_encrypted = self.was_encrypted.borrow_mut();
+            was_encrypted.after_switch(encrypts, refused, CLOSED, false);
+        }
+
+        /// What `look` says while both files are away.
+        fn look_without_files(&self) -> Option<State> {
+            let away = |path: &Path| path.with_extension("away");
+            let (path, key) = (self.path(), self.key());
+            fs::rename(&path, away(&path)).unwrap();
+            fs::rename(&key, away(&key)).unwrap();
+            let state = self.look();
+            fs::rename(away(&path), path).unwrap();
+            fs::rename(away(&key), key).unwrap();
+            state
         }
     }
 
@@ -938,10 +1120,19 @@ mod tests {
         kind.into()
     }
 
+    fn after_switch(encrypts: bool, refused: Option<&LockError>, left: Left) -> Option<State> {
+        WasEncrypted::default().after_switch(encrypts, refused, left, true)
+    }
+
+    fn english(state: State, facts: &Facts) -> View {
+        view(&Lang::new("en", &[]), state, facts)
+    }
+
     fn facts() -> Facts<'static> {
         Facts {
             history: Path::new("/data/history.db"),
             plain_copy: None,
+            copy_failed: false,
             backups: 0,
             backup_folder: Path::new("/backups"),
             damaged: 0,
@@ -1012,6 +1203,31 @@ mod tests {
         }
     }
 
+    /// The folder is tidied, or the drive goes, in the same run in which the person chose.
+    #[test]
+    fn what_the_person_chose_in_this_run_is_known_without_a_restart() {
+        let history = History::new();
+        let path = history.path();
+        assert_eq!(history.look(), None);
+        let key = lock::encrypt(&path, PASSWORD).unwrap();
+        history.after_switch(true, None);
+        assert_eq!(history.look_without_files(), Some(State::AllGone));
+        history.after_switch(false, Some(&LockError::InUse));
+        assert_eq!(history.look_without_files(), Some(State::AllGone));
+
+        lock::decrypt(&path, &key).unwrap();
+        assert_eq!(history.look(), Some(State::Readable));
+        history.after_switch(false, None);
+        assert_eq!(history.look(), None);
+
+        // The new one could not be made, and Hoardling itself has moved both files.
+        drop(lock::encrypt(&path, PASSWORD).unwrap());
+        assert_eq!(history.look(), Some(State::Locked));
+        let kept = history.was_encrypted.borrow_mut().set_aside(&path).unwrap();
+        assert!(lock::unlock(&kept, PASSWORD).is_ok());
+        assert_eq!(history.look(), None);
+    }
+
     /// Nobody can tell whether there is a key file.
     #[cfg(unix)]
     #[test]
@@ -1073,7 +1289,7 @@ mod tests {
     fn no_password_is_asked_for_that_nothing_can_check() {
         let history = History::encrypted();
         fs::write(history.key(), "hoardling-key 2\n").unwrap();
-        let (state, error) = look(&history.path(), &mut false);
+        let (state, error) = WasEncrypted::default().look(&history.path());
         assert_eq!(state, Some(State::Shut(Shut::KeyDamaged)));
         assert!(matches!(error, Some(LockError::KeyFileDamaged)));
         fs::remove_file(history.key()).unwrap();
@@ -1183,7 +1399,7 @@ mod tests {
             (LockError::CopyFailed, Failed::Copy),
             (LockError::OnlyALink, Failed::Link),
         ] {
-            let state = after_switch(true, Some(&error), Left::OPEN, false);
+            let state = after_switch(true, Some(&error), Left::OPEN);
             assert_eq!(state, Some(State::Failed(why, Left::OPEN)));
         }
     }
@@ -1196,7 +1412,7 @@ mod tests {
             (true, State::Encrypted),
             (false, State::Decrypted { has_backups }),
         ] {
-            let after = |left| after_switch(encrypts, None, left, has_backups);
+            let after = |left| after_switch(encrypts, None, left);
             assert_eq!(after(Left::OPEN), Some(done));
             assert_eq!(after(CLOSED), None);
             let not_open = State::Failed(Failed::Unexpected, LAST_KEY);
@@ -1223,7 +1439,7 @@ mod tests {
             };
 
             assert_eq!(Left::of(&path, None, false), CLOSED);
-            let state = after_switch(true, Some(&refused), CLOSED, false).unwrap();
+            let state = after_switch(true, Some(&refused), CLOSED).unwrap();
             assert_eq!(state, State::Failed(why, CLOSED));
             let lines = view(&lang, state, &facts()).lines;
             assert_eq!(lines.len(), 2, "{lines:?}");
@@ -1247,31 +1463,139 @@ mod tests {
         assert_eq!(left(), [Left::OPEN, CLOSED]);
         let last_key = [true, false].map(|is_open| Left {
             is_open,
-            last_key: true,
+            ..LAST_KEY
         });
         fs::copy(History::encrypted().key(), history.key()).unwrap();
         assert_eq!(left(), last_key);
         fs::remove_file(history.key()).unwrap();
         assert_eq!(left(), last_key);
 
-        let lang = Lang::new("en", &[]);
         let damaged = Failed::Damaged(Old::Unknown);
+        let with_copy = Facts {
+            plain_copy: Some(Path::new("/data/history.db.new")),
+            ..facts()
+        };
         for left in last_key {
-            for why in [Failed::InUse, damaged] {
-                let view = view(&lang, State::Failed(why, left), &facts());
+            for why in [Failed::InUse, Failed::NoRoom, Failed::Copy, damaged] {
+                let view = english(State::Failed(why, left), &with_copy);
                 // Beside a new one, nothing would open the old one any more.
                 assert_eq!(view.more, Words::default());
+                // Also while it is open: "Close it" can be read as this Hoardling.
                 let warns = view.lines[1].contains("Do not quit");
-                assert_eq!(warns, !left.is_open, "{:?}", view.lines);
+                assert!(warns, "{:?}", view.lines);
                 let back = if left.is_open { "Back" } else { "Try again" };
                 assert_eq!(view.back.label, back);
+                assert!(view.notice.contains("Do not delete it"), "{}", view.notice);
             }
-            let said = &view(&lang, State::Failed(damaged, left), &facts()).lines[0];
+            let said = &english(State::Failed(damaged, left), &facts()).lines[0];
             assert!(said.contains("export the clips"), "{said}");
         }
         for left in [Left::OPEN, CLOSED] {
-            let view = view(&lang, State::Failed(damaged, left), &facts());
+            let view = english(State::Failed(damaged, left), &with_copy);
             assert_eq!(view.more.label, "Start a new history\u{2026}");
+            // Only an opening deletes the copy, or tries to.
+            let is_kept = view.notice.contains("Do not delete it");
+            assert_eq!(is_kept, !left.is_open, "{}", view.notice);
+        }
+    }
+
+    /// With the history and the key file on it.
+    #[test]
+    fn a_drive_that_was_pulled_out_is_not_called_a_lost_key_file() {
+        let history = History::new();
+        let path = history.path();
+        let key = lock::encrypt(&path, PASSWORD).unwrap();
+        let away = history.folder.path().with_extension("away");
+        fs::rename(history.folder.path(), &away).unwrap();
+        let unreadable = State::Shut(Shut::Unreadable);
+        let state = home(&path, &key);
+        let checked = check(&path, &key, PASSWORD);
+        let changed = after_failed_change(&path, &key, OTHER, &LockError::InUse);
+        let left = [true, false].map(|is_open| Left::of(&path, Some(&key), is_open));
+        let no_store = Left::of(&path, None, false);
+        fs::rename(&away, history.folder.path()).unwrap();
+
+        assert_eq!((state, changed), (unreadable, unreadable));
+        assert_eq!(checked, Check::Stopped(unreadable));
+        for left in left {
+            // The key file may have been lost before, so the store has to stay.
+            assert!(left.last_key && left.is_away);
+            let view = english(State::Failed(Failed::NoRoom, left), &facts());
+            assert!(view.lines[0].contains("Check that its drive is connected"));
+            let said = view.lines.join(" ");
+            assert!(!said.contains("key file") && !said.contains("Nothing was changed"));
+            let back = if left.is_open { "Back" } else { "Try again" };
+            assert_eq!(view.back.label, back);
+        }
+        assert!(no_store.is_away && !no_store.last_key);
+        assert_eq!(home(&path, &key), State::Home);
+        assert_eq!(Left::of(&path, Some(&key), true), Left::OPEN);
+    }
+
+    /// Whoever begins a new history has less than with the copy.
+    #[test]
+    fn a_readable_copy_is_offered_where_the_key_is_lost_and_named_where_it_goes() {
+        let left = Path::new("/data/history.db.new");
+        let aside = Path::new("/data/history.db.kept-1.readable");
+        for (state, offers) in [
+            (State::Shut(Shut::KeyMissing), true),
+            (State::Shut(Shut::KeyDamaged), true),
+            (State::Shut(Shut::KeyDoesNotFit), true),
+            (State::Shut(Shut::Damaged), false),
+            (State::Shut(Shut::InUse), false),
+            (State::Locked, false),
+            (State::AllGone, false),
+        ] {
+            for (copy, offers) in [(None, false), (Some(left), offers), (Some(aside), false)] {
+                let facts = Facts {
+                    plain_copy: copy,
+                    ..facts()
+                };
+                let view = english(state, &facts);
+                assert_eq!(
+                    !view.use_copy.label.is_empty(),
+                    offers,
+                    "{state:?} {copy:?}"
+                );
+                let says = view.lines.last().unwrap().contains("nothing is deleted");
+                assert_eq!(says, offers, "{state:?} {copy:?}");
+            }
+        }
+
+        for (error, why) in [
+            (LockError::CopyFailed, None),
+            (LockError::Damaged, None),
+            (LockError::InUse, Some(Shut::InUse)),
+            (LockError::DriveFull, Some(Shut::Full)),
+            (LockError::KeyFileMissing, Some(Shut::Unreadable)),
+        ] {
+            assert_eq!(Shut::after_copy(&error), why, "{error}");
+        }
+        let failed = Facts {
+            plain_copy: Some(left),
+            copy_failed: true,
+            ..facts()
+        };
+        let view = english(State::Shut(Shut::KeyMissing), &failed);
+        assert!(view.failed && view.lines[0].contains("not complete"));
+        assert_eq!((view.lines.len(), view.use_copy), (3, Words::default()));
+
+        for (copy, lines, notice) in [
+            (left, 4, "could not be deleted"),
+            (aside, 3, "set aside with an earlier history"),
+        ] {
+            let facts = Facts {
+                plain_copy: Some(copy),
+                ..facts()
+            };
+            let question = english(State::Aside(Old::Unknown), &facts).lines;
+            assert_eq!(question.len(), lines, "{question:?}");
+            assert_eq!(question[1].contains("“.readable”"), copy == left);
+            for state in [State::Home, State::Encrypted] {
+                let said = english(state, &facts).notice;
+                assert!(said.contains(notice), "{said}");
+                assert!(said.contains(copy.to_str().unwrap()), "{said}");
+            }
         }
     }
 
@@ -1420,7 +1744,7 @@ mod tests {
             assert_eq!(question(state), State::Aside(old));
         }
         for (encrypts, old) in [(true, Old::Readable), (false, Old::Unknown)] {
-            let damaged = after_switch(encrypts, Some(&LockError::Damaged), Left::OPEN, false);
+            let damaged = after_switch(encrypts, Some(&LockError::Damaged), Left::OPEN);
             assert_eq!(question(damaged.unwrap()), State::Aside(old));
         }
 
@@ -1451,7 +1775,7 @@ mod tests {
         bytes[end - 4096..].fill(0xff);
         fs::write(&path, bytes).unwrap();
         let damaged = error(lock::decrypt(&path, &key));
-        let failed = after_switch(false, Some(&damaged), Left::OPEN, false).unwrap();
+        let failed = after_switch(false, Some(&damaged), Left::OPEN).unwrap();
         assert_eq!(failed.question(), State::Aside(Old::Unknown));
 
         assert_eq!(history.look(), Some(State::Locked));
@@ -1477,19 +1801,86 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_counts_only_for_the_question_that_is_still_open() {
+    fn an_answer_counts_only_while_somebody_waits_for_it() {
         let mut questions = Questions::default();
-        assert!(!questions.is_open() && !questions.answer(0));
-        let given_up = questions.ask();
-        assert!(questions.is_open());
-        // Back, and the same page once more.
+        assert!(!questions.is_open());
+        assert!(questions.ask() && questions.is_open());
+        assert!(questions.answer() && !questions.is_open());
+
+        // Back, and the answer comes later.
+        assert!(questions.ask());
         questions.end();
-        assert!(!questions.is_open() && !questions.answer(given_up));
-        let now = questions.ask();
-        assert!(!questions.answer(given_up));
+        assert!(!questions.is_open() && !questions.answer());
+        assert!(!questions.is_open());
+
+        // Back, and the same page once more, or the window opens again. The question of the system is
+        // still there, and it would refuse a second one.
+        assert!(questions.ask());
+        questions.end();
+        assert!(!questions.ask() && !questions.ask());
         assert!(questions.is_open());
-        assert!(questions.answer(now));
-        assert!(!questions.is_open() && !questions.answer(now));
+        assert!(questions.answer() && !questions.is_open());
+        assert!(questions.ask());
+    }
+
+    /// The page may only promise what is left.
+    #[test]
+    fn a_damaged_password_is_not_called_a_way_in_and_the_other_ways_are_named() {
+        for reader in [Reader::TouchId, Reader::WindowsHello] {
+            for password_damaged in [false, true] {
+                let facts = Facts {
+                    password_damaged,
+                    reader: Some(reader),
+                    refused: Some(Refused::ReaderNotNow),
+                    ..facts()
+                };
+                let home = english(State::Home, &facts);
+                let locked = english(State::Locked, &facts);
+                for (said, promise) in [
+                    (&home.reader.about, "The password still works"),
+                    (&home.reader_problem, "The password always works."),
+                    (&locked.lines[0], "The password always works."),
+                ] {
+                    assert_eq!(said.contains(promise), !password_damaged, "{said}");
+                }
+            }
+        }
+
+        let damaged = State::Shut(Shut::KeyDamaged);
+        for (login_on, reader_on, way) in [
+            (false, true, "Touch ID still opens"),
+            (true, true, "Touch ID still opens"),
+            (true, false, "your login still opens"),
+        ] {
+            let facts = Facts {
+                login_on,
+                reader: Some(Reader::TouchId),
+                reader_on,
+                ..facts()
+            };
+            let lines = english(damaged, &facts).lines;
+            assert!(lines[1].contains(way), "{lines:?}");
+            let missing = english(State::Shut(Shut::KeyMissing), &facts).lines;
+            assert_eq!(missing.len(), 2, "{missing:?}");
+        }
+        assert_eq!(english(damaged, &facts()).lines.len(), 2);
+    }
+
+    /// The question can still be open while another page comes.
+    #[test]
+    fn only_a_page_that_the_reader_is_for_waits_for_it() {
+        let facts = Facts {
+            reader: Some(Reader::TouchId),
+            ..facts()
+        };
+        for state in EVERY {
+            let waits = matches!(
+                state,
+                State::Locked | State::Home | State::Change | State::Off
+            );
+            let waiting = english(state, &facts).waiting;
+            assert_eq!(!waiting.is_empty(), waits, "{state:?}: {waiting}");
+        }
     }
 
     #[test]
@@ -1588,46 +1979,6 @@ mod tests {
 
     #[test]
     fn no_page_has_a_gap_in_its_sentences() {
-        let every = [
-            State::Locked,
-            State::Gone,
-            State::AllGone,
-            State::Shut(Shut::KeyMissing),
-            State::Shut(Shut::KeyDamaged),
-            State::Shut(Shut::KeyDoesNotFit),
-            State::Shut(Shut::Newer),
-            State::Shut(Shut::InUse),
-            State::Shut(Shut::Full),
-            State::Shut(Shut::Damaged),
-            State::Shut(Shut::Unreadable),
-            State::Readable,
-            State::Aside(Old::Unknown),
-            State::Aside(Old::Readable),
-            State::Aside(Old::SameKey),
-            State::AsideFailed { open: true },
-            State::AsideFailed { open: false },
-            State::Home,
-            State::KeyLost,
-            State::On,
-            State::Change,
-            State::Off,
-            State::Encrypting,
-            State::Decrypting,
-            State::Encrypted,
-            State::Decrypted { has_backups: true },
-            State::PasswordChanged,
-            State::PasswordUnsure,
-            State::BackupsDeleted,
-            State::BackupsKept(3),
-            State::Failed(Failed::InUse, CLOSED),
-            State::Failed(Failed::NoRoom, LAST_KEY),
-            State::Failed(Failed::Full, Left::OPEN),
-            State::Failed(Failed::Damaged(Old::Unknown), Left::OPEN),
-            State::Failed(Failed::Damaged(Old::Unknown), LAST_KEY),
-            State::Failed(Failed::Copy, Left::OPEN),
-            State::Failed(Failed::Link, Left::OPEN),
-            State::Failed(Failed::Unexpected, Left::OPEN),
-        ];
         let refusals = [
             None,
             Some(Refused::Login),
@@ -1637,11 +1988,16 @@ mod tests {
         ];
         for code in Lang::codes() {
             let lang = Lang::new(code, &[]);
-            for state in every {
+            for state in EVERY {
                 for reader in [None, Some(Reader::TouchId), Some(Reader::WindowsHello)] {
                     for (n, refused) in refusals.into_iter().enumerate() {
                         let facts = Facts {
-                            plain_copy: Some(Path::new("/data/history.db.old")),
+                            plain_copy: Some(Path::new(if n % 2 == 0 {
+                                "/data/history.db.old"
+                            } else {
+                                "/data/history.db.kept-1.readable"
+                            })),
+                            copy_failed: n == 4,
                             backups: n as u64,
                             damaged: 1,
                             opened_by: OpenedBy::Reader,

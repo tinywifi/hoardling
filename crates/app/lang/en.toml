@@ -457,6 +457,7 @@ back = "Back"
 done = "Done"
 login-refused = "Your login could not open the history this time."
 plain-copy = "A readable copy of the history could not be deleted: {file}. Close the program that has it open. Hoardling tries again at its next start."
+aside-copy = "A readable copy that was set aside with an earlier history is still there: {file}. Anyone who can open its folder can read it. Delete it once you no longer need it."
 
 [say.unlock.shut]
 key-missing = "The key file {file} is missing, and without it no password opens the history. Look for it in a backup, or in the same folder, where it can have a longer name with “.key” in it. Put it back as {file} and try again. If you never turned encryption on, the beginning of the history is damaged."
@@ -468,8 +469,13 @@ unreadable = "The history cannot be read. Check that its drive is connected and 
 damaged = "The history is damaged and cannot be opened. You can start a new one and copy the clips that can still be read into it."
 full = "The drive is full. Make room and try again."
 plain-copy = "A readable copy of the history is still there: {file}. Do not delete it before the history opens again without trouble."
+copy-has-all = "The clips are in the readable copy, so you can go on with it: the history is then not encrypted, and nothing is deleted."
+copy-failed = "The readable copy is not complete, so the history cannot go on with it. Nothing was changed."
+presence-may-open = "Perhaps only the password in it is damaged, and {name} still opens the history. Press “Try again”."
+login-may-open = "Perhaps only the password in it is damaged, and your login still opens the history. Press “Try again”."
 again = "Try again"
 folder = "Open the folder"
+use-copy = "Use the readable copy"
 backup = "Choose a backup…"
 aside = "Start a new history…"
 
@@ -481,6 +487,7 @@ go-on = "Go on without encryption"
 
 [say.unlock.aside]
 question = "Start a new, empty history? What is there now is not deleted. It stays in the same folder under another name."
+copy = "The readable copy stays there too, under the same name with “.readable” behind it. Anyone who can open the folder can read it."
 needs-password = "If the old history is encrypted, only its password and its key file together open it. Do not delete the old files: if what is missing turns up again, the clips are still there."
 readable = "The old history stays as it is, so anyone who can open the folder can read it."
 plain = "The new history is not encrypted. You can turn encryption on for it afterwards."
@@ -504,18 +511,21 @@ password-damaged = "The password in the key file {file} is damaged and opens not
 use = "Use {name}"
 waiting = "{name} is waiting for you."
 failed = "{name} did not work this time."
+password-works = "The password always works."
 reason = "open your clipboard history"
 
 [say.unlock.presence.touch-id]
 label = "Unlock with Touch ID"
-about = "Opens the encrypted history with your fingerprint. The password still works, and is needed again after you add or remove a finger."
+about = "Opens the encrypted history with your fingerprint."
+password = "The password still works, and is needed again after you add or remove a finger."
 not-now = "Touch ID cannot be used right now, for example after too many tries or with the lid closed."
 gone = "Touch ID cannot open this history any more. That happens after a finger was added or removed, and on another computer. You can turn it on again once the history is open."
 
 [say.unlock.presence.windows-hello]
 label = "Unlock with Windows Hello"
-about = "Opens the encrypted history with your face, your fingerprint or the PIN of this computer, so whoever knows the PIN can open it. The password still works. Windows may ask for you twice while you turn this on."
-not-now = "Windows Hello cannot be used right now, for example after too many tries. Try again or restart the PC. The password always works."
+about = "Opens the encrypted history with your face, your fingerprint or the PIN of this computer, so whoever knows the PIN can open it. Windows may ask for you twice while you turn this on."
+password = "The password still works."
+not-now = "Windows Hello cannot be used right now, for example after too many tries. Try again or restart the PC."
 gone = "Windows Hello cannot open this history any more. That happens after the PIN was set up anew, and on another computer. You can turn it on again once the history is open."
 no-tpm = "This PC has no TPM. Whoever takes its disk could guess your PIN and open the history."
 
@@ -567,6 +577,7 @@ copy = "The new file did not become a complete copy, so it was thrown away. Try 
 link = "The history is only a link to a file in another place, so it was not encrypted. Quit Hoardling, put the file itself where the link is, and try again."
 unexpected = "It did not work. Try again, and check that Hoardling may write to the folder of the history and that its drive has room."
 unchanged = "Nothing was changed. The history is as it was."
+still-lost = "The key file is still lost. Do not quit Hoardling."
 last-key = "The history is closed now and its key file is lost, so only Hoardling still has the key. Do not quit this one, or nobody can open the history again."
 damaged-last-key = "A part of this history is damaged, so its encryption cannot be turned off, and its key file is lost. Put the right key file back, or export the clips before you quit Hoardling."
 password-unsure = "The password could not be saved. Try the new one at the next start, and the old one if that does not open the history."

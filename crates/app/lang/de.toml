@@ -1082,6 +1082,7 @@ back = "Zurück"
 done = "Fertig"
 login-refused = "Ihre Anmeldung konnte den Verlauf diesmal nicht öffnen."
 plain-copy = "Eine lesbare Kopie des Verlaufs ließ sich nicht löschen: {file}. Schließen Sie das Programm, das sie geöffnet hat. Hoardling versucht es beim nächsten Start noch einmal."
+aside-copy = "Eine lesbare Kopie, die mit einem früheren Verlauf beiseitegelegt wurde, ist noch da: {file}. Wer ihren Ordner öffnen kann, kann sie lesen. Löschen Sie sie, sobald Sie sie nicht mehr brauchen."
 
 [say.unlock.shut]
 key-missing = "Die Schlüsseldatei {file} fehlt, und ohne sie öffnet kein Passwort den Verlauf. Suchen Sie sie in einer Sicherung oder im selben Ordner, wo sie einen längeren Namen haben kann, in dem „.key“ vorkommt. Legen Sie sie als {file} zurück und versuchen Sie es erneut. Falls Sie die Verschlüsselung nie eingeschaltet haben, ist der Anfang des Verlaufs beschädigt."
@@ -1093,8 +1094,13 @@ unreadable = "Der Verlauf lässt sich nicht lesen. Prüfen Sie, ob sein Laufwerk
 damaged = "Der Verlauf ist beschädigt und lässt sich nicht öffnen. Sie können einen neuen beginnen und die Clips, die noch lesbar sind, in ihn kopieren."
 full = "Das Laufwerk ist voll. Schaffen Sie Platz und versuchen Sie es erneut."
 plain-copy = "Eine lesbare Kopie des Verlaufs ist noch da: {file}. Löschen Sie sie nicht, bevor sich der Verlauf wieder ohne Schwierigkeiten öffnen lässt."
+copy-has-all = "Die Clips sind in der lesbaren Kopie, Sie können also mit ihr weitermachen: Der Verlauf ist dann nicht verschlüsselt, und es wird nichts gelöscht."
+copy-failed = "Die lesbare Kopie ist nicht vollständig, deshalb kann der Verlauf nicht mit ihr weitergehen. Es wurde nichts geändert."
+presence-may-open = "Vielleicht ist nur das Passwort darin beschädigt, und {name} öffnet den Verlauf noch. Klicken Sie auf „Erneut versuchen“."
+login-may-open = "Vielleicht ist nur das Passwort darin beschädigt, und Ihre Anmeldung öffnet den Verlauf noch. Klicken Sie auf „Erneut versuchen“."
 again = "Erneut versuchen"
 folder = "Ordner öffnen"
+use-copy = "Lesbare Kopie verwenden"
 backup = "Sicherung auswählen…"
 aside = "Neuer Verlauf…"
 
@@ -1106,6 +1112,7 @@ go-on = "Ohne Verschlüsselung weiter"
 
 [say.unlock.aside]
 question = "Einen neuen, leeren Verlauf beginnen? Was jetzt da ist, wird nicht gelöscht. Es bleibt unter einem anderen Namen im selben Ordner."
+copy = "Auch die lesbare Kopie bleibt dort, unter demselben Namen mit „.readable“ dahinter. Wer den Ordner öffnen kann, kann sie lesen."
 needs-password = "Wenn der alte Verlauf verschlüsselt ist, öffnen ihn nur sein Passwort und seine Schlüsseldatei zusammen. Löschen Sie die alten Dateien nicht: Wenn sich das Fehlende wiederfindet, sind die Clips noch da."
 readable = "Der alte Verlauf bleibt, wie er ist. Wer den Ordner öffnen kann, kann ihn also lesen."
 plain = "Der neue Verlauf ist nicht verschlüsselt. Sie können die Verschlüsselung danach für ihn einschalten."
@@ -1129,18 +1136,21 @@ password-damaged = "Das Passwort in der Schlüsseldatei {file} ist beschädigt u
 use = "{name} verwenden"
 waiting = "{name} wartet auf Sie."
 failed = "{name} hat diesmal nicht funktioniert."
+password-works = "Das Passwort funktioniert immer."
 reason = "den Verlauf Ihrer Zwischenablage zu öffnen"
 
 [say.unlock.presence.touch-id]
 label = "Mit Touch ID entsperren"
-about = "Öffnet den verschlüsselten Verlauf mit Ihrem Fingerabdruck. Das Passwort gilt weiterhin und ist wieder nötig, nachdem Sie einen Finger hinzugefügt oder entfernt haben."
+about = "Öffnet den verschlüsselten Verlauf mit Ihrem Fingerabdruck."
+password = "Das Passwort gilt weiterhin und ist wieder nötig, nachdem Sie einen Finger hinzugefügt oder entfernt haben."
 not-now = "Touch ID lässt sich gerade nicht verwenden, etwa nach zu vielen Versuchen oder bei geschlossenem Deckel."
 gone = "Touch ID kann diesen Verlauf nicht mehr öffnen. Das passiert, nachdem ein Finger hinzugefügt oder entfernt wurde, und auf einem anderen Computer. Sobald der Verlauf offen ist, können Sie es wieder einschalten."
 
 [say.unlock.presence.windows-hello]
 label = "Mit Windows Hello entsperren"
-about = "Öffnet den verschlüsselten Verlauf mit Ihrem Gesicht, Ihrem Fingerabdruck oder der PIN dieses Computers; wer die PIN kennt, kann ihn also öffnen. Das Passwort gilt weiterhin. Beim Einschalten fragt Windows möglicherweise zweimal nach Ihnen."
-not-now = "Windows Hello lässt sich gerade nicht verwenden, etwa nach zu vielen Versuchen. Versuchen Sie es noch einmal oder starten Sie den PC neu. Das Passwort funktioniert immer."
+about = "Öffnet den verschlüsselten Verlauf mit Ihrem Gesicht, Ihrem Fingerabdruck oder der PIN dieses Computers; wer die PIN kennt, kann ihn also öffnen. Beim Einschalten fragt Windows möglicherweise zweimal nach Ihnen."
+password = "Das Passwort gilt weiterhin."
+not-now = "Windows Hello lässt sich gerade nicht verwenden, etwa nach zu vielen Versuchen. Versuchen Sie es noch einmal oder starten Sie den PC neu."
 gone = "Windows Hello kann diesen Verlauf nicht mehr öffnen. Das passiert, nachdem die PIN neu eingerichtet wurde, und auf einem anderen Computer. Sobald der Verlauf offen ist, können Sie es wieder einschalten."
 no-tpm = "Dieser PC hat kein TPM. Wer seine Festplatte mitnimmt, könnte Ihre PIN erraten und den Verlauf öffnen."
 
@@ -1192,6 +1202,7 @@ copy = "Die neue Datei wurde keine vollständige Kopie und deshalb verworfen. Ve
 link = "Der Verlauf ist nur ein Link auf eine Datei an einem anderen Ort und wurde deshalb nicht verschlüsselt. Beenden Sie Hoardling, legen Sie die Datei selbst an die Stelle des Links und versuchen Sie es erneut."
 unexpected = "Das hat nicht geklappt. Versuchen Sie es erneut und prüfen Sie, ob Hoardling in den Ordner des Verlaufs schreiben darf und ob dort noch Platz ist."
 unchanged = "Es wurde nichts geändert. Der Verlauf ist wie vorher."
+still-lost = "Die Schlüsseldatei ist weiterhin verloren. Beenden Sie Hoardling nicht."
 damaged-last-key = "Ein Teil dieses Verlaufs ist beschädigt, deshalb lässt sich seine Verschlüsselung nicht ausschalten, und seine Schlüsseldatei ist verloren. Legen Sie die richtige Schlüsseldatei zurück oder exportieren Sie die Clips, bevor Sie Hoardling beenden."
 last-key = "Der Verlauf ist jetzt geschlossen und seine Schlüsseldatei verloren. Nur Hoardling hat noch den Schlüssel. Beenden Sie dieses hier nicht, sonst kann niemand den Verlauf je wieder öffnen."
 password-unsure = "Das Passwort konnte nicht gespeichert werden. Versuchen Sie beim nächsten Start das neue, und das alte, falls das neue den Verlauf nicht öffnet."
