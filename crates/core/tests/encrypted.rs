@@ -1168,18 +1168,101 @@ fn the_last_readable_copy_stays_beside_a_key_file_that_does_not_fit() {
 
 // The key file is of another history, so the copy is all that anybody can still read.
 #[test]
-fn starting_anew_brings_the_last_readable_copy_back() {
+fn starting_anew_keeps_the_last_readable_copy() {
     let dir = tempfile::tempdir().unwrap();
     let path = encrypted(dir.path());
     fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
     fs::write(dir.path().join("clips.db.key"), &other_key().0).unwrap();
     let key = lock::unlock_with_login(&path, &other_key().1).unwrap();
-    let said = Store::start_anew(&path, &key).err();
-    assert!(matches!(said, Some(Error::NotEncrypted)), "{said:?}");
-    assert!(holds(dir.path(), &sample().encrypted));
-    lock::stay_readable(&path).unwrap();
-    let store = Store::open(&path).unwrap().store;
-    assert_eq!(store.recent(1000, None).unwrap().len() as i64, CLIPS);
+    let opened = Store::start_anew(&path, &key).unwrap();
+    assert!(previews(&opened.store, 1).is_empty());
+    let copy = opened.plain_copy.unwrap();
+    drop(opened.store);
+    for _ in 0..2 {
+        let opened = Store::open_with(&path, &key).unwrap();
+        assert_eq!(opened.plain_copy.as_ref(), Some(&copy));
+        assert!(fs::read(&copy).unwrap() == sample().plain);
+        assert!(fs::read(copy.with_extension("")).unwrap() == sample().encrypted);
+    }
+}
+
+// Something is in the way when "Turn encryption off" gives the finished copy the name of the history.
+fn stopped_at_the_last_step(store: &mut Store, path: &Path) {
+    let in_the_way = path.with_extension("db.old");
+    fs::create_dir_all(in_the_way.join("x")).unwrap();
+    refused(store, Store::decrypt);
+    fs::remove_dir_all(in_the_way).unwrap();
+}
+
+// The key file is lost, turning the encryption off fails at its last step, and the person quits and
+// chooses "Start a new history".
+#[test]
+fn a_new_history_is_empty_and_the_last_readable_copy_goes_with_the_old_one() {
+    for ending in ["new", "old"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        let mut store = open(&path);
+        fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+        stopped_at_the_last_step(&mut store, &path);
+        drop(store);
+        let copy = path.with_extension(format!("db.{ending}"));
+        fs::rename(path.with_extension("db.new"), &copy).unwrap();
+        match Store::open(&path).err() {
+            Some(Error::NeedsPassword { plain_copy, .. }) => {
+                assert_eq!(plain_copy.as_ref(), Some(&copy));
+            }
+            said => panic!("{said:?}"),
+        }
+        let bytes = fs::read(&copy).unwrap();
+
+        let kept = Store::set_aside(&path).unwrap();
+        let copy = PathBuf::from(format!("{}.readable", kept.display()));
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap().store;
+            assert!(previews(&store, 1).is_empty());
+            assert!(fs::read(&copy).unwrap() == bytes);
+            assert!(lock::is_encrypted(&kept).unwrap());
+            assert_eq!(lock::plain_copy(&path), None, "nothing is encrypted here");
+        }
+
+        let mut store = Store::open(&path).unwrap().store;
+        let done = store.encrypt(PASSWORD);
+        assert!(done.refused.is_none() && done.closed.is_none());
+        assert_eq!(done.plain_copy.as_ref(), Some(&copy));
+        // Without its key file nobody can tell that it is a history.
+        fs::write(format!("{}.key", kept.display()), &sample().key_file).unwrap();
+        Store::delete_set_aside(&kept).unwrap();
+        assert!(!kept.exists());
+        let clips = Store::open(&copy).unwrap().store.recent(1000, None);
+        assert_eq!(clips.unwrap().len() as i64, CLIPS);
+        Store::delete_set_aside(&copy).unwrap();
+        assert!(!copy.exists());
+        assert_eq!(lock::plain_copy(&path), None);
+    }
+}
+
+#[test]
+fn of_two_copies_both_stay_when_the_history_is_set_aside() {
+    for old in [&sample().plain, &sample().encrypted] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        fs::write(dir.path().join("clips.db.old"), old).unwrap();
+        let mut newer = sample().plain.clone();
+        // The number of changes, so that the two differ.
+        newer[27] ^= 1;
+        fs::write(dir.path().join("clips.db.new"), &newer).unwrap();
+        let kept = Store::set_aside(&path).unwrap();
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap().store;
+            assert!(previews(&store, 1).is_empty());
+            assert!(fs::read(format!("{}.readable", kept.display())).unwrap() == newer);
+            let left = files_in(dir.path());
+            // The history itself is one of the two encrypted ones.
+            let wanted = if old == &sample().plain { 1 } else { 2 };
+            assert_eq!(left.values().filter(|file| *file == old).count(), wanted);
+            assert!(fs::read(&kept).unwrap() == sample().encrypted);
+        }
+    }
 }
 
 #[test]

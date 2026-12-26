@@ -5,7 +5,7 @@
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
-use crate::store::{copy as copy_file, free_name, has_content, set_aside_with_key};
+use crate::store::{copy as copy_file, free_name, has_content, readable_aside, set_aside_with_key};
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -535,11 +535,17 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
 /// can read. After that it only stays if it cannot be deleted, for example because another program
 /// has it open. To be asked after `encrypt`, after a `decrypt` that failed, and after every
 /// `clean_up` that does not say `Plain`.
+///
+/// It can also be one that was set aside together with its history. That is called `*.readable`, and
+/// goes only with `Store::delete_set_aside`.
 pub fn plain_copy(db: &Path) -> Option<PathBuf> {
+    // Of two, `.new` can be unfinished.
     [".old", ".new"]
         .map(|suffix| beside(db, suffix))
         .into_iter()
         .find(|copy| is_plain(copy).unwrap_or(true))
+        // Without a key file nothing here is encrypted, or nobody can open it.
+        .or_else(|| readable_aside(db).filter(|_| KeyFile::read(db).is_ok()))
 }
 
 fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockError> {
@@ -659,10 +665,10 @@ fn finish_or_undo(db: &Path) -> Result<(), LockError> {
 // |                             |                                 | that is left                   |
 // | nothing, or no history      | anything else                   | nothing                        |
 //
-// Returns whether something took the place. What was there, and a log, are set aside before.
-pub(crate) fn use_copy(db: &Path) -> Result<bool, LockError> {
+// What was at the place, and a log, are set aside before.
+fn use_copy(db: &Path) -> Result<(), LockError> {
     if is_history(db)? {
-        return Ok(false);
+        return Ok(());
     }
     let (old, new) = (beside(db, ".old"), beside(db, ".new"));
     let copy = if is_ordinary(&old) && is_history(&old)? {
@@ -670,14 +676,13 @@ pub(crate) fn use_copy(db: &Path) -> Result<bool, LockError> {
     } else if is_complete(&new)? {
         new
     } else {
-        return Ok(false);
+        return Ok(());
     };
     // The log is not that of the copy, and what is left of the history can be newer.
     if has_content(db) || beside(db, "-wal").exists() || beside(db, "-journal").exists() {
         set_aside_with_key(db, "damaged")?;
     }
-    fs::rename(copy, db)?;
-    Ok(true)
+    Ok(fs::rename(copy, db)?)
 }
 
 // The second half deletes what a change has left, but nothing that can be the last copy.
@@ -717,7 +722,7 @@ fn delete_leftovers(db: &Path) -> Result<(), LockError> {
         remove(&old)?;
         settle_folder(db);
     }
-    keep_copies(db)?;
+    keep_copies(db, None)?;
     Ok(remove(&new)?)
 }
 
@@ -741,12 +746,27 @@ pub(crate) fn delete_copies(db: &Path, key: &DbKey) {
     settle_folder(db);
 }
 
-/// Gives the complete copies names of their own, as `Store::set_aside` does, so that nothing deletes
-/// them. For when the history at this place is not the one that they were made from.
-pub(crate) fn keep_copies(db: &Path) -> Result<(), LockError> {
+/// The complete readable copy that a change has left beside an encrypted history, for the caller to
+/// rename. Any other copy has a name of its own by then.
+pub(crate) fn readable_copy(db: &Path) -> Result<Option<PathBuf>, LockError> {
+    let mut found = None;
+    // The later one, if there are two.
+    for copy in [".new", ".old"].map(|suffix| beside(db, suffix)) {
+        if found.is_none() && is_complete(&copy)? {
+            found = Some(copy);
+        }
+    }
+    keep_copies(db, found.as_deref())?;
+    Ok(found)
+}
+
+// Gives the complete copies names of their own, as `Store::set_aside` does, so that nothing deletes
+// them. For when the history at this place is not the one that they were made from.
+fn keep_copies(db: &Path, but: Option<&Path>) -> Result<(), LockError> {
     let (old, new) = (beside(db, ".old"), beside(db, ".new"));
     let old = Some(old).filter(|old| is_ordinary(old) && is_history(old).unwrap_or(true));
-    for copy in old.into_iter().chain(is_complete(&new)?.then_some(new)) {
+    let copies = old.into_iter().chain(is_complete(&new)?.then_some(new));
+    for copy in copies.filter(|copy| Some(&**copy) != but) {
         let kept = free_name(db, "kept");
         let key = beside(db, ".key");
         if is_encrypted(&copy)? && key.exists() {
@@ -776,12 +796,12 @@ fn is_history(path: &Path) -> io::Result<bool> {
 }
 
 // Whether this is a readable history that `write_copy` has finished: it sets the version last.
-fn is_complete(new: &Path) -> Result<bool, LockError> {
-    if !is_ordinary(new) || !is_plain(new)? {
+fn is_complete(copy: &Path) -> Result<bool, LockError> {
+    if !is_ordinary(copy) || !is_plain(copy)? {
         return Ok(false);
     }
-    let version = open(new, None)
-        .and_then(|new| Ok(new.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?));
+    let version = open(copy, None)
+        .and_then(|copy| Ok(copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?));
     match version {
         Err(LockError::Damaged) => Ok(false),
         version => Ok(version? > 0),

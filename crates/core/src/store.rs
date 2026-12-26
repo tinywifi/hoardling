@@ -328,8 +328,9 @@ pub enum CleanUp {
 pub struct Opened {
     pub store: Store,
     pub recovered_from: Option<PathBuf>,
-    /// A readable copy of an encrypted history that could not be deleted. The
-    /// person has to be told. The next opening tries again.
+    /// A readable copy of an encrypted history that could not be deleted, or that was
+    /// set aside with a history, see [`plain_copy`](crate::lock::plain_copy). The
+    /// person has to be told. The next opening tries again to delete the first kind.
     pub plain_copy: Option<PathBuf>,
 }
 
@@ -499,9 +500,8 @@ impl Store {
     /// Sets a history aside whose key does not fit, and starts a new one that is
     /// encrypted with this key. Only for when the person has chosen that after
     /// [`LockError::KeyDoesNotFit`]. If the history can be opened after all, this
-    /// is the same as [`Store::open_with`], and nothing is set aside. If there is
-    /// a complete readable copy, that takes the place, and this is
-    /// [`Error::NotEncrypted`].
+    /// is the same as [`Store::open_with`], and nothing is set aside. A readable copy
+    /// goes along as with [`Store::set_aside`], and `plain_copy` names it.
     ///
     /// Without a key, because the key file is missing or damaged or the password
     /// is forgotten, [`Store::set_aside`] and then [`Store::open`] start a new
@@ -534,14 +534,10 @@ impl Store {
             "damaged"
         };
         let key = again()?;
-        if why == "damaged" {
-            // A `Rescue` can get more out of the history itself than an older copy has.
-            lock::keep_copies(path)?;
-        }
+        let copy = lock::readable_copy(path)?;
         let kept = set_aside_with_key(path, why)?;
-        if lock::use_copy(path)? {
-            drop(alone);
-            return Self::open_readable(path);
+        if let Some(kept) = &kept {
+            take_along(copy, kept)?;
         }
         let damaged = || last_aside(path).filter(|last| last.damaged);
         let aside = kept.or_else(|| Some(damaged()?.path));
@@ -653,14 +649,20 @@ impl Store {
     /// Not for after an opening that gave `InUse`, `Busy` or an error of the drive:
     /// those say nothing about the history. If a change was cut short, this puts it
     /// in order first, as every opening does, and can fail in the same way.
+    ///
+    /// A complete readable copy that a change has left goes along. It has the new
+    /// name with `.readable` behind it, and can be all that anybody can still read.
     pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
-        // After a crash the history can have only its other name.
         let is_left = |ending| with_ending(path, ending).exists();
-        let _alone = match is_left(".old") || is_left(".new") {
-            true => Some(clean_up(path)?),
-            false => None,
-        };
-        set_aside(path, "kept")
+        if !is_left(".old") && !is_left(".new") {
+            return Ok(set_aside(path, "kept")?);
+        }
+        // After a crash the history can have only its other name.
+        let _alone = clean_up(path)?;
+        let copy = lock::readable_copy(path)?;
+        let kept = set_aside(path, "kept")?;
+        take_along(copy, &kept)?;
+        Ok(kept)
     }
 
     /// Deletes the files of a history that was set aside, for a person who has no
@@ -671,8 +673,17 @@ impl Store {
     /// nor has a key file. No [`Rescue`](crate::Rescue) may be open on it.
     ///
     /// After an error some of the files can be gone, and this can be called again.
+    ///
+    /// The readable copy that [`Store::set_aside`] has taken along stays, because it
+    /// can be the last one. It goes if `kept` is its own name.
     pub fn delete_set_aside(kept: &Path) -> Result<(), Error> {
-        if aside_name(kept).is_none() || !is_history(kept)? {
+        let is_copy = kept.extension().is_some_and(|ending| ending == "readable");
+        let name = if is_copy {
+            &kept.with_extension("")
+        } else {
+            kept
+        };
+        if aside_name(name).is_none() || !is_history(kept)? {
             return Err(Error::NotSetAside);
         }
         // The key goes last, because the history is only known by it.
@@ -1946,12 +1957,21 @@ fn free_space(path: &Path) {
     }
 }
 
-fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
+fn set_aside(path: &Path, why: &str) -> std::io::Result<PathBuf> {
     let kept = free_name(path, why);
     if move_history(path, &kept, &ENDINGS)? == 0 {
-        return Err(std::io::Error::from(ErrorKind::NotFound).into());
+        return Err(ErrorKind::NotFound.into());
     }
     Ok(kept)
+}
+
+// The next opening would take the copy for the history, or delete it beside the new
+// one. After a crash before this, it becomes the history, so nothing is lost.
+fn take_along(copy: Option<PathBuf>, kept: &Path) -> std::io::Result<()> {
+    lock::step(15);
+    copy.map_or(Ok(()), |copy| {
+        std::fs::rename(copy, with_ending(kept, ".readable"))
+    })
 }
 
 // Takes the name that `set_aside` has given a history apart: that of the history,
@@ -1984,8 +2004,7 @@ struct Aside {
 // if there is no other.
 fn last_aside(path: &Path) -> Option<Aside> {
     let history = path.file_name()?.to_str()?;
-    let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
-        let path = path.with_file_name(file.ok()?.file_name());
+    let aside = files_beside(path)?.filter_map(|path| {
         let (of, why, ms) = aside_name(&path)?;
         let damaged = why == "damaged";
         (of == history).then(|| Aside {
@@ -1996,6 +2015,20 @@ fn last_aside(path: &Path) -> Option<Aside> {
     });
     let now = now_ms() as u128;
     aside.max_by_key(|aside| (aside.ms <= now, aside.ms, aside.damaged))
+}
+
+// A readable copy that went along with a history from `path`.
+pub(crate) fn readable_aside(path: &Path) -> Option<PathBuf> {
+    let history = path.file_name()?.to_str()?;
+    files_beside(path)?.find(|copy| {
+        copy.extension().is_some_and(|ending| ending == "readable")
+            && aside_name(&copy.with_extension("")).is_some_and(|(of, ..)| of == history)
+    })
+}
+
+fn files_beside(path: &Path) -> Option<impl Iterator<Item = PathBuf>> {
+    let files = std::fs::read_dir(path.parent()?).ok()?;
+    Some(files.filter_map(|file| Some(path.with_file_name(file.ok()?.file_name()))))
 }
 
 // What belongs to a history has to stay when the history itself is missing or
@@ -2565,16 +2598,19 @@ mod tests {
             }
             let dir = tempfile::tempdir().unwrap();
             let path = lay_out(&files, dir.path());
-            let clips = loop {
+            let clips = {
                 match Store::open(&path) {
                     Err(Error::NeedsPassword { plain_copy, .. }) => {
                         assert!(plain_copy.is_some());
                         assert!(lock::unlock(&path, PASSWORD).is_err());
                         // "Start a new history", as section 3 of the report says.
                         let _ = lock::clean_up(&path).unwrap();
-                        Store::set_aside(&path).unwrap();
+                        let kept = Store::set_aside(&path).unwrap();
+                        assert!(previews(&Store::open(&path).unwrap().store).is_empty());
+                        let copy = with_ending(&kept, ".readable");
+                        previews(&Store::open(&copy).unwrap().store).len()
                     }
-                    opened => break previews(&opened.unwrap().store).len(),
+                    opened => previews(&opened.unwrap().store).len(),
                 }
             };
             if clips != CLIPS {
@@ -2586,6 +2622,50 @@ mod tests {
             }
         }
         assert!(lost.is_empty(), "{lost:?}");
+    }
+
+    #[test]
+    fn a_crash_while_a_history_is_set_aside_with_its_readable_copy_loses_neither() {
+        let readable = {
+            let dir = tempfile::tempdir().unwrap();
+            let path = lay_out(&after_a_crash(false), dir.path());
+            drop(open_any(&path));
+            fs::read(&path).unwrap()
+        };
+        for ending in [".new", ".old"] {
+            for anew in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = lay_out(&after_a_crash(true), dir.path());
+                drop(open_any(&path));
+                fs::write(with_ending(&path, ending), &readable).unwrap();
+                fs::write(with_ending(&path, ".key"), key_file_of_another_history()).unwrap();
+                let key = lock::unlock(&path, PASSWORD).unwrap();
+                let steps = at_each_step(&path, || match anew {
+                    false => drop(Store::set_aside(&path).unwrap()),
+                    true => drop(Store::start_anew(&path, &key).unwrap()),
+                });
+                assert!(steps.iter().any(|(step, _)| *step == 15));
+                for (step, files) in steps {
+                    let dir = tempfile::tempdir().unwrap();
+                    let path = lay_out(&files, dir.path());
+                    let said = Store::open(&path).map(|opened| previews(&opened.store).len());
+                    if step == 15 && !anew {
+                        assert_eq!(said.unwrap(), CLIPS);
+                    } else {
+                        assert!(said.is_err(), "{ending} {anew} {step}");
+                    }
+                    let left: Vec<_> = files_in(dir.path()).into_values().collect();
+                    assert!(
+                        left.contains(&readable) || step == 15 && !anew,
+                        "{ending} {anew} {step}"
+                    );
+                    let is_encrypted = |file: &Vec<u8>| {
+                        file.len() >= 4096 && file[..16] != *PLAIN_START && file[..16] != [0; 16]
+                    };
+                    assert!(left.iter().any(is_encrypted), "{ending} {anew} {step}");
+                }
+            }
+        }
     }
 
     // On a drive without hard links the history has another name for a moment, and a crash can come
