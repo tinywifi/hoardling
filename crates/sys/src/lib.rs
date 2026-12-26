@@ -208,6 +208,17 @@ pub trait Clipboard: Send {
     fn may_be_unfinished(&self) -> bool {
         true
     }
+    /// The number before and after, if nothing has happened to the copy but that its program has
+    /// delivered what it had only promised, or has ended. The system tells that like a new copy.
+    fn delivered(&self) -> Option<(i64, i64)> {
+        None
+    }
+    /// The first number that is known to be about what is there now. It goes further back than
+    /// `delivered`, but a change that a program has made to its copy in place can be missed. A mark
+    /// as private is not.
+    fn same_since(&self) -> i64 {
+        self.number()
+    }
     /// Without any formats it empties the clipboard.
     fn write(&self, formats: &[Format]) -> Result<(), Error>;
     /// `write` with the marks that keep it out of every history and off the person's other devices.

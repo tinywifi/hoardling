@@ -1,4 +1,10 @@
-use hoardling_core::{Capture, CleanUp, ClipId, Format, Origin, Pin, Query, Store};
+use hoardling_core::{
+    Capture, Checked, CleanUp, ClipId, Format, Kind, Limits, Origin, Pin, Query, Store,
+};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::{Duration, Instant};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -205,4 +211,143 @@ fn list_and_search_speed() {
         store.compact(1000).unwrap() != CleanUp::Done
     });
     assert_eq!(store.recent(1000, None).unwrap().len(), 60);
+}
+
+// Runs `expire` to its end on a copy of the history, like the app but without
+// the pauses.
+fn expire_speed(name: &str, filled: &Path, limits: &Limits) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("speed.db");
+    std::fs::copy(filled, &path).unwrap();
+    let mut store = Store::open(&path).unwrap().store;
+    let over = store.over_limits(limits, NOW).unwrap();
+    report(&format!("count, {name}"), 20, || {
+        store.over_limits(limits, NOW).unwrap() as usize
+    });
+    let before = store.usage(limits, NOW).unwrap();
+    in_steps(name, || store.expire(limits, NOW).unwrap());
+    let after = store.usage(limits, NOW).unwrap();
+    assert_eq!((before.clips - after.clips, after.over_limit), (over, 0));
+}
+
+#[test]
+#[ignore]
+fn limits_speed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("speed.db");
+    let mut store = Store::open(&path).unwrap().store;
+    // 100 days, and of ten clips one image and one list of files.
+    let between = 100 * 86_400_000 / CLIPS;
+    for i in 0..CLIPS {
+        let (name, data) = match i % 10 {
+            3 => ("image/png", format!("\u{89}PNG {i} ").repeat(100)),
+            7 => ("text/uri-list", format!("file:///C:/Users/me/{i}.txt\r\n")),
+            _ => (
+                "text/plain",
+                format!("clip {i} {:x} ", i * 2_654_435_761).repeat(8),
+            ),
+        };
+        let mut clip = clip(String::new(), "app.exe".into(), NOW - (CLIPS - i) * between);
+        clip.formats = vec![Format {
+            name: name.into(),
+            data: data.into_bytes(),
+        }];
+        store.add(&clip).unwrap();
+    }
+    while store.compact(256).unwrap() == CleanUp::More {}
+    let none = Limits::default();
+    let usage = store.usage(&none, NOW).unwrap();
+    println!("{usage:?}");
+    report("usage", 20, || {
+        store.usage(&none, NOW).unwrap().clips as usize
+    });
+    report("largest", 20, || store.largest(20).unwrap().len());
+    let (largest, stop) = (store.largest(1).unwrap()[0].id, Arc::default());
+    report("sizes of the formats", 2000, || {
+        store.format_sizes(largest).unwrap().len()
+    });
+    report("check", 5, || {
+        assert_eq!(store.check(&stop).unwrap(), Checked::Fine);
+        1
+    });
+    let mut waits = Vec::new();
+    for after in (0..40).map(|i| Duration::from_millis(i * 10)) {
+        stop.store(false, Ordering::Relaxed);
+        let other = stop.clone();
+        let stopped = thread::spawn(move || {
+            thread::sleep(after);
+            other.store(true, Ordering::Relaxed);
+            Instant::now()
+        });
+        if store.check(&stop).unwrap() == Checked::Interrupted {
+            waits.push(stopped.join().unwrap().elapsed());
+        }
+    }
+    println!(
+        "{} checks stopped, at most {:?} late",
+        waits.len(),
+        waits.iter().max()
+    );
+    let half = usage.limited_bytes / 2;
+    drop(store);
+
+    let limits = |max_clips, max_age_days, max_total_bytes, kind_age_days| Limits {
+        max_clips,
+        max_age_days,
+        max_total_bytes,
+        kind_age_days,
+    };
+    let images = |days| vec![(Kind::Image, days)];
+    for (name, limits) in [
+        (
+            "nothing to remove",
+            limits(Some(200_000), Some(200), Some(1 << 40), images(200)),
+        ),
+        ("number, 5,000 stay", limits(Some(5000), None, None, vec![])),
+        (
+            "number, 50,000 stay",
+            limits(Some(50_000), None, None, vec![]),
+        ),
+        ("number, 1 goes", limits(Some(99_999), None, None, vec![])),
+        ("age, half goes", limits(None, Some(50), None, vec![])),
+        ("size, half goes", limits(None, None, Some(half), vec![])),
+        ("images of 1 day", limits(None, None, None, images(1))),
+    ] {
+        expire_speed(name, &path, &limits);
+    }
+}
+
+// The first start after an update that changes the layout.
+#[test]
+#[ignore]
+fn update_speed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("speed.db");
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;")
+        .unwrap();
+    old.execute_batch(include_str!("fixtures/layout-1.sql"))
+        .unwrap();
+    old.execute_batch(&format!(
+        "BEGIN;
+         CREATE TEMP TABLE new AS WITH RECURSIVE n(i) AS
+             (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < {CLIPS} + 99)
+             SELECT i, 'clip ' || i || ' ' || hex(randomblob(100)) AS text FROM n;
+         INSERT INTO clips SELECT i, i, randomblob(32), 0, text, 'app.exe', i, i, 210, 0 FROM new;
+         INSERT INTO formats SELECT i, i, 'text/plain', CAST(text AS BLOB) FROM new;
+         INSERT INTO clip_text (rowid, text) SELECT i, text FROM new;
+         COMMIT;"
+    ))
+    .unwrap();
+    drop(old);
+    let bytes = std::fs::metadata(&path).unwrap().len();
+    let t = Instant::now();
+    std::fs::copy(&path, dir.path().join("plain copy")).unwrap();
+    println!("{bytes} bytes, copied alone in {:?}", t.elapsed());
+    let t = Instant::now();
+    let opened = Store::open(&path).unwrap();
+    println!("copied, changed and opened in {:?}", t.elapsed());
+    assert!(opened.saved_before_update.is_some());
+    let store = opened.store;
+    assert_eq!(store.usage(&Limits::default(), 0).unwrap().clips, 100_003);
 }
