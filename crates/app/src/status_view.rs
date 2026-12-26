@@ -49,7 +49,7 @@ pub struct Known {
     pub foreign_backups: bool,
     pub backups: Every,
     /// When the newest one was made, or that there is none. `None` until the folder has answered.
-    pub last_backup: Option<Option<SystemTime>>,
+    pub last_backup: Option<Result<Option<SystemTime>, ()>>,
     pub elevated: bool,
     pub elevation: Option<Elevation>,
     pub prompt: Option<Prompt>,
@@ -57,7 +57,7 @@ pub struct Known {
     /// The folder of this copy has the file `portable`.
     pub portable: bool,
     /// The number of clips and the bytes of the file. `None` until they were counted.
-    pub history: Option<(u64, u64)>,
+    pub history: Option<Result<(u64, u64), ()>>,
     pub sync: bool,
     /// `Loaded::never_send` is `None`.
     pub never_send_is_cut: bool,
@@ -524,20 +524,22 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
     }
     let held = match known.history {
         _ if known.health.recording == Some(Problem::NoHistory) => value("history-locked", &[]),
-        Some((clips, bytes)) => {
+        Some(Ok((clips, bytes))) => {
             let clips = lang.count("clips", clips, &[]);
             let size = size(lang, bytes);
             value("history", &[("clips", &clips), ("size", &size)])
         }
+        Some(Err(())) => value("unknown", &[]),
         None => value("asking", &[]),
     };
     facts.push(fact("history", held));
     let setting_of_backups = [("setting", setting(lang, "scheduled-backup"))];
     let backup = match known.last_backup {
         None => value("asking", &[]),
-        Some(None) if known.backups == Every::Off => value("backup-off", &setting_of_backups),
-        Some(None) => value("no-backup", &[]),
-        Some(Some(made)) => {
+        Some(Err(())) => value("unknown", &[]),
+        Some(Ok(None)) if known.backups == Every::Off => value("backup-off", &setting_of_backups),
+        Some(Ok(None)) => value("no-backup", &[]),
+        Some(Ok(Some(made))) => {
             let age = age(lang, made, known.now);
             let values = [("age", age.as_str()), setting_of_backups[0]];
             match known.backups {
@@ -622,7 +624,7 @@ pub fn copied(known: &Known, lines: &[String]) -> String {
     if known.health.win_v_waits {
         more.push("win-v-later");
     }
-    let history = known.history.map(|(clips, bytes)| {
+    let history = known.history.and_then(Result::ok).map(|(clips, bytes)| {
         let clips = english.count("clips", clips, &[]);
         format!("{clips}, {}", size(&english, bytes))
     });
@@ -732,13 +734,13 @@ mod tests {
             backup_failed: None,
             foreign_backups: false,
             backups: Every::Day,
-            last_backup: Some(Some(now - 181 * MINUTE)),
+            last_backup: Some(Ok(Some(now - 181 * MINUTE))),
             elevated: false,
             elevation: None,
             prompt: None,
             removable: false,
             portable: false,
-            history: Some((1204, 50_540_000)),
+            history: Some(Ok((1204, 50_540_000))),
             sync: false,
             never_send_is_cut: false,
             sync_faults: Vec::new(),
@@ -1168,11 +1170,13 @@ mod tests {
             said[0] = "History: locked".into();
             assert_eq!(all(&locked), said);
         }
-        let not_counted = Known {
-            history: None,
-            ..well()
-        };
-        assert_eq!(all(&not_counted)[1], "History: being looked up");
+        for (history, said) in [
+            (None, "History: being looked up"),
+            (Some(Err(())), "History: could not be looked up"),
+        ] {
+            let not_counted = Known { history, ..well() };
+            assert_eq!(all(&not_counted)[1], said);
+        }
 
         let why = || Unlogged(String::new());
         let mut goes_on: Vec<Known> = [
@@ -1245,13 +1249,14 @@ mod tests {
 
     #[test]
     fn a_backup_says_if_there_will_be_another() {
-        let at = |age: Duration| Some(Some(well().now - age));
+        let at = |age: Duration| Some(Ok(Some(well().now - age)));
         for (backups, last_backup, said) in [
             (Every::Day, None, "being looked up"),
-            (Every::Day, Some(None), "none yet"),
+            (Every::Day, Some(Err(())), "could not be looked up"),
+            (Every::Day, Some(Ok(None)), "none yet"),
             (
                 Every::Off,
-                Some(None),
+                Some(Ok(None)),
                 "none, because “Back up regularly” is off",
             ),
             (Every::Day, at(DAY + 23 * 60 * MINUTE), "47 hours ago"),

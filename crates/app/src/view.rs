@@ -2,8 +2,11 @@ use crate::cli::Command;
 use crate::clipboard::{self, Done, Requests, is_late};
 use crate::commands::{self, Here};
 use crate::cues;
+use crate::data_folder::told;
 use crate::direction::is_rtl;
-use crate::health::{self, Health, HotkeyFault, NotSaved, Unlogged};
+use crate::health::{
+    self, Action, Health, HotkeyFault, ListenerFault, NotSaved, OpenFolder, Problem, Unlogged,
+};
 use crate::help;
 use crate::hotkeys::Press;
 use crate::instance::{Answer, wait_for_the_end};
@@ -14,6 +17,7 @@ use crate::palette::{Applies, MOST_RECENT};
 use crate::preview::{Content, Preview};
 use crate::recording::Recording;
 use crate::screens::commands::Choice;
+use crate::screens::status::{Held, Status};
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
@@ -42,8 +46,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
-use std::{io, mem};
+use std::time::{Duration, Instant, SystemTime};
+use std::{io, mem, thread};
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -198,14 +202,14 @@ pub struct Gate {
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
     platform: Box<dyn Platform>,
-    post: Rc<dyn Fn(Call)>,
+    pub(crate) post: Arc<dyn Fn(Call) + Send + Sync>,
     /// Where the settings are saved.
-    dir: PathBuf,
-    loaded: RefCell<Loaded>,
+    pub(crate) dir: PathBuf,
+    pub(crate) loaded: RefCell<Loaded>,
     lang: RefCell<Arc<Lang>>,
     gate: Arc<Gate>,
     jobs: Sender<Job>,
-    clipboard: Requests,
+    pub(crate) clipboard: Requests,
     /// Gets something once the history is closed.
     ended: Receiver<()>,
     watches: RefCell<Option<(session_end::Watch, wake::Watch)>>,
@@ -228,7 +232,7 @@ pub struct View {
     /// The screen that Esc goes back to in place of the clips, and what it opens at.
     came_from: RefCell<Option<(Screen, String)>>,
     /// There are no clips to go back to: the history is locked or cannot be opened.
-    no_history: Cell<bool>,
+    pub(crate) no_history: Cell<bool>,
     /// The commands used last in the command list, newest first.
     recent: RefCell<Vec<&'static str>>,
     /// The clips in the window, without their text.
@@ -251,6 +255,7 @@ pub struct View {
     notice: RefCell<String>,
     /// What the status screen shows.
     pub health: RefCell<Health>,
+    pub(crate) held: RefCell<Held>,
     /// The hotkeys that are not there, for example because another program has them.
     missing_keys: RefCell<Vec<u32>>,
     /// What the person knows about them.
@@ -304,7 +309,7 @@ impl View {
         store: Store,
         loaded: Loaded,
         platform: Box<dyn Platform>,
-        post: impl Fn(Call) + Clone + Send + 'static,
+        post: impl Fn(Call) + Clone + Send + Sync + 'static,
     ) -> io::Result<Rc<View>> {
         let lang = language(&loaded.settings);
         let recording = Arc::new(Recording::new(&loaded, lang.clone()));
@@ -321,7 +326,7 @@ impl View {
         let clipboard = clipboard::spawn(platform.clipboard(), recording, jobs.clone(), done)?;
         let view = Rc::new(View {
             platform,
-            post: Rc::new(later),
+            post: Arc::new(later),
             dir: dir.to_path_buf(),
             gate: Arc::new(Gate {
                 control_on: AtomicBool::new(loaded.settings.command_line),
@@ -356,6 +361,7 @@ impl View {
             saying: Timer::default(),
             notice: RefCell::default(),
             health: RefCell::default(),
+            held: RefCell::default(),
             missing_keys: RefCell::default(),
             told_of_keys: RefCell::default(),
             paused: Cell::default(),
@@ -390,9 +396,11 @@ impl View {
             self.tell(problem);
         }
         if loaded.pause_recording || rule_problem.is_some() {
-            self.pause(true);
+            self.stop_recording();
         }
-        if !loaded.pause_recording {
+        if loaded.pause_recording {
+            self.held.borrow_mut().unread = Some(loaded.unread.clone());
+        } else {
             self.broken_rule.replace(rule_problem);
         }
         let mut keys = vec![WINDOW_KEY];
@@ -400,8 +408,61 @@ impl View {
             keys.push(WIN_V);
         }
         drop(loaded);
+        self.tell_recording();
+        // It is there before the view, also if it has just been stopped.
+        self.heard(health::Event::ListenerStarted);
         self.missing_keys.replace(keys);
         self.set_missing_keys();
+        let change = self.platform.clipboard().number();
+        self.heard(health::Event::Seen { change });
+    }
+
+    /// What the start has met before there was a view: how open the data folder was, and
+    /// `Opened::recovered_from`.
+    pub fn on_start(
+        self: &Rc<Self>,
+        folder: Option<OpenFolder>,
+        old: Option<PathBuf>,
+    ) {
+        if let Some(folder) = &folder {
+            self.tell(&told(folder));
+        }
+        self.held.borrow_mut().folder = folder;
+        if let Some(old) = old {
+            self.held.borrow_mut().old_history = Some(old);
+            self.tell(&self.lang().say("screens.old-history", &[]));
+        }
+    }
+
+    /// The only way into `health`, so that the status screen shows what comes of it.
+    pub(crate) fn heard(&self, event: health::Event) -> Action {
+        let action = self.health.borrow_mut().handle(event);
+        self.show_status();
+        action
+    }
+
+    /// Fills the status screen again if it is open, once what runs now is done.
+    pub(crate) fn show_status(&self) {
+        if let Some(serial) = self.serial::<Status>() {
+            (self.post)(Box::new(move |view| {
+                if let Some(page) = view.still_open::<Status>(serial) {
+                    page.fill(view);
+                }
+            }));
+        }
+    }
+
+    /// Belongs behind everything that can change what is recorded, whether it worked or not.
+    fn tell_recording(&self) {
+        let state = if self.no_history.get() {
+            health::Recording::NoHistory
+        } else {
+            let held = self.held.borrow();
+            let anyway = held.unread.is_some() && !self.loaded.borrow().pause_recording;
+            let recording = self.clipboard.recording();
+            recording.now(held.paused, held.unread.as_deref(), anyway)
+        };
+        self.heard(health::Event::Recording(state));
     }
 
     /// A copy. Whoever changes something in it hands it to `change_settings` right away, or it takes
@@ -428,6 +489,19 @@ impl View {
                 "The settings could not be saved, so the change is gone after the next start: {e}"
             )));
         }
+        self.heard(match &saved {
+            Ok(damaged_one_is_aside) => {
+                if *damaged_one_is_aside {
+                    self.held.borrow_mut().unread = None;
+                }
+                health::Event::SettingsSaved
+            }
+            Err(e) => health::Event::SettingsNotSaved(e.into()),
+        });
+        if settings.skip_windows != old.skip_windows || settings.skip_pages != old.skip_pages {
+            // The next copy says it anew.
+            self.heard(health::Event::RulesNotAllowed(Vec::new()));
+        }
         if settings.language != old.language {
             self.lang.replace(language(&settings));
         }
@@ -437,8 +511,8 @@ impl View {
         self.follow_rules();
         self.follow_keys(&old, &settings);
         if settings.autostart != old.autostart {
-            // The person has decided, so it does not matter what is there.
-            self.on_login_entry(Ok(if settings.autostart {
+            // The person has decided, so it does not matter what is there, nor what to say of it.
+            self.check_login(Ok(if settings.autostart {
                 LoginEntry::Missing
             } else {
                 LoginEntry::Current
@@ -475,6 +549,7 @@ impl View {
             None if old.is_some() => self.pause(false),
             _ => {}
         }
+        self.tell_recording();
     }
 
     fn follow_keys(&self, old: &Settings, new: &Settings) {
@@ -493,6 +568,7 @@ impl View {
                 Ok(()) => self.tell(WIN_V_GIVEN_BACK),
                 Err(e) => self.tell(&win_v_failed(&e)),
             }
+            self.heard(health::Event::WinVWaits(false));
         }
         self.look_after_keys();
     }
@@ -517,8 +593,8 @@ impl View {
             });
             true
         });
-        let mut health = self.health.borrow_mut();
-        health.handle(health::Event::Hotkeys(refused));
+        self.heard(health::Event::Hotkeys(refused));
+        let health = self.health.borrow();
         let lang = self.lang.borrow();
         let problems = health.status().hotkeys.iter();
         problems
@@ -548,6 +624,49 @@ impl View {
         }
         drop(missing);
         self.set_missing_keys();
+        self.look_for_missed(|change| health::Event::Woke { change });
+    }
+
+    /// A clipboard whose number has changed without an event means that nobody listens any more.
+    fn look_for_missed(&self, look: fn(i64) -> health::Event) {
+        if self.paused.get() {
+            return;
+        }
+        let change = self.platform.clipboard().number();
+        if self.heard(look(change)) == Action::RestartListener && !self.listen_again() {
+            let missing = self.health.borrow().status().listener.clone();
+            if let Some(problem) = missing {
+                self.tell(&problem.sentence(&self.lang()));
+            }
+        }
+    }
+
+    /// Starts the listener anew and reads what it may have missed. `false` when it does not start. A
+    /// pause ends only with `end_pause`.
+    pub(crate) fn listen_again(&self) -> bool {
+        if self.paused.get() {
+            return false;
+        }
+        let listens = self.platform.set_paused(false).is_ok();
+        self.heard(if listens {
+            self.clipboard.read_unannounced();
+            health::Event::ListenerStarted
+        } else {
+            health::Event::ListenerFailed(ListenerFault::NotStarted)
+        });
+        listens
+    }
+
+    /// Asks the system whether Hoardling may use other apps, where that takes a permission.
+    pub(crate) fn look_at_permission(&self) {
+        if let Some(may) = self.platform.may_use_apps() {
+            self.heard(health::Event::MayUseApps(may));
+        }
+    }
+
+    pub(crate) fn ask_for_permission(&self) {
+        self.permission.set(Permission::Asked);
+        self.platform.ask_to_paste();
     }
 
     /// Asks the system to tell when the session ends and when the computer wakes up. Belongs to the main thread, and nothing is
@@ -582,15 +701,28 @@ impl View {
     /// `autostart::current` answers, which can take long and so is asked on another thread. Not for
     /// settings that could not be read.
     pub fn on_login_entry(&self, found: Result<LoginEntry, Error>) {
-        let wanted = self.loaded.borrow().settings.autostart;
-        let checked = check_login_entry(wanted, found, |on| self.platform.set_autostart(on));
-        if let Some((what, why)) = checked.failed {
-            self.tell(&format!("{what} {}", sentence(&why)));
+        if let Some(note) = self.check_login(found) {
+            self.tell(note);
         }
     }
 
+    /// Gives what can be said of it although nothing failed.
+    fn check_login(&self, found: Result<LoginEntry, Error>) -> Option<&'static str> {
+        let wanted = self.loaded.borrow().settings.autostart;
+        let checked = check_login_entry(wanted, found, |on| self.platform.set_autostart(on));
+        if let Some((what, why)) = &checked.failed {
+            self.tell(&format!("{what} {}", sentence(why)));
+        }
+        let note = checked.note;
+        self.held.borrow_mut().login = Some(checked);
+        self.show_status();
+        note
+    }
+
     fn take_win_v(&self) -> Result<(), Error> {
-        if self.platform.take_win_v()? {
+        let is_ours = self.platform.take_win_v()?;
+        self.heard(health::Event::WinVWaits(!is_ours));
+        if is_ours {
             return self.platform.set_hotkey(WIN_V, "Win+V");
         }
         self.tell("Win+V opens Hoardling once you have signed in to Windows again.");
@@ -603,6 +735,8 @@ impl View {
             Event::ClipboardChanged => self.clipboard.read(),
             Event::Hotkey(id) if self.record_hotkey(id) => {}
             Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() => self.close(),
+            // The icon has a mark then, and this screen says why.
+            Event::TrayOpen if self.is_kept_from_recording() => self.go(Screen::Status, ""),
             Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
             Event::Hotkey(_) => {}
             Event::TrayPause => self.switch_pause(),
@@ -612,6 +746,14 @@ impl View {
 
     pub fn is_paused(&self) -> bool {
         self.paused.get()
+    }
+
+    /// Something is wrong, and not because the person has paused it. A locked history has a screen of
+    /// its own.
+    fn is_kept_from_recording(&self) -> bool {
+        let health = self.health.borrow();
+        let waits = health.status().waits() && !health.status().paused;
+        (waits || self.is_history_gone()) && !self.no_history.get()
     }
 
     pub fn gate(&self) -> Arc<Gate> {
@@ -653,6 +795,8 @@ impl View {
             self.settling.stop();
             self.clipboard.opened();
             self.look_after_keys();
+            self.look_for_missed(|change| health::Event::Shown { change });
+            self.look_at_permission();
             // The search runs while the window is being built.
             self.search.set(Search::UnderWay);
             self.clicked.set(false);
@@ -993,6 +1137,7 @@ impl View {
     /// Whether Esc closes the window on every screen, because there are no clips to go back to.
     pub fn set_no_history(&self, on: bool) {
         self.no_history.set(on);
+        self.tell_recording();
     }
 
     /// Tells the open screen what has changed.
@@ -1030,6 +1175,32 @@ impl View {
         })));
     }
 
+    /// `ask` for what is not in the history. Each has a thread of its own, since a drive or a server that
+    /// does not answer must not hold up anything else.
+    pub(crate) fn ask_outside<P: Page, T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&Rc<View>, &P, T) + Send + 'static,
+    ) {
+        let Some(serial) = self.serial::<P>() else {
+            return;
+        };
+        let post = self.post.clone();
+        let started = thread::Builder::new()
+            .name("look up".into())
+            .spawn(move || {
+                let found = work();
+                post(Box::new(move |view| {
+                    if let Some(page) = view.still_open::<P>(serial) {
+                        then(view, &page, found);
+                    }
+                }));
+            });
+        if started.is_err() {
+            self.tell(&self.lang().say("status.not-done", &[]));
+        }
+    }
+
     /// The number of the page `P` for `still_open`.
     pub fn serial<P: Page>(&self) -> Option<u64> {
         let is_one = |open: &&Open| (open.page.clone() as Rc<dyn Any>).is::<P>();
@@ -1060,7 +1231,9 @@ impl View {
             return (self.post)(Box::new(|view| view.end_pause()));
         }
         self.broken_rule.take();
+        self.held.borrow_mut().paused = true;
         self.stop_recording();
+        self.tell_recording();
     }
 
     /// "Record anyway": the person has decided to go on without the settings that could not be read.
@@ -1069,9 +1242,15 @@ impl View {
         self.resuming.set(true);
         (self.post)(Box::new(|view| {
             let was_unread = mem::take(&mut view.loaded.borrow_mut().pause_recording);
+            let is_wanted = view.resuming.get();
             view.end_pause();
-            if view.paused.get() {
-                view.loaded.borrow_mut().pause_recording = was_unread;
+            if view.paused.get() && was_unread {
+                view.loaded.borrow_mut().pause_recording = true;
+                if is_wanted {
+                    // The way on is still "Record anyway", and not to end a pause that nobody made.
+                    view.held.borrow_mut().paused = false;
+                }
+                view.tell_recording();
             }
         }));
     }
@@ -1080,6 +1259,7 @@ impl View {
         if self.paused.replace(true) {
             return;
         }
+        self.held.borrow_mut().paused_since = Some(now_ms());
         self.clipboard.pause();
         // It always works: there is only something to stop.
         let _ = self.platform.set_paused(true);
@@ -1089,17 +1269,34 @@ impl View {
         if !self.resuming.take() || !self.paused.get() {
             return;
         }
-        if let Err(why) = self.record_again() {
-            self.tell(&why);
-            // The menu may have changed its mark by itself.
-            let _ = self.platform.set_paused(true);
+        self.held.borrow_mut().paused = false;
+        let again = self.record_again();
+        self.tell_recording();
+        match again {
+            Ok(change) => {
+                self.heard(health::Event::Seen { change });
+            }
+            Err(why) => {
+                self.tell(&why);
+                // The menu may have changed its mark by itself.
+                let _ = self.platform.set_paused(true);
+            }
         }
     }
 
-    fn record_again(&self) -> Result<(), String> {
+    /// Gives the number of the last change that belongs to the pause.
+    fn record_again(&self) -> Result<i64, String> {
         let loaded = self.loaded.borrow();
         if loaded.pause_recording {
             return Err(self.lang().say("screens.unread-settings", &[]));
+        }
+        if self.is_history_gone() {
+            let (problem, lang) = (Problem::NotSaved(NotSaved::Other), self.lang());
+            return Err(format!(
+                "{} {}",
+                problem.sentence(&lang),
+                problem.todo(&lang)
+            ));
         }
         let recording = Recording::new(&loaded, self.lang());
         if let Some(problem) = recording.problem() {
@@ -1108,12 +1305,15 @@ impl View {
         }
         // Taken after the start it could be that of a copy whose event is on its way.
         let number = self.platform.clipboard().number();
-        self.platform
-            .set_paused(false)
-            .map_err(|e| sentence(&format!("Copies are still not recorded: {e}")))?;
+        if let Err(e) = self.platform.set_paused(false) {
+            self.held.borrow_mut().paused = true;
+            self.heard(health::Event::ListenerFailed(ListenerFault::NotStarted));
+            return Err(sentence(&format!("Copies are still not recorded: {e}")));
+        }
         self.clipboard.resume(number, Arc::new(recording));
         self.paused.set(false);
-        Ok(())
+        self.heard(health::Event::ListenerStarted);
+        Ok(number)
     }
 
     /// Copies that are already on their way are still saved.
@@ -1191,6 +1391,11 @@ impl View {
             Reply::Preview(id, preview) => self.on_preview(id, preview),
             Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
             Reply::Changed => self.follow(News::Clips),
+            Reply::Saved => self.on_saved(),
+            Reply::Damaged(damaged) => {
+                self.held.borrow_mut().damaged = damaged;
+                self.show_status();
+            }
             Reply::Then(call) => call(self),
             Reply::NotPasted(why, chosen) => self.explain(&why, chosen, false),
             Reply::Problem(text) => self.tell(&sentence(&text)),
@@ -1198,8 +1403,8 @@ impl View {
             // A locked history says so in the window, for as long as it is locked.
             Reply::NoHistory if self.no_history.get() => {}
             Reply::NoHistory => {
-                let text = "The last copy was not saved: the history is not open";
-                self.not_saved(NotSaved::Other, text);
+                self.on_history_gone();
+                self.tell("The last copy was not saved: the history is not open.");
             }
             Reply::Stopped => {
                 let _ = slint::quit_event_loop();
@@ -1207,13 +1412,48 @@ impl View {
         }
     }
 
+    /// The history is closed and stays so until the next start. From then on nothing is read, and the
+    /// icon in the tray has the mark of a pause.
+    pub(crate) fn on_history_gone(&self) {
+        self.held.borrow_mut().closed = true;
+        self.heard(health::Event::NotSaved(NotSaved::Other));
+        let was_recording = !self.paused.get();
+        self.stop_recording();
+        if was_recording && !self.is_open() {
+            // The window tells the reason once it opens.
+            let _ = notice::show(&self.lang().say("screens.not-recording", &[]));
+        }
+    }
+
+    pub(crate) fn is_history_gone(&self) -> bool {
+        self.held.borrow().closed
+    }
+
+    fn on_saved(self: &Rc<Self>) {
+        {
+            let mut held = self.held.borrow_mut();
+            // Both would have kept it from being saved.
+            held.data = None;
+            held.closed = false;
+            let settings = self.settings();
+            let (shows, sounds) = (settings.notice_on_copy, settings.sound_on_copy);
+            let now = SystemTime::now();
+            // Without the notice the clip is saved all the same.
+            let _ = held.notices.copied(&self.lang(), shows, sounds, now).give();
+        }
+        self.heard(health::Event::Saved);
+        self.follow(News::Clips);
+    }
+
     fn not_saved(&self, why: NotSaved, text: &str) {
-        let event = health::Event::NotSaved(why);
-        self.health.borrow_mut().handle(event);
+        self.heard(health::Event::NotSaved(why));
         self.tell(&sentence(text));
     }
 
     fn on_clipboard(self: &Rc<Self>, done: Done) {
+        if let Done::Pasted(pasted, _) = &done {
+            self.heard(health::Event::Pasted(*pasted));
+        }
         match done {
             Done::Pasted(Pasted::Sent, _) => {}
             Done::Pasted(Pasted::OnlyCopied(why), chosen) => {
@@ -1225,9 +1465,29 @@ impl View {
             Done::TooLate => self.tell(TOO_LATE),
             Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
             Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen, false),
-            Done::NotRead(e) => self.tell(&not_read(&e)),
+            Done::Written(written) => {
+                let said = match written {
+                    Ok(()) => "status.copied",
+                    Err(_) => "status.not-done",
+                };
+                self.tell(&self.lang().say(said, &[]));
+            }
+            Done::NotRead(e) => {
+                self.heard(health::Event::ListenerFailed(match e {
+                    Error::Busy => ListenerFault::ClipboardBusy,
+                    _ => ListenerFault::NotRead,
+                }));
+                self.tell(&not_read(&e));
+            }
+            Done::Copied {
+                change,
+                not_working,
+            } => {
+                self.heard(health::Event::RulesNotAllowed(not_working));
+                self.heard(health::Event::Copied { change });
+            }
             Done::NoCopy { change, own, rule } => {
-                self.health.borrow_mut().handle(if own {
+                self.heard(if own {
                     health::Event::Seen { change }
                 } else {
                     health::Event::Copied { change }

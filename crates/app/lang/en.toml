@@ -610,6 +610,10 @@ setting = "\"{setting}\""
 entry = "\"{setting}\", entry {row}"
 rule-pauses = "Nothing is recorded because of {place}. {why} If you do that in the file settings.toml, start Hoardling again."
 
+[say.copy.saved]
+one = "{count} clip saved"
+other = "{count} clips saved"
+
 [say.rules]
 not-used = "The rule is not used."
 whole-list = "No entry of this list can be used, so nothing is saved. Correct one or empty the list."
@@ -1269,7 +1273,8 @@ unknown = "There is no tool called “{step}”."
 
 [say.screens]
 not-recording = "Nothing is recorded. The Hoardling icon says why."
-unread-settings = "Nothing is recorded until you correct the file settings.toml and start Hoardling again."
+unread-settings = "Nothing is recorded, because your settings could not be read. Correct the file settings.toml and start Hoardling again, or choose “Record anyway” on the status screen."
+old-history = "The history was damaged, so this is a new one. The status screen can get your clips back."
 back = "back"
 close = "close"
 choose = "choose"
@@ -1363,6 +1368,8 @@ all-but-win-v = "Everything works, but Win+V only after you sign in to Windows a
 paused = "Recording is paused."
 starting = "Hoardling is still starting."
 not-done = "That did not work."
+copied = "Copied."
+next = "next"
 needs-attention = "Needs attention"
 quoted = "“{name}”"
 and = "{first} and {last}"
@@ -1507,6 +1514,7 @@ version = "Version"
 
 [say.status.value]
 asking = "being looked up"
+unknown = "could not be looked up"
 recording-on = "on"
 history = "{clips}, {size}"
 history-locked = "locked"

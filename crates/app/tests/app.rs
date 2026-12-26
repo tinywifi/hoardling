@@ -728,8 +728,7 @@ fn unreadable_settings_pause_recording() {
     assert_eq!(app.lines(), [""; 0]);
 }
 
-const UNREAD: &str =
-    "Nothing is recorded until you correct the file settings.toml and start Hoardling again.";
+const UNREAD: &str = "Nothing is recorded, because your settings could not be read. Correct the file settings.toml and start Hoardling again, or choose “Record anyway” on the status screen.";
 
 fn app_with_unread_settings() -> App {
     let dir = tempfile::tempdir().unwrap();

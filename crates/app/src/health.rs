@@ -8,6 +8,7 @@ use crate::lang::Lang;
 use crate::rules_view::Compiled;
 use crate::sync_net::PORT;
 use hoardling_sys::{Blocked, HotkeyProblem, Pasted};
+use rusqlite::ErrorCode;
 
 /// For the screen and for no log: it can hold typed keys and folders.
 #[derive(Clone, PartialEq, Eq)]
@@ -231,6 +232,25 @@ pub enum NotSaved {
     /// Its folder or its drive takes nothing.
     NotWritable,
     Other,
+}
+
+impl From<&hoardling_core::Error> for NotSaved {
+    fn from(error: &hoardling_core::Error) -> Self {
+        use ErrorCode::{
+            CannotOpen, DatabaseBusy, DatabaseCorrupt, DatabaseLocked, DiskFull, NotADatabase,
+            PermissionDenied, ReadOnly,
+        };
+        let hoardling_core::Error::Db(error) = error else {
+            return NotSaved::Other;
+        };
+        match error.sqlite_error_code() {
+            Some(DiskFull) => NotSaved::Full,
+            Some(DatabaseCorrupt | NotADatabase) => NotSaved::Damaged,
+            Some(DatabaseBusy | DatabaseLocked) => NotSaved::Locked,
+            Some(ReadOnly | CannotOpen | PermissionDenied) => NotSaved::NotWritable,
+            _ => NotSaved::Other,
+        }
+    }
 }
 
 /// Why a change of the settings was not saved.
@@ -553,6 +573,29 @@ mod tests {
         let mut health = Health::default();
         health.handle(Event::Seen { change });
         health
+    }
+
+    #[test]
+    fn an_error_of_the_history_says_what_to_do_about_it() {
+        for (code, kind) in [
+            (rusqlite::ffi::SQLITE_FULL, NotSaved::Full),
+            (rusqlite::ffi::SQLITE_CORRUPT, NotSaved::Damaged),
+            (rusqlite::ffi::SQLITE_NOTADB, NotSaved::Damaged),
+            (rusqlite::ffi::SQLITE_BUSY, NotSaved::Locked),
+            (rusqlite::ffi::SQLITE_LOCKED, NotSaved::Locked),
+            (rusqlite::ffi::SQLITE_READONLY, NotSaved::NotWritable),
+            (rusqlite::ffi::SQLITE_CANTOPEN, NotSaved::NotWritable),
+            (rusqlite::ffi::SQLITE_PERM, NotSaved::NotWritable),
+            (rusqlite::ffi::SQLITE_IOERR, NotSaved::Other),
+        ] {
+            let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+            let error = hoardling_core::Error::Db(error);
+            assert_eq!(NotSaved::from(&error), kind, "{code}");
+        }
+        assert_eq!(
+            NotSaved::from(&hoardling_core::Error::Missing),
+            NotSaved::Other
+        );
     }
 
     #[test]

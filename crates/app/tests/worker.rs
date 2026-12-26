@@ -45,7 +45,7 @@ impl Worker {
 
     fn store(&self, formats: &[(&str, &[u8])]) {
         self.send(copy(formats));
-        assert!(matches!(self.next(), Reply::Changed));
+        assert!(matches!(self.next(), Reply::Saved));
     }
 
     fn list(&self, input: &str) -> Vec<Row> {
@@ -349,7 +349,7 @@ fn a_copy_waits_for_a_locked_history() {
     assert!(start.elapsed() < Duration::from_secs(1));
     other.execute_batch("COMMIT").unwrap();
     for _ in 0..2 {
-        assert!(matches!(worker.next(), Reply::Changed));
+        assert!(matches!(worker.next(), Reply::Saved));
     }
     assert_eq!(worker.lines(""), ["two", "one"]);
 }
@@ -481,8 +481,9 @@ fn copies_wait_while_the_history_is_closed() {
     assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
     drop(go_on);
     assert!(matches!(worker.next(), Reply::Then(_)));
-    for _ in 0..4 {
-        assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::Changed));
+    for _ in 0..3 {
+        assert!(matches!(worker.next(), Reply::Saved));
     }
     assert_eq!(worker.lines(""), ["three", "two", "one", "before"]);
 }
@@ -514,10 +515,38 @@ fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
         (Store::in_memory().ok(), nothing())
     })));
     assert!(matches!(worker.next(), Reply::Then(_)));
-    for _ in 0..2 {
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::Saved));
+    assert_eq!(worker.lines(""), ["kept"]);
+}
+
+#[test]
+fn a_damaged_history_is_told_and_a_new_one_ends_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let store = Store::open(&path).unwrap().store;
+    let other = rusqlite::Connection::open(&path).unwrap();
+    // As the store notes it when it meets the damage.
+    let noted = "INSERT INTO meta (key, value) VALUES ('damaged', 1)";
+    other.execute(noted, []).unwrap();
+    let worker = Worker::with(store, &Settings::default());
+    assert!(matches!(worker.next(), Reply::Damaged(true)));
+    for damaged in [true, false] {
+        let path = path.clone();
+        worker.send(Job::Reopen(Box::new(move || {
+            let store = match damaged {
+                true => Store::open(&path).unwrap().store,
+                false => Store::in_memory().unwrap(),
+            };
+            (Some(store), nothing())
+        })));
+        // Not twice.
+        if !damaged {
+            assert!(matches!(worker.next(), Reply::Damaged(false)));
+        }
+        assert!(matches!(worker.next(), Reply::Then(_)));
         assert!(matches!(worker.next(), Reply::Changed));
     }
-    assert_eq!(worker.lines(""), ["kept"]);
 }
 
 #[test]

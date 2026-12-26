@@ -1,7 +1,3 @@
-// The app is built without an edition of the Slint language, and so is the screen here. Slint warns
-// about that with a deprecated constant.
-#![allow(deprecated)]
-
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -13,10 +9,12 @@ use hoardling::health::{
     SettingsFault, Unlogged, WhyNoHotkey,
 };
 use hoardling::lang::Lang;
+use hoardling::screens::status::{Rows, fill, row};
 use hoardling::settings::Every;
 use hoardling::startup::{self, Checked, Elevation, LoginEntry, ProblemKind, Prompt};
-use hoardling::status_view::{self, Act, Fact, Known, Point, Step, Words, steps};
+use hoardling::status_view::{self, Known};
 use hoardling::sync_view;
+use hoardling::{Condition, Describe, Frame, Help, KeyHint, MainWindow, Screen, Theme};
 use hoardling_sys::{Blocked, Pasted};
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
@@ -28,173 +26,6 @@ use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, PhysicalSize, PlatformError,
     Rgb8Pixel, SharedString, VecModel,
 };
-
-slint::slint! {
-    import { Theme } from "../../ui/ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
-    import { QuietLabel } from "../../ui/ui/parts.slint";
-    import { Condition, StatusFact, StatusPoint, StatusScreen } from "../../ui/ui/status.slint";
-
-    export { Condition, Describe, Help, StatusFact, StatusPoint, Theme }
-
-    export struct FooterKey { key: string, action: string }
-
-    // Stands in for the frame of the window, which draws the head and the footer.
-    export component Frame inherits Window {
-        in property <[FooterKey]> keys;
-        callback escaped();
-
-        // As on the screen between them.
-        property <length> edge: root.width < 560px ? 2 * Theme.gap : Theme.edge;
-
-        public function open() { screen.open(); }
-
-        preferred-width: 720px;
-        preferred-height: 440px;
-        min-width: 480px;
-        min-height: 260px;
-        background: Theme.surface;
-        default-font-size: Theme.body;
-
-        Descriptions {
-            FocusScope {
-                focus-on-click: false;
-                focus-on-tab-navigation: false;
-                key-pressed(event) => {
-                    if event.text == Key.Escape {
-                        root.escaped();
-                        return accept;
-                    }
-                    return reject;
-                }
-
-                VerticalLayout {
-                    Rectangle {
-                        height: 48px;
-
-                        QuietLabel {
-                            x: root.edge;
-                            text: Condition.title;
-                            font-size: 15px;
-                            accessible-role: none;
-                        }
-                    }
-
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.line;
-                    }
-
-                    screen := StatusScreen { vertical-stretch: 1; }
-
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.line;
-                    }
-
-                    Rectangle {
-                        height: 32px;
-
-                        HorizontalLayout {
-                            x: root.edge;
-                            width: self.preferred-width;
-                            spacing: 2 * Theme.gap;
-
-                            for shown in root.keys: HorizontalLayout {
-                                spacing: 5px;
-
-                                QuietLabel {
-                                    text: shown.key;
-                                    color: Theme.text;
-                                }
-
-                                QuietLabel { text: shown.action; }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            border-width: 1px;
-            border-color: Theme.mark;
-        }
-    }
-}
-
-/// Puts the rows of a list on the screen without making those anew that stay.
-fn update<T: Clone + 'static>(shown: &VecModel<T>, wanted: Vec<T>, id: fn(&T) -> &SharedString) {
-    let rows: Vec<T> = shown.iter().collect();
-    let ids = |rows: &[T]| -> Vec<String> { rows.iter().map(|row| id(row).into()).collect() };
-    let (old, new) = (ids(&rows), ids(&wanted));
-    let old: Vec<&str> = old.iter().map(String::as_str).collect();
-    let new: Vec<&str> = new.iter().map(String::as_str).collect();
-    for step in steps(&old, &new) {
-        match step {
-            Step::Remove(at) => {
-                shown.remove(at);
-            }
-            Step::Insert(at) => shown.insert(at, wanted[at].clone()),
-            Step::Replace(at) => shown.set_row_data(at, wanted[at].clone()),
-        }
-    }
-}
-
-fn button(words: Option<Words>) -> Help {
-    words.map_or(Help::default(), |words| Help {
-        label: words.label.into(),
-        description: words.text.into(),
-        cost: SharedString::new(),
-    })
-}
-
-fn row(lang: &Lang, point: Point) -> StatusPoint {
-    let help = |act: Option<Act>| button(act.map(|act| act.words(lang)));
-    StatusPoint {
-        id: point.id.into(),
-        fault: point.fault,
-        sentence: point.sentence.into(),
-        todo: point.todo.into(),
-        reason: point.reason.into(),
-        act: help(point.act),
-        main: point.main,
-        other: help(point.other),
-    }
-}
-
-fn fact(lang: &Lang, fact: Fact) -> StatusFact {
-    StatusFact {
-        id: fact.id.into(),
-        name: fact.name.into(),
-        value: fact.value.into(),
-        act: button(fact.act.map(|act| act.words(lang))),
-    }
-}
-
-/// The rows of the two lists, which stay the same models as long as the screen is there.
-#[derive(Default)]
-struct Rows {
-    points: Rc<VecModel<StatusPoint>>,
-    facts: Rc<VecModel<StatusFact>>,
-}
-
-/// What the app does with a page. It decides nothing.
-fn fill(frame: &Frame, lang: &Lang, known: &Known, rows: &Rows) {
-    let data = frame.global::<Condition>();
-    let page = status_view::page(lang, known);
-    data.set_title(page.title.into());
-    data.set_headline(page.headline.into());
-    data.set_needs_attention(page.needs_attention.into());
-    let points = page.points.into_iter().map(|point| row(lang, point));
-    update(&rows.points, points.collect(), |point| &point.id);
-    let facts = page.facts.into_iter().map(|shown| fact(lang, shown));
-    update(&rows.facts, facts.collect(), |fact| &fact.id);
-    data.set_report(page.report.into());
-    data.set_log_help(button(page.log));
-    data.set_place(page.place.into());
-    data.set_copy_help(button(Some(page.copy)));
-}
 
 // The states that the tests and the pictures show.
 
@@ -216,13 +47,13 @@ fn well() -> Known {
         backup_failed: None,
         foreign_backups: false,
         backups: Every::Day,
-        last_backup: Some(Some(now - Duration::from_secs(3 * 3600 + 60))),
+        last_backup: Some(Ok(Some(now - Duration::from_secs(3 * 3600 + 60)))),
         elevated: false,
         elevation: None,
         prompt: None,
         removable: false,
         portable: false,
-        history: Some((1204, 50_540_000)),
+        history: Some(Ok((1204, 50_540_000))),
         sync: false,
         never_send_is_cut: false,
         sync_faults: Vec::new(),
@@ -362,7 +193,7 @@ fn everything() -> Known {
 }
 
 struct Fixture {
-    frame: Frame,
+    frame: MainWindow,
     lang: Lang,
     rows: Rows,
     calls: Rc<RefCell<Vec<String>>>,
@@ -375,8 +206,10 @@ impl Fixture {
     }
 
     fn on_this_platform(code: &str, known: fn() -> Known) -> Self {
-        let frame = Frame::new().unwrap();
+        let frame = MainWindow::new().unwrap();
         let lang = Lang::new(code, &[]);
+        let title = lang.say("screens.status", &[]);
+        frame.global::<Frame>().set_title(title.into());
         let rows = Rows::default();
         let data = frame.global::<Condition>();
         data.set_points(rows.points.clone().into());
@@ -394,18 +227,34 @@ impl Fixture {
         let (open, copy, close) = (log("open"), log("copy"), log("esc"));
         data.on_open_log(move || open("log".into()));
         data.on_copy_facts(move || copy("facts".into()));
-        frame.on_escaped(move || close("".into()));
+        frame.on_key(move |text, _, _| {
+            let is_escape = text == SharedString::from(Key::Escape);
+            if is_escape {
+                close("".into());
+            }
+            is_escape
+        });
 
         frame.show().unwrap();
         send(&frame, WindowEvent::WindowActiveChanged(true));
-        frame.invoke_open();
-        wait(5);
-        wait(TOO_SOON);
-        Self {
+        let fixture = Self {
             frame,
             lang,
             rows,
             calls,
+        };
+        fixture.open();
+        wait(TOO_SOON);
+        fixture
+    }
+
+    /// The screen is built anew, as each time in the app.
+    fn open(&self) {
+        for shown in [Screen::Clips, Screen::Status] {
+            self.frame.global::<Frame>().set_shown(shown);
+            // Asking for the elements builds them, as drawing them does.
+            ElementQuery::from_root(&self.frame).find_all();
+            wait(5);
         }
     }
 
@@ -455,9 +304,9 @@ impl Fixture {
     }
 
     fn all(&self, role: AccessibleRole) -> Vec<ElementHandle> {
-        ElementQuery::from_root(&self.frame)
-            .match_accessible_role(role)
-            .find_all()
+        let screen = ElementHandle::find_by_element_type_name(&self.frame, "StatusScreen").next();
+        let parts = screen.unwrap().query_descendants();
+        parts.match_accessible_role(role).find_all()
     }
 
     fn labels(&self, role: AccessibleRole) -> Vec<String> {
@@ -610,8 +459,7 @@ fn a_second_click_works_nothing_that_has_just_moved_there() {
     // Every change begins the moment again.
     wait(TOO_SOON);
     for _ in 0..2 {
-        fixture.frame.invoke_open();
-        wait(5);
+        fixture.open();
         wait(TOO_SOON - 100);
     }
     fixture.click(&fixture.button("Record anyway"));
@@ -766,7 +614,7 @@ fn a_button_that_is_made_anew_has_the_focus_again() {
     }
     let mut anew = status_view::points(&fixture.lang, &four_faults());
     anew.remove(1);
-    let anew: Vec<_> = anew.into_iter().map(|p| row(&fixture.lang, p)).collect();
+    let anew: Vec<_> = anew.iter().map(|p| row(&fixture.lang, p)).collect();
     fixture.rows.points.set_vec(anew);
     fixture.show({
         let mut known = four_faults();
@@ -823,7 +671,8 @@ fn a_screen_reader_hears_what_a_button_is_about() {
     let copy = fixture.button("Copy the facts");
     let said = copy.accessible_description().unwrap();
     assert!(said.starts_with("Version, system"), "{said}");
-    for element in ElementQuery::from_root(&fixture.frame).find_all() {
+    let screen = ElementHandle::find_by_element_type_name(&fixture.frame, "StatusScreen").next();
+    for element in screen.unwrap().query_descendants().find_all() {
         let role = element.accessible_role().unwrap_or(AccessibleRole::None);
         let name = element.accessible_label().unwrap_or_default();
         assert!(
@@ -965,7 +814,7 @@ fn filling_the_page_again_does_not_keep_its_buttons_from_working() {
     fixture.resize(720.0, 900.0);
     for clips in 0..4 {
         let known = Known {
-            history: Some((2000 + clips, 50_540_000)),
+            history: Some(Ok((2000 + clips, 50_540_000))),
             ..newer()
         };
         fill(&fixture.frame, &fixture.lang, &known, &fixture.rows);
@@ -1078,14 +927,13 @@ fn the_arrows_move_a_page_that_is_too_long() {
     fixture.press(Key::PageDown);
     assert_eq!(top(), end);
     // Opened again, it starts at the top.
-    fixture.frame.invoke_open();
-    wait(5);
+    fixture.open();
     assert_eq!(top(), start);
 }
 
-struct Screen(Rc<MinimalSoftwareWindow>);
+struct Drawn(Rc<MinimalSoftwareWindow>);
 
-impl Platform for Screen {
+impl Platform for Drawn {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
     }
@@ -1115,7 +963,7 @@ fn draw_at_rest(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
 #[test]
 fn only_the_button_that_repairs_the_first_fault_is_filled() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(Drawn(screen.clone()))).unwrap();
     let fixture = Fixture::on_this_platform("en", four_faults);
     let width = 720;
     screen.set_size(PhysicalSize::new(width, 900));
@@ -1160,11 +1008,12 @@ fn footer(fixture: &Fixture) {
     }
     keys.push(("Tab", if german { "weiter" } else { "next" }));
     keys.push(("Esc", if german { "zurück" } else { "back" }));
-    let keys = keys.into_iter().map(|(key, action)| FooterKey {
+    let keys = keys.into_iter().map(|(key, action)| KeyHint {
         key: key.into(),
         action: action.into(),
+        ..KeyHint::default()
     });
-    let keys: Vec<FooterKey> = keys.collect();
+    let keys: Vec<KeyHint> = keys.collect();
     fixture.frame.set_keys(ModelRc::new(VecModel::from(keys)));
 }
 
@@ -1188,7 +1037,7 @@ fn pictures() {
     let folder = PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
     let only = std::env::var("ONLY").unwrap_or_default();
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(Drawn(screen.clone()))).unwrap();
 
     type State = (&'static str, &'static str, (u32, u32), fn() -> Known, usize);
     let narrow = (480, 260);
@@ -1230,7 +1079,7 @@ fn pictures() {
     };
     let aside: fn() -> Known = || Known {
         old_history: Some("hoardling.db.kept-1766700000000".into()),
-        history: Some((3, 212_000)),
+        history: Some(Ok((3, 212_000))),
         ..well()
     };
     let stick: fn() -> Known = || Known {

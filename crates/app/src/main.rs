@@ -2,7 +2,8 @@
 
 use hoardling::cli::{self, Command};
 use hoardling::cli_output;
-use hoardling::data_folder::HISTORY;
+use hoardling::data_folder::{HISTORY, told};
+use hoardling::health::OpenFolder;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
 use hoardling::settings::{self, Settings};
@@ -50,16 +51,17 @@ fn main() -> ExitCode {
         Command::Start { .. } | Command::Elevated(..) | Command::Show
     );
     let may_begin = waited.and_then(|()| startup::check_place(&dir).map_err(Err));
-    let (first, notice) = match may_begin {
+    let (first, open_folder) = match may_begin {
         Ok(()) => first_or_sent(&dir, &command),
         Err(answer) => (Err(answer), None),
     };
     let answer = match first {
-        Ok((server, dir)) if starts => return run(dir, server, hidden, notice),
+        Ok((server, dir)) if starts => return run(dir, server, hidden, open_folder),
         Ok(_) if command == Command::Hide => Ok(Vec::new()),
         Ok(_) => Err("Hoardling is not running".into()),
         Err(answer) => answer,
     };
+    let notice = open_folder.as_ref().map(told);
     let why = together(answer.as_ref().err(), notice.as_ref());
     let code = print(answer, notice);
     // Whoever started it from the desktop sees nothing of what was printed.
@@ -77,17 +79,18 @@ fn together(why: Option<&String>, notice: Option<&String>) -> String {
 }
 
 /// `folder` is the one that `instance::claim` gave. Nothing may be read or written elsewhere.
-fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) -> ExitCode {
+fn run(folder: PathBuf, server: Server, hidden: bool, open_folder: Option<OpenFolder>) -> ExitCode {
     log::keep_in(&folder);
     // The system's icons and hotkeys need an event loop that is running.
     let started = slint::spawn_local(async move {
         // Nobody waits in front of the screen for one that starts with the computer.
         let patience = Duration::from_secs(if hidden { 30 } else { 5 });
+        let notice = open_folder.as_ref().map(told);
         open_history(
             folder.join(HISTORY),
             Instant::now() + patience,
             move |opened| {
-                let started = start(&folder, hidden, opened, notice.as_deref());
+                let started = start(&folder, hidden, opened, open_folder);
                 // It may exist only this once.
                 follow(
                     started.map_err(|why| together(Some(&why), notice.as_ref())),
@@ -149,7 +152,7 @@ fn start(
     dir: &Path,
     hidden: bool,
     opened: Result<Opened, Error>,
-    notice: Option<&str>,
+    open_folder: Option<OpenFolder>,
 ) -> Result<Arc<Gate>, String> {
     let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
     let loaded = Settings::load(dir);
@@ -160,15 +163,7 @@ fn start(
     .map_err(|e| format!("Hoardling cannot follow the clipboard: {e}"))?;
     let view = View::new(dir, opened.store, loaded, platform, view::post)
         .map_err(|e| format!("Hoardling cannot start: {e}"))?;
-    if let Some(notice) = notice {
-        view.tell(notice);
-    }
-    if let Some(old) = opened.recovered_from {
-        view.tell(&format!(
-            "The history was damaged, so this is a new one. The damaged file is now {}.",
-            old.display()
-        ));
-    }
+    view.on_start(open_folder, opened.recovered_from);
     view.install();
     view.watch_the_session();
     // What stands in for settings that cannot be read is not what the person wants.

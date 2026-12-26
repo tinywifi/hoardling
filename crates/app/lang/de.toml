@@ -1256,6 +1256,10 @@ setting = "„{setting}“"
 entry = "„{setting}“, Eintrag {row}"
 rule-pauses = "Es wird nichts aufgezeichnet, und zwar wegen {place}. {why} Wenn Sie das in der Datei settings.toml tun, starten Sie Hoardling danach neu."
 
+[say.copy.saved]
+one = "{count} Clip gespeichert"
+other = "{count} Clips gespeichert"
+
 [say.rules]
 not-used = "Die Regel wird nicht verwendet."
 whole-list = "Kein Eintrag dieser Liste ist verwendbar, daher wird nichts gespeichert. Korrigieren Sie einen oder leeren Sie die Liste."
@@ -1915,7 +1919,8 @@ unknown = "Es gibt kein Werkzeug namens „{step}“."
 
 [say.screens]
 not-recording = "Nichts wird aufgezeichnet. Das Hoardling-Symbol sagt, warum."
-unread-settings = "Es wird nichts aufgezeichnet, bis Sie die Datei settings.toml korrigieren und Hoardling neu starten."
+unread-settings = "Es wird nichts aufgezeichnet, weil Ihre Einstellungen nicht zu lesen waren. Korrigieren Sie die Datei settings.toml und starten Sie Hoardling neu, oder wählen Sie im Status „Trotzdem aufzeichnen“."
+old-history = "Der Verlauf war beschädigt, daher ist dies ein neuer. Im Status können Sie Ihre Clips zurückholen."
 back = "zurück"
 close = "schließen"
 choose = "auswählen"
@@ -2008,6 +2013,8 @@ all-but-win-v = "Alles funktioniert, Win+V aber erst nach der nächsten Anmeldun
 paused = "Die Aufzeichnung ist angehalten."
 starting = "Hoardling startet noch."
 not-done = "Das hat nicht funktioniert."
+copied = "Kopiert."
+next = "weiter"
 needs-attention = "Achtung"
 quoted = "„{name}“"
 and = "{first} und {last}"
@@ -2149,6 +2156,7 @@ version = "Version"
 
 [say.status.value]
 asking = "wird gerade ermittelt"
+unknown = "ließ sich nicht ermitteln"
 recording-on = "läuft"
 history = "{clips}, {size}"
 history-locked = "gesperrt"
