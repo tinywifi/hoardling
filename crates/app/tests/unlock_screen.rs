@@ -22,8 +22,8 @@ use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
-    ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
-    SharedString, VecModel,
+    ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, PhysicalSize, PlatformError,
+    Rgb8Pixel, SharedString, VecModel,
 };
 
 slint::slint! {
@@ -1461,6 +1461,9 @@ fn the_login_is_off_until_a_person_turns_it_on() {
 #[test]
 fn encryption_needs_the_same_password_twice() {
     let fixture = Fixture::new();
+    // High enough for the button at the end of the page, which is clicked without scrolling.
+    let size = LogicalSize::new(720.0, 800.0);
+    fixture.sheet.window().set_size(size);
     fixture.show("on");
     for key in ["on.about", "on.not-protected", "on.forget"] {
         assert!(fixture.reads(&fixture.say(key)), "{key}");
