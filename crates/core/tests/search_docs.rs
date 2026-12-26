@@ -164,7 +164,7 @@ fn add(store: &mut Store, capture: &Capture) -> ClipId {
 fn found(store: &Store, input: &str, line: usize) -> Vec<ClipId> {
     let q = Query::parse(input, now(), 0).unwrap_or_else(|e| panic!("line {line}: {input:?}: {e}"));
     let report = store.search_report(&q, 100).unwrap();
-    assert!(!report.cut_short, "line {line}: {input:?} ran out of time");
+    assert!(!report.cut_short, "line {line}: {input:?} may miss a match");
     report.rows.into_iter().map(|r| r.id).collect()
 }
 
