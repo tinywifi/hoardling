@@ -688,6 +688,13 @@ fn swap_in(history: &Path) -> Result<Option<PathBuf>, Error> {
 }
 
 fn is_open(history: &Path) -> bool {
+    // SQLite deletes a log beside an empty file, and that log can hold the only clips.
+    // Nobody has such a history open: its first page is written before its log.
+    if fs::metadata(history).is_ok_and(|file| file.len() == 0)
+        && with_ending(history, "-wal").exists()
+    {
+        return false;
+    }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let look = || {
         let conn = Connection::open_with_flags(history, flags)?;

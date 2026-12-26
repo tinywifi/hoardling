@@ -943,6 +943,12 @@ fn an_encrypted_backup_is_restored_with_its_key_file() {
     fs::remove_file(&path).unwrap();
     let refused = restore(&plain, None, &path);
     assert!(matches!(refused, Err(Error::NotEncrypted)), "{refused:?}");
+    fs::write(&path, "").unwrap();
+    fs::write(file("clips.db-wal"), "a log").unwrap();
+    let refused = restore(&plain, None, &path);
+    assert!(matches!(refused, Err(Error::NotEncrypted)), "{refused:?}");
+    assert!(file("clips.db-wal").exists() && file("clips.db.key").exists());
+    fs::remove_file(file("clips.db-wal")).unwrap();
 
     // The key file of the history that goes stays with it.
     fs::copy(&to, &path).unwrap();
@@ -1684,6 +1690,25 @@ fn a_restore_mends_a_history_whose_notes_are_broken() {
         assert!(restore(&to, None, &path).unwrap().is_some(), "{broken}");
         assert_eq!(previews(&open(&path)), ["past"], "{broken}");
     }
+}
+
+#[test]
+fn a_restore_keeps_the_log_beside_an_empty_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = (dir.path().join("clips.db"), dir.path().join("backup.db"));
+    let mut store = open(&path);
+    add(&mut store, "past", 1);
+    store.backup(&to).unwrap();
+    add(&mut store, "only in the log", 2);
+    let log = fs::read(dir.path().join("clips.db-wal")).unwrap();
+    assert!(!log.is_empty());
+    let there = tempfile::tempdir().unwrap();
+    let empty = there.path().join("clips.db");
+    fs::write(&empty, "").unwrap();
+    fs::write(there.path().join("clips.db-wal"), &log).unwrap();
+    restore(&to, None, &empty).unwrap();
+    let is_the_log = |name: &String| fs::read(there.path().join(name)).unwrap() == log;
+    assert!(files(there.path()).iter().any(is_the_log));
 }
 
 #[test]
