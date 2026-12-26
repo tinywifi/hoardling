@@ -335,8 +335,9 @@ fn settings_that_are_not_saved_can_be_saved_again() {
     // Nothing can be read or written there.
     let file = app.dir.path().join("settings.toml");
     fs::create_dir(&file).unwrap();
+    // Not a limit: a stricter one that cannot be saved is taken back.
     let changed = Settings {
-        max_clips: Some(7),
+        sound_on_copy: true,
         ..Settings::default()
     };
     app.view.change_settings(changed);
@@ -347,7 +348,7 @@ fn settings_that_are_not_saved_can_be_saved_again() {
     fs::remove_dir(&file).unwrap();
     app.click("Try again");
     app.until("the end of it", |app| app.headline() == WELL);
-    assert!(fs::read_to_string(&file).unwrap().contains("max_clips = 7"));
+    assert!(fs::read_to_string(&file).unwrap().contains("sound_on_copy = true"));
 }
 
 #[test]
