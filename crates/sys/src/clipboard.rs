@@ -76,6 +76,11 @@ pub(crate) enum NoData {
     TooLarge(Option<usize>),
 }
 
+/// For `Clipboard::text`.
+pub(crate) fn too_much_text() -> Error {
+    Error::Os("the text is larger than a clip may be".into())
+}
+
 /// A copy and where it came from.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Copied {

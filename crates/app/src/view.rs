@@ -1327,6 +1327,7 @@ impl View {
             Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
             Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen, false),
             Done::NotRead(e) => self.tell(&not_read(&e)),
+            Done::Then(call) => call(self),
             Done::NoCopy { change, own, rule } => {
                 self.health.borrow_mut().handle(if own {
                     health::Event::Seen { change }

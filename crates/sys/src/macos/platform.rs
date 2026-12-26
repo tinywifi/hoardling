@@ -128,6 +128,10 @@ impl Clipboard for System {
         clipboard::read_last(want, with)
     }
 
+    fn text(&self, most: usize) -> Result<Option<String>, Error> {
+        clipboard::text(most)
+    }
+
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         clipboard::write(formats)
     }

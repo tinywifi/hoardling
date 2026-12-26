@@ -1,4 +1,5 @@
 use crate::recording::Recording;
+use crate::view::Call;
 use crate::worker::Job;
 use hoardling_core::{Format, Source, Wanted};
 use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target};
@@ -30,10 +31,16 @@ pub struct Aim {
     pub opening: u64,
 }
 
+/// Makes the answer out of what came of a request.
+type Then<T> = Box<dyn FnOnce(Result<T, Error>) -> Call + Send>;
+
 enum Request {
     /// With `Shared::pauses` at that time.
     Read(u64),
     Paste(Vec<Format>, Aim),
+    Copy(Vec<Format>, Then<()>),
+    /// With the most bytes that are of use.
+    Text(usize, Then<Option<String>>),
     /// Whether the main thread waits for it.
     Stop(bool),
 }
@@ -56,6 +63,8 @@ pub enum Done {
         /// What to say if a rule kept the copy from being read.
         rule: Option<String>,
     },
+    /// What `copy` and `text` came to.
+    Then(Call),
 }
 
 /// The thread that reads and writes the system clipboard. It is apart from the history, so that
@@ -140,6 +149,29 @@ impl Requests {
         let _ = self.queue.send(Request::Paste(formats, aim));
     }
 
+    /// For a field of ours. It counts as our own copy, so it is not recorded. `then` is not called any more
+    /// once this thread has ended.
+    pub fn copy(
+        &self,
+        text: String,
+        then: impl FnOnce(Result<(), Error>) -> Call + Send + 'static,
+    ) {
+        let text = Format {
+            name: "text/plain".into(),
+            data: text.into(),
+        };
+        let _ = self.queue.send(Request::Copy(vec![text], Box::new(then)));
+    }
+
+    /// What somebody pastes into a field of ours, up to that many bytes. See `Clipboard::text`.
+    pub fn text(
+        &self,
+        most: usize,
+        then: impl FnOnce(Result<Option<String>, Error>) -> Call + Send + 'static,
+    ) {
+        let _ = self.queue.send(Request::Text(most, Box::new(then)));
+    }
+
     /// Ends this thread and then the worker, once both have done what they were given before.
     /// `main_waits` says that the main thread does nothing else until then.
     pub fn stop(&self, main_waits: bool) {
@@ -204,6 +236,15 @@ impl<F: Fn(Done)> Turn<F> {
                 Request::Paste(formats, aim) => {
                     let pasted = self.paste(&formats, &aim);
                     (self.done)(pasted.unwrap_or_else(|e| Done::NotPasted(e, aim.at)));
+                }
+                Request::Copy(formats, then) => {
+                    self.read_what_nobody_has(false);
+                    let copied = self.write(&formats);
+                    (self.done)(Done::Then(then(copied)));
+                }
+                Request::Text(most, then) => {
+                    let text = patiently(|| self.clipboard.text(most));
+                    (self.done)(Done::Then(then(text)));
                 }
                 Request::Stop(main_waits) => {
                     self.read_what_nobody_has(main_waits);
@@ -298,10 +339,6 @@ impl<F: Fn(Done)> Turn<F> {
             return Ok(Done::TooLate);
         }
         self.write(formats)?;
-        let number = self.clipboard.number();
-        if self.clipboard.holds_own_copy() {
-            self.looked_at = number;
-        }
         if self.is_too_late(aim) {
             return Ok(Done::TooLateToPaste);
         }
@@ -318,16 +355,26 @@ impl<F: Fn(Done)> Turn<F> {
             || self.shared.openings.load(Ordering::SeqCst) != aim.opening
     }
 
-    fn write(&self, formats: &[Format]) -> Result<(), Error> {
-        for _ in 0..TRIES {
-            let started = Instant::now();
-            match self.clipboard.write(formats) {
-                Err(Error::Busy) if started.elapsed() < LONG => thread::sleep(PAUSE),
-                result => return result,
-            }
+    fn write(&mut self, formats: &[Format]) -> Result<(), Error> {
+        patiently(|| self.clipboard.write(formats))?;
+        let number = self.clipboard.number();
+        if self.clipboard.holds_own_copy() {
+            self.looked_at = number;
         }
-        self.clipboard.write(formats)
+        Ok(())
     }
+}
+
+/// Tries again while another program has the clipboard open.
+fn patiently<T>(work: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
+    for _ in 0..TRIES {
+        let started = Instant::now();
+        match work() {
+            Err(Error::Busy) if started.elapsed() < LONG => thread::sleep(PAUSE),
+            result => return result,
+        }
+    }
+    work()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -565,6 +612,43 @@ mod tests {
     }
 
     #[test]
+    fn a_field_of_ours_copies_and_pastes_without_a_new_clip() {
+        let desk = desk();
+        let next = || match desk.next() {
+            Done::Then(_) => {}
+            _ => panic!("something else was said"),
+        };
+        let (tell, told) = mpsc::channel();
+        let ask = |most| {
+            let tell = tell.clone();
+            desk.requests.text(most, move |text| {
+                let _ = tell.send(text.map_err(|e| e.to_string()));
+                Box::new(|_| {})
+            });
+            next();
+            told.recv().unwrap()
+        };
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(ask(3).unwrap().as_deref(), Some("one"));
+        assert!(ask(2).is_err());
+        assert_eq!(desk.saved(), None);
+
+        // The copy that nobody has seen yet is saved, and ours never is.
+        desk.fake.keep_busy(1);
+        desk.requests.copy("ours".into(), |copied| {
+            copied.unwrap();
+            Box::new(|_| {})
+        });
+        next();
+        assert_eq!(desk.saved().as_deref(), Some("one"));
+        assert_eq!(desk.fake.written(), clip("ours"));
+        assert_eq!(ask(9).unwrap().as_deref(), Some("ours"));
+        let reads = desk.fake.reads();
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.fake.reads(), reads);
+    }
+
+    #[test]
     fn what_was_there_at_the_start_is_not_saved() {
         let fake = Fake::default();
         copy(&fake, "old", "Mail");
@@ -613,6 +697,10 @@ mod tests {
                 wanted
             };
             self.0.read(&asked, with)
+        }
+
+        fn text(&self, most: usize) -> Result<Option<String>, Error> {
+            self.0.text(most)
         }
 
         fn write(&self, formats: &[Format]) -> Result<(), Error> {

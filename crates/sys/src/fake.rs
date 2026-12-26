@@ -2,7 +2,7 @@
 
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
-use crate::clipboard::{Taken, assemble, reads_for_all};
+use crate::clipboard::{Taken, assemble, reads_for_all, too_much_text};
 use crate::{
     Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
 };
@@ -307,6 +307,19 @@ impl Clipboard for Fake {
         self.read(want, with)
     }
 
+    fn text(&self, most: usize) -> Result<Option<String>, Error> {
+        self.try_to("text")?;
+        let state = self.state();
+        let copied = state.copied.as_ref().map(|(capture, _)| &capture.formats);
+        let mut formats = copied.unwrap_or(&state.written).iter();
+        let text = formats.find(|format| format.name == "text/plain");
+        let text = text.map(|format| String::from_utf8_lossy(&format.data).into_owned());
+        if text.as_ref().is_some_and(|text| text.len() > most) {
+            return Err(too_much_text());
+        }
+        Ok(text)
+    }
+
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         self.note("write");
         let mut state = self.state();
@@ -548,6 +561,8 @@ mod tests {
         assert!(read(&fake).unwrap().is_some());
         fake.write(std::slice::from_ref(&text)).unwrap();
         assert!(read(&fake).unwrap().is_none());
+        assert_eq!(fake.text(100).unwrap().unwrap().as_bytes(), text.data);
         assert_eq!(fake.written(), vec![text]);
+        assert!(fake.text(0).is_err());
     }
 }

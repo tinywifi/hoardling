@@ -183,6 +183,10 @@ pub trait Clipboard: Send {
     ) -> Result<Option<Copied>, Error> {
         self.read(want, with)
     }
+    /// The plain text that is there, for a field of ours that somebody pastes into. Unlike `read` it
+    /// also gives what we wrote ourselves and what is marked private. `None` when there is no text. One
+    /// of more than `most` bytes is an error.
+    fn text(&self, most: usize) -> Result<Option<String>, Error>;
     /// Without any formats it empties the clipboard.
     fn write(&self, formats: &[Format]) -> Result<(), Error>;
     /// The system's count of clipboard changes, or 0 if it cannot be asked. It
