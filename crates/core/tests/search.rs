@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, CleanUp, Expiry, Format, Kind, Match, Origin, Pin, Query, QueryError, Row,
+    Added, Capture, CleanUp, Format, Kind, Limits, Match, Origin, Pin, Query, QueryError, Row,
     Store,
 };
 
@@ -222,9 +222,10 @@ fn deleted_and_expired_clips_are_not_found() {
     assert!(find(&store, "alpha").is_empty());
     assert!(find(&store, "al").is_empty());
 
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: None,
         max_age_days: Some(1),
+        ..Limits::default()
     };
     assert!(!store.expire(&rule, NOW).unwrap());
     assert_eq!(find(&store, "unique"), ["gamma unique"]);

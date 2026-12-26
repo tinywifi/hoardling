@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Origin, Pin,
+    Added, Capture, CleanUp, ClipId, Error, Format, GroupId, HotkeyTarget, Limits, Origin, Pin,
     Query, Row, Store,
 };
 use std::collections::BTreeSet;
@@ -56,15 +56,16 @@ fn row(store: &Store, id: ClipId) -> Row {
     rows.into_iter().find(|r| r.id == id).unwrap()
 }
 
-fn expire(store: &mut Store, rule: &Expiry, now: i64) {
+fn expire(store: &mut Store, rule: &Limits, now: i64) {
     while store.expire(rule, now).unwrap() {}
 }
 
 // How many clips went.
 fn expire_all(store: &mut Store) -> usize {
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(0),
         max_age_days: Some(1),
+        ..Limits::default()
     };
     let before = list(store).len();
     expire(store, &rule, NOW + 400 * DAY);
@@ -1131,9 +1132,11 @@ fn a_clip_that_arrives_again_only_moves_to_the_top() {
     }
 }
 
-const NO_LIMITS: Expiry = Expiry {
+const NO_LIMITS: Limits = Limits {
     max_clips: None,
     max_age_days: None,
+    max_total_bytes: None,
+    kind_age_days: Vec::new(),
 };
 
 #[test]
@@ -1163,9 +1166,10 @@ fn own_expiry_beats_keep() {
 fn an_expired_clip_does_not_count_toward_the_limit() {
     let (mut store, [_, _, c]) = store_with(["a", "b", "c"]);
     store.set_expires_at(&[c], Some(NOW)).unwrap();
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(2),
         max_age_days: None,
+        ..Limits::default()
     };
     expire(&mut store, &rule, NOW);
     assert_eq!(list(&store), ["b", "a"]);
