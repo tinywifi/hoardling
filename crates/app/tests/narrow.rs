@@ -43,7 +43,10 @@ fn check(item: ItemRc, scroll: bool, height: f32, errors: &mut Vec<String>) {
                     i_slint_core::styled_text::get_raw_text(&s).into_owned()
                 }
             };
-            errors.push(format!("{words:?} needs {}px, has {w}px", widths.min.0));
+            // A path of Windows is one long word, which goes on in the next line at any letter.
+            if !words.contains(":\\") {
+                errors.push(format!("{words:?} needs {}px, has {w}px", widths.min.0));
+            }
         }
     };
     if let Some(t) = item.downcast::<ComplexText>() {
