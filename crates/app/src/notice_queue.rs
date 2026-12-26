@@ -268,6 +268,10 @@ impl NoticeQueue {
         }
         let system = self.system_time;
         self.items.retain(|item| !item.is_over(system, now));
+        // What goes away under the pointer or the focus does not report that they left it.
+        if self.items.is_empty() {
+            self.held = false;
+        }
         self.forget_step();
     }
 
@@ -545,6 +549,15 @@ mod tests {
         let mut queue = queue([cut, undo(600), paused(), news(Cause::WinV)]);
         assert_eq!(shown(&mut queue, 0), Some(Cause::WinV));
         assert_eq!(shown(&mut queue, 6), Some(Cause::Paused));
+    }
+
+    #[test]
+    fn the_hold_ends_when_no_notice_is_left() {
+        let mut queue = queue([news(Cause::WinV)]);
+        queue.set_held(true, at(0));
+        queue.end(Cause::WinV, at(0));
+        assert!(queue.put(news(Cause::LoginEntry), at(1)));
+        assert_eq!(queue.wait(at(1)), Some(secs(6)));
     }
 
     #[test]
