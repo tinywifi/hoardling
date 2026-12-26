@@ -1,11 +1,9 @@
 import { Theme } from "theme.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 import { Label, QuietLabel, Press } from "parts.slint";
-import { ClipRow, Clips, Found, KeyHint, KeysGoTo, Preview, PreviewKind } from "clips.slint";
+import { ClipRow, Clips, Found, KeyHint, KeysGoTo, Place as PlaceData, Preview, PreviewKind } from "clips.slint";
 import { Knot } from "marks.slint";
 import { TextTools } from "text.slint";
-
-export struct BenchAction { id: string, hint: KeyHint }
 
 export global Workbench {
     out property <length> pitch: floor((Theme.row - 4px * Theme.scale) / 1px) * 1px;
@@ -100,13 +98,12 @@ component Entry inherits Rectangle {
     in property <ClipRow> data;
     in property <bool> selected;
     in property <string> number;
-    in property <string> order;
     callback picked(KeyboardModifiers);
     property <bool> lit: selected || data.marked;
     property <color> ink: lit ? Theme.on-selected : Theme.text;
     property <color> quiet: lit ? Theme.on-selected : Theme.quiet;
     property <bool> code: data.kind == PreviewKind.code;
-    property <bool> sample: !Theme.hc && number.is-empty && order.is-empty && !data.pinned;
+    property <bool> sample: !Theme.hc && number.is-empty && data.order.is-empty && !data.pinned;
     property <bool> photo: sample && data.kind == PreviewKind.image && data.thumbnail.width > 0;
     property <bool> swatch: sample && data.kind == PreviewKind.colour;
     property <bool> source: root.width > 320px && root.width >= Theme.rail + 168px + 130px * Theme.scale;
@@ -146,11 +143,11 @@ component Entry inherits Rectangle {
             horizontal-alignment: center;
             font-weight: 600;
         }
-        if root.number.is-empty && !root.order.is-empty: Spot {
+        if root.number.is-empty && !root.data.order.is-empty: Spot {
             x: 0;
-            number: root.order;
+            number: root.data.order;
         }
-        if root.number.is-empty && root.order.is-empty && !root.photo && !root.swatch: Symbol {
+        if root.number.is-empty && root.data.order.is-empty && !root.photo && !root.swatch: Symbol {
             kind: root.data.pinned ? "kept" : root.code ? "code" :
                 root.data.kind == PreviewKind.files ? "files" :
                 root.data.kind == PreviewKind.image ? "image" :
@@ -282,19 +279,18 @@ component BenchList inherits Rectangle {
                 number: Clips.control-held && Clips.numbered && index >= Clips.first-row && index <= Clips.last-row ? Clips.row-keys[index - Clips.first-row] : "";
                 joined-above: clip.marked && index > 0 && !clip.starts-section && Clips.rows[index - 1].marked;
                 joined-below: clip.marked && index + 1 < Clips.rows.length && Clips.rows[index + 1].marked && !Clips.rows[index + 1].starts-section;
-                order: clip.order;
                 picked(modifiers) => {
-                    if !Workbench.question { Clips.click(index, modifiers); }
+                    if !Clips.question { Clips.click(index, modifiers); }
                 }
 
                 accessible-role: list-item;
                 accessible-label: clip.source.is-empty ? Clips.label-of(clip) : @tr("{}, {}", Clips.label-of(clip), clip.source);
-                accessible-description: self.order.is-empty ? "" : @tr("Picked number {}", self.order);
+                accessible-description: clip.order.is-empty ? "" : @tr("Picked number {}", clip.order);
                 accessible-item-index: index;
                 accessible-item-selectable: true;
                 accessible-item-selected: self.selected || clip.marked;
                 accessible-action-default => {
-                    if Workbench.question { return; }
+                    if Clips.question { return; }
                     // Without the marks of other clips, like a double click.
                     Clips.pick(index, { shift: false });
                     Clips.chosen(index, false);
@@ -329,9 +325,9 @@ component Place inherits Press {
     in property <string> count;
     in property <int> depth;
     in property <bool> group;
-    enabled: !Workbench.question;
-    property <bool> active: self.subject == Workbench.active;
-    property <bool> pending: self.subject == Workbench.pending;
+    enabled: !Clips.question;
+    property <bool> active: self.subject == Clips.place;
+    property <bool> pending: self.subject == Clips.place-marked;
     property <color> ink: active || pending ? Theme.text : Theme.quiet;
     height: Workbench.pitch;
     accessible-role: button;
@@ -341,7 +337,7 @@ component Place inherits Press {
         if root.subject == "settings" || root.subject == "new-group" {
             Clips.command(root.subject);
         } else {
-            Workbench.visit(root.subject);
+            Clips.visit(root.subject);
         }
     }
     Rectangle {
@@ -376,14 +372,17 @@ component Place inherits Press {
     }
 }
 
-component Shortcut inherits Press {
+component ShortcutButton inherits Press {
     in property <KeyHint> hint;
     in property <color> ink: Theme.quiet;
     height: Workbench.pitch;
     accessible-role: button;
     accessible-label: word.text + " " + hint.key;
     accessible-action-default => { self.acts(); }
-    acts => { Clips.command(root.subject); }
+    acts => {
+        if Clips.question && root.subject == "clear" { Clips.answered(0); }
+        else if !Clips.question || root.subject == "actions" { Clips.command(root.subject); }
+    }
     key := Rectangle {
         x: Theme.gap;
         width: root.hint.key.is-empty ? 0px : min(parent.width * 0.65, cap.preferred-width + Theme.double-gap);
@@ -412,30 +411,40 @@ component Shortcut inherits Press {
     }
 }
 
+component Shortcut inherits Rectangle {
+    in property <string> subject;
+    in property <color> ink: Theme.quiet;
+    height: Workbench.pitch;
+    for entry in Clips.keys: Rectangle {
+        if entry.id == root.subject: ShortcutButton {
+            subject: entry.id;
+            hint: entry;
+            ink: root.ink;
+        }
+    }
+}
+
 component Places inherits Rectangle {
     background: Theme.list;
     property <length> unit: Workbench.pitch;
-    property <int> marked: Groups.marked;
-    changed marked => {
-        if !Workbench.pending.is-empty && root.marked >= 0 {
-            tree.ensure-row-visible(root.marked, ScrollBehavior.instant);
-        }
-    }
-    for item[i] in Workbench.filters: Place {
+    // The seven fixed filters precede the scrollable group tree.
+    property <int> filters: min(7, Clips.places.length);
+    property <int> groups: Clips.places.length - filters;
+    for i in root.filters: Place {
         y: i == 0 ? 9px : i * root.unit + Theme.inset + (i >= 2 ? Theme.gap + 2px : 0px);
-        subject: item.id;
-        title: item.title;
-        count: i == 0 ? Workbench.all-count : i == 1 ? Workbench.kept-count : "";
+        subject: Clips.places[i].id;
+        title: Clips.places[i].label;
+        count: Clips.places[i].number;
     }
     property <length> start: 7 * root.unit + 2 * Theme.inset + 2px;
     property <length> space: root.height - start - 2 * root.unit - Theme.rail;
-    property <bool> many: TextTools.typed.is-empty && space >= 3 * unit && Groups.rows.length * unit > space;
+    property <bool> many: TextTools.typed.is-empty && space >= 3 * unit && root.groups * unit > space;
     if root.many: QuietLabel {
         x: Theme.rail + 2px;
         y: root.start;
         width: parent.width - self.x;
         height: root.unit;
-        text: @tr("{} groups", Groups.rows.length);
+        text: @tr("{} groups", root.groups);
         font-weight: 600;
         color: Theme.text;
     }
@@ -444,15 +453,22 @@ component Places inherits Rectangle {
         height: max(0px, parent.height - self.y - 2 * root.unit - Theme.rail);
         accessible-role: list;
         accessible-label: @tr("Groups");
-        accessible-item-count: Groups.rows.length;
-        for item[i] in Groups.rows: Place {
+        accessible-item-count: root.groups;
+        for i in root.groups: Place {
+            property <PlaceData> item: Clips.places[root.filters + i];
             width: tree.width;
             subject: item.id;
             title: item.label;
             count: item.number;
-            group: true;
+            group: item.group;
             depth: item.depth;
             accessible-item-index: i;
+        }
+    }
+    // Off-screen groups have no delegate to reveal themselves.
+    for i in Clips.place-marked.is-empty ? 0 : root.groups: Rectangle {
+        if Clips.places[root.filters + i].id == Clips.place-marked: Rectangle {
+            init => { tree.ensure-row-visible(i, ScrollBehavior.instant); }
         }
     }
     ScrollMark {
@@ -463,7 +479,7 @@ component Places inherits Rectangle {
         content: tree.content-height;
         offset <=> tree.content-y;
     }
-    if Groups.rows.length == 0 && Clips.rows.length > 0: Place {
+    if root.groups == 0 && Clips.rows.length > 0: Place {
         y: tree.y;
         subject: "new-group";
         title: @tr("New group");
@@ -471,7 +487,7 @@ component Places inherits Rectangle {
     }
     Place {
         y: parent.height - 2 * root.unit - Theme.rail;
-        subject: "settings";
+        subject: Clips.settings.id.is-empty ? "settings" : Clips.settings.id;
         title: Clips.settings.label;
     }
     Shortcut {
@@ -479,19 +495,22 @@ component Places inherits Rectangle {
         x: Theme.gap;
         width: parent.width - self.x;
         subject: "places";
-        hint: Workbench.places;
     }
 }
 
 component Action inherits Press {
-    in property <BenchAction> item;
+    in property <KeyHint> item;
+    in property <int> answer: -1;
     in property <bool> current;
     subject: item.id;
     height: self.visible ? max(Workbench.pitch, word.preferred-height + Theme.gap) : 0px;
     accessible-role: button;
     accessible-label: word.text + " " + key.text;
     accessible-action-default => { self.acts(); }
-    acts => { Clips.command(root.subject); }
+    acts => {
+        if root.answer >= 0 { Clips.answered(root.answer); }
+        else if !Clips.question { Clips.command(root.subject); }
+    }
     property <color> ink: !current ? Theme.on-accent : Theme.swap-enter || Theme.hc ? Theme.accent : Theme.on-match;
     if root.current: Rectangle {
         background: Theme.swap-enter || Theme.hc ? Theme.on-accent : Theme.match;
@@ -500,14 +519,14 @@ component Action inherits Press {
         x: Theme.rail;
         width: max(0px, key.x - self.x - Theme.gap);
         wrap: word-wrap;
-        text: root.item.hint.action.is-empty ? root.item.hint.label : root.item.hint.action;
+        text: root.item.action.is-empty ? root.item.label : root.item.action;
         color: root.ink;
         font-weight: root.current ? 600 : 400;
     }
     key := QuietLabel {
         x: parent.width - self.width - Theme.gap;
         width: min(self.preferred-width, parent.width * 0.45);
-        text: root.item.hint.key;
+        text: root.item.key;
         color: root.ink;
         font-weight: root.current ? 600 : 400;
     }
@@ -521,6 +540,7 @@ component Action inherits Press {
 }
 
 export component WorkbenchPage inherits Rectangle {
+    property <bool> preview-focus: Clips.keys-go-to == KeysGoTo.preview;
     property <bool> several: Clips.picked.length > 1;
     property <int> scrolls: Clips.scrolls;
     changed scrolls => {
@@ -553,7 +573,7 @@ export component WorkbenchPage inherits Rectangle {
     property <bool> wide: root.width >= 760px && root.height >= 11 * unit + 54px;
     kept := Label {
         visible: false;
-        text: Workbench.filters[1].title;
+        text: Clips.places[1].label;
     }
     out property <length> left: wide ? min(root.width * 0.23, (kept.preferred-width > 48px * Theme.scale ? 190px : 164px) + (Theme.scale - 1) * 8px) : 0px;
     out property <length> right: min(max((root.width - left) / 2, root.width - left - 320px), 336px + (Theme.scale - 1) * 112px);
@@ -561,8 +581,7 @@ export component WorkbenchPage inherits Rectangle {
     property <length> footer: unit + Theme.rail;
     property <bool> short: root.height < 9 * unit + Theme.rail && Clips.notice.is-empty;
     property <length> tools: footer + max((short ? 1 : 4) * unit, options.preferred-height);
-    property <bool> message: !Clips.notice.is-empty;
-    property <KeyHint> back: Clips.keys.length > 0 ? Clips.keys[Clips.keys.length - 1] : { };
+    property <bool> message: Clips.question || !Clips.notice.is-empty;
     changed left => { root.align-search(); }
     changed right => { root.align-search(); }
     function align-search() {
@@ -603,19 +622,17 @@ export component WorkbenchPage inherits Rectangle {
         y: parent.height - root.footer;
         width: root.middle - Theme.double-gap;
         height: root.unit;
-        property <bool> pair: !Workbench.question && TextTools.typed.is-empty && !Clips.rows[Clips.selected].marked;
+        property <bool> pair: !Clips.question && TextTools.typed.is-empty && !Clips.rows[Clips.selected].marked;
         Shortcut {
             x: 0;
             width: parent.width / 2;
             visible: parent.pair;
             subject: root.wide ? "commands" : "places";
-            hint: root.wide ? Workbench.commands : Workbench.places;
         }
         Shortcut {
             x: parent.pair ? parent.width / 2 : 0px;
             width: parent.width - self.x;
             subject: "clear";
-            hint: root.back;
         }
     }
     panel := Rectangle {
@@ -631,7 +648,6 @@ export component WorkbenchPage inherits Rectangle {
             font-weight: 600;
             font-size: Theme.body + 1px;
             text: root.several ? @tr("{} clips", Clips.picked.length) : Clips.preview.source;
-            changed text => { }
             color: Theme.on-accent;
         }
         when := QuietLabel {
@@ -648,23 +664,24 @@ export component WorkbenchPage inherits Rectangle {
             width: parent.width - self.x - Theme.gap;
             height: root.unit;
             text: root.several ? @tr("In the order you picked them") :
-                Clips.preview.position.is-empty ? Clips.preview.detail : Clips.preview.position;
-            changed text => { }
+                Clips.preview.position.is-empty ? Clips.preview.detail :
+                Clips.preview.detail.is-empty ? Clips.preview.position :
+                Clips.preview.position + "   ·   " + Clips.preview.detail;
             color: Theme.on-accent;
         }
         body := Rectangle {
             visible: !root.empty && self.height > Theme.row;
             x: Theme.rail - Theme.gap;
-            y: 2.5 * root.unit + (Clips.keys-go-to == KeysGoTo.preview ? 0px : self.x);
+            y: 2.5 * root.unit + (root.preview-focus ? 0px : self.x);
             width: parent.width - 2 * self.x;
             height: max(0px, parent.height - root.tools - self.y - self.x);
             border-radius: Theme.row-radius;
-            border-width: Clips.keys-go-to == KeysGoTo.preview ? 2px : 0px;
+            border-width: root.preview-focus ? 2px : 0px;
             border-color: Theme.on-accent;
             order := ListView {
                 visible: root.several;
                 x: Theme.gap;
-                y: Clips.keys-go-to == KeysGoTo.preview ? body.x : 0px;
+                y: root.preview-focus ? body.x : 0px;
                 width: parent.width - 2 * self.x;
                 height: parent.height - 2 * self.y;
                 accessible-role: list;
@@ -697,7 +714,7 @@ export component WorkbenchPage inherits Rectangle {
             preview-pane := Preview {
                 visible: !root.several;
                 x: Theme.gap;
-                y: Clips.keys-go-to == KeysGoTo.preview ? body.x : 0px;
+                y: root.preview-focus ? body.x : 0px;
                 width: parent.width - self.x - Theme.gap;
                 height: parent.height - 2 * self.y;
                 body-only: true;
@@ -722,13 +739,22 @@ export component WorkbenchPage inherits Rectangle {
                 y: 0;
                 width: parent.width;
                 height: self.preferred-height;
-                for item[i] in Workbench.actions: Action {
-                    visible: i < 4 && (Workbench.question ? i == 0 : (!root.message && !root.short) || i == Workbench.current);
-                    item: Workbench.question ? {id: "clear", hint: item.hint} : item;
-                    current: i == Workbench.current && Workbench.pending.is-empty;
+                Action {
+                    visible: Clips.question || (!root.message && !root.short) || Clips.action < 0;
+                    item: Clips.question ? Clips.answers[0] : Clips.primary;
+                    answer: Clips.question ? 0 : -1;
+                    current: Clips.question ? Clips.answer == 0 :
+                        Clips.action < 0 && Clips.keys-go-to != KeysGoTo.places;
+                }
+                for hint[i] in Clips.keys: Action {
+                    visible: !Clips.question && i < 3 && hint.id != "places" && hint.id != "commands"
+                        && hint.id != "actions" && hint.id != "clear"
+                        && ((!root.message && !root.short) || i == Clips.action);
+                    item: hint;
+                    current: i == Clips.action;
                 }
                 if root.message: Flickable {
-                    height: max((Workbench.reply.id.is-empty ? 3 : 2) * root.unit,
+                    height: max((Clips.answers.length <= (Clips.question ? 1 : 0) ? 3 : 2) * root.unit,
                         min(3 * root.unit, notice.preferred-height));
                     content-height: max(self.height, notice.preferred-height);
                     notice := Label {
@@ -742,22 +768,23 @@ export component WorkbenchPage inherits Rectangle {
                         accessible-live-region: polite;
                     }
                 }
-                if root.message && !Workbench.reply.id.is-empty: Action {
-                    item: Workbench.reply;
-                    current: Workbench.question && Workbench.current == 1;
+                for hint[i] in Clips.answers: Action {
+                    visible: root.message && (!Clips.question || i > 0);
+                    item: hint;
+                    answer: i;
+                    current: Clips.answer == i;
                 }
             }
             Shortcut {
                 x: Theme.gap;
                 y: parent.height - root.footer;
                 width: parent.width - self.x;
-                hint: Workbench.more;
                 subject: "actions";
                 ink: Theme.on-accent;
             }
         }
     }
-    if Workbench.question: TouchArea {
+    if Clips.question: TouchArea {
         height: parent.height - root.footer;
         y: 0;
         width: parent.width - root.right;
