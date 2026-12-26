@@ -13,7 +13,9 @@ use std::time::{Duration, SystemTime};
 const NEWS: Duration = Duration::from_secs(6);
 const WITH_ACTION: Duration = Duration::from_secs(12);
 
-/// A second notice with the same cause takes the place of the first.
+/// A second notice with the same cause takes the place of the first, whatever its kind. So all
+/// notices of one cause go the same way: once read, when the cause ends, or at a deadline. What
+/// lasts differently gets a cause of its own, or a passing remark would take a failure away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cause {
     /// The name of what is asked.
@@ -22,8 +24,16 @@ pub enum Cause {
     UnreadSettings,
     BrokenRule,
     RecordingNotResumed,
+    /// Copies are not being saved. Ends when one is saved again.
     NotSaved,
+    /// One copy could not be saved.
+    CopyNotSaved,
+    /// One copy was left out or changed on purpose.
+    CopyLeftOut,
     HistoryClosed,
+    /// The file is damaged.
+    HistoryDamaged,
+    /// Some work on the history failed.
     HistoryTrouble,
     NewHistory,
     NotPasted,
