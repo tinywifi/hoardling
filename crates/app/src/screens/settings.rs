@@ -232,7 +232,10 @@ impl Settings {
     }
 
     fn pick(&self, view: &View, window: &MainWindow, section: &str) {
-        view.settings_screen.section.replace(section.into());
+        // Of a setting that nobody knows there is none, and then the page stays.
+        if !section.is_empty() {
+            view.settings_screen.section.replace(section.into());
+        }
         self.pause.stop();
         self.typed.take();
         self.hits.take();
