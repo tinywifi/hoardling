@@ -1700,7 +1700,9 @@ fn a_delivery_can_be_told_from_a_new_copy() {
                 program.go_on();
                 wait_for(&case, &mut || program.has_done_it());
                 let (second, delivered) = look(&case, "second", id);
-                if delivered.is_some_and(|(before, _)| before == promised) {
+                if delivered.is_some_and(|(before, _)| before == promised)
+                    || clipboard::same_since() <= promised
+                {
                     wrong.push(case.clone());
                 }
                 program.go_on();
@@ -1713,7 +1715,7 @@ fn a_delivery_can_be_told_from_a_new_copy() {
         }
     }
 
-    // Only printed: what a program does to the number that delivers with nothing left to deliver.
+    // With nothing left to deliver.
     for (kinds, copy) in [
         ("a text", ole::text("at once", true)),
         ("all kinds", ole::all_kinds("at once", true)),
@@ -1723,15 +1725,21 @@ fn a_delivery_can_be_told_from_a_new_copy() {
         let mut program = ole::Program::start(&[&copy, ole::DELIVER, ole::DELIVER]);
         let id = program.child.id();
         wait_for(&case, &mut || program.has_done_it());
-        look(&case, "copied", id);
+        let (copied, _) = look(&case, "copied", id);
+        let mut check = |stage: &str| {
+            look(&case, stage, id);
+            if clipboard::same_since() > copied {
+                wrong.push(format!("{case}, {stage}"));
+            }
+        };
         for stage in ["delivers again", "and again"] {
             program.go_on();
             wait_for(&case, &mut || program.has_done_it());
-            look(&case, stage, id);
+            check(stage);
         }
         program.go_on();
         wait_for(&case, &mut || program.has_ended());
-        look(&case, "ended", id);
+        check("ended");
     }
 
     // And another one without OLE, which has no window any more.
@@ -1747,6 +1755,44 @@ fn a_delivery_can_be_told_from_a_new_copy() {
     wait_for("the last one", &mut || program.has_done_it());
     look("then another program", "the first one delivers", id);
     assert_eq!(wrong, [""; 0]);
+}
+
+#[test]
+fn a_mark_that_is_added_later_is_not_the_same_copy() {
+    let _turn = serial();
+    let owner = owner_window();
+    let add = |id| {
+        open_clipboard(Some(owner));
+        set_data(id, &utf16z("one"));
+        unsafe { CloseClipboard() }.unwrap();
+        clipboard::change_number()
+    };
+    let copy = || {
+        open_clipboard(Some(owner));
+        unsafe { EmptyClipboard() }.unwrap();
+        set_data(CF_UNICODETEXT, &utf16z("one"));
+        unsafe { CloseClipboard() }.unwrap();
+        clipboard::change_number()
+    };
+    for mark in [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "Clipboard Viewer Ignore",
+        "CanIncludeInClipboardHistory",
+    ] {
+        let copied = copy();
+        let changed = add(format_id("Hoardling.Test"));
+        assert_ne!(changed, copied);
+        assert!(clipboard::same_since() <= copied, "{mark}");
+        add(format_id(mark));
+        assert!(clipboard::same_since() > changed, "{mark}");
+    }
+    let copied = copy();
+    copy();
+    assert!(clipboard::same_since() > copied, "copied again");
+    let copied = copy();
+    raw_set(&[]);
+    assert!(clipboard::same_since() > copied, "emptied");
+    unsafe { DestroyWindow(owner) }.unwrap();
 }
 
 // The previous owner gets a message when we empty the clipboard. Here it owns

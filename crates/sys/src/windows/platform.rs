@@ -116,6 +116,10 @@ impl Clipboard for System {
         clipboard::delivered()
     }
 
+    fn same_since(&self) -> i64 {
+        clipboard::same_since()
+    }
+
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         clipboard::write(formats)
     }

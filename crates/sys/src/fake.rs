@@ -56,6 +56,8 @@ struct State {
     reads: u32,
     unfinished: bool,
     delivered: Option<(i64, i64)>,
+    /// The first number of the copy that is there, and the last.
+    same: (i64, i64),
     /// The names of formats that do not come.
     lost: Vec<String>,
     blocked: Option<Blocked>,
@@ -63,6 +65,17 @@ struct State {
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
     calls: Vec<&'static str>,
+}
+
+impl State {
+    fn same_since(&self) -> i64 {
+        let (first, last) = self.same;
+        if last == self.number {
+            first
+        } else {
+            self.number
+        }
+    }
 }
 
 /// Nothing ever happens on this one, but the window can be tried.
@@ -114,8 +127,16 @@ impl Fake {
     pub fn deliver(&self) {
         let mut state = self.state();
         let before = state.number;
+        state.same = (state.same_since(), before + 2);
         state.number += 2;
         state.delivered = Some((before, state.number));
+    }
+
+    /// Stands in for a program that does so once more, with nothing left to deliver.
+    pub fn deliver_again(&self) {
+        let mut state = self.state();
+        state.same = (state.same_since(), state.number + 1);
+        state.number += 1;
     }
 
     /// Stands in for a program that is too slow with this format from now on.
@@ -338,6 +359,10 @@ impl Clipboard for Fake {
     fn delivered(&self) -> Option<(i64, i64)> {
         let state = self.state();
         state.delivered.filter(|(_, after)| *after == state.number)
+    }
+
+    fn same_since(&self) -> i64 {
+        self.state().same_since()
     }
 
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
