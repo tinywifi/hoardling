@@ -1037,7 +1037,7 @@ mod tests {
     #[test]
     fn a_folder_that_was_open_is_told_before_anything_runs_as_administrator() {
         let dir = tempfile::tempdir().unwrap();
-        let first = (Ok(held(dir.path())), Some("It was open.".to_string()));
+        let first = (Ok(held(dir.path())), Some(OpenFolder::WasOpen));
         let ((first, notice), rights) = ask_for_rights(first, false);
         assert!(first.is_ok() && notice.is_some());
         assert_eq!(rights, Rights::default());
