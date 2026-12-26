@@ -76,8 +76,7 @@ clip is in the history. Medians of both rounds in ms.
 
 A time below zero means that the clip was in the history before the copy was
 complete. The pause was there for programs that need the clipboard a second time
-right after a copy. No copy failed for such a program with either Hoardling or with
-Ditto. With SparkClip 110 of 820 failed.
+right after a copy. No copy failed for such a program with Hoardling.
 
 ## Machines
 
