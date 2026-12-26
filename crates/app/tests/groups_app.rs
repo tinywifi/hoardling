@@ -87,7 +87,12 @@ fn pick(app: &App, command: &str, typed: &str) {
     if typed.is_empty() {
         // The first row. Without Control the key moves in the search field.
         app.hold(Key::Control);
-        app.press(Key::Home);
+        // A Mac has Cmd with the arrow for that, which Slint calls Control.
+        app.press(if cfg!(target_os = "macos") {
+            Key::UpArrow
+        } else {
+            Key::Home
+        });
         let held = Key::Control.into();
         let released = WindowEvent::KeyReleased { text: held };
         app.window().window().dispatch_event(released);
@@ -257,4 +262,75 @@ fn a_group_deleted_with_its_clips_can_be_brought_back() {
     ask(&app, |store| store.undo_delete().map(|_| ()).unwrap());
     assert_eq!(filed(&app).len(), 3);
     assert_eq!(ask(&app, |store| store.groups().unwrap().len()), 2);
+}
+
+#[test]
+fn deleting_the_open_group_shows_all_clips_again() {
+    let (app, _) = opened(Settings::default());
+    pick(&app, "open-group", "Work");
+    mock_elapsed_time(PAUSE);
+    assert!(app.view.run("delete-group", false));
+    app.until("the groups", |app| {
+        app.window().global::<Groups>().get_rows().row_count() > 0
+    });
+    mock_elapsed_time(PAUSE);
+    app.type_text("Work");
+    app.press(Key::Return);
+    app.until("the question", |app| {
+        app.window().global::<Groups>().get_question().row_count() > 0
+    });
+    mock_elapsed_time(PAUSE);
+    let screen = app.window();
+    let screen = screen.global::<Groups>();
+    // The clips are kept.
+    screen.invoke_answered(screen.get_asked_id(), false);
+    settle();
+    app.wait();
+    app.press(Key::Escape);
+    app.until("all clips", |app| app.lines().len() == 3);
+    assert!(!hint(&app).contains("Work"), "{}", hint(&app));
+}
+
+#[test]
+fn a_late_change_does_not_open_the_group_of_a_window_that_was_put_away() {
+    let (app, _) = opened(Settings::default());
+    pick(&app, "open-group", "Work");
+    app.select(1);
+    mock_elapsed_time(PAUSE);
+    // Nothing that the store answers is taken in before the window has come again.
+    assert!(app.view.run("leave-group", false));
+    app.press(Key::Escape);
+    assert!(!app.view.is_open());
+    app.view.on_event(HOTKEY);
+    ask(&app, |_| ());
+    app.wait();
+    assert_eq!(app.lines().len(), 3);
+}
+
+// Takes as long as the clean-up of the app, which a test cannot hurry.
+#[test]
+fn with_a_group_for_new_clips_the_history_comes_to_rest() {
+    let settings = Settings {
+        active_group: vec!["Work".into()],
+        ..Settings::default()
+    };
+    let (app, _) = opened(settings);
+    app.copy("fresh note");
+    app.until("the copy", |app| app.lines().len() == 4);
+    let start = std::time::Instant::now();
+    let mut late = Vec::new();
+    // One clean-up after the copy is due at 30 s. After that nothing is left to do.
+    while start.elapsed() < Duration::from_secs(100) {
+        if let Ok(call) = app.calls.recv_timeout(Duration::from_millis(100)) {
+            if start.elapsed() > Duration::from_secs(45) {
+                late.push(start.elapsed().as_secs());
+            }
+            call(&app.view);
+        }
+        settle();
+    }
+    assert!(
+        late.is_empty(),
+        "work went on with nothing to do, at seconds {late:?}"
+    );
 }

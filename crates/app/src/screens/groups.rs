@@ -160,10 +160,12 @@ fn job(
             done.chosen.collects = *collects;
             Ok(done)
         });
-        Box::new(move |view: &Rc<View>| match outcome {
+        let changed = matches!(&outcome, Ok(done) if done.change.is_some());
+        let call: Call = Box::new(move |view| match outcome {
             Ok(done) => then(view, done),
             Err(why) => view.tell(&format!("The groups could not be read: {why}.")),
-        })
+        });
+        (call, changed)
     }));
     view.send(match refused {
         Some(refused) => Job::OrElse(Box::new(work), refused),
@@ -177,17 +179,29 @@ fn take_over(view: &Rc<View>, done: &Done) {
     let lang = view.lang();
     let shown = &view.groups;
     let before = (shown.open(), shown.open_name.borrow().clone());
-    // A window that was put away in the meantime shows all clips when it comes back.
-    if done.change.is_some() && view.is_open() {
+    // Only these say which group is open. Another change was asked for with the group that was open
+    // then, and a window that was put away since shows all clips.
+    let opens = matches!(
+        done.change,
+        Some(Change::Open(_) | Change::Delete { .. })
+            | Some(Change::Add {
+                then: Then::Open,
+                ..
+            })
+    );
+    if opens && view.is_open() {
         shown.open.set(done.chosen.open);
-        if let Some(id) = done.chosen.open {
-            let name = done.groups.name(id).unwrap_or_default().to_string();
-            shown.open_name.replace(name);
+    }
+    if let Some(id) = shown.open() {
+        let name = done.groups.name(id);
+        // After a change of the person's own the id is the same group, maybe under a new name.
+        let own = done.change.is_some() && done.chosen.open == Some(id);
+        match name {
+            Some(name) if own || name == before.1 => {
+                shown.open_name.replace(name.to_string());
+            }
+            _ => shown.close(),
         }
-    } else if let Some(id) = shown.open()
-        && done.groups.name(id) != Some(before.1.as_str())
-    {
-        shown.close();
     }
     let footer = done.groups.footer(done.chosen.collects);
     let footer = footer.map_or_else(String::new, |say| say.text(&lang));

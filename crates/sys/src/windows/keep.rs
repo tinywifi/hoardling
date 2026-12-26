@@ -157,9 +157,12 @@ pub fn same(number: i64) -> bool {
 pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
     let number = sequence();
     let program = look_at_copy(false).source(false).program;
-    // Nobody is asked about a copy that is marked private.
+    // Stays empty for a copy that is marked private.
     let is_wanted = Cell::new(None);
     let ask = |source: &Source| {
+        if source.private {
+            return want(source);
+        }
         let wanted = want(source);
         is_wanted.set(Some(!matches!(wanted, Wanted::Nothing { .. })));
         wanted

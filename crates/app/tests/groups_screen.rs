@@ -15,6 +15,7 @@ use desk::{App, HOTKEY, capture};
 use hoardling::commands::Here;
 use hoardling::groups_view::Command;
 use hoardling::help;
+use hoardling::keymap::readable;
 use hoardling::screens::News;
 use hoardling::screens::groups::Groups as Page;
 use hoardling::settings::Settings;
@@ -398,6 +399,12 @@ impl Fixture {
 
     /// To the first or the last row. Without Control these move in the search field.
     fn ends(&self, key: Key) {
+        // A Mac has Cmd with the arrows for that, which Slint calls Control.
+        let key = match key {
+            Key::Home if cfg!(target_os = "macos") => Key::UpArrow,
+            Key::End if cfg!(target_os = "macos") => Key::DownArrow,
+            key => key,
+        };
         let held: SharedString = Key::Control.into();
         self.send(WindowEvent::KeyPressed { text: held.clone() });
         self.press(key);
@@ -555,6 +562,11 @@ impl Fixture {
         self.held.set(false);
         self.sync();
     }
+}
+
+/// The name of a button with a key, as this system calls the key.
+fn named(label: &str, key: &str) -> String {
+    format!("{label}, {}", readable(key))
 }
 
 /// A little more than a second click or Enter is ignored for.
@@ -845,7 +857,7 @@ fn every_list_says_what_it_is_for() {
         let fixture = Fixture::on_this_platform("en", |state| state.pick = pick);
         assert_eq!(fixture.screen().get_title(), title);
         assert_eq!(fixture.frame.global::<Frame>().get_hint(), hint);
-        fixture.button(&format!("{enter}, Enter"));
+        fixture.button(&named(&enter, "Enter"));
         fixture.press(Key::Return);
         // Either the next step, or what the app was asked for.
         let calls = fixture.calls().join("");
@@ -885,7 +897,7 @@ fn groups_are_changed_with_the_mouse() {
     fixture.click_row("9");
     assert_eq!(fixture.marked(), "9");
 
-    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button(&named("Rename group", "F2")));
     assert_eq!(fixture.screen().get_step(), GroupStep::Name);
     fixture.write("Cooking");
     fixture.press(Key::Return);
@@ -899,7 +911,7 @@ fn groups_are_changed_with_the_mouse() {
     let ids: Vec<_> = fixture.rows().iter().map(|row| row.id.clone()).collect();
     assert!(!ids.contains(&"9".into()) && !ids.contains(&"10".into()));
     fixture.click_row("8");
-    fixture.click(&fixture.button("Move it here, Enter"));
+    fixture.click(&fixture.button(&named("Move it here", "Enter")));
     assert_eq!(fixture.calls(), ["group 9 into 8"]);
     assert_eq!(fixture.screen().get_title(), "Open a group");
     assert_eq!((fixture.marked(), fixture.row(9).depth), ("9".into(), 1));
@@ -914,7 +926,7 @@ fn groups_are_changed_with_the_mouse() {
 fn a_name_is_written_and_given_up_with_the_mouse() {
     let fixture = Fixture::new();
     fixture.go_to(12);
-    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button(&named("Rename group", "F2")));
     fixture.write("Lisbon in May");
     fixture.click(&fixture.button("Back"));
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
@@ -922,7 +934,7 @@ fn a_name_is_written_and_given_up_with_the_mouse() {
     assert_eq!(fixture.row(12).label, "Trip to Lisbon");
 
     // What was refused stays, and the field has the focus again to put it right.
-    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button(&named("Rename group", "F2")));
     fixture.write("recipes");
     fixture.click(&fixture.button("Rename"));
     assert_eq!(fixture.screen().get_step(), GroupStep::Name);
@@ -936,12 +948,12 @@ fn a_name_is_written_and_given_up_with_the_mouse() {
     assert_eq!(fixture.calls(), ["renamed 12 to Lisbon in May"]);
 
     // Nothing was written, so there is nothing to rename.
-    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button(&named("Rename group", "F2")));
     fixture.click(&fixture.button("Rename"));
     assert_eq!(fixture.calls(), [""; 0]);
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
 
-    fixture.click(&fixture.button("Delete group, Delete"));
+    fixture.click(&fixture.button(&named("Delete group", "Delete")));
     fixture.click(&fixture.button("Back"));
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
     assert!(fixture.calls().is_empty());
@@ -1185,7 +1197,7 @@ fn double_click_on_delete(language: &str, widths: &[f32], ids: &[i64]) {
     let twice = |fixture: &Fixture, width: f32| {
         fixture.resize(width, 440.0);
         let delete = help::entry("delete-group").unwrap();
-        let line = format!("{}, Delete", fixture.lang().label(delete));
+        let line = named(&fixture.lang().label(delete), "Delete");
         for &id in ids {
             fixture.go_to(id);
             let line = fixture.button(&line);
@@ -1259,11 +1271,11 @@ fn nothing_reaches_the_next_step(twice: &dyn Fn(&Fixture, &str)) {
     twice(&fixture, "Move group");
     is_at(GroupStep::Pick, "Move “", &[]);
     fixture.go_to(9);
-    twice(&fixture, "Move it here, Enter");
+    twice(&fixture, &named("Move it here", "Enter"));
     is_at(GroupStep::Pick, "Open a group", &["group 12 into 9"]);
 
     start();
-    twice(&fixture, "Rename group, F2");
+    twice(&fixture, &named("Rename group", "F2"));
     is_at(GroupStep::Name, "New name", &[]);
     fixture.write("Lisbon");
     twice(&fixture, "Back");
@@ -1275,7 +1287,7 @@ fn nothing_reaches_the_next_step(twice: &dyn Fn(&Fixture, &str)) {
     twice(&fixture, "Rename");
     is_at(GroupStep::Pick, "Open a group", &["renamed 12 to Lisbon"]);
 
-    twice(&fixture, "Delete group, Delete");
+    twice(&fixture, &named("Delete group", "Delete"));
     is_at(GroupStep::Ask, "Delete group", &[]);
     twice(&fixture, "Back");
     is_at(GroupStep::Pick, "Open a group", &[]);
@@ -1351,7 +1363,7 @@ fn a_screen_reader_acts_like_a_key() {
     act("Rename");
     assert_eq!(fixture.calls(), ["renamed 8 to Answers"]);
     wait(PAUSE);
-    act("Delete group, Delete");
+    act(&named("Delete group", "Delete"));
     act("Keep the clips");
     act("Delete the clips too");
     assert!(fixture.calls().is_empty());
@@ -1971,7 +1983,7 @@ fn the_group_for_new_clips_is_marked_in_words() {
     let keys = fixture.frame.get_keys();
     assert_eq!(
         keys.iter().map(|hint| hint.key).collect::<Vec<_>>(),
-        ["Enter", "Esc"]
+        [readable("Enter"), readable("Escape")]
     );
     fixture.press(Key::Delete);
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
@@ -2000,7 +2012,7 @@ fn a_screen_reader_is_told_all_of_it_once() {
     );
     let said = news.accessible_label().unwrap();
     assert_eq!(said, format!("{name}. {about}"));
-    let rename = fixture.button("Rename group, F2");
+    let rename = fixture.button(&named("Rename group", "F2"));
     let text = help::entry("rename-group").unwrap().text;
     assert_eq!(rename.accessible_description().unwrap(), text);
     wait(PAUSE);
@@ -2168,7 +2180,7 @@ fn the_focus_brings_a_control_into_view() {
     fixture.go_to(7);
     let end = 260.0 - 33.0;
     fixture.tab_to("Delete group");
-    let last = area_of(&fixture.button("Delete group, Delete"));
+    let last = area_of(&fixture.button(&named("Delete group", "Delete")));
     assert!(last.y > 49.0 && last.y + last.height <= end, "{last:?}");
     // Beside the scroll mark, not under it.
     assert_eq!(last.x + last.width, 480.0 - 12.0);
@@ -2462,4 +2474,17 @@ fn pictures() {
             }
         }
     }
+}
+
+#[test]
+fn a_slow_store_is_asked_only_once() {
+    let fixture = Fixture::with(|state| state.pick = Pick::Delete);
+    wait(PAUSE);
+    let asked = fixture.screen().get_asked();
+    fixture.store_waits();
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    fixture.store_answers();
+    assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
+    assert_eq!(fixture.screen().get_asked(), asked + 1);
 }
