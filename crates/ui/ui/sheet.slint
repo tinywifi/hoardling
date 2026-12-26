@@ -1,5 +1,5 @@
-import { Slip, SlipLine, Symbol } from "marks.slint";
-import { Keys } from "parts.slint";
+import { Slip, Symbol } from "marks.slint";
+import { TextTools } from "text.slint";
 import { Theme } from "theme.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 import { Label, QuietLabel } from "parts.slint";
@@ -141,19 +141,8 @@ export component ClipList inherits Rectangle {
     }
 }
 
-// Inputs for the window and the visible-row model.
-export struct SheetInfo { host: string, lines: [SlipLine] }
-
 export global Sheet {
     in property <bool> slips;
-    in property <[SheetInfo]> info;
-    in property <string> kept: @tr("Kept");
-    in property <[ClipRow]> picked;
-    in property <[string]> commands;
-    in property <[KeyHint]> answers;
-    in property <[string]> answer-ids;
-    in property <bool> question;
-    in property <string> position;
 
     public pure function split(width: length) -> length {
         return min(332px, width * 0.5, max(264px, round((width + 188px) / 3 / 1px) * 1px));
@@ -162,7 +151,7 @@ export global Sheet {
     pure function linear(channel: float) -> float {
         return channel <= 10 ? channel / 3294.6 : Math.pow((channel / 255 + 0.055) / 1.055, 2.4);
     }
-    out property <bool> paint: Clips.preview.kind == PreviewKind.colour && picked.length < 2 && !Theme.hc;
+    out property <bool> paint: Clips.preview.kind == PreviewKind.colour && Clips.picked.length < 2 && !Theme.hc;
     out property <color> paper: paint ? Clips.preview.colour.with-alpha(1) : Theme.sheet;
     out property <color> ink: !paint ? Theme.text
         : 0.2126 * linear(paper.red) + 0.7152 * linear(paper.green) + 0.0722 * linear(paper.blue) > 0.1791288 ? #000 : #fff;
@@ -205,8 +194,7 @@ component SheetRow inherits Rectangle {
     in property <string> number;
     callback picked(KeyboardModifiers);
     property <bool> code: data.kind == PreviewKind.code;
-    in property <SheetInfo> info;
-    property <bool> link: !info.host.is-empty;
+    property <bool> link: !data.host.is-empty;
     property <bool> painted: selected && Sheet.paint;
     property <color> ink: painted ? Sheet.ink : selected ? Theme.on-selected : Theme.text;
     property <color> quiet: painted || (selected && !Theme.bookmark) ? ink : Theme.quiet;
@@ -276,8 +264,8 @@ component SheetRow inherits Rectangle {
             border-radius: self.width / 2;
         }
         if !root.data.marked && root.data.kind != PreviewKind.image && root.data.kind != PreviewKind.colour: Rectangle {
-            property <bool> slip: Sheet.slips && root.data.kind != PreviewKind.files && (root.link || root.info.lines.length > 0);
-            if slip: Slip { lines: root.link ? [] : root.info.lines; code: root.code; link: root.link; ink: root.code ? Theme.code-ink : Theme.quiet; }
+            property <bool> slip: Sheet.slips && root.data.kind != PreviewKind.files && (root.link || root.data.slips.length > 0);
+            if slip: Slip { lines: root.link ? [] : root.data.slips; code: root.code; link: root.link; ink: root.code ? Theme.code-ink : Theme.quiet; }
             if !slip: Symbol {
                 code: root.code;
                 files: root.data.kind == PreviewKind.files;
@@ -338,12 +326,12 @@ component SheetRow inherits Rectangle {
         y: title.y + title.height;
         width: parent.width - self.x - Theme.double-gap;
         height: root.line-height;
-        text: root.data.source + (root.data.source.is-empty || root.data.size.is-empty ? "" : " · ") + root.data.size;
+        text: root.data.source;
         color: root.quiet;
         accessible-role: none;
     }
     touch := TouchArea {
-        enabled: !Sheet.question;
+        enabled: !Clips.question;
         property <KeyboardModifiers> held;
         pointer-event(event) => { self.held = event.modifiers; }
         clicked => { root.picked(self.held); }
@@ -420,7 +408,7 @@ component SheetList inherits Rectangle {
             padding-bottom: index == Clips.rows.length - 1 ? Theme.gap : 0;
 
             if clip.starts-section && clip.pinned: TouchArea {
-                enabled: !Sheet.question;
+                enabled: !Clips.question;
                 height: 28px * Theme.scale + 2px;
                 accessible-role: button;
                 accessible-label: heading.text;
@@ -439,7 +427,7 @@ component SheetList inherits Rectangle {
                     x: 22px + 20px * Theme.scale; y: 2px;
                     height: 20px * Theme.scale;
                     width: parent.width - self.x - 100px;
-                    text: Sheet.kept;
+                    text: Clips.kept.is-empty ? @tr("Kept") : @tr("Kept  {}", Clips.kept);
                     font-weight: 600;
                     color: Theme.bow-middle;
                 }
@@ -457,7 +445,6 @@ component SheetList inherits Rectangle {
             }
 
             entry := SheetRow {
-                info: Sheet.info[index];
                 data: clip;
                 height: Theme.row + (self.selected ? root.extra : 0px);
                 selected: index == Clips.selected;
@@ -486,7 +473,10 @@ component SheetList inherits Rectangle {
 
     ScrollMark {
         height: parent.height - 2 * Theme.gap;
-        inset: 6px;
+        // Keep the join clear, including the hit area for dragging.
+        x: 0;
+        width: Theme.rail;
+        inset: Theme.rail - 5px;
         spare: Theme.gap;
         view: clips.height;
         content: clips.content-height;
@@ -495,9 +485,14 @@ component SheetList inherits Rectangle {
     }
 }
 
-component SheetAction inherits FocusScope {
+component SheetAction inherits Rectangle {
     in property <KeyHint> hint;
-    in property <string> command;
+    in property <int> answer: -1;
+    in property <bool> focused;
+    function activate() {
+        if self.answer >= 0 { Clips.answered(self.answer); }
+        else if !Clips.question && !self.hint.id.is-empty { Clips.command(self.hint.id); }
+    }
     in property <bool> main;
     in property <color> ink: Sheet.ink;
     in property <length> limit;
@@ -506,20 +501,11 @@ component SheetAction inherits FocusScope {
     property <bool> enter: shifted || hint.key == "Enter" || hint.key == "Return";
     width: min(limit, natural);
     height: max(26px * Theme.scale, word.preferred-height);
-    enabled: !command.is-empty;
-    focus-on-click: false;
     accessible-role: button;
     accessible-label: hint.action;
     accessible-description: hint.key + " " + hint.description;
-    accessible-action-default => { Clips.command(command); }
-    key-pressed(event) => {
-        if Keys.press(event) {
-            if !event.repeat { Clips.command(command); }
-            return accept;
-        }
-        return reject;
-    }
-    if self.has-focus: Rectangle {
+    accessible-action-default => { root.activate(); }
+    if focused: Rectangle {
         x: -6px; y: -6px;
         width: parent.width + 12px; height: parent.height + 12px;
         border-color: Sheet.paint ? root.ink : Theme.focus;
@@ -565,7 +551,7 @@ component SheetAction inherits FocusScope {
         x: cap.width + (root.hint.key.is-empty ? 0px : 6px);
         width: max(1px, root.width - self.x);
         text: root.hint.action;
-        font-size: Sheet.question && root.hint.key.is-empty ? Theme.body : Theme.small;
+        font-size: Clips.question && root.hint.key.is-empty ? Theme.body : Theme.small;
         font-weight: root.main ? 600 : 400;
         wrap: word-wrap;
         color: root.ink;
@@ -580,41 +566,29 @@ component SheetAction inherits FocusScope {
     }
     press := TouchArea {
         mouse-cursor: pointer;
-        clicked => { Clips.command(root.command); }
+        clicked => { root.activate(); }
     }
 }
 
 component SheetFooter inherits Rectangle {
-    // cues::hints omits unavailable commands and unbound keys.
-    pure function id(i: int) -> string {
-        if i < Sheet.commands.length { return Sheet.commands[i]; }
-        let action = Clips.keys[i].action;
-        if action == "close" || action == "clear search" { return "clear"; }
-        if action.starts-with("paste plain") || action.starts-with("paste paths") { return "paste-plain"; }
-        if action.starts-with("paste") { return "paste"; }
-        if action.starts-with("remove") { return "delete"; }
-        if action.starts-with("keep") || action.starts-with("stop keeping") { return "keep"; }
-        return "";
-    }
-    property <bool> second: Clips.keys.length > 1 && id(1) == "paste-plain";
+    property <bool> second: Clips.keys.length > 0 && (Clips.keys[0].id == "paste-plain" || Clips.keys[0].id == "paste");
     property <bool> stack: second && (self.width < 448px || Theme.scale > 1 || first.natural + 12px + plain.natural > self.width);
-    height: Sheet.question || Clips.keys.length == 0 ? 0px : first.height + (stack ? 12px + plain.height : 0px);
+    height: Clips.question || Clips.primary.id.is-empty ? 0px : first.height + (stack ? 12px + plain.height : 0px);
     visible: self.height > 0px;
 
     first := SheetAction {
         x: 0; y: 0;
         limit: root.width;
         main: true;
-        hint: Clips.keys[0];
-        command: root.id(0);
+        hint: Clips.primary;
     }
     plain := SheetAction {
         visible: root.second;
         x: root.stack ? 0px : first.width + 12px;
         y: root.stack ? first.height + 12px : 0px;
         limit: root.width;
-        hint: Clips.keys[1];
-        command: root.id(1);
+        hint: Clips.keys[0];
+        focused: Clips.action == 0;
     }
     HorizontalLayout {
         x: (root.second && !root.stack ? plain.x + plain.width : first.width) + 12px;
@@ -622,10 +596,10 @@ component SheetFooter inherits Rectangle {
         height: first.height;
         width: self.preferred-width;
         spacing: 12px;
-        for n in max(0, Clips.keys.length - (root.second ? 2 : 1)): SheetAction {
-            property <int> index: n + (root.second ? 2 : 1);
+        for n in max(0, Clips.keys.length - (root.second ? 1 : 0)): SheetAction {
+            property <int> index: n + (root.second ? 1 : 0);
             hint: Clips.keys[self.index];
-            command: root.id(self.index);
+            focused: Clips.action == self.index;
             limit: root.width;
             visible: parent.x + self.x + self.natural <= root.width;
         }
@@ -635,8 +609,8 @@ component SheetFooter inherits Rectangle {
 component SheetNotice inherits Rectangle {
     in property <length> room;
     property <length> pad: 12px;
-    property <bool> stacked: Sheet.answers.length > 1 && self.width < 320px * Theme.scale;
-    property <length> buttons: Sheet.answers.length == 0 ? 0px : (stacked ? 76px : 38px) * Theme.scale;
+    property <bool> stacked: Clips.answers.length > 1 && self.width < 320px * Theme.scale;
+    property <length> buttons: Clips.answers.length == 0 ? 0px : (stacked ? 76px : 38px) * Theme.scale;
     height: Clips.notice.is-empty ? 0px : min(room, max(46px, message.preferred-height + 2 * pad + buttons));
     visible: self.height > 0px;
     background: Theme.marked;
@@ -655,31 +629,29 @@ component SheetNotice inherits Rectangle {
             width: parent.width;
             text: Clips.notice;
             wrap: word-wrap;
-            font-weight: Sheet.question ? 600 : 400;
+            font-weight: Clips.question ? 600 : 400;
         }
     }
-    property <int> focused-answer;
     HorizontalLayout {
         x: root.pad;
         y: parent.height - root.buttons;
         width: self.preferred-width;
         height: root.buttons;
         spacing: root.stacked ? 0px : root.pad;
-        for answer[i] in Sheet.answers: Rectangle {
+        for answer[i] in Clips.answers: Rectangle {
             width: root.stacked ? 0px : button.width;
             button := SheetAction {
                 x: 0;
                 y: root.stacked ? i * 38px * Theme.scale : 0px;
-                hint: !Sheet.question || root.focused-answer == 0 ? answer : {
+                hint: !Clips.question || Clips.answer <= 0 ? answer : {
                     key: self.main ? @tr("Enter") : i == 0 ? @tr("Esc") : "",
                     action: answer.action, label: answer.label, description: answer.description,
                 };
-                command: Sheet.answer-ids[i];
+                answer: i;
+                focused: i == Clips.answer;
                 ink: Theme.text;
-                main: Sheet.question && i == root.focused-answer;
-                changed has-focus => { if self.has-focus { root.focused-answer = i; } }
+                main: Clips.question && i == max(0, Clips.answer);
                 limit: root.width - 2 * root.pad;
-                init => { if Sheet.question && i == 0 { self.focus(); } }
             }
         }
     }
@@ -743,8 +715,8 @@ export component SheetPage inherits Rectangle {
             property <length> pad: list-pane.width < 300px || self.height < 320px ? Theme.double-gap : Theme.inset;
             x: self.pad;
             width: parent.width - self.x * 2;
-            property <bool> multi: Sheet.picked.length > 1;
-            property <string> host: Clips.preview.kind == PreviewKind.prose && Clips.selected >= 0 && Clips.selected < Clips.rows.length ? Sheet.info[Clips.selected].host : "";
+            property <bool> multi: Clips.picked.length > 1;
+            property <string> host: Clips.preview.kind == PreviewKind.prose && Clips.selected >= 0 && Clips.selected < Clips.rows.length ? Clips.rows[Clips.selected].host : "";
             property <length> bottom: notice.y - (notice.visible ? 12px : 0px);
             footer := SheetFooter {
                 y: parent.height - self.height - page.pad;
@@ -771,10 +743,10 @@ export component SheetPage inherits Rectangle {
                 if page.multi: VerticalLayout {
                     x: 0; width: page.width;
                     spacing: Theme.gap;
-                    Label { text: @tr("{} clips", Sheet.picked.length); font-size: Theme.title; font-weight: 600; }
+                    Label { text: @tr("{} clips", Clips.picked.length); font-size: Theme.title; font-weight: 600; }
                     Label { text: @tr("In the order you picked them"); wrap: word-wrap; }
                     order := ListView {
-                        for item[i] in Sheet.picked: VerticalLayout {
+                        for item[i] in Clips.picked: VerticalLayout {
                             width: order.width;
                             padding-top: Theme.gap;
                             spacing: 4px;
@@ -806,7 +778,7 @@ export component SheetPage inherits Rectangle {
                             : !page.host.is-empty ? @tr("Web address") : @tr("Text");
                     }
                     Label {
-                        text: Sheet.position.is-empty ? Clips.preview.detail : Sheet.position;
+                        text: Clips.preview.position.is-empty ? Clips.preview.detail : Clips.preview.position;
                         color: Sheet.paint ? Sheet.ink : Theme.quiet;
                     }
                 }
