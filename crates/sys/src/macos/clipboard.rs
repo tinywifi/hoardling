@@ -17,12 +17,14 @@ use objc2_app_kit::{
     NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardWriting,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+    NSActivityOptions, NSArray, NSData, NSDictionary, NSProcessInfo, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSTimer,
 };
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::time::Duration;
 
 pub(super) const OWN_TYPE: &str = "cc.tinywifi.hoardling.own";
@@ -79,6 +81,23 @@ static EMPTY_COUNT: AtomicIsize = AtomicIsize::new(-1);
 /// True from before we clear the pasteboard until `OWN_COUNT` is stored, so a
 /// poll in between never reports our half-written clip.
 static WRITING: AtomicBool = AtomicBool::new(false);
+/// The program can crash if two threads ask macOS what is on the clipboard at the same time.
+/// The workers take turns by themselves, so they share this, and the listener needs it alone.
+/// A read that was given up can hold it for long, which must not keep a worker waiting.
+static IN_USE: RwLock<()> = RwLock::new(());
+
+pub(super) fn in_use() -> RwLockReadGuard<'static, ()> {
+    IN_USE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// For the main thread, which cannot wait for a read. `None` while a worker uses the clipboard.
+fn alone() -> Option<RwLockWriteGuard<'static, ()>> {
+    match IN_USE.try_write() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
 
 /// Polls the pasteboard change count on the run loop of the thread that
 /// creates it, which is the main thread in the app. It never reads content. A mark
@@ -86,6 +105,7 @@ static WRITING: AtomicBool = AtomicBool::new(false);
 /// Windows, and so does what fills an empty clipboard. The callback may drop the listener.
 pub struct Listener {
     timer: Retained<NSTimer>,
+    awake: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     _fronts: Option<Watch>,
 }
 
@@ -106,12 +126,16 @@ impl Listener {
                 }
                 if now == last.replace(now) || now == OWN_COUNT.load(Ordering::SeqCst) {
                     origin::forget_earlier_fronts();
+                    // The looks that are left wait for the end of a read.
+                    let Some(_alone) = alone() else {
+                        return;
+                    };
                     // Neither the data nor a mark raises the number.
                     let looks = looks_left.replace(looks_left.get().saturating_sub(1));
                     let fill_looks =
                         fill_looks_left.replace(fill_looks_left.get().saturating_sub(1));
                     let was_empty = fill_looks > 0 && EMPTY_COUNT.load(Ordering::SeqCst) == now;
-                    if was_empty && !is_empty() {
+                    if was_empty && !has_no_types() {
                         fill_looks_left.set(0);
                         looks_left.set(LOOKS_FOR_A_MARK);
                     } else if looks > 0 && is_private_by_now(&NSPasteboard::generalPasteboard()) {
@@ -137,8 +161,15 @@ impl Listener {
         // SAFETY: the mode is a constant. It stands for all the usual ones, since in the
         // default mode alone the timer rests while a menu is open.
         unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        // App Nap holds back the timers of an app that shows no window, and of two copies between
+        // two polls the first is lost. The Mac still goes to sleep by itself.
+        let awake = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str("Looking for new copies"),
+        );
         Ok(Listener {
             timer,
+            awake,
             _fronts: fronts,
         })
     }
@@ -147,6 +178,8 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.timer.invalidate();
+        // SAFETY: it is what `beginActivityWithOptions_reason` gave.
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.awake) };
         origin::forget_source();
     }
 }
@@ -176,12 +209,15 @@ pub(super) fn read_in_time(
     with: Fields,
     unseen: bool,
 ) -> Result<Option<Copied>, NotSaved> {
+    let _in_use = in_use();
     let access = access_behavior(&NSPasteboard::generalPasteboard());
     let limit = match access {
         Access::Ask | Access::Default => ASKING_LIMIT,
         Access::AlwaysAllow | Access::AlwaysDeny | Access::Unknown => LIMIT,
     };
     let read = move |want: &dyn Fn(&Source) -> Wanted| {
+        // It can go on after we have given it up.
+        let _in_use = in_use();
         autoreleasepool(|_| read_pasteboard(want, with, unseen))
     };
     read_within(limit, want, read)
@@ -189,6 +225,7 @@ pub(super) fn read_in_time(
 
 /// See `Clipboard::text`.
 pub fn text(most: usize) -> Result<Option<String>, Error> {
+    let _in_use = in_use();
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         let types = pb.types();
@@ -229,6 +266,7 @@ pub fn change_number() -> i64 {
 /// Whether the clipboard still holds what we wrote last. In doubt it says no, and
 /// an empty clipboard is not ours either.
 pub fn holds_own_copy() -> bool {
+    let _in_use = in_use();
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         let is_marked = || {
@@ -246,6 +284,7 @@ pub fn holds_own_copy() -> bool {
 /// macOS has nothing to hold the clipboard with, so something that is copied in
 /// the moment between the check and the clearing is lost.
 pub fn clear_if_unchanged(number: i64) -> Result<bool, Error> {
+    let _in_use = in_use();
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         let _writing = Raised::new(&WRITING);
@@ -263,6 +302,11 @@ pub(super) fn change_count() -> isize {
 
 /// Looks at the names of the types only, so the system never asks the user.
 pub(super) fn is_empty() -> bool {
+    let _in_use = in_use();
+    has_no_types()
+}
+
+fn has_no_types() -> bool {
     NSPasteboard::generalPasteboard()
         .types()
         .is_none_or(|types| types.is_empty())
@@ -270,6 +314,7 @@ pub(super) fn is_empty() -> bool {
 
 /// Whether it was copied on another device.
 pub(super) fn is_remote() -> bool {
+    let _in_use = in_use();
     NSPasteboard::generalPasteboard()
         .types()
         .is_some_and(|types| types.iter().any(|ty| ty.to_string() == REMOTE_TYPE))
@@ -796,6 +841,7 @@ pub(super) fn items_for(formats: &[Format]) -> Result<Items, Error> {
 /// means that another app has copied something in the middle of it, and after any
 /// other error the clipboard is empty.
 pub(super) fn put(items: Items, only_here: bool) -> Result<i64, Error> {
+    let _in_use = in_use();
     if let Some(first) = items.first() {
         set_data(first, b"1", OWN_TYPE);
     }
