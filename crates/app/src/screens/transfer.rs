@@ -81,7 +81,7 @@ enum Step {
 
 enum Ask {
     Import {
-        found: Found,
+        found: Box<Found>,
         other_computers: bool,
         limits: Option<String>,
     },
@@ -285,7 +285,7 @@ impl Transfer {
         let clips = present.zip(found.clips()).map(|(a, b)| a + b);
         let limits = about_limits(&view.lang(), &view.settings(), clips);
         let ask = Ask::Import {
-            found,
+            found: Box::new(found),
             other_computers: false,
             limits,
         };
@@ -647,7 +647,7 @@ impl Transfer {
                 found,
                 other_computers,
                 ..
-            }) => self.import(view, found, other_computers),
+            }) => self.import(view, *found, other_computers),
             Step::Ask(Ask::BackUp(_)) => {
                 self.enter(view, Step::Home);
                 self.back_up(view);
