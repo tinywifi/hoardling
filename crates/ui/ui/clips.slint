@@ -193,6 +193,8 @@ export global Clips {
     pure callback wrap-code(text: string, matches: [Span], columns: int) -> WrappedCode;
     // The same rows from the last one to the first. The app answers with shape::backwards.
     pure callback backwards(rows: [ClipRow]) -> [ClipRow];
+    // The window is hidden. It then has no look, so that nothing in it keeps a word of a clip.
+    in-out property <bool> away;
     // False once a person used the mouse in the list, so that nothing pulls it away.
     in-out property <bool> follow: true;
     // Control went down (Cmd on macOS), and nothing else since.
@@ -300,6 +302,7 @@ export global Clips {
 
     // The window goes out of sight, and opens again at the list. Whoever asked hears that nobody agreed.
     public function forget() {
+        root.away = true;
         root.previewing = false;
         if root.question {
             root.answered(0);

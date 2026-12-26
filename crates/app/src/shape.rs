@@ -3,6 +3,7 @@
 use crate::opening::{after_change, normal};
 use crate::{ClipRow, Clips, LookName, MainWindow, Menu, Theme};
 use hoardling_sys::place::{LastPlace, Logical, Monitor, Rect, Size, Unit};
+use slint::platform::WindowEvent;
 use slint::{
     ComponentHandle, LogicalSize, Model, ModelExt, ModelRc, PhysicalPosition, PhysicalSize,
 };
@@ -33,6 +34,12 @@ pub fn free_side<U: Unit>(monitors: &[Monitor<U>], menu: Rect<U>, width: f64) ->
 /// The rows for a look that has the newest clip at the bottom.
 pub fn backwards(rows: ModelRc<ClipRow>) -> ModelRc<ClipRow> {
     ModelRc::new(rows.reverse())
+}
+
+/// Takes the look out of a hidden window, which would keep words of the clips. Nobody draws it, and only an
+/// event makes Slint drop what is not there any more.
+pub fn let_go(window: &MainWindow) {
+    window.window().dispatch_event(WindowEvent::PointerExited);
 }
 
 /// Does what the window does with a command. A preview that opens or closes with it goes beside the menu.

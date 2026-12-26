@@ -739,6 +739,7 @@ impl View {
         let window = self.window.borrow().as_ref().map(MainWindow::clone_strong);
         if let Some(window) = window {
             if !window.window().is_visible() {
+                window.global::<Clips>().set_away(false);
                 window.set_loading(true);
                 window.set_notice(self.notice.take().into());
             }
@@ -855,6 +856,12 @@ impl View {
             self.going.replace(Some(Going::to(Screen::Clips, "")));
             self.later(|view| view.arrive());
         }
+        self.later(|view| {
+            let window = view.window.borrow().as_ref().map(MainWindow::clone_strong);
+            if let Some(window) = window.filter(|_| !view.is_open()) {
+                shape::let_go(&window);
+            }
+        });
         self.platform.give_way();
         if self.permission.get() == Permission::AskNext {
             self.permission.set(Permission::Asked);

@@ -496,23 +496,15 @@ export component MainWindow inherits Window {
             // Behind the look, so that any place in it that does nothing else moves the window.
             WindowMoveArea { enabled: root.on-clips; }
 
-            if Theme.look == LookName.sheet: SheetPage {
+            if !Clips.away: Rectangle {
                 visible: root.on-clips;
-            }
-            if Theme.look == LookName.menu: MenuPage {
-                visible: root.on-clips;
-            }
-            if Theme.look == LookName.workbench: WorkbenchPage {
-                visible: root.on-clips;
-            }
-            if Theme.look == LookName.glide: GlidePage {
-                visible: root.on-clips;
-            }
-            if Theme.look == LookName.still: StillPage {
-                visible: root.on-clips;
-            }
-            if Theme.look == LookName.inset: InsetPage {
-                visible: root.on-clips;
+
+                if Theme.look == LookName.sheet: SheetPage { }
+                if Theme.look == LookName.menu: MenuPage { }
+                if Theme.look == LookName.workbench: WorkbenchPage { }
+                if Theme.look == LookName.glide: GlidePage { }
+                if Theme.look == LookName.still: StillPage { }
+                if Theme.look == LookName.inset: InsetPage { }
             }
 
             search-bar := Rectangle {

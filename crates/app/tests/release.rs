@@ -4,12 +4,16 @@ use hoardling::cues::{spans, wrap_code};
 use hoardling::lang::Lang;
 use hoardling::screens::commands::answer;
 use hoardling::screens::{Head, Page};
-use hoardling::settings::Settings;
+use hoardling::settings::{Look, Settings};
+use hoardling::shape;
 use hoardling::view::{Call, View};
-use hoardling::{ClipRow, KeyHint, MainWindow, PreviewData, PreviewFile, PreviewKind, Qr, Theme};
+use hoardling::{
+    ClipRow, Clips, Frame, KeyHint, LookName, MainWindow, PreviewData, PreviewFile, PreviewKind,
+    Qr, Theme,
+};
 use hoardling_core::Store;
 use hoardling_sys::fake::Fake;
-use i_slint_backend_testing::ElementQuery;
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{
@@ -103,6 +107,7 @@ impl Platform for Screen {
 impl Screen {
     fn draw(&self) -> Vec<Rgb8Pixel> {
         update_timers_and_animations();
+        self.0.request_redraw();
         let size = self.0.size();
         let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
         self.0.draw_if_needed(|renderer| {
@@ -122,16 +127,41 @@ fn is_free(pixels: &mut SharedPixelBuffer<Rgb8Pixel>) -> bool {
     pixels.make_mut_bytes().as_ptr() == before
 }
 
+const LOOKS: [LookName; 6] = [
+    LookName::Sheet,
+    LookName::Menu,
+    LookName::Workbench,
+    LookName::Glide,
+    LookName::Still,
+    LookName::Inset,
+];
+
 // The memory in use is counted for all threads.
 static ALONE: Mutex<()> = Mutex::new(());
 
+/// On a window with one clip, because a preview belongs to one.
 fn open() -> (Screen, MainWindow) {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
     let window = MainWindow::new().unwrap();
-    window.on_wrap_code(wrap_code);
+    window.global::<Clips>().on_wrap_code(wrap_code);
+    window.global::<Clips>().on_backwards(shape::backwards);
+    window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default()])));
     screen.set_size(PhysicalSize::new(720, 440));
     (Screen(screen), window)
+}
+
+/// The pixels in every line of a part of the window that is 720 wide.
+fn part(of: &ElementHandle) -> impl Iterator<Item = std::ops::Range<usize>> + use<> {
+    let (at, size) = (of.absolute_position(), of.size());
+    let (left, right) = (at.x.ceil() as usize, (at.x + size.width) as usize);
+    let lines = at.y.ceil() as usize..((at.y + size.height) as usize).min(440);
+    lines.map(move |y| y * 720 + left..y * 720 + right.min(720))
+}
+
+fn labelled(window: &MainWindow, label: &str) -> ElementHandle {
+    let mut found = ElementHandle::find_by_accessible_label(window, label);
+    found.next().unwrap_or_else(|| panic!("no {label}"))
 }
 
 #[test]
@@ -139,20 +169,31 @@ fn text_from_the_right_ends_at_the_right() {
     let _alone = ALONE.lock();
     let (screen, window) = open();
     window.show().unwrap();
-    for (text, rtl) in [("abc", false), ("\u{5e9}\u{5dc}\u{5d5}\u{5dd}", true)] {
-        window.set_preview(PreviewData {
-            kind: PreviewKind::Prose,
-            text: text.into(),
-            rtl,
-            ..Default::default()
-        });
-        let pixels = screen.draw();
-        let at = |x: usize, y: usize| pixels[y * 720 + x];
-        let inked = |x: &usize| (88..110).any(|y| at(*x, y) != at(600, 300));
-        let found: Vec<usize> = (300..710).filter(inked).collect();
-        let (first, last) = (found[0], found[found.len() - 1]);
-        assert!(last - first < 60, "{text} from {first} to {last}");
-        assert_eq!(first > 600, rtl, "{text} from {first} to {last}");
+    for look in LOOKS {
+        window.global::<Theme>().set_look(look);
+        window.global::<Clips>().set_previewing(true);
+        for (text, rtl) in [("abc", false), ("\u{5e9}\u{5dc}\u{5d5}\u{5dd}", true)] {
+            window.set_preview(PreviewData {
+                kind: PreviewKind::Prose,
+                text: text.into(),
+                rtl,
+                ..Default::default()
+            });
+            screen.draw();
+            let pixels = screen.draw();
+            let lines: Vec<_> = part(&labelled(&window, text)).collect();
+            let width = lines[0].len();
+            let inked = |x: &usize| {
+                lines
+                    .iter()
+                    .any(|y| pixels[y.start + x] != pixels[lines[0].start])
+            };
+            let found: Vec<usize> = (0..width).filter(inked).collect();
+            let what = format!("{look:?}: {text} at {found:?} of {width}");
+            let (first, last) = (found[0], found[found.len() - 1]);
+            assert!(last - first < 60, "{what}");
+            assert_eq!(first > width * 3 / 4, rtl, "{what}");
+        }
     }
 }
 
@@ -160,6 +201,10 @@ fn text_from_the_right_ends_at_the_right() {
 fn the_gear_is_sharp_at_every_scale() {
     let _alone = ALONE.lock();
     let (screen, window) = open();
+    // On the page of the clips every look has a button of its own.
+    window
+        .global::<Frame>()
+        .set_shown(hoardling::Screen::Commands);
     window.show().unwrap();
     let ink = pixel(window.global::<Theme>().get_quiet());
     for scale_factor in [1.0, 1.25, 1.5, 2.0] {
@@ -246,6 +291,7 @@ fn a_hidden_window_lets_go_of_what_it_showed() {
     assert!(is_free(&mut image), "the preview is still held");
 
     let show = |text: &str| {
+        window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default()])));
         window.show().unwrap();
         window.set_preview(PreviewData {
             kind: PreviewKind::Prose,
@@ -255,6 +301,7 @@ fn a_hidden_window_lets_go_of_what_it_showed() {
         screen.draw();
         let shown = IN_USE.load(Ordering::Relaxed);
         window.hide().unwrap();
+        window.set_rows(ModelRc::default());
         window.set_preview(PreviewData::default());
         update_timers_and_animations();
         (shown, IN_USE.load(Ordering::Relaxed))
@@ -272,17 +319,31 @@ fn a_hidden_window_keeps_no_word_of_a_clip() {
     with_blocks(|blocks| *blocks = Some(BTreeMap::new()));
     let (screen, window) = open();
     use PreviewKind::{Code, Colour, Files, Image, Prose};
+    let clips = window.global::<Clips>();
     let mut held = Vec::new();
-    for kind in [Prose, Code, Colour, Image, Files] {
+    let ways = LOOKS
+        .iter()
+        .flat_map(|look| [(*look, false), (*look, true)]);
+    let ways = ways.flat_map(|way| [Prose, Code, Colour, Image, Files].map(|kind| (way, kind)));
+    for ((look, previewing), kind) in ways {
+        window.global::<Theme>().set_look(look);
         for found in [&[][..], &[0..1, 1..3]] {
             let matches = || spans("zq-", found);
             let row = |n: usize| ClipRow {
                 age: "zq-age".into(),
                 spoken_age: "zq-spoken-age".into(),
+                time: "zq-time".into(),
+                size: "zq-size".into(),
+                source: "zq-program".into(),
+                source_matches: matches(),
                 line: format!("zq-line-{n}").into(),
                 matches: matches(),
                 kind,
                 more: "zq-more".into(),
+                second: "zq-second".into(),
+                files: ModelRc::new(VecModel::from(vec!["zq-file".into(); 4])),
+                host: "zq-host".into(),
+                order: "zq-order".into(),
                 ..Default::default()
             };
             let file = |n: usize| PreviewFile {
@@ -296,11 +357,14 @@ fn a_hidden_window_keeps_no_word_of_a_clip() {
                 kind,
                 source: "zq-source".into(),
                 detail: "zq-detail".into(),
+                position: "zq-position".into(),
                 text: "zq-text and more of it\n".repeat(200).into(),
                 matches: matches(),
                 files: ModelRc::new((0..60).map(file).collect::<VecModel<_>>()),
                 ..Default::default()
             });
+            clips.set_picked(ModelRc::new((0..3).map(row).collect::<VecModel<_>>()));
+            clips.set_away(false);
             window.show().unwrap();
             let event = WindowEvent::WindowActiveChanged(true);
             window.window().dispatch_event(event);
@@ -313,6 +377,8 @@ fn a_hidden_window_keeps_no_word_of_a_clip() {
                 window.window().dispatch_event(event);
                 screen.draw();
             }
+            clips.set_previewing(previewing);
+            screen.draw();
             // As a screen reader does.
             for element in ElementQuery::from_root(&window).find_all() {
                 element.accessible_label();
@@ -326,14 +392,17 @@ fn a_hidden_window_keeps_no_word_of_a_clip() {
             let event = WindowEvent::WindowActiveChanged(false);
             window.window().dispatch_event(event);
             window.hide().unwrap();
+            clips.invoke_forget();
             window.set_rows(ModelRc::default());
             window.set_preview(PreviewData::default());
+            clips.set_picked(ModelRc::default());
             window.set_query("".into());
-            update_timers_and_animations();
+            shape::let_go(&window);
             drop(shown);
             let kept = words_in_memory();
             if !kept.is_empty() {
-                held.push(format!("{kind:?}, {} matches: {kept:?}", found.len()));
+                let what = format!("{look:?} with {kind:?}, previewing {previewing}");
+                held.push(format!("{what}, {} matches: {kept:?}", found.len()));
             }
         }
     }
@@ -365,7 +434,7 @@ impl Page for Code {
 }
 
 #[test]
-fn a_hidden_app_keeps_no_word_of_a_screen_a_question_or_a_notice() {
+fn a_hidden_app_keeps_no_word_of_a_clip_a_screen_a_question_or_a_notice() {
     let _alone = ALONE.lock();
     let screen = Screen(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
     slint::platform::set_platform(Box::new(Screen(screen.0.clone()))).unwrap();
@@ -373,7 +442,8 @@ fn a_hidden_app_keeps_no_word_of_a_screen_a_question_or_a_notice() {
     let (post, calls) = std::sync::mpsc::channel::<Call>();
     let dir = tempfile::tempdir().unwrap();
     let store = Store::in_memory().unwrap();
-    let loaded = Settings::load(Path::new("no such folder"));
+    let mut loaded = Settings::load(Path::new("no such folder"));
+    loaded.settings.look = Look::Sheet;
     let send = move |call| drop(post.send(call));
     let view = View::new(dir.path(), store, loaded, Box::new(Fake::default()), send).unwrap();
     let turns = || {
@@ -387,7 +457,16 @@ fn a_hidden_app_keeps_no_word_of_a_screen_a_question_or_a_notice() {
     };
     with_blocks(|blocks| *blocks = Some(BTreeMap::new()));
     type Way = (&'static str, &'static str, fn(&Rc<View>));
-    let ways: [Way; 3] = [
+    let ways: [Way; 4] = [
+        ("a clip", "position", |view| {
+            let window = view.window().unwrap();
+            window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default()])));
+            window.set_preview(PreviewData {
+                kind: PreviewKind::Prose,
+                position: "zq-position".into(),
+                ..Default::default()
+            });
+        }),
         ("a notice", "notice", |view| view.tell("zq-notice")),
         ("a question", "label", |view| {
             let rows = |_: &str| vec![answer("yes", "zq-label", "zq-about")];
@@ -432,31 +511,57 @@ fn a_match_shows_in_every_row() {
     let _alone = ALONE.lock();
     let (screen, window) = open();
     window.show().unwrap();
-    let row = |kind, marked| ClipRow {
-        line: "select customer_id".into(),
-        matches: spans("select", &[0..1, 2..4]),
-        kind,
-        marked,
-        ..Default::default()
-    };
     let (prose, code) = (PreviewKind::Prose, PreviewKind::Code);
-    let rows = [(prose, false), (code, false), (prose, true), (code, true)];
-    let mut rows: Vec<_> = rows.map(|(kind, marked)| row(kind, marked)).into();
-    rows.push(row(code, false));
-    window.set_rows(ModelRc::new(VecModel::from(rows)));
-    window.set_selected(4);
-    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
-        let theme = window.global::<Theme>();
-        theme.set_wanted(scheme);
-        let (plain, marked) = (theme.get_found(), theme.get_found_on_marked());
-        let expected = [plain, plain, marked, marked, theme.get_found_on_accent()];
-        let height = theme.get_row() as usize;
-        let pixels = screen.draw();
-        for (row, colour) in expected.into_iter().enumerate() {
-            let top = 57 + row * height;
-            let band = &pixels[top * 720..(top + height) * 720];
-            let count = band.iter().filter(|p| **p == pixel(colour)).count();
-            assert!(count > 40, "{count} pixels in row {row}, {scheme:?}");
+    let kinds = [(prose, false), (code, false), (prose, true), (code, true)];
+    let schemes = [ColorScheme::Light, ColorScheme::Dark];
+    for (look, scheme) in LOOKS
+        .iter()
+        .flat_map(|look| schemes.map(|scheme| (*look, scheme)))
+    {
+        window.global::<Theme>().set_look(look);
+        window.global::<Theme>().set_wanted(scheme);
+        let draw = |found: &[std::ops::Range<usize>]| {
+            let row = |(kind, marked)| ClipRow {
+                line: "select customer_id".into(),
+                matches: spans("select", found),
+                kind,
+                marked,
+                ..Default::default()
+            };
+            let mut rows: Vec<_> = kinds.map(row).into();
+            rows.push(row((code, false)));
+            window.set_rows(ModelRc::new(VecModel::from(rows)));
+            window.set_selected(4);
+            screen.draw();
+            screen.draw()
+        };
+        let (plain, marked) = (draw(&[]), draw(&[0..1, 2..4]));
+        let rows = ElementQuery::from_root(&window)
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all();
+        let rows = rows
+            .iter()
+            .filter(|row| row.accessible_item_index().is_some());
+        assert_eq!(rows.clone().count(), 5);
+        for row in rows {
+            // The stripe of the selected row can have the colour of a mark too.
+            let colours = |pixels: &[Rgb8Pixel]| {
+                let mut colours = BTreeMap::new();
+                for pixel in part(row).flat_map(|line| &pixels[line]) {
+                    *colours.entry((pixel.r, pixel.g, pixel.b)).or_insert(0) += 1;
+                }
+                colours
+            };
+            let (before, after) = (colours(&plain), colours(&marked));
+            let more = after
+                .iter()
+                .map(|(colour, count)| count - before.get(colour).unwrap_or(&0));
+            let count = more.max().unwrap_or(0);
+            let row = row.accessible_item_index();
+            assert!(
+                count > 40,
+                "{count} pixels in row {row:?}, {look:?} {scheme:?}"
+            );
         }
     }
 }
@@ -469,11 +574,11 @@ fn a_folder_with_a_match_is_not_quiet() {
     window.show().unwrap();
     let theme = window.global::<Theme>();
     theme.set_wanted(ColorScheme::Light);
-    let top = 49 + theme.get_row() as usize + 4;
+    let folder = "/home/hill/lilli";
     let darkest = |matches: &[std::ops::Range<usize>]| {
         let file = PreviewFile {
-            folder: "/home/hill/lilli".into(),
-            folder_matches: spans("/home/hill/lilli", matches),
+            folder: folder.into(),
+            folder_matches: spans(folder, matches),
             ..Default::default()
         };
         window.set_preview(PreviewData {
@@ -482,11 +587,12 @@ fn a_folder_with_a_match_is_not_quiet() {
             ..Default::default()
         });
         let pixels = screen.draw();
-        let preview = pixels.iter().enumerate();
-        let preview = preview.filter(|(at, _)| {
-            at % 720 > 300 && (top..top + theme.get_row() as usize).contains(&(at / 720))
-        });
-        preview.map(|(_, pixel)| pixel.r).min().unwrap()
+        let lines = part(&labelled(&window, folder));
+        lines
+            .flat_map(|line| &pixels[line])
+            .map(|p| p.r)
+            .min()
+            .unwrap()
     };
     let (quiet, text) = (darkest(&[]), darkest(&[6..10, 11..16]));
     assert_eq!(
@@ -662,11 +768,13 @@ fn what_every_look_costs() {
             let start = Instant::now();
             let window = MainWindow::new().unwrap();
             window.global::<Theme>().set_look(look);
-            window.on_wrap_code(wrap_code);
+            window.global::<Clips>().on_wrap_code(wrap_code);
+            window.global::<Clips>().on_backwards(shape::backwards);
             screen.set_size(PhysicalSize::new(width, height));
             for opening in 0..3 {
                 let (first, picture) = (rows(&[]), preview(0, &[]));
                 let start = if opening == 0 { start } else { Instant::now() };
+                window.global::<Clips>().set_away(false);
                 window.set_rows(first);
                 window.set_selected(0);
                 window.set_preview(picture);
@@ -702,9 +810,11 @@ fn what_every_look_costs() {
                 let away = WindowEvent::WindowActiveChanged(false);
                 window.window().dispatch_event(away);
                 window.hide().unwrap();
+                window.global::<Clips>().invoke_forget();
                 window.set_rows(ModelRc::default());
                 window.set_preview(PreviewData::default());
                 window.set_query("".into());
+                shape::let_go(&window);
                 update_timers_and_animations();
                 memory[at].1 = IN_USE.load(Ordering::Relaxed).saturating_sub(before);
             }
