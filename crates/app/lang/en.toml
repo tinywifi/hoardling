@@ -173,6 +173,7 @@ hotkey-shortcut = "Other apps lose this shortcut while Hoardling runs."
 hotkey-field = "The search field uses this key to edit, and will no longer get it in Hoardling."
 
 [say.settings]
+network-theme = "Choose a local colour file. Waiting for a network drive could freeze the window."
 sections = "Sections"
 place = "{section} › {group}"
 no-hits = "No setting matches. Try another word."

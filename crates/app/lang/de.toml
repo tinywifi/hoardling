@@ -193,6 +193,7 @@ hotkey-shortcut = "Andere Apps verlieren dieses Tastenkürzel, solange Hoardling
 hotkey-field = "Das Suchfeld braucht diese Taste zum Bearbeiten und bekommt sie in Hoardling dann nicht mehr."
 
 [say.settings]
+network-theme = "Wählen Sie eine lokale Farbdatei. Beim Warten auf ein Netzlaufwerk könnte das Fenster einfrieren."
 sections = "Bereiche"
 place = "{section} › {group}"
 no-hits = "Keine Einstellung passt dazu. Versuchen Sie ein anderes Wort."

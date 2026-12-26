@@ -425,6 +425,18 @@ fn resolve_dye(fill: Color, dark: bool, grounds: [Color; 5]) -> (Color, Color, C
     (edge, fine, ink(value), swap)
 }
 
+fn network_path(path: &str) -> bool {
+    if let Some(local) = path.strip_prefix(r"\\?\")
+        && matches!(
+            local.as_bytes(),
+            [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]
+        )
+    {
+        return false;
+    }
+    matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+}
+
 pub fn apply(window: &MainWindow, settings: &Settings) {
     let t = window.global::<crate::Theme>();
     t.set_look(match settings.look {
@@ -463,6 +475,12 @@ pub fn apply(window: &MainWindow, settings: &Settings) {
     let Some(path) = settings.theme_file.as_deref().filter(|p| !p.is_empty()) else {
         return;
     };
+    if network_path(path) {
+        let lang =
+            crate::lang::Lang::new(&settings.language, &hoardling_sys::language::ui_languages());
+        window.set_notice(lang.say("settings.network-theme", &[]).into());
+        return;
+    }
     match load(|limit| {
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
@@ -611,6 +629,26 @@ mod tests {
         ] {
             let said = refusal(&format!("{LIGHT}{line}\n"));
             assert!(!said.contains("hunter2"), "{said}");
+        }
+    }
+
+    #[test]
+    fn network_paths_are_recognised_without_opening_the_file() {
+        for path in [
+            r"\\server\share\theme",
+            "//server/share/theme",
+            r"\\?\UNC\server\share\theme",
+            r"\/server/share",
+        ] {
+            assert!(network_path(path));
+        }
+        for path in [
+            "theme.toml",
+            "/home/user/theme",
+            r"C:\theme",
+            r"\\?\C:\theme",
+        ] {
+            assert!(!network_path(path));
         }
     }
 
