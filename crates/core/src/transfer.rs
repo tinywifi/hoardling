@@ -816,7 +816,7 @@ pub(crate) fn finish_restore(history: &Path) -> Result<(), LockError> {
 }
 
 // Only while `lock::alone` holds.
-fn finish(history: &Path) -> io::Result<()> {
+pub(crate) fn finish(history: &Path) -> io::Result<()> {
     let [ready, key] = [READY, READY_KEY].map(|ending| with_ending(history, ending));
     if ready.try_exists()? && !history.try_exists()? {
         keep_leftovers(history, last_aside(history)?.as_ref())?;

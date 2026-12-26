@@ -2,7 +2,7 @@ use hoardling_core::archive::{ArchiveError, Entry, Reader, Writer};
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Expiry, Format, HotkeyTarget, ImportError, Incoming,
     Origin, Outcome, Pin, Query, Rescue, Skipped, Store, Unlock, check_backup,
-    lock::{self, LockError},
+    lock::{self, Found, LockError},
     restore,
 };
 use rusqlite::Connection;
@@ -1709,6 +1709,51 @@ fn a_restore_keeps_the_log_beside_an_empty_history() {
     restore(&to, None, &empty).unwrap();
     let is_the_log = |name: &String| fs::read(there.path().join(name)).unwrap() == log;
     assert!(files(there.path()).iter().any(is_the_log));
+}
+
+// As a restore leaves it that ended before the copy got its name.
+fn half_restored(dir: &Path) -> PathBuf {
+    let (path, past) = (dir.join("clips.db"), dir.join("past.db"));
+    add(&mut open(&past), "past", 1);
+    lock::encrypt(&past, "then").unwrap();
+    for ending in ["", ".key"] {
+        let copy = dir.join(format!("clips.db.restore{ending}"));
+        fs::copy(dir.join(format!("past.db{ending}")), copy).unwrap();
+    }
+    path
+}
+
+#[test]
+fn a_clean_up_finishes_a_restore() {
+    // The second time the key file of the history that went is still there.
+    for encrypted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = half_restored(dir.path());
+        add(&mut open(&dir.path().join("present.db")), "present", 1);
+        if encrypted {
+            lock::encrypt(&dir.path().join("present.db"), "now").unwrap();
+            fs::rename(
+                dir.path().join("present.db.key"),
+                dir.path().join("clips.db.key"),
+            )
+            .unwrap();
+        }
+        let kept = dir.path().join("clips.db.kept-9999999999999");
+        fs::rename(dir.path().join("present.db"), kept).unwrap();
+        assert_eq!(lock::clean_up(&path).unwrap(), Found::Encrypted);
+        lock::unlock(&path, "then").unwrap();
+    }
+}
+
+// A copy that nobody could delete must not take the place of a history that a change of
+// the encryption was about to give its name back.
+#[test]
+fn a_clean_up_prefers_the_history_to_a_copy_that_was_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = half_restored(dir.path());
+    add(&mut open(&path.with_extension("db.old")), "present", 1);
+    assert_eq!(lock::clean_up(&path).unwrap(), Found::Plain);
+    assert_eq!(previews(&open(&path)), ["present"]);
 }
 
 #[test]

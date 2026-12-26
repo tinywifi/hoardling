@@ -371,12 +371,16 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
     Ok(())
 }
 
-/// Finishes or undoes what an interrupted change left, and tells what there is to open. Has to
-/// run before every opening, or a history that lost its name on a drive without hard links would
-/// be taken for a new one. After an error, the history must not be opened. Never while this program
-/// has it open, see `is_encrypted`.
+/// Finishes or undoes what an interrupted change or an interrupted [`restore`](crate::restore)
+/// left, and tells what there is to open. Has to run before every opening, or a history that lost
+/// its name on a drive without hard links would be taken for a new one. After an error, the history
+/// must not be opened. Never while this program has it open, see `is_encrypted`.
 pub fn clean_up(db: &Path) -> Result<Found, LockError> {
     let _alone = alone(db)?;
+    // With an `.old` the change came last, and that file can be the history.
+    if !beside(db, ".old").try_exists()? {
+        crate::transfer::finish(db)?;
+    }
     clean_up_alone(db)
 }
 
