@@ -739,6 +739,52 @@ fn a_window_that_opens_again_at_once_loses_no_text() {
     }
 }
 
+// The hotkey twice is not among them: the second press finds no window to close.
+#[test]
+fn the_last_of_several_wishes_wins_while_a_page_is_left() {
+    type Way = (fn(&App), Option<Screen>);
+    let ways: [Way; 4] = [
+        (
+            |app| {
+                app.view.go(Screen::Rules, "");
+                app.view.go(Screen::Keys, "");
+            },
+            Some(Screen::Keys),
+        ),
+        (
+            |app| {
+                app.view.open();
+                app.view.close();
+            },
+            None,
+        ),
+        (
+            |app| {
+                app.view.go(Screen::Rules, "");
+                app.view.close();
+                app.view.open();
+            },
+            Some(Screen::Clips),
+        ),
+        (
+            |app| {
+                app.view.open();
+                app.view.quit();
+            },
+            None,
+        ),
+    ];
+    for (at, (wish, shown)) in ways.into_iter().enumerate() {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        app.view.close();
+        wish(&app);
+        app.wait();
+        let now = app.view.is_open().then(|| app.view.shown());
+        assert_eq!(now, shown, "{at}");
+    }
+}
+
 #[test]
 fn an_answer_for_a_screen_that_was_left_is_dropped() {
     let app = App::open_with(&["one"]);

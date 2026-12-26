@@ -225,6 +225,8 @@ pub struct View {
     going: RefCell<Option<Going>>,
     /// The number of the last change of screens.
     turns: Cell<u64>,
+    /// How often the window was closed, or was to be.
+    closings: Cell<u64>,
     /// Runs right after a change of screens.
     settling: Timer,
     /// The search in the list of clips while another screen has the field.
@@ -346,6 +348,7 @@ impl View {
             kept: RefCell::default(),
             going: RefCell::default(),
             turns: Cell::default(),
+            closings: Cell::default(),
             settling: Timer::default(),
             searched: RefCell::default(),
             way_back: RefCell::default(),
@@ -675,13 +678,17 @@ impl View {
     }
 
     /// Now, or when the page of a window that was closed a moment ago has been left. A field in it hands
-    /// over what was typed before that.
+    /// over what was typed before that. Not at all if the window is to be closed again meanwhile.
     fn once_left(self: &Rc<Self>, call: impl FnOnce(&Rc<View>) + 'static) {
         if self.is_open() || self.going.borrow().is_none() {
             return call(self);
         }
-        let view = self.clone();
-        Timer::single_shot(Duration::ZERO, move || view.once_left(call));
+        let (view, closings) = (self.clone(), self.closings.get());
+        Timer::single_shot(Duration::ZERO, move || {
+            if view.closings.get() == closings {
+                view.once_left(call);
+            }
+        });
     }
 
     /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
@@ -770,6 +777,7 @@ impl View {
     /// Lets go of everything the window showed. If it opens again soon, nobody can tell it from a new
     /// one.
     pub fn close(self: &Rc<Self>) {
+        self.closings.set(self.closings.get() + 1);
         let Some(window) = self.window() else {
             return;
         };
