@@ -48,7 +48,7 @@ pub(super) fn one_clip(_: &View, here: &Here) -> Applies {
     }
 }
 
-fn some_clip(_: &View, here: &Here) -> Applies {
+pub(super) fn some_clip(_: &View, here: &Here) -> Applies {
     if here.clips.is_empty() {
         Applies::No
     } else {

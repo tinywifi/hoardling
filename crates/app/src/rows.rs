@@ -137,6 +137,21 @@ impl Rows {
         self.state.borrow().rows.get(at).cloned()
     }
 
+    pub fn all(&self) -> Vec<Row> {
+        self.state.borrow().rows.clone()
+    }
+
+    /// Changes the rows of these clips.
+    pub fn change(&self, ids: &[ClipId], change: impl Fn(&mut Row)) {
+        for id in ids {
+            let Some(at) = self.position(*id) else {
+                continue;
+            };
+            change(&mut self.state.borrow_mut().rows[at]);
+            self.make_again(vec![at]);
+        }
+    }
+
     pub fn id(&self, at: usize) -> Option<ClipId> {
         self.state.borrow().rows.get(at).map(|row| row.id)
     }

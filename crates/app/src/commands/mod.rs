@@ -3,6 +3,7 @@
 
 mod edit;
 mod groups;
+pub(crate) mod history;
 mod images;
 mod keys;
 pub(crate) mod paste;
@@ -50,6 +51,7 @@ pub struct Command {
 pub const LISTS: &[&[Command]] = &[
     paste::COMMANDS,
     window::COMMANDS,
+    history::COMMANDS,
     settings::COMMANDS,
     status::COMMANDS,
     text::COMMANDS,

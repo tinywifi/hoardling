@@ -132,8 +132,6 @@ impl View {
     fn tell_of_reading(&self) {
         if self.images.reading.borrow().working().is_some() {
             self.tell(Cause::Reading, &self.lang().say("images.reading", &[]));
-            self.notices.bring(Cause::Reading);
-            self.draw_notice();
         }
     }
 

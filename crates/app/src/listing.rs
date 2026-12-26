@@ -1,9 +1,11 @@
 //! What the worker reads for the list of clips. The rows themselves are made in `rows`.
 
 use crate::cues::{file_row, is_code};
+use crate::history_view;
 use crate::preview::{Content, Preview, file, uris};
 use crate::worker::now_ms;
-use hoardling_core::{Group, GroupId, Kind, Marker, Match, Query, Row, Store};
+use hoardling_core::{ClipId, Group, GroupId, Kind, Marker, Match, Pin, Query, Row, Store};
+use std::mem;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -99,6 +101,10 @@ pub struct Wanted {
     /// How many rows are on screen at once.
     pub page: usize,
     pub kept_first: bool,
+    /// The person wants every kept clip above the others.
+    pub all_kept_first: bool,
+    /// A clip that the list without a search has to hold, however old it is.
+    pub around: Option<ClipId>,
     /// More of a clip than fits into one line.
     pub heads: bool,
     pub groups: bool,
@@ -253,7 +259,7 @@ pub fn list(
         listing.rows.truncate(wanted.limit as usize);
     }
     if wanted.input.is_empty() {
-        look_for_kept(store, wanted, &mut listing);
+        look_for_kept(store, wanted, &mut listing)?;
     }
     if wanted.groups {
         listing.groups = store.groups().ok();
@@ -301,17 +307,18 @@ pub fn is_kept(row: &Row) -> bool {
     row.keep || row.pin.is_some()
 }
 
-fn look_for_kept(store: &Store, wanted: &Wanted, listing: &mut Listing) {
+fn look_for_kept(store: &Store, wanted: &Wanted, listing: &mut Listing) -> Result<(), String> {
     let opens = wanted.place == Place::All;
     let all_here = opens && !listing.more;
     let kept = if all_here {
         let kept = listing.rows.iter().filter(|row| is_kept(row));
         listing.kept.0 = kept.clone().count() as u64;
+        let kept = kept.filter(|row| row.pin.is_none());
         // More of them are never needed for the first page.
         kept.take(wanted.page + MOST_KEPT).cloned().collect()
     } else {
         let Ok(mut query) = Query::parse("", 0, 0) else {
-            return;
+            return Ok(());
         };
         query.kept = true;
         let kept = store.search(&query, wanted.limit).unwrap_or_default();
@@ -319,15 +326,26 @@ fn look_for_kept(store: &Store, wanted: &Wanted, listing: &mut Listing) {
         kept
     };
     if opens {
+        let page = mem::take(&mut listing.rows);
+        let is_here = |id: ClipId| page.iter().any(|row| row.id == id);
+        let is_far = wanted.around.is_some_and(|id| !is_here(id));
+        let (limit, all_first) = (wanted.limit, wanted.all_kept_first);
+        let rows = history_view::history(store, page, limit, all_first, wanted.around);
+        listing.rows = rows.map_err(|e| e.to_string())?;
+        if is_far || all_first {
+            return Ok(());
+        }
         listing.section = arrange(&mut listing.rows, &kept, wanted.page, wanted.kept_first);
         let shown = listing.rows.iter().take(wanted.page);
         let shown = shown.filter(|row| is_kept(row)).count() as u64;
         listing.more_kept = !listing.section.is_empty() && listing.kept.0 > shown;
     }
+    Ok(())
 }
 
 /// Puts the newest kept clips that are not among the newest of all on the first page: below those, or
-/// above them. Gives their new place. A page that is too small for both gets none.
+/// above them. Gives their new place. A page that is too small for both gets none. Pinned clips have
+/// their own place at the ends.
 fn arrange(rows: &mut Vec<Row>, kept: &[Row], page: usize, first: bool) -> Range<usize> {
     if rows.len() <= page {
         return 0..0;
@@ -335,13 +353,19 @@ fn arrange(rows: &mut Vec<Row>, kept: &[Row], page: usize, first: bool) -> Range
     for count in (1..=MOST_KEPT.min(page / 2)).rev() {
         let newest = page - count;
         let is_new = |row: &Row| rows[..newest].iter().any(|new| new.id == row.id);
-        let older = kept.iter().filter(|row| !is_new(row)).take(count);
+        let older = kept.iter().filter(|row| row.pin.is_none() && !is_new(row));
+        let older = older.take(count);
         let older: Vec<Row> = older.cloned().collect();
         if older.len() < count {
             continue;
         }
         rows.retain(|row| older.iter().all(|kept| kept.id != row.id));
-        let at = if first { 0 } else { newest };
+        let on_top = |row: &&Row| row.pin == Some(Pin::Top);
+        let at = if first {
+            rows[..newest].iter().take_while(on_top).count()
+        } else {
+            newest
+        };
         rows.splice(at..at, older);
         return at..at + count;
     }

@@ -29,7 +29,7 @@ use crate::screens::groups;
 use crate::screens::settings::{Lasting, count as count_limits, refresh as refresh_settings};
 use crate::screens::status::{Held, Status, ended_early, recovery};
 use crate::screens::{self, Head, News, Page};
-use crate::settings::{self, ClickDoes, Loaded, Settings};
+use crate::settings::{self, ClickDoes, Loaded, OpenOn, Settings};
 use crate::settings_view::{State, Unsaved, keep_old_limits, section_of, sections};
 use crate::shape;
 use crate::startup::{LoginEntry, check_login_entry};
@@ -280,11 +280,12 @@ pub struct View {
     /// The ticket of the list that began the search.
     searched_at: Cell<u64>,
     pub(crate) groups: groups::Shown,
+    pub(crate) history: commands::history::Memory,
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
     /// Which history is open. Another one can have other clips under the same ids.
-    history_number: Cell<u64>,
+    pub(crate) history_number: Cell<u64>,
     /// The moves, the paste and the command list since the search began, each with the time of its key.
     /// They are meant for its rows, not for the ones that happen to be there still.
     waiting: RefCell<Vec<(SharedString, Instant)>>,
@@ -419,6 +420,7 @@ impl View {
             anchor: Cell::default(),
             receiver: RefCell::default(),
             groups: groups::Shown::default(),
+            history: Default::default(),
             previewed: Cell::default(),
             searched_at: Cell::default(),
             ticket: Cell::default(),
@@ -1023,6 +1025,8 @@ impl View {
             // The search runs while the window is being built.
             self.search.set(Search::UnderWay);
             self.clicked.set(false);
+            let open_on_last = self.settings().open_on == OpenOn::Last;
+            self.history.opened(open_on_last);
             self.list("");
             if self.window.borrow().is_none() {
                 // Without a window there is nothing to say it in.
@@ -1162,6 +1166,7 @@ impl View {
         self.pictures.clear();
         self.anchor.take();
         self.previewed.take();
+        self.history.forget();
         self.waiting.take();
         // A sentence among it is told when the window opens again.
         if !self.held_back.borrow().is_empty() {
@@ -1741,7 +1746,12 @@ impl View {
     /// Says one sentence, now or when the window opens the next time. A second one with the same
     /// cause takes its place.
     pub fn tell(&self, cause: Cause, text: &str) {
-        let _ = self.notify(notice_view::notice(cause, text));
+        let _ = self.notices.put(notice_view::notice(cause, text));
+        // The person has just asked for it.
+        if matches!(cause, Cause::Done | Cause::NotDone | Cause::Reading) {
+            self.notices.bring(cause);
+        }
+        self.draw_notice();
     }
 
     /// `tell` for a paste that did not work, which the person has to know now, also without our window.
@@ -2163,12 +2173,6 @@ impl View {
                 self.close();
                 return true;
             }
-            "show-kept" => {
-                let is_open = |window: MainWindow| window.global::<Clips>().get_place() == "kept";
-                let back = self.window().is_some_and(is_open);
-                self.visit(if back { "all" } else { "kept" });
-                return true;
-            }
             _ => {}
         }
         let Some(command) = commands::find(id) else {
@@ -2499,6 +2503,7 @@ impl View {
 
     /// For other clips than are there now, so the list starts at its top.
     fn look_again(&self) {
+        self.history.forget();
         self.search.set(Search::UnderWay);
         self.clicked.set(false);
         self.waiting.take();
@@ -2533,6 +2538,8 @@ impl View {
             place,
             page: if page == 0 { shows.page } else { page },
             kept_first: shows.kept_first,
+            all_kept_first: self.loaded.borrow().settings.kept_first,
+            around: self.history.around(),
             heads: shows.next_line || self.shows_slips(),
             groups: input.is_empty() || places.is_none_or(|count| count == 0),
         };
@@ -2567,6 +2574,10 @@ impl View {
         let shown = listing.rows.len();
         let cut_short = listing.cut_short;
         self.show_numbers(&window, &mut listing, searched);
+        let fresh = searched || self.rows().is_none_or(|rows| rows.is_empty());
+        let open_on_last = self.loaded.borrow().settings.open_on == OpenOn::Last;
+        let fresh = fresh && window.get_query().is_empty();
+        let chosen = self.history.row(fresh, open_on_last, &listing.rows);
         window.set_loading(false);
         if cut_short {
             self.tell(Cause::SearchCutShort, CUT_SHORT);
@@ -2575,7 +2586,8 @@ impl View {
         }
         match self.rows().filter(|_| !searched) {
             Some(rows) => {
-                let index = found.unwrap_or(old.min(shown.saturating_sub(1)));
+                let index = chosen.or(found);
+                let index = index.unwrap_or(old.min(shown.saturating_sub(1)));
                 window.set_selected(index as i32);
                 rows.replace(listing, index, self.style());
                 self.show_picked(&window, &rows);
@@ -2584,7 +2596,7 @@ impl View {
                 self.searched_at.set(ticket);
                 self.anchor.take();
                 window.global::<Clips>().set_picked(ModelRc::default());
-                let index = found.filter(|_| clicked).unwrap_or(newest);
+                let index = found.filter(|_| clicked).or(chosen).unwrap_or(newest);
                 window.set_selected(index as i32);
                 // A new model takes the list back to its top.
                 let rows = Rc::new(Rows::new(listing, index, self.style()));
@@ -2687,7 +2699,7 @@ impl View {
         self.tell(Cause::SearchFailed, &sentence(why));
     }
 
-    fn preview(&self) {
+    pub(crate) fn preview(&self) {
         let Some(window) = self.window() else { return };
         let rows = self.rows();
         let rows = rows.filter(|_| window.global::<Clips>().get_wants_preview());
@@ -2832,20 +2844,78 @@ impl View {
         if closes && self.is_in_front() {
             self.close();
         }
+        if let Some(id) = order.clips.last() {
+            self.history.used(*id);
+        }
         self.clipboard.paste(order, aim);
     }
 
     pub(crate) fn delete(&self, here: &Here) {
-        let ids: Vec<ClipId> = here.clips.iter().map(|row| row.id).collect();
-        if !ids.is_empty() {
-            self.take_out(&ids);
-            self.send(Job::Delete(ids));
-            self.preview();
+        commands::history::delete(self, here);
+    }
+
+    /// The rows of the list and the highlighted clip. A list that is under way is from before
+    /// whatever asks for this, so it is dropped.
+    pub(crate) fn listed_rows(&self) -> (Vec<Row>, Option<ClipId>) {
+        self.ticket.set(self.ticket.get() + 1);
+        let rows = self.rows().map_or_else(Vec::new, |rows| rows.all());
+        let at = self.window().map(|window| selected(&window));
+        let cursor = at.and_then(|at| rows.get(at)).map(|row| row.id);
+        (rows, cursor)
+    }
+
+    pub(crate) fn change_rows(&self, ids: &[ClipId], change: impl Fn(&mut Row)) {
+        if let Some(rows) = self.rows() {
+            rows.change(ids, change);
         }
     }
 
+    /// What the list of clips is searched for, also while a screen has the field.
+    pub(crate) fn search_text(&self) -> String {
+        match self.window() {
+            Some(window) if self.shown() == Screen::Clips => window.get_query().into(),
+            Some(_) => self.searched.borrow().clone(),
+            None => String::new(),
+        }
+    }
+
+    /// Shows the clips of this place, without a search if `anew`. The window opens for it.
+    pub(crate) fn show_place(self: &Rc<Self>, id: &'static str, anew: bool) {
+        if !self.is_open() {
+            self.open();
+        }
+        self.once_left(move |view| {
+            let Some(window) = view.window() else { return };
+            let clips = window.global::<Clips>();
+            clips.set_place(id.into());
+            // The list goes to the selection again, if the person has scrolled it.
+            clips.set_follow(true);
+            view.groups.label(&window, &view.lang());
+            let text = if anew {
+                String::new()
+            } else {
+                view.search_text()
+            };
+            view.search_clips(&text);
+        });
+    }
+
+    /// The part of the history that is listed.
+    pub(crate) fn place(&self) -> SharedString {
+        let window = self.window.borrow();
+        let place = window
+            .as_ref()
+            .map(|window| window.global::<Clips>().get_place());
+        place.unwrap_or_default()
+    }
+
+    /// The clip holds something else now, under the same id and time.
+    pub(crate) fn forget_preview(&self) {
+        self.previewed.take();
+    }
+
     // The rows go at once, so that the next Delete is for the clip that took their place.
-    fn take_out(&self, ids: &[ClipId]) {
+    pub(crate) fn take_out(&self, ids: &[ClipId]) {
         self.stop_reading_of(ids);
         let Some(window) = self.window() else { return };
         let Some(rows) = self.rows() else { return };
@@ -2882,6 +2952,7 @@ impl View {
         self.pictures.clear();
         self.anchor.take();
         self.previewed.take();
+        self.history.other_history();
         self.waiting.take();
         self.clicked.set(false);
         // No key waits for the next rows, which can take minutes, and they start at the top.
