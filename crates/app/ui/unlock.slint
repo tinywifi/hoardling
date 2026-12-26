@@ -403,11 +403,14 @@ export global Unlock {
     // The system asks for the person. Fill the page first and set this back to false afterwards, also
     // when nobody waits for the answer any more.
     in property <bool> asking;
+    // Stands for the first line meanwhile. Empty on a page that has nothing to do with it.
     in property <string> waiting-words;
 
     // No password helps, or the history is gone. No label: this one cannot be done here.
     in property <Help> again-help;
     in property <Help> folder-help;
+    // To go on with the readable copy that a change has left. It is the first choice then.
+    in property <Help> use-copy-help;
     // With this one there is nothing to keep, so a new history begins without the question.
     in property <Help> backup-help;
     in property <Help> aside-help;
@@ -444,6 +447,7 @@ export global Unlock {
     callback use-presence();
     callback again();
     callback open-folder();
+    callback use-copy();
     callback choose-backup();
     // To record into a history that is not encrypted, although it was.
     callback go-on();
@@ -510,6 +514,8 @@ component Words inherits VerticalLayout {
 }
 
 component Lines inherits VerticalLayout {
+    property <bool> waits: Unlock.asking && !Unlock.waiting-words.is-empty;
+
     vertical-stretch: 0;
     padding-bottom: Theme.gap / 2;
 
@@ -523,8 +529,8 @@ component Lines inherits VerticalLayout {
     }
 
     for line[index] in Unlock.lines: Words {
-        text: Unlock.asking && index == 0 ? Unlock.waiting-words : line;
-        ink: Unlock.failed && index == 0 ? Theme.wrong : Theme.text;
+        text: root.waits && index == 0 ? Unlock.waiting-words : line;
+        ink: Unlock.failed && index == 0 && !root.waits ? Theme.wrong : Theme.text;
     }
 }
 
@@ -796,9 +802,37 @@ component Locked inherits Page {
 }
 
 component Shut inherits Page {
-    begin => { again.focus(); }
+    property <bool> has-copy: !Unlock.use-copy-help.label.is-empty;
+    // Goes up when the button for the copy should take the focus, because it is not always there.
+    property <int> to-copy;
+
+    begin => {
+        if self.has-copy {
+            self.to-copy += 1;
+        } else {
+            again.focus();
+        }
+    }
+    // The button that had the focus is gone if the copy was of no use.
+    changed has-copy => { root.begin(); }
 
     Lines { }
+
+    if root.has-copy: Buttons {
+        alignment: start;
+        padding-top: 0;
+        padding-bottom: Theme.gap;
+
+        Button {
+            property <int> asked: root.to-copy;
+
+            help: Unlock.use-copy-help;
+            primary: true;
+            locked: Unlock.checking;
+            changed asked => { self.focus(); }
+            chosen => { Unlock.use-copy(); }
+        }
+    }
 
     Buttons {
         if !Unlock.folder-help.label.is-empty: Button {
@@ -828,7 +862,7 @@ component Shut inherits Page {
 
         again := Button {
             help: Unlock.again-help;
-            primary: true;
+            primary: !root.has-copy;
             locked: Unlock.checking;
             chosen => { Unlock.again(); }
         }
@@ -1134,7 +1168,7 @@ export component UnlockScreen inherits Rectangle {
 
     calm := Calm {
         // One message can come after another, and Touch ID or Windows Hello can come later than its page.
-        page: Unlock.lines[0] + Unlock.lines[1] + Unlock.use-presence-help.label;
+        page: Unlock.lines[0] + Unlock.lines[1] + Unlock.use-presence-help.label + Unlock.presence-help.label;
 
         if Unlock.page == UnlockPage.locked: Locked { }
         if Unlock.page == UnlockPage.shut: Shut { }
