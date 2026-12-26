@@ -93,6 +93,9 @@ export global TextTools {
     // Nothing is picked after it.
     callback removed(tool: string);
 
+    // The keys that work are others now.
+    callback footer-changed();
+
     // The text of the search field, which has the focus.
     in-out property <string> typed;
     // The screen says these four: the search field has the focus, a name is being written, the rows of
@@ -530,6 +533,10 @@ export component TextScreen inherits Rectangle {
     property <string> id: TextTools.picked-id;
     property <int> picks: TextTools.picks;
     property <int> changes: TextTools.changes;
+
+    // All that the keys in the footer hang on.
+    property <[bool]> keys: [TextTools.can-use, TextTools.tool, TextTools.own, TextTools.naming, TextTools.steps > 0, TextTools.typed.is-empty];
+    changed keys => { TextTools.footer-changed(); }
 
     init => { TextTools.active = self.active; }
     changed active => { TextTools.active = self.active; }

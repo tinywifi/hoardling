@@ -200,6 +200,9 @@ export global Rules {
 
     // What the keys work on, for the footer.
     out property <RuleSpot> spot: State.spot;
+    callback spot-changed();
+    // Goes up when the screen has to open again, because a rule that somebody wrote in is gone.
+    in-out property <int> reopens;
 
     // For another screen and for hiding the window. Nothing is left to do after it, so what was
     // written can be saved and the screen can go. A window that only stands behind another one keeps
@@ -971,6 +974,11 @@ export component RulesScreen inherits Rectangle {
     property <bool> turning;
     property <bool> entering;
     property <int> changes: State.changes;
+    property <RuleSpot> spot: Rules.spot;
+    property <int> reopens: Rules.reopens;
+
+    changed spot => { Rules.spot-changed(); }
+    changed reopens => { self.open(); }
 
     public function open() {
         Rules.leave();

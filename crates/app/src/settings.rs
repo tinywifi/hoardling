@@ -446,6 +446,7 @@ impl Stored for AlwaysOn {
 }
 
 /// The settings while the app runs, and what the file held.
+#[derive(Clone)]
 pub struct Loaded {
     pub settings: Settings,
     pub problem: Option<String>,
