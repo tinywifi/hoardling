@@ -175,7 +175,10 @@ component Entry inherits Rectangle {
         text: root.data.line;
         font-family: root.code ? Theme.code-font : "";
         font-size: root.code ? Theme.code * Theme.scale : Theme.body;
-        font-weight: root.lit ? 600 : 400;
+        // Found measures regular type. Thicken matched lines without moving the glyphs.
+        font-weight: root.lit && root.data.matches.length == 0 ? 600 : 400;
+        stroke: root.lit && root.data.matches.length > 0 ? root.ink.with-alpha(0.42) : transparent;
+        stroke-width: 0.5px;
         color: root.ink;
     }
     if !root.data.more.is-empty: QuietLabel {
