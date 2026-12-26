@@ -6,7 +6,7 @@ use crate::log;
 use crate::notice_queue::Cause;
 use crate::preview::{Picture, Preview, hidden_line};
 use crate::recording::{Judged, Recording};
-use crate::settings::Settings;
+use crate::settings::{Settings, replace_private};
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
 use hoardling_core::{
@@ -14,6 +14,7 @@ use hoardling_core::{
 };
 use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
@@ -135,6 +136,8 @@ pub enum Job {
     Settled(Box<Job>),
     /// The person has changed them.
     Settings(Box<Settings>),
+    /// Puts a small file with this text in the data folder. If that fails it only goes into the log.
+    Write(PathBuf, String),
     /// The person quits or the session ends. Without it before `Stop` another copy of Hoardling goes on
     /// with this history, so nothing in it is cleared.
     Quitting,
@@ -771,6 +774,12 @@ impl<F: Fn(Reply)> Worker<F> {
                 self.settings = *settings;
                 if collects_other {
                     self.find_collects();
+                }
+                Ok(())
+            }
+            Job::Write(path, text) => {
+                if let Err(e) = replace_private(&path, text.as_bytes()) {
+                    log::note("window", &format!("not written: {e}"));
                 }
                 Ok(())
             }

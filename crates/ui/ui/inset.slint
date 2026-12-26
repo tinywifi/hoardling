@@ -67,7 +67,7 @@ export component InsetEntry inherits Rectangle {
     age := QuietLabel {
         x: parent.width - 10 * root.unit - self.width;
         y: 0;
-        height: Theme.row;
+        height: root.picture ? Theme.row : parent.height;
         width: self.preferred-width;
         text: root.data.age + root.data.age-unit;
         color: root.detail;
@@ -128,11 +128,15 @@ export component InsetEntry inherits Rectangle {
         if root.data.matches.length > (root.selected ? 1 : 0): Found {
             x: line.x;
             width: line.width;
+            height: Clips.lines > 1 ? line.preferred-height : parent.height;
             spans: root.data.matches;
             text: line.text;
             font-family: line.font-family;
             font-size: line.font-size;
-            cut: line.preferred-width > line.width;
+            wrap: line.wrap;
+            vertical-alignment: Clips.lines > 1 ? TextVerticalAlignment.top : TextVerticalAlignment.center;
+            clip: Clips.lines > 1;
+            cut: Clips.lines < 2 && line.preferred-width > line.width;
             on-accent: root.selected;
             ink: root.selected ? Theme.found-on-accent : root.data.marked ? Theme.found-on-marked : Theme.found;
         }
@@ -144,12 +148,18 @@ export component InsetEntry inherits Rectangle {
             font-family: root.data.kind == PreviewKind.code ? Theme.code-font : "";
             font-weight: root.selected && root.data.matches.length == 0 ? 600 : 400;
             color: root.ink;
+            wrap: Clips.wrap;
+            max-lines: Clips.lines;
             changed text => { }
             changed accessible-label => { }
         }
         if root.selected && root.data.matches.length > 0: Reversed {
             x: line.x;
             width: line.width;
+            height: Clips.lines > 1 ? line.preferred-height : parent.height;
+            wrap: line.wrap;
+            single-line: Clips.lines < 2;
+            vertical-alignment: Clips.lines > 1 ? TextVerticalAlignment.top : TextVerticalAlignment.center;
             spans: root.data.matches;
             text: line.text;
             font-family: line.font-family;
@@ -218,7 +228,8 @@ component History inherits Rectangle {
     in property <length> over;
     in property <length> under;
     property <length> pad: 6px * Theme.scale;
-    property <length> slots: max(0, floor(root.height / Theme.row)) * Theme.row;
+    property <length> step: Theme.row + Clips.more-lines;
+    property <length> slots: min(root.height, max(1, floor(root.height / root.step)) * root.step);
 
     clips := ListView {
         y: 0;
@@ -672,7 +683,7 @@ export component InsetBar inherits Rectangle {
     }
     if root.query.is-empty && !Clips.composing: Rectangle {
         x: root.field-x + 3 * root.unit;
-        width: max(0px, root.field-end - self.x);
+        width: max(0px, root.field-end - Clips.staying-room - self.x);
         long-hint := QuietLabel {
             x: 0;
             text: root.hint;

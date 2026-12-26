@@ -585,6 +585,45 @@ fn a_template_that_was_ready_late_goes_into_no_other_app() {
 }
 
 #[test]
+fn a_late_paste_does_not_take_the_keyboard_from_a_window_that_stayed_open() {
+    for written in ["one", "{=ask:Name}"] {
+        let app = open(with(|s| s.stay_open = true), &[written]);
+        if written != "one" {
+            template(&app);
+        }
+        let held = app.hold_history();
+        app.press(Key::Return);
+        app.view.on_focus(false);
+        app.view.on_event(HOTKEY);
+        drop(held);
+        app.says(MOVED);
+        app.pastes_nothing();
+        assert_eq!(app.view.shown(), Screen::Clips);
+    }
+
+    // Nobody comes back to this one.
+    let app = open(with(|s| s.stay_open = true), &["one"]);
+    let held = app.hold_history();
+    app.press(Key::Return);
+    app.view.on_focus(false);
+    drop(held);
+    app.pastes(&["one"]);
+}
+
+#[test]
+fn the_hotkey_brings_back_a_question_that_can_still_be_answered() {
+    let app = open(with(|s| s.stay_open = true), &["{=ask:Name}"]);
+    template(&app);
+    app.press(Key::Return);
+    app.asks("Name?");
+    app.view.on_focus(false);
+    app.view.on_event(HOTKEY);
+    app.type_text("Ada");
+    app.press(Key::Return);
+    app.pastes(&["Ada"]);
+}
+
+#[test]
 fn an_answer_goes_into_no_other_app() {
     let app = open(Settings::default(), &["{=ask:Name}"]);
     template(&app);

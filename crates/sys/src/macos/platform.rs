@@ -1,12 +1,13 @@
 use super::paste::{self, Target};
-use super::{autostart, choose, clipboard, keep};
+use super::window::raise;
+use super::{autostart, choose, clipboard, keep, place};
 use crate::keystroke::Keystroke;
+use crate::place::{Monitor, Native, Point, Rect};
 use crate::shell::Shell;
 use crate::type_text::{Typed, type_text};
 use crate::{Blocked, Chosen, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
 use hoardling_core::{App, Format, Source, Wanted};
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use raw_window_handle::WindowHandle;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -48,20 +49,28 @@ impl Platform for Mac {
         paste::target()
     }
 
-    fn give_way(&self) {
-        paste::give_way();
+    fn give_way(&self, stays_open: bool) {
+        paste::give_way(stays_open);
     }
 
-    fn come_forward(&self) {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        let app = NSApplication::sharedApplication(mtm);
-        // `give_way` hides the whole app, and the windows of a hidden app stay off the screen.
-        app.unhide(None);
-        // The newer `activate` only asks, and the app in front may keep its place.
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
+    fn monitors(&self) -> Vec<Monitor<Native>> {
+        place::monitors()
+    }
+
+    fn pointer(&self) -> Option<Point<Native>> {
+        place::pointer()
+    }
+
+    fn caret(&self, monitors: &[Monitor<Native>]) -> Option<Rect<Native>> {
+        place::caret(monitors)
+    }
+
+    fn come_forward(&self, window: Option<WindowHandle<'_>>, on_top: bool) -> Result<(), Error> {
+        window.map_or(Ok(()), |window| raise(window, on_top, true))
+    }
+
+    fn stay_on_top(&self, window: Option<WindowHandle<'_>>, on: bool) -> Result<(), Error> {
+        window.map_or(Ok(()), |window| raise(window, on, false))
     }
 
     fn ask_to_paste(&self) {

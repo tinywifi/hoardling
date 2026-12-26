@@ -16,6 +16,12 @@ pub enum Physical {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Logical {}
 
+/// What this system measures the desktop in.
+#[cfg(not(target_os = "macos"))]
+pub type Native = Physical;
+#[cfg(target_os = "macos")]
+pub type Native = Logical;
+
 pub trait Unit: Copy {
     /// How many of these make one logical pixel on a monitor of that scale.
     fn per_logical(scale: f64) -> f64;

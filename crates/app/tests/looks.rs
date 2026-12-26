@@ -2,12 +2,13 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, settle};
+use desk::{App, HOTKEY, capture, format, settle, source};
 use hoardling::notice_queue::Cause;
 use hoardling::settings::{Look, Settings};
 use hoardling::shape::{self, Side};
-use hoardling::{ClipRow, Clips, KeyHint, KeysGoTo, Place, Theme};
-use hoardling_core::Store;
+use hoardling::{ClipRow, Clips, KeyHint, KeysGoTo, Place, PreviewKind, Screen, Theme};
+use hoardling_core::{Capture, Format, Store};
+use hoardling_sys::Event;
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
 };
@@ -79,6 +80,23 @@ impl App {
 
     fn is_open(&self) -> bool {
         self.view.window().is_some()
+    }
+
+    /// Copies one more clip and selects it.
+    fn copy_as(&self, formats: Vec<Format>) {
+        let clips = self.lines().len();
+        let clip = Capture {
+            formats,
+            ..capture("")
+        };
+        self.fake.copy(clip, vec![source("paint.exe")]);
+        self.view.on_event(Event::ClipboardChanged);
+        self.until("the copy is listed", |app| app.lines().len() == clips + 1);
+        self.select(0);
+    }
+
+    fn shows(&self, text: &str) {
+        self.until(text, |app| app.window().get_preview().text == text);
     }
 
     fn rows(&self) -> Vec<ElementHandle> {
@@ -555,6 +573,10 @@ fn another_look_in_the_settings_gets_its_own_size() {
     assert_eq!(change(Look::Glide), (700, 600));
     assert_eq!(change(Look::Inset), (700, 600));
     assert_eq!(app.lines().len(), 2);
+    for look in Look::ALL {
+        change(look);
+        app.until("the rows", |app| app.rows().len() == 2);
+    }
 }
 
 #[test]
@@ -576,12 +598,13 @@ fn every_look_fits_at_every_size_and_scale() {
         })
         .collect();
     for (look, first, least) in SIZES {
-        for scale in [1.0, 1.25, 2.0] {
+        for (scale, lines) in [(1.0, 1), (1.25, 1), (2.0, 1), (1.0, 3), (1.25, 3)] {
             for (size, is_first) in [(first, true), (least, false)] {
-                let what = format!("{look:?} at {size:?} times {scale}");
+                let what = format!("{look:?} at {size:?} times {scale}, {lines} lines");
                 let app = open(look, &["one"]);
                 let window = app.window();
                 window.global::<Theme>().set_scale(scale);
+                window.global::<Clips>().set_lines(lines);
                 window.set_rows(ModelRc::new(VecModel::from(rows.clone())));
                 app.resize_to(size.map(|side| side * scale));
                 let (width, height) = (size[0] * scale, size[1] * scale);
@@ -605,16 +628,24 @@ fn every_look_fits_at_every_size_and_scale() {
                         whole += u32::from(in_sight);
                         if row.accessible_item_index() == Some(selected as usize) {
                             seen = true;
-                            assert!(in_sight, "{what}: {selected} from {} to {end}", at.y);
+                            // One of three lines can be higher than the smallest window has room for.
+                            let fills = at.y <= top + 1.0 && end >= top + tall - 1.0;
+                            let sight =
+                                format!("{selected} from {} to {end} in {top} {tall}", at.y);
+                            assert!(in_sight || (lines > 1 && fills), "{what}: {sight}");
                         }
                     }
                     assert!(seen, "{what}: {selected} is out of sight");
                     let shown = clips.get_last_row() - clips.get_first_row() + 1;
-                    assert_eq!(shown as u32, whole, "{what}: {selected}");
+                    // A row that fills the list may count, but is not whole.
+                    let least = if lines == 1 { whole } else { whole.max(1) };
+                    let counts = (whole..=least).contains(&(shown as u32));
+                    assert!(counts, "{what}: {selected}, {shown} and {whole}");
                     if is_first && selected == 0 {
                         // The kept clips, and some of the others.
                         assert_eq!(clips.get_first_row(), 0, "{what}");
-                        assert!(whole >= 5, "{what}: {whole} rows");
+                        let expected = if lines == 1 { 5 } else { 3 };
+                        assert!(whole >= expected, "{what}: {whole} rows");
                     }
                 }
                 let field = ElementQuery::from_root(&window)
@@ -625,6 +656,301 @@ fn every_look_fits_at_every_size_and_scale() {
                 assert!(at.y >= 0.0 && at.y + size.height <= height + 0.5, "{what}");
                 assert!(size.width >= 60.0 * scale, "{what}: {} wide", size.width);
             }
+        }
+    }
+}
+
+#[test]
+fn rows_grow_with_their_lines_in_every_look() {
+    for look in Look::ALL {
+        let app = open(look, &["one\ntwo\nthree\nfour", "other"]);
+        let with = |row_height| {
+            app.view.change_settings(Settings {
+                row_height,
+                ..app.view.settings()
+            });
+            let lines = row_height.min(4) as usize;
+            app.until("the lines", |app| {
+                app.lines().len() == 2 && app.lines()[1].lines().count() == lines
+            });
+            settle();
+            app.rows()
+        };
+        let heights = |rows: &[ElementHandle]| -> Vec<f32> {
+            rows.iter().map(|row| row.size().height).collect()
+        };
+        // One line is drawn like the start of the text, with all of it in one line.
+        let low = {
+            app.rows();
+            settle();
+            heights(&app.rows())
+        };
+        let high = heights(&with(3));
+        let more = app.window().global::<Clips>().get_more_lines();
+        assert!(more >= 30.0, "{look:?}: {more}");
+        for (low, high) in low.iter().zip(&high) {
+            assert_eq!(high - low, more, "{look:?}: {low} and {high}");
+        }
+
+        // The most that the settings allow. Such a row can be higher than the window.
+        with(10);
+        let list = app.list();
+        let (top, end) = (list.absolute_position().y, list.size().height);
+        let end = top + end;
+        let index = Some(app.window().get_selected() as usize);
+        let rows = app.rows();
+        let row = rows.iter().find(|row| row.accessible_item_index() == index);
+        let row = row.unwrap_or_else(|| panic!("{look:?}: nothing is selected"));
+        let at = row.absolute_position().y;
+        let seen = (at + row.size().height).min(end) - at.max(top);
+        assert!(seen > 100.0, "{look:?}: {seen}");
+    }
+}
+
+#[test]
+fn the_preview_is_as_wide_as_the_setting_says() {
+    let wide = |app: &App, preview_width| {
+        app.view.change_settings(Settings {
+            preview_width,
+            ..app.view.settings()
+        });
+        settle();
+        app.window().get_preview_width()
+    };
+    for (look, first, least) in SIZES {
+        if WITH_LARGE_PREVIEW.contains(&look) {
+            continue;
+        }
+        let app = open(look, &["a = 1;"]);
+        for size in [first, least] {
+            app.resize_to(size);
+            let widths = [20, 60, 80].map(|percent| wide(&app, percent));
+            assert!(widths[0] >= 180.0, "{look:?} at {size:?}: {widths:?}");
+            // The smallest window has no room for a choice.
+            assert!(
+                size == least || widths[0] < widths[1],
+                "{look:?}: {widths:?}"
+            );
+            assert!(widths.is_sorted(), "{look:?} at {size:?}: {widths:?}");
+            assert!(app.list().size().width >= 200.0, "{look:?} at {size:?}");
+        }
+    }
+
+    let app = open(Look::Menu, &["one"]);
+    app.resize_to([380.0, 460.0]);
+    let beside = |percent| {
+        wide(&app, percent);
+        let window = app.window();
+        let clips = window.global::<Clips>();
+        assert!(!clips.get_preview_beside(), "it closed with the change");
+        assert_eq!(window.window().size().width, 380);
+        clips.set_previewing(true);
+        shape::unfold(&window, Side::Right);
+        settle();
+        window.window().size().width - 380
+    };
+    assert_eq!([60, 80, 20].map(beside), [400, 533, 240]);
+}
+
+#[test]
+fn text_in_a_fixed_width_font_is_still_called_text() {
+    let app = open(Look::Sheet, &["one", "a = 1;"]);
+    app.view.change_settings(Settings {
+        fixed_width: true,
+        ..app.view.settings()
+    });
+    let window = app.window();
+    for (index, name) in [(0, "Code"), (1, "Text")] {
+        app.select(index);
+        let shown = app.lines()[index as usize].clone();
+        app.until("the preview", |app| {
+            app.window().get_preview().text == shown.as_str()
+        });
+        assert_eq!(window.get_preview().kind, PreviewKind::Code);
+        for word in ["Code", "Text"] {
+            let count = ElementHandle::find_by_accessible_label(&window, word).count();
+            assert_eq!(count > 0, word == name, "{word} for {shown}");
+        }
+    }
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels = vec![200; (width * height) as usize];
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    out
+}
+
+#[test]
+fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
+    let data = png(3000, 2000);
+    for look in Look::ALL {
+        let app = open(look, &["one"]);
+        app.copy_as(vec![Format {
+            name: "image/png".into(),
+            data: data.clone(),
+        }]);
+        let window = app.window();
+        let clips = window.global::<Clips>();
+        let zoom = || {
+            assert!(app.view.run("image-zoom", false));
+            settle();
+        };
+        if WITH_LARGE_PREVIEW.contains(&look) {
+            zoom();
+            assert!(clips.get_previewing(), "{look:?}: it opens first");
+        }
+        let wide = |app: &App| app.window().get_preview().image.size().width;
+        let shown = || {
+            let mut found = ElementHandle::find_by_accessible_label(&window, "Copied image");
+            let picture = found.next().expect("the image");
+            (picture.size(), picture.absolute_position())
+        };
+        // The room for an image is another one than that for the text before it.
+        app.until("an image that fills its room", |app| {
+            let window = app.window();
+            let (width, height) = (window.get_preview_width(), window.get_preview_height());
+            (wide(app) as f32 - width.min(height * 1.5)).abs() < 2.0
+        });
+        settle();
+        let (pixels, (small, place)) = (wide(&app), shown());
+        assert!(small.width >= 200.0, "{look:?}: {small:?}");
+        for times in [2, 4] {
+            zoom();
+            // Each size is rounded to whole pixels by itself.
+            app.until("a sharper copy", |app| wide(app) > (pixels - 2) * times);
+            let (size, at) = shown();
+            let expected = small.width * times as f32;
+            assert!(
+                (size.width - expected).abs() < 8.0,
+                "{look:?}, {times}: {small:?} {size:?}"
+            );
+            assert!(at.x < place.x - 50.0, "{look:?}: its middle stays");
+        }
+        let before = shown().1.y;
+        assert!(app.view.run("scroll-page-down", false));
+        settle();
+        assert!(shown().1.y < before - 20.0, "{look:?}");
+
+        zoom();
+        let (size, at) = shown();
+        assert_eq!(at, place, "{look:?}");
+        assert!((size.width - small.width).abs() < 1.0, "{look:?}: {size:?}");
+        zoom();
+        app.select(1);
+        assert_eq!(clips.get_zoom(), 1, "{look:?}: another clip");
+        assert!(!app.view.run("image-zoom", false), "{look:?}: a text");
+
+        app.select(0);
+        zoom();
+        app.view.close();
+        settle();
+        assert_eq!(
+            (clips.get_zoom(), window.get_preview().image.size().width),
+            (1, 0)
+        );
+    }
+}
+
+#[test]
+fn the_html_of_a_clip_takes_the_place_of_its_text_and_goes_again() {
+    let html = "<b>two</b>";
+    for look in Look::ALL {
+        let app = open(look, &["one"]);
+        app.copy_as(vec![format("text/plain", "two"), format("text/html", html)]);
+        let switch = || {
+            assert!(app.view.run("show-source", false));
+            settle();
+        };
+        switch();
+        app.shows(html);
+        let preview = app.window().get_preview();
+        assert_eq!(preview.kind, PreviewKind::Code);
+        let start = "HTML source, 10 characters, ";
+        assert!(preview.detail.starts_with(start), "{}", preview.detail);
+        app.window()
+            .window()
+            .set_size(LogicalSize::new(900.0, 700.0));
+        app.wait();
+        app.shows(html);
+
+        switch();
+        app.shows("two");
+        switch();
+        app.shows(html);
+        app.select(1);
+        app.shows("one");
+        app.select(0);
+        app.shows("two");
+
+        switch();
+        app.shows(html);
+        app.view.close();
+        app.view.on_event(HOTKEY);
+        app.until("the rows", |app| app.lines().len() == 2);
+        if WITH_LARGE_PREVIEW.contains(&look) {
+            app.view.run("preview", false);
+        }
+        app.shows("two");
+    }
+}
+
+#[test]
+fn the_html_of_a_clip_is_hidden_with_its_text() {
+    let app = open(Look::Sheet, &["one"]);
+    app.copy_as(vec![
+        format("text/plain", "a secret"),
+        format("text/html", "<b>a secret</b>"),
+    ]);
+    app.view.change_settings(Settings {
+        hide_text: true,
+        ..app.view.settings()
+    });
+    app.until("the hidden rows", |app| {
+        app.lines().len() == 2 && !app.lines()[0].contains("secret")
+    });
+    assert!(app.view.run("show-source", false));
+    app.until("the source", |app| {
+        let detail = app.window().get_preview().detail;
+        detail.starts_with("HTML source")
+    });
+    assert!(!app.window().get_preview().text.contains("secret"));
+}
+
+#[test]
+fn a_clip_without_html_says_so_and_keeps_its_preview() {
+    let app = open(Look::Glide, &["one"]);
+    app.copy_as(vec![format("text/plain", "two")]);
+    assert!(app.view.run("show-source", false));
+    app.until("the reason", |app| {
+        app.window().get_notice() == "This clip has no HTML."
+    });
+    app.shows("two");
+}
+
+#[test]
+fn the_command_list_opens_the_preview_where_there_is_none() {
+    for look in Look::ALL {
+        let app = open(look, &["one"]);
+        app.press('>');
+        app.until("the commands", |app| app.view.shown() == Screen::Commands);
+        app.type_text("large prev");
+        app.wait();
+        // Right after a change of page no key does anything.
+        mock_elapsed_time(Duration::from_millis(500));
+        let window = app.window();
+        let rows = window.global::<hoardling::Commands>().get_rows();
+        let is_there = rows.iter().any(|row| row.id == "preview");
+        assert_eq!(is_there, WITH_LARGE_PREVIEW.contains(&look), "{look:?}");
+        if is_there {
+            app.press(Key::Return);
+            app.until("the clips", |app| app.view.shown() == Screen::Clips);
+            app.shows("one");
+            assert!(window.global::<Clips>().get_previewing(), "{look:?}");
         }
     }
 }

@@ -1,5 +1,7 @@
 use hoardling_core::{App, Format, Source, Wanted};
 use keystroke::Keystroke;
+use place::{Monitor, Native, Point, Rect};
+use raw_window_handle::WindowHandle;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -148,10 +150,20 @@ pub trait Platform {
     fn remember_target(&self);
     /// That app. `None` when there was none to paste into.
     fn target(&self) -> Option<Target>;
-    /// Hands the front back to that app. Comes after our window is hidden.
-    fn give_way(&self);
-    /// Makes our app the active one. Comes after our window is shown.
-    fn come_forward(&self);
+    /// Hands the front back to that app. Comes after our window is hidden, unless that stays open.
+    fn give_way(&self, stays_open: bool);
+    /// The monitors that are there now.
+    fn monitors(&self) -> Vec<Monitor<Native>>;
+    /// Where the pointer of the mouse is.
+    fn pointer(&self) -> Option<Point<Native>>;
+    /// Where the person types in the app in front. That app has to answer, which can take 20 ms.
+    /// Comes before our window is shown.
+    fn caret(&self, monitors: &[Monitor<Native>]) -> Option<Rect<Native>>;
+    /// Puts our window above the others and gives it the keyboard. Comes after it is shown. There is
+    /// no handle in tests.
+    fn come_forward(&self, window: Option<WindowHandle<'_>>, on_top: bool) -> Result<(), Error>;
+    /// The choice for a window that is open already. The app in front keeps the keyboard.
+    fn stay_on_top(&self, window: Option<WindowHandle<'_>>, on: bool) -> Result<(), Error>;
     /// Shows the system's own question where pasting needs a permission.
     fn ask_to_paste(&self);
     /// Whether the system lets us paste into other apps and look at them. Asks the person nothing.

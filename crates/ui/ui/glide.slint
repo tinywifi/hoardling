@@ -35,6 +35,7 @@ component GlideRow inherits Rectangle {
     property <color> ink: selected ? Theme.on-selected : Theme.text;
     property <color> secondary: selected || data.marked ? ink : Theme.quiet;
     property <length> start: (photo && selected && digit.is-empty ? 144px : 42px) * s;
+    property <length> more-lines: photo && selected ? 0px : Clips.more-lines;
     property <length> room: max(0px, source.x - 16px * s - start - (data.pinned ? 21px * s : 0px));
 
     Selection {
@@ -46,7 +47,7 @@ component GlideRow inherits Rectangle {
             x: 0;
             y: 0;
             width: 40px * root.s;
-            height: 39px * root.s;
+            height: 39px * root.s + root.more-lines;
             horizontal-alignment: center;
             text: root.digit;
             font-size: 16px * root.s;
@@ -69,7 +70,7 @@ component GlideRow inherits Rectangle {
         }
         if root.digit.is-empty && root.data.kind == PreviewKind.colour: Rectangle {
             x: 11px * root.s;
-            y: 11px * root.s;
+            y: 11px * root.s + root.more-lines / 2;
             width: 18px * root.s;
             height: self.width;
             border-radius: Theme.field-radius;
@@ -79,21 +80,24 @@ component GlideRow inherits Rectangle {
         }
         if root.digit.is-empty && !root.photo && root.data.kind != PreviewKind.colour: Symbol {
             x: 10px * root.s;
-            y: 10px * root.s;
+            y: 10px * root.s + root.more-lines / 2;
             kind: root.code ? "code" : root.files ? "files" : !root.data.host.is-empty ? "link" : "text";
             stroke: root.secondary;
         }
         if root.data.matches.length > 0: Found {
             x: title.x;
-            y: title.y;
+            y: title.y + (title.height - self.height) / 2;
             width: title.width;
-            height: title.height;
+            height: Clips.lines > 1 ? title.preferred-height : title.height;
             text: title.text;
             spans: root.data.matches;
             font-family: title.font-family;
             font-size: title.font-size;
             font-weight: title.font-weight;
-            cut: title.preferred-width > title.width;
+            wrap: title.wrap;
+            vertical-alignment: Clips.lines > 1 ? TextVerticalAlignment.top : TextVerticalAlignment.center;
+            clip: Clips.lines > 1;
+            cut: Clips.lines < 2 && title.preferred-width > title.width;
             on-accent: root.selected;
             ink: Theme.match;
             hit-ink: Theme.on-match;
@@ -103,8 +107,10 @@ component GlideRow inherits Rectangle {
             x: root.start;
             y: root.selected && root.photo ? 10px * root.s : 0px;
             width: max(0px, root.room - (more.text.is-empty ? 0px : more.preferred-width + Theme.gap));
-            height: 39px * root.s;
+            height: 39px * root.s + root.more-lines;
             text: root.data.line;
+            wrap: Clips.wrap;
+            max-lines: Clips.lines;
             font-family: root.code ? Theme.code-font : "";
             font-size: root.code ? (Clips.places-open ? 12.5px * root.s : Theme.body) : (root.selected ? 17px : 16px) * root.s;
             font-weight: root.selected && !root.code ? 600 : 400;
@@ -120,7 +126,7 @@ component GlideRow inherits Rectangle {
         }
         if root.selected && !root.files: Label {
             x: root.start;
-            y: (root.photo ? 44px : 29px) * root.s;
+            y: (root.photo ? 44px : 29px) * root.s + root.more-lines;
             width: root.room - (!root.digit.is-empty && root.data.kind == PreviewKind.colour ? 30px * root.s : 0px);
             height: (root.photo ? 22px : 48px) * root.s;
             text: root.photo ? root.data.size : !root.data.host.is-empty ? root.data.host : root.data.second;
@@ -132,7 +138,7 @@ component GlideRow inherits Rectangle {
         }
         if root.selected && !root.digit.is-empty && root.data.kind == PreviewKind.colour: Rectangle {
             x: root.start + min(134px * root.s, root.room - self.width);
-            y: 46px * root.s;
+            y: 46px * root.s + root.more-lines;
             width: 24px * root.s;
             height: 14px * root.s;
             border-radius: 3px * root.s;
@@ -142,7 +148,7 @@ component GlideRow inherits Rectangle {
         }
         if root.selected && root.files: Rectangle {
             x: root.start;
-            y: 33px * root.s;
+            y: 33px * root.s + root.more-lines;
             width: root.room;
             height: 40px * root.s;
             for name[i] in root.data.files: Label {
@@ -157,7 +163,7 @@ component GlideRow inherits Rectangle {
         }
         if root.data.pinned: Knot {
             x: source.x - 29px * root.s;
-            y: 12px * root.s;
+            y: 12px * root.s + root.more-lines / 2;
             label: @tr("Kept");
             ink: root.secondary;
         }
@@ -194,7 +200,7 @@ component GlideRow inherits Rectangle {
         }
         if root.selected && !root.photo && !root.data.marked: QuietLabel {
             x: source.x;
-            y: 40px * root.s;
+            y: 40px * root.s + root.more-lines;
             width: age.x + age.width - self.x;
             text: root.data.size;
             color: root.secondary;
@@ -206,7 +212,7 @@ component History inherits Rectangle {
     property <length> gap: Theme.gap * Theme.scale;
     clips := ListView {
         y: 12px * Theme.scale;
-        step: 39px * Theme.scale;
+        step: 39px * Theme.scale + Clips.more-lines;
         extra: 46px * Theme.scale;
         // Leave the incomplete slot below the list when the window is short.
         height: min(parent.height - 2 * self.y, self.extra + root.gap

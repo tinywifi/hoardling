@@ -7,8 +7,8 @@ import { Knot } from "marks.slint";
 import { TextTools } from "text.slint";
 
 export global Still {
-    out property <length> step: 33px * Theme.scale;
-    out property <length> open: (Clips.rows[Clips.selected].kind == PreviewKind.image ? 212px : 80px) * Theme.scale;
+    out property <length> step: 33px * Theme.scale + Clips.more-lines;
+    out property <length> open: Clips.rows[Clips.selected].kind == PreviewKind.image ? max(self.step, 212px * Theme.scale) : 80px * Theme.scale + Clips.more-lines;
     out property <color> ink: Theme.bookmark ? Theme.focus : Theme.on-selected;
     out property <color> quiet: Theme.bookmark ? Theme.quiet : Theme.on-selected;
 }
@@ -148,15 +148,17 @@ component Entry inherits Rectangle {
     }
     if data.matches.length > 0: Found {
         x: line.x;
-        y: line.y;
+        y: line.y + (line.height - self.height) / 2;
         width: line.width;
-        height: line.height;
+        height: Clips.lines > 1 ? line.preferred-height : line.height;
         spans: root.data.matches;
         text: line.text;
         font-family: line.font-family;
         font-size: line.font-size;
         wrap: line.wrap;
-        cut: line.preferred-width > line.width;
+        vertical-alignment: Clips.lines > 1 ? TextVerticalAlignment.top : TextVerticalAlignment.center;
+        clip: Clips.lines > 1;
+        cut: Clips.lines < 2 && line.preferred-width > line.width;
         on-accent: root.selected;
         ink: Theme.match;
         hit-ink: Theme.on-match;
@@ -168,15 +170,16 @@ component Entry inherits Rectangle {
         x: root.picture ? min(286px * root.s, parent.width * 0.6) : 44px * root.s;
         y: root.selected ? (root.picture ? 12px : 7px) * root.s : 0px;
         width: max(0px, root.line-end - more.width - self.x - 6px * root.s);
-        height: root.selected ? (root.picture || !root.second.is-empty || Clips.picked.length > 1 ? 20px : 39px) * root.s : parent.height;
+        height: root.selected ? (root.picture || !root.second.is-empty || Clips.picked.length > 1 ? 20px : 39px) * root.s + (root.picture ? 0px : Clips.more-lines) : parent.height;
         accessible-role: none;
         text: root.data.line;
         color: root.selected ? Theme.on-selected : Theme.text;
         font-family: root.code ? Theme.code-font : "";
         font-size: root.code ? Theme.small : root.selected ? 15px * root.s : Theme.body;
         font-weight: root.selected && !root.code && root.data.matches.length == 0 ? 600 : 400;
-        vertical-alignment: self.wrap == TextWrap.word-wrap && root.data.matches.length == 0 ? top : center;
-        wrap: root.selected && self.height > 20px * root.s ? word-wrap : no-wrap;
+        vertical-alignment: root.selected && self.wrap == TextWrap.word-wrap && root.data.matches.length == 0 ? top : center;
+        wrap: root.selected && self.height > 20px * root.s ? word-wrap : Clips.wrap;
+        max-lines: Clips.lines + (root.selected && self.height > 20px * root.s + Clips.more-lines ? 1 : 0);
     }
     more := QuietLabel {
         x: min(root.line-end - self.width, line.x + line.preferred-width + 16px * root.s);

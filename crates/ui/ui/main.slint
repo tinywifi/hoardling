@@ -11,6 +11,7 @@ import { WorkbenchPage } from "workbench.slint";
 import { GlidePage } from "glide.slint";
 import { StillPage } from "still.slint";
 import { InsetPage } from "inset.slint";
+import { Pin } from "marks.slint";
 import { Calm, Keys, Label, QuietLabel } from "parts.slint";
 import { Describe, Described, Descriptions, Help } from "describe.slint";
 import { Frame, Screen } from "frame.slint";
@@ -210,12 +211,15 @@ export component MainWindow inherits Window {
     // search field. The window has no keys of its own.
     callback key(text: string, modifiers: KeyboardModifiers, repeated: bool) -> bool;
     callback preview-resized();
+    // Esc has nothing left to do but to close the window.
     callback dismissed();
+    // The focus went to another app while the clips or the command list were in front.
+    callback left();
 
     out property <bool> searching: input.has-focus;
 
     property <bool> focused: input.has-focus || gear.has-focus;
-    // Where a click elsewhere closes the window. On every other screen people look something up there.
+    // Where a click elsewhere closes the window, unless the person wants it to stay. On every other screen people look something up there.
     property <bool> brief: Frame.shown == Screen.clips || (Frame.shown == Screen.commands && !Frame.asked-by-screen);
     property <bool> searched: Frame.title.is-empty;
     // The look has the whole window there, and only the search field is the window's. Every other page
@@ -256,7 +260,7 @@ export component MainWindow inherits Window {
             Clips.control-held = false;
             Clips.picking = false;
             Clips.drop-status();
-            root.dismissed();
+            root.left();
         }
     }
     changed rows => {
@@ -534,7 +538,7 @@ export component MainWindow inherits Window {
                 y: root.on-clips && Clips.search-bottom ? parent.height - self.height : 0px;
 
                 property <length> left: root.on-clips ? Clips.search-left : Theme.edge;
-                property <length> right: root.on-clips ? self.width - Clips.search-right : corner.x - 4px - Theme.gap;
+                property <length> right: (root.on-clips ? self.width - Clips.search-right : corner.x - 4px - Theme.gap) - Clips.staying-room;
                 property <length> letters: !root.on-clips ? 15px : Theme.look == LookName.glide ? 21px * Theme.scale : Theme.look == LookName.still ? 15px * Theme.scale : Theme.look == LookName.workbench ? Theme.body + 1px : Theme.body;
 
                 WindowMoveArea { enabled: !root.on-clips; }
@@ -579,6 +583,18 @@ export component MainWindow inherits Window {
                         edited => { root.edited(); }
                         key-pressed(event) => { return root.handle(event); }
                         key-released(event) => { return root.let-go(event); }
+                    }
+                }
+
+                if Clips.staying-room > 0px: Described {
+                    x: search-bar.right + Clips.staying-room - self.width;
+                    width: 14px * Theme.scale;
+                    height: self.width;
+                    help: { label: Clips.staying.label, description: Clips.staying.description };
+
+                    Pin {
+                        ink: Theme.quiet;
+                        label: Clips.staying.label;
                     }
                 }
 

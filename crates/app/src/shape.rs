@@ -2,14 +2,12 @@
 
 use crate::opening::{after_change, normal};
 use crate::{ClipRow, Clips, LookName, MainWindow, Menu, Theme};
-use hoardling_sys::place::{LastPlace, Logical, Monitor, Rect, Size, Unit};
+use hoardling_sys::place::{LastPlace, Logical, Monitor, Native, Rect, Size, Unit};
 use slint::platform::WindowEvent;
 use slint::{
     ComponentHandle, LogicalSize, Model, ModelExt, ModelRc, PhysicalPosition, PhysicalSize,
 };
 
-/// The preview beside the menu, as wide as menu.slint draws it.
-const PANEL: f32 = 400.0;
 /// The menu of an empty history.
 const ONE_SENTENCE: f64 = 120.0;
 
@@ -75,14 +73,17 @@ pub fn unfold(window: &MainWindow, side: Side) {
     window.global::<Clips>().set_preview_beside(true);
 }
 
-/// Takes the preview from beside the menu if there is one, and gives the size without it.
-pub fn fold(window: &MainWindow) -> PhysicalSize {
-    let size = window.window().size();
+/// Takes the preview from beside the menu if there is one.
+pub fn fold(window: &MainWindow) {
     let clips = window.global::<Clips>();
     if !clips.get_preview_beside() {
-        return size;
+        return;
     }
-    let (at, panel) = (window.window().position(), panel(window));
+    let (at, size, panel) = (
+        window.window().position(),
+        window.window().size(),
+        panel(window),
+    );
     clips.set_preview_beside(false);
     let menu = PhysicalSize::new(size.width.saturating_sub(panel), size.height);
     window.window().set_size(menu);
@@ -90,24 +91,38 @@ pub fn fold(window: &MainWindow) -> PhysicalSize {
         let right = PhysicalPosition::new(at.x + panel as i32, at.y);
         window.window().set_position(right);
     }
-    menu
 }
 
-/// The window has another look now.
-pub fn change_look(window: &MainWindow, old: LookName) {
+/// The menu alone, if `rect` has a preview beside it. That one comes and goes.
+pub fn without_preview(window: &MainWindow, mut rect: Rect<Native>) -> Rect<Native> {
+    if window.global::<Clips>().get_preview_beside() {
+        let factor = f64::from(window.window().scale_factor());
+        let panel = f64::from(panel(window)) * Native::per_logical(factor) / factor;
+        rect.width -= panel;
+        if window.global::<Menu>().get_panel_left() {
+            rect.x += panel;
+        }
+    }
+    rect
+}
+
+/// The window has another look now. Gives the size for it.
+pub fn change_look(window: &MainWindow, old: LookName) -> Size<Logical> {
     let theme = window.global::<Theme>();
     let scale = theme.get_scale().into();
     let size = after_change(old, theme.get_look(), scale, now(window));
     set(window, size);
+    size
 }
 
-/// The menu of an empty history is one sentence high, unless the person chose its size.
-pub fn follow_history(window: &MainWindow) {
+/// The menu of an empty history is one sentence high, unless the person chose its size. Gives the size
+/// if it is another one now.
+pub fn follow_history(window: &MainWindow) -> Option<Size<Logical>> {
     let theme = window.global::<Theme>();
     let clips = window.global::<Clips>();
     let searches = !window.get_query().is_empty() || clips.get_place() != "all";
     if theme.get_look() != LookName::Menu || searches || clips.get_loading() {
-        return;
+        return None;
     }
     let scale = f64::from(theme.get_scale());
     let normal = normal(LookName::Menu, scale);
@@ -116,9 +131,10 @@ pub fn follow_history(window: &MainWindow) {
         0 => (normal, low),
         _ => (low, normal),
     };
-    if crate::opening::alike(now(window), from) {
+    crate::opening::alike(now(window), from).then(|| {
         set(window, to);
-    }
+        to
+    })
 }
 
 fn now(window: &MainWindow) -> Size<Logical> {
@@ -133,14 +149,14 @@ fn set(window: &MainWindow, size: Size<Logical>) {
 }
 
 fn panel(window: &MainWindow) -> u32 {
-    let scale = window.global::<Theme>().get_scale();
-    (PANEL * scale * window.window().scale_factor()).round() as u32
+    let width = window.global::<Menu>().get_panel();
+    (width * window.window().scale_factor()).round() as u32
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 fn side_of(window: &MainWindow) -> Option<Side> {
     let (at, size) = (window.window().position(), window.window().size());
-    let width = f64::from(PANEL * window.global::<Theme>().get_scale());
+    let width = f64::from(window.global::<Menu>().get_panel());
     #[cfg(windows)]
     let (monitors, unit) = (hoardling_sys::windows::place::monitors(), 1.0);
     #[cfg(target_os = "macos")]

@@ -4,6 +4,7 @@
 use crate::Target;
 use crate::clipboard::{Taken, assemble, reads_for_all, tell_private, too_much_text};
 use crate::keystroke::Keystroke;
+use crate::place::{Monitor, Native, Point, Rect};
 use crate::rights::Ended;
 use crate::type_text::{Keys, Piece, Typed, drive};
 use crate::{
@@ -11,6 +12,7 @@ use crate::{
     TooLarge,
 };
 use hoardling_core::{App, Capture, Format, Seen, Source, Wanted};
+use raw_window_handle::WindowHandle;
 use std::collections::BTreeMap;
 use std::mem;
 use std::path::PathBuf;
@@ -92,6 +94,10 @@ struct State {
     hotkeys: BTreeMap<u32, String>,
     chosen: Option<PathBuf>,
     calls: Vec<&'static str>,
+    monitors: Vec<Monitor<Native>>,
+    pointer: Option<Point<Native>>,
+    caret: Option<Rect<Native>>,
+    on_top: Option<bool>,
     /// The answer to the question for administrator rights, if this account can have them.
     accepts: Option<bool>,
     new_copy_ended: bool,
@@ -268,6 +274,24 @@ impl Fake {
         self.state().refused = None;
     }
 
+    /// Without any, the window opens wherever the toolkit puts it.
+    pub fn plug_in(&self, monitors: Vec<Monitor<Native>>) {
+        self.state().monitors = monitors;
+    }
+
+    pub fn point_at(&self, pointer: Point<Native>) {
+        self.state().pointer = Some(pointer);
+    }
+
+    pub fn type_at(&self, caret: Option<Rect<Native>>) {
+        self.state().caret = caret;
+    }
+
+    /// What the window was told last. `None` before it was open.
+    pub fn is_on_top(&self) -> Option<bool> {
+        self.state().on_top
+    }
+
     /// Makes the person pick this file or folder, or none.
     pub fn choose(&self, file: Option<PathBuf>) {
         self.state().chosen = file;
@@ -318,12 +342,30 @@ impl Platform for Fake {
         self.state().target.clone()
     }
 
-    fn give_way(&self) {
+    fn give_way(&self, _: bool) {
         self.note("give_way");
     }
 
-    fn come_forward(&self) {
-        self.note("come_forward");
+    fn monitors(&self) -> Vec<Monitor<Native>> {
+        self.state().monitors.clone()
+    }
+
+    fn pointer(&self) -> Option<Point<Native>> {
+        self.state().pointer
+    }
+
+    fn caret(&self, _: &[Monitor<Native>]) -> Option<Rect<Native>> {
+        self.state().caret
+    }
+
+    fn come_forward(&self, _: Option<WindowHandle<'_>>, on_top: bool) -> Result<(), Error> {
+        self.state().on_top = Some(on_top);
+        self.try_to("come_forward")
+    }
+
+    fn stay_on_top(&self, _: Option<WindowHandle<'_>>, on: bool) -> Result<(), Error> {
+        self.state().on_top = Some(on);
+        self.try_to("stay_on_top")
     }
 
     fn ask_to_paste(&self) {

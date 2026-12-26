@@ -6,7 +6,7 @@ use crate::lang::Lang;
 use crate::listing::{Head, Listing, Sought, host, is_kept};
 use crate::pictures::Pictures;
 use crate::preview::fit;
-use crate::settings::Look;
+use crate::settings::{Look, Settings};
 use crate::worker::now_ms;
 use crate::{ClipRow, PreviewKind, SlipLine};
 use hoardling_core::transform::hex_colour;
@@ -39,6 +39,8 @@ const SLIP_WIDTH: usize = 32;
 /// What a look shows of the clips in its list.
 #[derive(Debug, Clone, Copy)]
 pub struct Shows {
+    /// How many lines of its clip every row has.
+    pub lines: usize,
     /// The open row has a second line for more of the clip.
     pub next_line: bool,
     /// How many names it has after the first one of a clip of files.
@@ -52,8 +54,9 @@ pub struct Shows {
 }
 
 impl Shows {
-    pub fn of(look: Look) -> Shows {
+    pub fn of(settings: &Settings) -> Shows {
         let one_line = |page| Shows {
+            lines: settings.row_height as usize,
             next_line: false,
             files: 0,
             kept_first: false,
@@ -65,7 +68,7 @@ impl Shows {
             files,
             ..one_line(page)
         };
-        match look {
+        match settings.look {
             Look::Sheet => Shows {
                 kept_first: true,
                 ..one_line(11)
@@ -360,14 +363,16 @@ impl State {
                 shown.kind = PreviewKind::Files;
                 let (name, more) = file_row(&row.preview);
                 let mut names = head.map_or(name, |head| &head.text).lines();
-                shown.line = names.next().unwrap_or_default().into();
-                shown.more = more.into();
+                let first: Vec<_> = names.by_ref().take(self.style.shows.lines).collect();
+                let more = left_over(more, first.len().saturating_sub(1));
+                shown.line = first.join("\n").into();
+                shown.more = more.trim_start_matches('+').into();
                 if shows_more {
                     let files: Vec<SharedString> = names
                         .take(self.style.shows.files)
                         .map(SharedString::from)
                         .collect();
-                    shown.second = left_over(more, files.len()).into();
+                    shown.second = left_over(shown.more.as_str(), files.len()).into();
                     shown.files = ModelRc::new(VecModel::from(files));
                 }
             }
@@ -415,8 +420,9 @@ impl State {
         }
 
         let cut = head.is_some_and(|head| head.cut);
+        let lines = self.style.shows.lines;
         let text = match head {
-            Some(head) if shows_more => Cow::from(&head.text),
+            Some(head) if shows_more || lines > 1 => Cow::from(&head.text),
             Some(head) if cut => {
                 Cow::from(head.text.split_whitespace().collect::<Vec<_>>().join(" "))
             }
@@ -424,15 +430,20 @@ impl State {
         };
         let found = self.sought.as_ref();
         let found = found.and_then(|sought| sought.in_text(&text, 1).0.pop());
-        let (line, end) = line_with(&text, cut, found);
+        let (mut line, end) = line_with(&text, cut, found);
+        let mut next = text[end..].lines().filter(|line| !line.trim().is_empty());
+        let mut next = || {
+            let next = next.next()?.trim_end().replace('\t', "    ");
+            Some(first_letters(&next, LONGEST_LINE).to_string())
+        };
+        for next in std::iter::from_fn(&mut next).take(lines - 1) {
+            line.push('\n');
+            line.push_str(&next);
+        }
         shown.line = line.into();
         if let Some(head) = head.filter(|_| shows_more) {
-            let next = text[end..].lines().find(|line| !line.trim().is_empty());
-            shown.second = match next {
-                Some(next) => {
-                    let next = next.trim_end().replace('\t', "    ");
-                    first_letters(&next, LONGEST_LINE).into()
-                }
+            shown.second = match next() {
+                Some(next) => next.into(),
                 None if head.whole && text.ends_with('\n') => {
                     self.style.lang.say("list.line-break", &[]).into()
                 }
@@ -565,7 +576,10 @@ mod tests {
     fn style(look: Look, code: &str) -> Style {
         Style {
             lang: Arc::new(Lang::new(code, &[])),
-            shows: Shows::of(look),
+            shows: Shows::of(&Settings {
+                look,
+                ..Settings::default()
+            }),
             slips: false,
             hides: false,
             pictures: Rc::new(Pictures::new(mpsc::channel().0)),
@@ -594,7 +608,7 @@ mod tests {
             input: input.into(),
             limit: MOST_ROWS,
             page: 6,
-            heads: style.shows.next_line || style.slips,
+            heads: style.shows.next_line || style.shows.lines > 1 || style.slips,
             ..Default::default()
         };
         let (listing, _) = list(store, &wanted, 0).unwrap();
@@ -729,6 +743,62 @@ mod tests {
             ("7.txt", vec!["7.txt".to_string()])
         );
         assert_eq!(left_over("20+", 2), "+18+");
+    }
+
+    #[test]
+    fn a_row_shows_as_many_lines_as_the_setting_says() {
+        let list: String = (1..=7).map(|n| format!("file:///a/{n}.txt\r\n")).collect();
+        for (look, lines, name, data, input, line, second) in [
+            (
+                Look::Sheet,
+                3,
+                "text/plain",
+                "\none\n\n\ttwo\nthree\nfour",
+                "",
+                "one\n    two\nthree",
+                "",
+            ),
+            (
+                Look::Menu,
+                3,
+                "text/plain",
+                "\none\n\n\ttwo\nthree\nfour",
+                "",
+                "one\n    two\nthree",
+                "four",
+            ),
+            (Look::Glide, 2, "text/plain", "one", "", "one", ""),
+            (
+                Look::Inset,
+                2,
+                "text/plain",
+                "first\nneedle here\nlast\nmore",
+                "needle",
+                "…needle here\nlast",
+                "",
+            ),
+            (
+                Look::Menu,
+                3,
+                "text/uri-list",
+                &list,
+                "",
+                "1.txt\n2.txt\n3.txt",
+                "+2",
+            ),
+        ] {
+            let mut style = style(look, "en");
+            style.shows.lines = lines;
+            let rows = rows_of(&store(&[(name, data)]), input, style);
+            let open = rows.row_data(0).unwrap();
+            assert_eq!((&*open.line, &*open.second), (line, second), "{look:?}");
+            if name == "text/uri-list" {
+                assert_eq!(open.more, "4");
+                assert_eq!(open.files.iter().collect::<Vec<_>>(), ["4.txt", "5.txt"]);
+            }
+            rows.open(1);
+            assert_eq!(rows.row_data(0).unwrap().line, line, "{look:?}");
+        }
     }
 
     #[test]

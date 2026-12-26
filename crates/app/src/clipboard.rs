@@ -215,8 +215,8 @@ impl Requests {
         lock(&self.shared.skip).is_some()
     }
 
-    /// Comes when the window opens. A paste that is still on its way would take the keyboard from
-    /// it, so it is only told of.
+    /// Comes when the window opens or is brought back to the front. A paste that is still on its way
+    /// would take the keyboard from it, so it is only told of.
     pub fn opened(&self) {
         self.shared.openings.fetch_add(1, Ordering::SeqCst);
     }
