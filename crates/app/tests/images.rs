@@ -162,21 +162,41 @@ fn the_text_of_a_picture_that_something_else_deleted_does_not_come_back() {
     assert_eq!(app.lines(), ["older"]);
 }
 
+/// Another picture has the same id in it.
+fn open_the_next_history(app: &App) {
+    app.view.send(Job::Reopen(Box::new(|| {
+        let mut next = Store::in_memory().unwrap();
+        next.add(&picture()).unwrap();
+        (Some(next), Box::new(|_| {}))
+    })));
+}
+
 #[test]
 fn text_from_one_history_does_not_get_into_the_next() {
     let app = app();
     let (text, cancelled) = read_slowly(&app);
-    app.view.send(Job::Reopen(Box::new(|| {
-        let mut next = Store::in_memory().unwrap();
-        // Under the same number.
-        next.add(&picture()).unwrap();
-        (Some(next), Box::new(|_| {}))
-    })));
+    open_the_next_history(&app);
     text.send("words").unwrap();
     assert!(cancelled.recv().unwrap());
     app.until("the next history", |app| app.lines().len() == 1);
     app.wait();
     assert_eq!(app.lines().len(), 1);
+}
+
+#[test]
+fn nor_does_the_text_of_a_picture_that_was_on_its_way() {
+    let app = app();
+    let (tell, told) = mpsc::channel();
+    app.view.read_picture(&app.view.marked(), move |_, _| {
+        tell.send(()).unwrap();
+        Ok("words".into())
+    });
+    open_the_next_history(&app);
+    app.until("the reading", |_| told.try_recv().is_ok());
+    app.until("the next history", |app| app.lines().len() == 1);
+    app.wait();
+    assert_eq!(app.lines().len(), 1);
+    assert_eq!(notice(&app), "");
 }
 
 #[test]

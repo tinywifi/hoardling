@@ -255,6 +255,8 @@ pub struct View {
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
+    /// Which history is open. Another one can have other clips under the same ids.
+    history_number: Cell<u64>,
     /// The moves, the paste and the command list since the search began. They are meant for its rows,
     /// not for the ones that happen to be there still.
     waiting: RefCell<Vec<SharedString>>,
@@ -375,6 +377,7 @@ impl View {
             previewed: Cell::default(),
             ticket: Cell::default(),
             search: Cell::default(),
+            history_number: Cell::default(),
             waiting: RefCell::default(),
             pressed: RefCell::default(),
             clicked: Cell::default(),
@@ -1862,6 +1865,7 @@ impl View {
     /// Another history can follow, in which the numbers of these clips belong to others.
     fn forget_clips(&self) {
         self.stop_reading();
+        self.history_number.set(self.history_number.get() + 1);
         let going = self.going.borrow().as_ref().map(|going| going.to);
         if going.unwrap_or(self.shown()) == Screen::Commands {
             // The command list or the question can be about such a clip. Nothing is chosen on the way.

@@ -89,7 +89,7 @@ impl View {
         read: impl FnOnce(&[u8], &AtomicBool) -> Result<String, OcrError> + Send + 'static,
     ) {
         let [row] = &here.clips[..] else { return };
-        let clip = row.id;
+        let (clip, history) = (row.id, self.history_number.get());
         self.with_formats(clip, move |view, formats| {
             let started = view.images.reading.borrow_mut().start(clip, formats);
             let job = match started {
@@ -99,7 +99,9 @@ impl View {
             let post = view.post.clone();
             let work = move || {
                 let finished = job.run(read);
-                post(Box::new(move |view| view.on_picture_read(finished)));
+                post(Box::new(move |view| {
+                    view.on_picture_read(finished, history)
+                }));
             };
             match view.images.under_way.start("picture text", work) {
                 Ok(()) => view.tell_of_reading(),
@@ -147,9 +149,13 @@ impl View {
         }
     }
 
-    fn on_picture_read(&self, finished: Finished) {
+    fn on_picture_read(&self, finished: Finished, history: u64) {
         let lang = self.lang();
         self.take_back(&lang.say("images.reading", &[]));
+        // The picture can have been on its way when that history was closed, too early to cancel.
+        if history != self.history_number.get() {
+            return;
+        }
         match finished.outcome(now_ms(), &lang) {
             Outcome::Clip { picture, clip } => self.keep_text(picture, clip),
             Outcome::NoText => self.tell(&lang.say("images.no-text", &[])),
