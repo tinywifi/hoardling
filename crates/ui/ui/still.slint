@@ -464,11 +464,20 @@ component LargePreview inherits Rectangle {
         width: parent.width - 2 * self.x;
         height: 50px * Theme.scale;
         y: parent.height - self.height;
-        QuietLabel {
+        if Still.source-matches.length > 0: Found {
+            x: detail.x;
+            width: detail.width;
+            spans: Still.source-matches;
+            text: detail.text;
+            font-size: Theme.small;
+            ink: Theme.bookmark ? Theme.found : Theme.found-on-accent;
+        }
+        detail := QuietLabel {
             x: 14px * Theme.scale;
             width: max(0px, paste.x - self.x - Theme.gap);
-            text: @tr("{} of {}", Clips.selected + 1, Clips.rows.length);
-            color: Still.quiet;
+            text: Still.source-matches.length > 0 ? Clips.rows[Clips.selected].source
+                : @tr("{} of {}", Clips.selected + 1, Clips.rows.length);
+            color: Still.source-matches.length > 0 ? Theme.on-selected : Still.quiet;
         }
         paste := Action {
             x: parent.width - self.width - 14px * Theme.scale;
