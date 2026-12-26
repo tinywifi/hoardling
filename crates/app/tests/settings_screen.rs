@@ -2829,3 +2829,54 @@ fn pictures() {
         }
     }
 }
+
+/// A click as a person makes it, with time between down and up.
+fn slow_click(fixture: &Fixture, label: &str) {
+    let at = area(&fixture.part(AccessibleRole::Button, label));
+    let position = LogicalPosition::new(at.x + 30.0, at.y + 12.0);
+    let button = PointerEventButton::Left;
+    send(&fixture.frame, WindowEvent::PointerMoved { position });
+    send(
+        &fixture.frame,
+        WindowEvent::PointerPressed { position, button },
+    );
+    wait(80);
+    send(
+        &fixture.frame,
+        WindowEvent::PointerReleased { position, button },
+    );
+    wait(2);
+}
+
+#[test]
+fn a_click_on_delete_says_no_yes_to_a_number_that_was_not_read() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
+    fixture.enter("500");
+    settle();
+    // Typed over, not handed over yet, and then the click on the answer to 500.
+    for _ in 0..3 {
+        fixture.press(Key::Backspace);
+    }
+    fixture.type_text("5");
+    slow_click(&fixture, "Delete them");
+    assert_ne!(fixture.settings().max_clips, Some(5));
+}
+
+#[test]
+fn a_limit_changed_elsewhere_ends_a_question_that_would_only_loosen_it() {
+    i_slint_backend_testing::init_no_event_loop();
+    for elsewhere in [100, 500] {
+        let fixture = hoarder();
+        fixture.tab_to("max-clips", "");
+        fixture.enter("500");
+        settle();
+        fixture.set(|settings| settings.max_clips = Some(elsewhere));
+        settle();
+        assert!(
+            !fixture.has(AccessibleRole::Button, "Delete them"),
+            "limit is {elsewhere} now, and the screen still asks"
+        );
+    }
+}

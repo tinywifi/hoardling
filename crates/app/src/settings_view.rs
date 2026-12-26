@@ -182,6 +182,8 @@ pub struct Fault {
 pub struct Question {
     id: &'static str,
     part: String,
+    /// What was in force when it was asked.
+    old: u32,
     value: u32,
     /// The limits that were handed out to be counted with, and how many clips would go, as soon as
     /// somebody has said so.
@@ -1096,6 +1098,7 @@ pub fn change_or_ask(
     {
         questions.push(Question {
             id: entry.id,
+            old: in_force(settings, id, &part),
             part,
             value,
             count: None,
@@ -1122,7 +1125,9 @@ pub fn answer(
 /// What has to be counted, for `counted`: how many clips a clean-up with the limits of each of these
 /// settings would delete. To be asked after every new question and after every change of the settings,
 /// because another limit can change the number. Each comes only once.
-pub fn to_count(settings: &Settings, questions: &mut [Question], lang: &Lang) -> Vec<Settings> {
+pub fn to_count(settings: &Settings, questions: &mut Vec<Question>, lang: &Lang) -> Vec<Settings> {
+    // A yes could loosen a limit that was set elsewhere in the meantime.
+    questions.retain(|q| in_force(settings, q.id, &q.part) == q.old);
     let mut wanted = Vec::new();
     for question in questions {
         let taken = question.taken(settings, lang);
@@ -1133,6 +1138,16 @@ pub fn to_count(settings: &Settings, questions: &mut [Question], lang: &Lang) ->
         }
     }
     wanted
+}
+
+/// The number in the field of a limit. 0 stands for none.
+fn in_force(settings: &Settings, id: &str, part: &str) -> u32 {
+    let value = settings.get(id);
+    let value = match &value {
+        Some(Value::InlineTable(table)) => table.get(part),
+        value => value.as_ref(),
+    };
+    value.and_then(settings::number).unwrap_or(0)
 }
 
 /// Gives the question about `wanted`, which came from `to_count`, its number, or `None` if nobody can
@@ -2079,10 +2094,10 @@ mod tests {
         let ask = |settings: &Settings, questions: &mut Vec<Question>, clips| {
             let new = New::Number(clips);
             assert!(by_hand(settings, questions, "max-clips", new).is_none());
-            let mut wanted = to_count(settings, questions, &english());
+            let first = to_count(settings, questions, &english()).remove(0);
             // It is on its way, so nobody has to count it twice.
             assert!(to_count(settings, questions, &english()).is_empty());
-            wanted.remove(0)
+            first
         };
         let said = |settings: &Settings, questions: &[Question]| {
             let asks = asked_about(settings, questions, ("max-clips", ""), &english());
@@ -2132,6 +2147,31 @@ mod tests {
         assert!(come(&settings, &mut questions, &third, Some(0)));
         assert!(come(&settings, &mut questions, &third, Some(7)));
         assert!(questions.is_empty());
+    }
+
+    #[test]
+    fn a_limit_that_was_set_elsewhere_ends_its_question() {
+        type Set = fn(&mut Settings, u32);
+        let limits: [(&str, &str, Set); 2] = [
+            ("max-clips", "", |s, n| s.max_clips = Some(n)),
+            ("kind-limits", "image", |s, n| s.kind_limits.image = Some(n)),
+        ];
+        for (id, part, set) in limits {
+            // Looser than what was typed, the same, and stricter.
+            for elsewhere in [60, 20, 10] {
+                let mut settings = Settings::default();
+                set(&mut settings, 50);
+                let mut questions = Vec::new();
+                let typed = part_of(part, New::Number(20));
+                assert!(by_hand(&settings, &mut questions, id, typed).is_none());
+                let late = to_count(&settings, &mut questions, &english()).remove(0);
+                set(&mut settings, elsewhere);
+                assert!(to_count(&settings, &mut questions, &english()).is_empty());
+                assert!(questions.is_empty(), "{id} {elsewhere}");
+                let taken = counted(&settings, &mut questions, &late, Some(0), &english());
+                assert!(taken.is_none());
+            }
+        }
     }
 
     #[test]
