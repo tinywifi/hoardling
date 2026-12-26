@@ -657,10 +657,23 @@ component SheetNotice inherits Rectangle {
     }
 }
 
-export component SheetSearch inherits Rectangle {
+component SearchButton inherits TouchArea {
+    in property <string> command;
+    in property <string> label;
+    enabled: !Clips.question;
+    accessible-role: button;
+    accessible-label: label;
+    mouse-cursor: pointer;
+    clicked => { Clips.command(command); }
+    accessible-action-default => { if self.enabled { Clips.command(command); } }
+}
+
+component SheetSearch inherits Rectangle {
     height: 48px * Theme.scale;
     x: 0; y: 0;
-    Rectangle {
+    property <bool> searching: !TextTools.typed.is-empty;
+    out property <length> end: field.x + suffix.x - Theme.gap;
+    field := Rectangle {
         x: 12px; y: 12px;
         width: parent.width - 58px;
         height: Theme.row;
@@ -668,8 +681,56 @@ export component SheetSearch inherits Rectangle {
         border-width: Theme.hc ? Theme.stroke : 0px;
         border-color: Theme.control-line;
         border-radius: self.height / 2;
+        Path {
+            x: 12px;
+            width: 20px; height: 20px;
+            viewbox-width: 20; viewbox-height: 20;
+            stroke: Theme.quiet;
+            stroke-width: 1.5px;
+            stroke-line-cap: round;
+            commands: "M13.5 8.5a5 5 0 1 0 -10 0a5 5 0 1 0 10 0M12.3 12.3L16.5 16.5";
+        }
+        suffix := Rectangle {
+            x: parent.width - self.width;
+            width: (root.searching ? 36px : 24px) + words.width;
+            words := QuietLabel {
+                x: 0;
+                width: min(self.preferred-width, max(0px, field.width - 140px));
+                text: root.searching ? Clips.count : root.width > 300px && Theme.scale <= 1.25 ? @tr("> Commands") : "";
+            }
+            if !root.searching && !words.text.is-empty: SearchButton {
+                command: "commands";
+                label: words.text;
+            }
+            if root.searching: SearchButton {
+                x: words.width;
+                width: 36px;
+                command: "clear";
+                label: @tr("Clear search");
+                Path {
+                    width: 20px; height: 20px;
+                    viewbox-width: 20; viewbox-height: 20;
+                    stroke: Theme.text;
+                    stroke-width: 1.5px;
+                    stroke-line-cap: round;
+                    commands: "M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5";
+                }
+            }
+        }
     }
-    @children
+    SearchButton {
+        x: parent.width - 42px; y: field.y;
+        width: 36px; height: field.height;
+        command: Clips.settings.id.is-empty ? "settings" : Clips.settings.id;
+        label: Clips.settings.label;
+        Path {
+            width: 20px; height: 20px;
+            viewbox-width: 20; viewbox-height: 20;
+            stroke: Theme.quiet;
+            stroke-width: 1.5px;
+            commands: "M12.3 10a2.3 2.3 0 1 0 -4.6 0a2.3 2.3 0 1 0 4.6 0M8.6 2.8H11.4L11.9 5L13.4 5.9L15.6 5.2L17 7.6L15.3 9.1V10.9L17 12.4L15.6 14.8L13.4 14.1L11.9 15L11.4 17.2H8.6L8.1 15L6.6 14.1L4.4 14.8L3 12.4L4.7 10.9V9.1L3 7.6L4.4 5.2L6.6 5.9L8.1 5Z";
+        }
+    }
 }
 
 export component SheetPage inherits Rectangle {
@@ -692,14 +753,16 @@ export component SheetPage inherits Rectangle {
         Clips.preview-width = root.room-width;
         Clips.preview-height = root.room-height;
         Clips.wants-preview = true;
-        Clips.search-left = Theme.edge;
-        Clips.search-right = 2 * Theme.gap;
+        Clips.search-left = 52px;
+        Clips.search-right = root.search-right;
     }
 
     background: Theme.list;
-    in property <length> search-height;
+    property <length> search-right: self.width - search.end;
+    changed search-right => { Clips.search-right = root.search-right; }
+    search := SheetSearch { width: list-pane.width; }
     list-pane := SheetList {
-        x: 0; y: root.search-height;
+        x: 0; y: search.height - 4px;
         height: parent.height - self.y;
         width: Sheet.split(parent.width);
         extra: 16px * Theme.scale;
