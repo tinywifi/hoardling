@@ -175,4 +175,10 @@ export global Theme {
     out property <string> code-font: Platform.os == OperatingSystemType.windows ? "Consolas"
         : Platform.os == OperatingSystemType.macos ? "Menlo"
         : "DejaVu Sans Mono";
+
+    private property <bool> sheet-inks: look == LookName.sheet && !hc && !custom;
+    out property <color> code-ink: !sheet-inks ? text : dark ? #ccbbff : #60459b;
+    out property <color> file-ink: !sheet-inks ? text : dark ? #f7c985 : #895510;
+    out property <color> bow: !sheet-inks ? text : dark ? #81b5db : #7295b4;
+    out property <color> bow-middle: !sheet-inks ? text : dark ? #bedef5 : #355f84;
 }

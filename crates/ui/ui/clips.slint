@@ -214,6 +214,8 @@ struct Laid {
     text: string,
     spans: [Span],
     font-family: string,
+    font-size: length,
+    line-height-factor: float,
     width: length,
     cut: bool,
 }
@@ -242,6 +244,8 @@ export component Found inherits Rectangle {
         text: root.text,
         spans: root.spans,
         font-family: root.font-family,
+        font-size: root.font-size,
+        line-height-factor: root.line-height-factor,
         width: root.width,
         cut: root.cut,
     };
@@ -624,6 +628,10 @@ export component Clip inherits Rectangle {
 
 export component Preview inherits Rectangle {
     in property <PreviewData> data;
+    in property <bool> body-only;
+    in property <length> reading-size: Theme.body;
+    // Zero keeps the font’s normal proportional spacing.
+    in property <length> leading;
 
     property <length> measure: root.width - 12px;
     // Whole pixels of the screen, so that an image in it stays sharp.
@@ -663,7 +671,7 @@ export component Preview inherits Rectangle {
         root.content-y = (root.content-y - by).clamp(min(0px, body.height - root.content-height), 0px);
     }
 
-    HorizontalLayout {
+    if !root.body-only: HorizontalLayout {
         x: 0;
         y: 0;
         width: root.measure;
@@ -684,7 +692,7 @@ export component Preview inherits Rectangle {
 
     body := Rectangle {
         // The first line sits level with the second row of the list.
-        y: Theme.row + 4px;
+        y: root.body-only ? 0px : Theme.row + 4px;
         height: parent.height - self.y;
 
         // Slint keeps the layout of a text for as long as the element exists, shown or not.
@@ -738,9 +746,10 @@ export component Preview inherits Rectangle {
                     accessible-label: root.data.text;
                     color: Theme.text;
                     font-family: code ? Theme.code-font : "";
-                    font-size: code ? Theme.code : Theme.body;
+                    font-size: code ? Theme.code : root.reading-size;
                     horizontal-alignment: root.data.rtl ? right : left;
-                    line-height-factor: code ? 1.3 : 1.2;
+                    line-height-factor: code ? 1.3 : root.leading <= 0px ? 1.2
+                        : root.leading / (self.font-metrics.ascent - self.font-metrics.descent);
                     // Lines of code come broken. This is for the letters of a font that are wider.
                     wrap: code ? char-wrap : word-wrap;
                 }
