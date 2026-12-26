@@ -355,8 +355,12 @@ impl<F: Fn(Done)> Turn<F> {
         }
     }
 
-    fn write(&self, formats: &[Format]) -> Result<(), Error> {
-        for _ in 0..TRIES {
+    /// `is_wanted` is asked right before each try.
+    fn write(&self, formats: &[Format], is_wanted: impl Fn() -> bool) -> Result<(), Error> {
+        for _ in 0..=TRIES {
+            if !is_wanted() {
+                return Err(Error::Busy);
+            }
             let started = Instant::now();
             match self.clipboard.write(formats) {
                 Err(Error::Busy) if started.elapsed() < LONG => thread::sleep(PAUSE),
@@ -365,7 +369,7 @@ impl<F: Fn(Done)> Turn<F> {
             // Whoever kept the clipboard busy may have put a copy there.
             self.read_what_nobody_has(false);
         }
-        self.clipboard.write(formats)
+        Err(Error::Busy)
     }
 }
 
@@ -829,6 +833,30 @@ mod tests {
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.saved().as_deref(), Some("theirs"));
         assert_eq!(desk.fake.written(), clip("ours"));
+    }
+
+    #[test]
+    fn a_private_copy_between_two_tries_to_write_the_next_clip_stays() {
+        let desk = Restless::desk(|fake| {
+            if fake.sent().is_empty() {
+                return Ok(());
+            }
+            fake.set_clipboard_number(fake.number() + 1);
+            Err(Error::Busy)
+        });
+        let mut order = order(PASTE);
+        order.clips.push(ClipId(1));
+        let aim = desk.requests.aim(Platform::target(&desk.fake), true);
+        desk.requests.paste(order, aim);
+        let said = loop {
+            match desk.next() {
+                Done::Failed(text, _) if !text.starts_with("Pasted 1 of 2") => break text,
+                _ => {}
+            }
+        };
+        assert_eq!(said, "Not pasted: something else was copied meanwhile.");
+        let calls = desk.fake.calls();
+        assert_eq!(calls.iter().filter(|call| **call == "write").count(), 1);
     }
 
     #[test]

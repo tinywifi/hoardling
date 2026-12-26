@@ -429,6 +429,13 @@ impl<F: Fn(Done)> Desk<'_, F> {
         self.gone_on().or(is_moved.then_some("moved"))
     }
 
+    /// The key of the reason if there is another copy since one of several clips has arrived. A private
+    /// one would be nowhere else.
+    fn is_replaced(&self) -> Option<&'static str> {
+        let is_replaced = self.has_arrived.get() && !self.holds_own_copy();
+        is_replaced.then_some("replaced")
+    }
+
     fn gone_on(&self) -> Option<&'static str> {
         let copies = matches!(self.order.what, What::Copy);
         self.turn.shared.gone_on(self.aim, copies)
@@ -571,12 +578,12 @@ impl<F: Fn(Done)> System for Desk<'_, F> {
 
     fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error> {
         self.turn.read_what_nobody_has(false);
-        // The person may have copied something else since.
-        self.over.set(self.is_over());
-        if self.over.get().is_some() {
-            return Err(Error::Busy);
-        }
-        self.turn.write(formats)?;
+        // The person may have gone on or copied something else since, also between two tries.
+        let is_wanted = || {
+            self.over.set(self.is_over().or_else(|| self.is_replaced()));
+            self.over.get().is_none()
+        };
+        self.turn.write(formats, is_wanted)?;
         // Taken before the question, or a copy made in between would never be read.
         let number = self.turn.clipboard.number();
         if self.turn.clipboard.holds_own_copy() {
@@ -882,6 +889,35 @@ mod tests {
         assert_eq!(thread.said(), ["Pasted 1 of 3 clips.", "NotInFront"]);
         assert_eq!(thread.sent(), [pasted("one")]);
         assert_eq!(thread.fake.written(), text("two").formats);
+    }
+
+    /// The first one has arrived, and the next one comes in a moment.
+    fn between_two_clips() -> Thread {
+        let thread = Thread::new(vec![text("one"), text("two")]);
+        let mut order = order(PASTE, &[1, 2]);
+        order.settings.paste_delay = 400;
+        thread.begin(order);
+        thread.until(|fake| !fake.sent().is_empty());
+        thread
+    }
+
+    #[test]
+    fn a_copy_between_two_clips_stays_and_ends_the_paste() {
+        let replaced = "Not pasted: something else was copied meanwhile.";
+        for is_private in [true, false] {
+            let thread = between_two_clips();
+            if is_private {
+                // All that is seen of it is that there is another one.
+                thread.fake.set_clipboard_number(thread.fake.number() + 1);
+            } else {
+                thread.copy("theirs");
+                let saved = thread.saved.recv_timeout(PATIENCE);
+                assert_eq!(saved.as_deref(), Ok("theirs"));
+            }
+            assert_eq!(thread.said(), ["Pasted 1 of 2 clips.", replaced]);
+            assert_eq!(thread.sent(), [pasted("one")]);
+            assert_eq!(thread.fake.written(), text("one").formats);
+        }
     }
 
     #[test]
