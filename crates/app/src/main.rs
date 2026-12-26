@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use hoardling::backups;
 use hoardling::cli::{self, Command};
 use hoardling::cli_output;
 use hoardling::data_folder::{HISTORY, told};
@@ -193,6 +194,7 @@ fn start(
     }
     view.watch_the_session();
     view.watch_the_front();
+    backups::look(&view);
     // A build without a key cannot look for newer versions.
     #[cfg(any(windows, target_os = "macos"))]
     if let Some(key) = hoardling::update::build_key() {

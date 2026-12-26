@@ -281,7 +281,7 @@ fn a_copy_must_fit_into_the_whole_history() {
                 assert!(text.contains("larger than 1 MB"), "{text}");
                 true
             }
-            Reply::Changed => false,
+            Reply::Saved => false,
             _ => panic!("nothing was said"),
         }
     };
@@ -1090,8 +1090,14 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
     other
         .execute_batch("DROP TRIGGER refuse; DELETE FROM clips")
         .unwrap();
-    assert!(worker.lines("").is_empty());
-    assert!(matches!(worker.next(), Reply::PrivateRemoved));
+    // The list and the news come in either order.
+    worker.send(list("", 7));
+    let mut news = [worker.next(), worker.next()];
+    news.sort_by_key(|reply| matches!(reply, Reply::PrivateRemoved));
+    let [Reply::Rows { listing, .. }, Reply::PrivateRemoved] = news else {
+        panic!("another answer");
+    };
+    assert!(listing.rows.is_empty());
 }
 
 /// Goes on with this history once the sender is gone.
@@ -1147,6 +1153,26 @@ fn a_mark_takes_nothing_out_of_another_history() {
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));
     assert_eq!(worker.lines(""), ["years ago"]);
+}
+
+#[test]
+fn settled_work_waits_until_no_copy_can_be_marked_any_more() {
+    let worker = Worker::new(&Settings::default());
+    let start = Instant::now();
+    worker.store(&[("text/plain", b"kept")]);
+    worker.send(copy_by(&["Vault"], &[("text/plain", b"secret")], start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    let (tell, told) = mpsc::channel();
+    let count = Job::Read(Box::new(move |store| {
+        let _ = tell.send(store.map(|store| store.clips().unwrap()));
+        nothing()
+    }));
+    worker.send(Job::Settled(Box::new(count)));
+    // The jobs behind it go on meanwhile.
+    assert_eq!(worker.lines("").len(), 2);
+    worker.send(marked_by("Vault", start));
+    assert_eq!(told.recv_timeout(PATIENCE), Ok(Some(1)));
+    assert!(start.elapsed() >= Duration::from_millis(1500));
 }
 
 #[test]

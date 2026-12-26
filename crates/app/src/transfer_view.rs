@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use hoardling_core::archive::ArchiveError;
-use hoardling_core::{Format, Incoming, Skipped};
+use hoardling_core::ditto::DittoError;
+use hoardling_core::lock::LockError;
+use hoardling_core::{Error, Format, Incoming, Skipped};
 
 use crate::backup_plan::{is_foreign, key_file};
 use crate::lang::Lang;
@@ -69,7 +71,7 @@ const NEVER_TAKEN_STARTS: [&str; 6] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
-    /// A history or a Ditto database: `database_kind` tells which.
+    /// A history or a Ditto database: `ditto::open` tells which.
     Database,
     Export,
     Settings,
@@ -105,25 +107,6 @@ pub fn file_kind(head: &[u8], len: u64) -> FileKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Database {
-    Ditto,
-    History,
-    Other,
-}
-
-/// From the names of the tables of a database.
-pub fn database_kind(tables: &[&str]) -> Database {
-    let has = |name: &str| tables.iter().any(|t| t.eq_ignore_ascii_case(name));
-    if has("Main") && has("Data") {
-        Database::Ditto
-    } else if has("clips") && has("formats") && has("meta") {
-        Database::History
-    } else {
-        Database::Other
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     Missing,
     Full,
@@ -141,6 +124,14 @@ pub enum Failure {
     Encrypted,
     DittoEncrypted,
     DittoUnknownVersion,
+    /// The file is the history that is open here, or belongs to it.
+    OwnHistory,
+    StillOpen,
+    NotClosed,
+    NotEncrypted,
+    NotABackup,
+    /// What the person deleted could not be cleaned out of the history first.
+    DeletedText,
     Unexpected,
 }
 
@@ -173,6 +164,44 @@ impl Failure {
         }
     }
 
+    pub fn from_ditto(error: &DittoError) -> Failure {
+        match error {
+            DittoError::NotDitto => Failure::NotOurs,
+            DittoError::Encrypted => Failure::DittoEncrypted,
+            DittoError::UnknownVersion => Failure::DittoUnknownVersion,
+            DittoError::Io(e) => Failure::from_io(e),
+            DittoError::Damaged(_) => Failure::Damaged,
+            DittoError::TooSlow => Failure::TooSlow,
+        }
+    }
+
+    pub fn from_store(error: &Error) -> Failure {
+        use rusqlite::ErrorCode::*;
+        match error {
+            Error::Io(e) | Error::Lock(LockError::Io(e)) => Failure::from_io(e),
+            Error::Db(e) => match e.sqlite_error_code() {
+                Some(DiskFull) => Failure::Full,
+                Some(DatabaseBusy | DatabaseLocked) => Failure::Locked,
+                Some(CannotOpen | ReadOnly | PermissionDenied) => Failure::NotAllowed,
+                Some(DatabaseCorrupt | NotADatabase) => Failure::Damaged,
+                Some(OperationInterrupted) => Failure::TooSlow,
+                _ => Failure::Unexpected,
+            },
+            Error::NewerSchema { .. } => Failure::TooNew,
+            Error::NotOurs => Failure::Altered,
+            Error::NotPlain => Failure::NotABackup,
+            Error::StillOpen | Error::Lock(LockError::InUse | LockError::Busy) => {
+                Failure::StillOpen
+            }
+            // shortcut: this version opens no encrypted history. Ask for its password once it can.
+            Error::NeedsPassword | Error::Lock(_) => Failure::Encrypted,
+            Error::NotEncrypted => Failure::NotEncrypted,
+            Error::NotClosed => Failure::NotClosed,
+            Error::HoldsDeletedText => Failure::DeletedText,
+            _ => Failure::Unexpected,
+        }
+    }
+
     pub fn sentence(self, lang: &Lang) -> String {
         let key = match self {
             Failure::Missing => "missing",
@@ -188,6 +217,12 @@ impl Failure {
             Failure::Encrypted => "encrypted",
             Failure::DittoEncrypted => "ditto-encrypted",
             Failure::DittoUnknownVersion => "ditto-version",
+            Failure::OwnHistory => "own-history",
+            Failure::StillOpen => "still-open",
+            Failure::NotClosed => "not-closed",
+            Failure::NotEncrypted => "not-encrypted",
+            Failure::NotABackup => "not-a-backup",
+            Failure::DeletedText => "deleted-text",
             Failure::Unexpected => "unexpected",
         };
         lang.say(&format!("transfer.fail.{key}"), &[])
@@ -263,8 +298,7 @@ pub fn screen(mut clip: Incoming, other_computers: bool) -> Result<Incoming, Ski
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Ditto,
-    /// Before the first clip is read, it has to pass what `BackupPlan::run` says about `check`, in that
-    /// order and with `Look::Whole`.
+    /// `hoardling_core::merge::open` checks its own copy of the file, so nobody has to do that before.
     History,
     Export,
 }
@@ -322,32 +356,6 @@ impl Import {
             Import::Failed(failure) => vec![failure.sentence(lang)],
         }
     }
-}
-
-/// The core's `ditto::usual_places` looks in the same two places; it is used instead once the
-/// app turns the `ditto` feature on. Where Ditto keeps its database, from `%APPDATA%` and the folders in
-/// `%LOCALAPPDATA%\Packages`. Nothing is read.
-pub fn ditto_places(roaming: Option<&Path>, packages: &[PathBuf]) -> Vec<PathBuf> {
-    let installed = roaming.map(|folder| folder.join("Ditto").join("Ditto.db"));
-    let in_package = ["LocalCache", "Local", "Ditto_WindowsApp", "Ditto.db"];
-    let from_store = packages.iter().map(|package| {
-        in_package
-            .iter()
-            .fold(package.clone(), |path, part| path.join(part))
-    });
-    installed.into_iter().chain(from_store).collect()
-}
-
-/// The database to offer at the first start. `is_file` must not open it.
-pub fn ditto_offer(
-    offered_before: bool,
-    places: Vec<PathBuf>,
-    is_file: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    if offered_before {
-        return None;
-    }
-    places.into_iter().find(|path| is_file(path))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -601,8 +609,8 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-// The reasons of the Ditto reader and of `screen`, in the order they are told.
-const REASONS: [(&str, &str); 9] = [
+// The reasons of the readers and of `screen`, in the order they are told.
+const REASONS: [(&str, &str); 12] = [
     ("it is too large", "too-large"),
     ("nothing is stored for it", "nothing"),
     ("it is empty", "empty"),
@@ -611,6 +619,9 @@ const REASONS: [(&str, &str); 9] = [
     ("the formatted text is damaged", "formatted"),
     ("the picture is damaged or of an unknown type", "picture"),
     ("the list of files is damaged", "files"),
+    ("it is damaged", "damaged"),
+    ("it is in too many groups inside each other", "too-deep"),
+    ("it was to be deleted soon", "soon"),
     (ON_ANOTHER_COMPUTER, "other-computer"),
 ];
 
@@ -838,6 +849,7 @@ mod tests {
             group: Vec::new(),
             keep: false,
             title: Some("secret title".into()),
+            app_name: None,
         }
     }
 
@@ -860,15 +872,6 @@ mod tests {
         let noise: Vec<u8> = (0..=255).cycle().take(4096).collect();
         assert_eq!(file_kind(&noise, 8192), FileKind::Encrypted);
         assert_eq!(file_kind(&noise, 8191), FileKind::Other);
-    }
-
-    #[test]
-    fn a_database_is_known_by_its_tables() {
-        assert_eq!(database_kind(&["Main", "Data", "Types"]), Database::Ditto);
-        let ours = ["clips", "formats", "meta", "clip_text"];
-        assert_eq!(database_kind(&ours), Database::History);
-        assert_eq!(database_kind(&["clips"]), Database::Other);
-        assert_eq!(database_kind(&[]), Database::Other);
     }
 
     #[test]
@@ -987,7 +990,8 @@ mod tests {
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert_eq!(
             lines[0],
-            "Added 2 clips. Merged 1 clip with one you already had."
+            "Added 2 clips. Merged 1 clip with one you already had, whose content and formatting stayed \
+             as they were."
         );
         assert_eq!(
             lines[1],
@@ -1018,6 +1022,9 @@ mod tests {
             "the formatted text is damaged",
             "the picture is damaged or of an unknown type",
             "the list of files is damaged",
+            "it is damaged",
+            "it is in too many groups inside each other",
+            "it was to be deleted soon",
         ] {
             let done = Import::Done {
                 added: 0,
@@ -1082,24 +1089,6 @@ mod tests {
             from(&ArchiveError::Io(K::NotFound.into())),
             Failure::Missing
         );
-    }
-
-    #[test]
-    fn ditto_is_looked_for_in_the_usual_places_and_offered_once() {
-        let places = ditto_places(
-            Some(Path::new("roaming")),
-            &[PathBuf::from("local/Packages/x")],
-        );
-        let in_package = Path::new("local/Packages/x/LocalCache/Local/Ditto_WindowsApp/Ditto.db");
-        assert_eq!(places, [Path::new("roaming/Ditto/Ditto.db"), in_package]);
-        assert!(ditto_places(None, &[]).is_empty());
-        let there = |p: &Path| p == in_package;
-        assert_eq!(
-            ditto_offer(false, places.clone(), there),
-            Some(in_package.into())
-        );
-        assert_eq!(ditto_offer(true, places.clone(), there), None);
-        assert_eq!(ditto_offer(false, places, |_| false), None);
     }
 
     #[test]

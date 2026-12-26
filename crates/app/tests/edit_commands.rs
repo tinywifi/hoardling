@@ -739,7 +739,16 @@ mod outside {
         app.close_the_history();
         app.view.close();
         app.in_time("the end", App::has_no_page);
-        let notice = app.notice_later();
+        let mut notice = app.notice_later();
+        // The refusal of the history was there first, and "more" leads to the file.
+        for _ in 0..3 {
+            if notice.contains("clip.txt") {
+                break;
+            }
+            app.window().global::<hoardling::Clips>().invoke_answered(0);
+            app.wait();
+            notice = app.notice();
+        }
         assert!(notice.contains("clip.txt"), "{notice}");
     }
 

@@ -133,6 +133,10 @@ impl Platform for Mac {
         choose::file(new_name, then)
     }
 
+    fn choose_folder(&self, then: Chosen) -> Result<(), Error> {
+        choose::folder(then)
+    }
+
     fn release_memory(&self) {}
 }
 

@@ -28,6 +28,8 @@ pub mod lock;
 #[cfg(feature = "store")]
 mod marks;
 mod markup;
+#[cfg(all(feature = "ditto", feature = "store"))]
+pub mod merge;
 #[cfg(feature = "store")]
 mod organise;
 pub mod qr;
@@ -44,6 +46,8 @@ mod seen;
 mod store;
 pub mod template;
 pub mod text_export;
+#[cfg(feature = "store")]
+mod transfer;
 pub mod transform;
 #[cfg(feature = "store")]
 mod undo;
@@ -78,6 +82,8 @@ pub use rules::{
 pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
 pub use store::{Added, CleanUp, Details, Error, Opened, Row, Store};
+#[cfg(feature = "store")]
+pub use transfer::{Clips, ImportError, Outcome, Unlock, check_backup, restore};
 #[cfg(feature = "store")]
 pub use undo::UNDO_MS;
 #[cfg(feature = "store")]

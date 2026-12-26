@@ -63,7 +63,7 @@ fn a_new_hotkey_that_is_refused_leaves_the_old_one_and_is_told() {
     assert_eq!(held(&app), old);
     assert_eq!(broken(&app), ["hotkey"]);
     let notice = said(&app);
-    assert!(notice.contains("Hotkey for the window"), "{notice}");
+    assert!(notice.contains("The hotkey for the window"), "{notice}");
     app.view.on_event(HOTKEY);
     assert!(app.view.is_open());
     app.view.close();
@@ -117,7 +117,10 @@ fn two_hotkeys_on_the_same_keys_are_told_at_the_start() {
     let app = App::with(Store::in_memory().unwrap(), settings);
     assert_eq!(broken(&app), ["skip-next"]);
     assert!(said(&app).contains("Skip the next copy"));
-    // It has been said.
+    // It stays until another key is chosen.
+    assert!(said(&app).contains("Skip the next copy"));
+    app.view
+        .change_settings(with_commands(&[("pause", "Ctrl+Alt+F1")]));
     assert_eq!(said(&app), "");
 }
 
@@ -189,8 +192,7 @@ fn the_hotkey_of_a_group_opens_the_window_on_it() {
     app.until("its clips", |app| app.lines() == ["an invoice"]);
 
     // Also when the list is open already.
-    app.window().invoke_write_query("".into());
-    app.window().global::<Clips>().invoke_search("".into());
+    app.window().global::<Clips>().invoke_visit("all".into());
     app.until("all clips", |app| app.lines().len() == 3);
     press(&app, "Ctrl+Alt+F2");
     app.until("its clips again", |app| app.lines() == ["an invoice"]);
@@ -282,7 +284,7 @@ fn hotkeys_are_off_while_a_listed_app_is_in_front() {
     app.fake.refuse("set_hotkey");
     in_front(&app, "notepad.exe");
     assert_eq!(broken(&app), ["hotkey", "pause", "win-v"]);
-    assert!(said(&app).contains("Pause recording"));
+    assert!(said(&app).contains("does not work"));
 }
 
 #[test]

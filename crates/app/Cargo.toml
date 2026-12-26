@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 blake3.workspace = true
-hoardling-core = { workspace = true, features = ["scripts", "store"] }
+hoardling-core = { workspace = true, features = ["ditto", "scripts", "store"] }
 hoardling-sync.workspace = true
 hoardling-sys.workspace = true
 hoardling-ui.workspace = true

@@ -616,6 +616,9 @@ fn every_kind_of_control_is_worked_by_keyboard_and_keeps_the_focus() {
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().scheduled_backup.folder, "D:\\Backup");
     stays("scheduled-backup", "folder");
+    // There is no such folder, and the notice about it moves the rows.
+    fixture.until(|| fixture.told().contains("folder"));
+    fixture.settle();
     fixture.tab_to("file-rules", "");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["open Rules at file-rules"]);
@@ -899,10 +902,13 @@ fn a_click_does_not_move_the_page() {
     fixture.go_to("pasting");
     let bottom = fixture.page().y + fixture.page().height;
     let top = || area(&fixture.by_id("SettingsScreen::rows")[0]).y;
-    // One whose label is cut off by the lower edge.
+    // One that can be turned and whose label is cut off by the lower edge.
     let cut = || {
         let switches = fixture.by_role(AccessibleRole::Switch);
-        let mut switches = switches.iter().map(area);
+        let free = switches
+            .iter()
+            .filter(|s| s.accessible_enabled() != Some(false));
+        let mut switches = free.map(area);
         switches.find(|s| s.y + 18.0 < bottom && s.y + 23.0 > bottom)
     };
     for _ in 0..200 {
@@ -915,7 +921,11 @@ fn a_click_does_not_move_the_page() {
     let start = top();
     let before = fixture.settings();
     fixture.click(last.x + last.width - 20.0, last.y + 14.0);
-    assert!(fixture.settings() != before);
+    let focus = fixture.focus();
+    assert!(
+        fixture.settings() != before,
+        "{last:?} above {bottom}, focus on {focus:?}"
+    );
     assert_eq!(fixture.kind(), SettingKind::Switch);
     wait(500);
     assert!((top() - start).abs() < 0.5, "{} {start}", top());
@@ -924,21 +934,22 @@ fn a_click_does_not_move_the_page() {
 #[test]
 fn rings_and_marked_rows_keep_the_same_distance_from_the_edges() {
     let fixture = Fixture::new();
+    let gap = fixture.frame().global::<Theme>().get_gap();
     for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
         fixture.resize(width, height);
         fixture.go_to("history");
         let page = fixture.page();
         fixture.tab_to("max-clips", "");
         let ring = fixture.spot();
-        assert_eq!(ring.x, page.x + 8.0);
+        assert_eq!(ring.x, page.x + gap);
         assert_eq!(ring.x + ring.width, width - 12.0);
         for mark in fixture.by_id("ScrollMark::mark") {
             let mark = area(&mark);
             let (left, right) = (mark.x, mark.x + mark.width);
-            assert!(right < page.x && left > page.x - 9.0 || left > ring.x + ring.width);
+            assert!(right < page.x && left > page.x - 1.0 - gap || left > ring.x + ring.width);
         }
         let row = area(&fixture.by_id("Sections::marked")[0]);
-        assert_eq!((row.x, row.x + row.width), (8.0, page.x - 1.0 - 8.0));
+        assert_eq!((row.x, row.x + row.width), (gap, page.x - 1.0 - gap));
     }
 }
 
@@ -1053,7 +1064,7 @@ fn a_screen_reader_gets_role_state_and_description_once() {
     let said = compact.accessible_description().unwrap();
     assert!(said.ends_with(&format!("The history is in {}.", path.display())));
     let left = fixture.part(AccessibleRole::List, "Sections");
-    assert_eq!(left.accessible_item_count(), Some(7));
+    assert_eq!(left.accessible_item_count(), Some(fixture.all().len()));
     let history = fixture.part(AccessibleRole::ListItem, "History");
     assert_eq!(history.accessible_item_index(), Some(0));
     assert_eq!(history.accessible_item_selected(), Some(true));
@@ -1570,14 +1581,16 @@ fn a_changed_history_brings_a_new_number_and_a_new_pause() {
 fn fewer_backups_ask_like_a_limit() {
     let fixture = Fixture::new();
     let kept = || fixture.settings().scheduled_backup.keep;
+    // Nobody can count them without the list of them.
+    fs::create_dir(fixture.app.dir.path().join("backup-id")).unwrap();
     fixture.tab_to("scheduled-backup", "keep");
     for (keys, want) in [
         (&[Key::Return][..], 5),
         (&[Key::RightArrow, Key::Return], 2),
     ] {
         fixture.enter("2");
-        // Nothing counts them yet.
-        fixture.part(AccessibleRole::Text, "Older backups could be deleted.");
+        let asks = "Older backups could be deleted.";
+        fixture.until(|| fixture.has(AccessibleRole::Text, asks));
         fixture.part(AccessibleRole::Button, "Keep 5");
         assert_eq!(kept(), 5);
         fixture.settle();
@@ -1591,6 +1604,15 @@ fn fewer_backups_ask_like_a_limit() {
     }
     fixture.enter("3");
     assert_eq!(kept(), 3);
+}
+
+#[test]
+fn fewer_backups_need_no_question_if_there_are_none() {
+    let fixture = Fixture::new();
+    fixture.tab_to("scheduled-backup", "keep");
+    fixture.enter("2");
+    fixture.until(|| fixture.settings().scheduled_backup.keep == 2);
+    assert!(!fixture.has(AccessibleRole::Button, "Keep 5"));
 }
 
 #[test]

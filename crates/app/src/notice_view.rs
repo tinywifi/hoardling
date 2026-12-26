@@ -18,7 +18,7 @@ pub fn notice(cause: Cause, text: &str) -> Notice {
         UnreadSettings | BrokenRule | RecordingNotResumed | NotSaved | SettingsNotSaved
         | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved => Kind::Failure,
         CopyNotSaved | HistoryTrouble | NotDone | NotPasted | Hotkey(_) | WinVNotChanged
-        | LoginNotChecked | SearchFailed => Kind::FailedOperation,
+        | LoginNotChecked | SearchFailed | Backup => Kind::FailedOperation,
         SearchCutShort | Reading | ThemeFile => Kind::Standing,
         _ => Kind::News,
     };
@@ -26,7 +26,7 @@ pub fn notice(cause: Cause, text: &str) -> Notice {
         Paused => Some("pause"),
         UnreadSettings | BrokenRule | RecordingNotResumed | NotSaved | SettingsNotSaved
         | NewHistory | NotPasted | Hotkey(_) | SessionNotWatched | SettingsProblem | Started
-        | OpenFolder | CommandLine => Some("status"),
+        | OpenFolder | CommandLine | Backup => Some("status"),
         LoginEntry | HeldLimit => Some("settings"),
         PrivateNotRemoved => Some("dismiss"),
         _ => None,

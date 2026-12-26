@@ -10,7 +10,7 @@ use hoardling::{Commands, Frame, Screen, help};
 use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::{Blocked, Event, Platform};
-use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+use i_slint_backend_testing::{AccessibleRole, ElementQuery, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Global};
 use std::sync::mpsc::{self, Sender};
@@ -105,8 +105,13 @@ impl App {
     /// With the pointer, in the middle of the row.
     fn click(&self, row: usize) {
         let window = self.window();
-        let rows = ElementHandle::find_by_element_type_name(&window, "Clip");
-        let row = rows.into_iter().nth(row).expect("a row");
+        let rows = ElementQuery::from_root(&window)
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all();
+        let mut rows = rows.into_iter();
+        let row = rows
+            .find(|found| found.accessible_item_index() == Some(row))
+            .expect("a row");
         let (at, size) = (row.absolute_position(), row.size());
         let position =
             slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);

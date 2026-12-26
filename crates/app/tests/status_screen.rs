@@ -8,6 +8,7 @@ use hoardling::health::{
     self, Event, Health, HotkeyFault, ListenerFault, NotSaved, OpenFolder, Recording,
     SettingsFault, Unlogged, WhyNoHotkey,
 };
+use hoardling::help::is_later;
 use hoardling::lang::Lang;
 use hoardling::screens::status::{Rows, fill, row};
 use hoardling::settings::Every;
@@ -745,7 +746,8 @@ fn every_line_of_every_point_is_on_the_page() {
                 assert!(texts.contains(line), "{}: {line}", point.id);
             }
         }
-        for fact in &page.facts {
+        // This version has no sync, so the screen leaves that fact out.
+        for fact in page.facts.iter().filter(|fact| !is_later(fact.id)) {
             let line = format!("{}: {}", fact.name, fact.value);
             assert!(texts.contains(&line), "{line}");
         }

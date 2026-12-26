@@ -71,6 +71,21 @@ fn one_notice_is_drawn_and_a_button_goes_to_the_others() {
 }
 
 #[test]
+fn a_command_that_is_refused_says_so_at_once() {
+    let app = open(Look::Sheet);
+    for older in [Cause::NotPasted, Cause::Done] {
+        app.view.tell(older, "Older.");
+        settle();
+        assert_eq!(notice(&app), "Older.");
+        app.view.tell(Cause::CommandRefused, "Refused.");
+        settle();
+        assert_eq!(notice(&app), "Refused.");
+        app.view.end_notice(Cause::CommandRefused);
+        app.view.end_notice(older);
+    }
+}
+
+#[test]
 fn the_button_of_a_new_history_opens_the_status_and_ends_it() {
     let app = open(Look::Sheet);
     app.view.tell(Cause::NewHistory, "This is a new history.");

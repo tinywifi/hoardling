@@ -1,6 +1,7 @@
 //! The settings screen in the window. `settings_view` says what it lists and what a change does.
 
 use super::{Head, News, Page};
+use crate::backups::count_removed;
 use crate::commands::Here;
 use crate::data_folder::HISTORY;
 use crate::health::Problem;
@@ -22,7 +23,6 @@ use crate::{
     Frame, Help, KeyHint, MainWindow, Screen, SettingKind, SettingLine, SettingRow, SettingsNotice,
     SettingsSection, help,
 };
-use hoardling_core::Store;
 use hoardling_sys::volume;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
@@ -77,25 +77,35 @@ pub(crate) fn count(view: &Rc<View>) {
         return;
     }
     lasting.counting.set(true);
+    let (mut clips, mut backups) = (Vec::new(), None);
+    for with in wanted {
+        match with {
+            ToCount::Clips(with) => clips.push(with),
+            ToCount::Backups(with) => backups = Some(with),
+        }
+    }
+    let Some(with) = backups else {
+        return count_clips(view, clips, Vec::new());
+    };
+    let backup = with.scheduled_backup.clone();
+    count_removed(view, backup, move |view, lost| {
+        count_clips(view, clips, vec![(with, lost)]);
+    });
+}
+
+type Counted = (stored::Settings, Option<u64>);
+
+fn count_clips(view: &View, wanted: Vec<stored::Settings>, mut found: Vec<Counted>) {
     view.send(Job::Read(Box::new(move |store| {
-        let found = wanted.into_iter().map(|with| look_up(store, with));
-        let found: Vec<_> = found.collect();
+        found.extend(wanted.into_iter().map(|with| {
+            let lost = store.and_then(|s| s.over_limits(&worker::limits(&with), now_ms()).ok());
+            (with, lost)
+        }));
         Box::new(move |view| counted(view, found))
     })));
 }
 
-fn look_up(store: Option<&Store>, with: ToCount) -> (stored::Settings, Option<u64>) {
-    match with {
-        ToCount::Clips(with) => {
-            let lost = store.and_then(|s| s.over_limits(&worker::limits(&with), now_ms()).ok());
-            (with, lost)
-        }
-        // `BackupPlan::would_remove` has the number, and nothing makes one yet.
-        ToCount::Backups(with) => (with, None),
-    }
-}
-
-fn counted(view: &Rc<View>, found: Vec<(stored::Settings, Option<u64>)>) {
+fn counted(view: &Rc<View>, found: Vec<Counted>) {
     let lasting = &view.settings_screen;
     lasting.counting.set(false);
     lasting.waits.stop();

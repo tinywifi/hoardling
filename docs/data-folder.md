@@ -79,6 +79,9 @@ another computer can read your clips from an NTFS drive too.
 Two accounts cannot share one data folder. To take clips to another account or computer, use
 "Export clips".
 
+The empty file `hoardling.db.lock` beside the history keeps a second Hoardling away while a backup is
+restored. It stays there.
+
 ## Backups
 
 Scheduled backups go into a folder you choose. Hoardling does not change who can open that
@@ -95,6 +98,10 @@ are four exceptions:
 
 To restore a backup from an NTFS drive on another computer, make your account there its owner
 and give it full control first.
+
+A backup holds no text that you have deleted. So Hoardling makes none while clips you deleted can
+still be brought back with undo, or are still being cleared out of the history. Only if the file of
+the history is damaged can parts of deleted text stay in it for good, and then in a backup as well.
 
 A backup is first written into the data folder as `backup-copy` and copied from there, so that
 somebody who can change files in the backup folder never gets what is in it. The drive with the
@@ -129,6 +136,12 @@ sticks, keeps no owners, and on a network drive Hoardling cannot be sure of them
 write there can add a history of their own, and Hoardling may even propose it, as the newest one or
 as the one from before clips were lost. So choose a backup there only if you know its date and its
 number of clips.
+
+A backup is copied into the data folder and checked there before it takes the place of your
+history, which needs free space for that copy. The history from before is never deleted. It stays
+in the data folder as `hoardling.db.kept-` and a time. Files that begin with `hoardling.db.restore`
+are there while a backup is restored. If Hoardling was ended in the middle, the next start finishes
+the restore or deletes them.
 
 ## Files you export
 

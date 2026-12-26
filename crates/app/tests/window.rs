@@ -890,7 +890,8 @@ fn of_kind(kind: PreviewKind) -> ClipRow {
     }
 }
 
-const WAYS: &str = "Preview, Places, Commands, Actions, Close";
+// Sheet shows the clip all the time, so nothing offers a preview.
+const WAYS: &str = "Places, Commands, Actions";
 
 #[test]
 fn footer_follows_the_selected_clip() {
@@ -915,7 +916,8 @@ fn footer_follows_the_selected_clip() {
         row.pinned = pinned;
         fixture.set_rows(vec![of_kind(Prose), row]);
         fixture.window.set_selected(1);
-        assert_eq!(fixture.actions(), format!("{actions}, {WAYS}"), "{kind:?}");
+        let all = format!("{actions}, {WAYS}, Close");
+        assert_eq!(fixture.actions(), all, "{kind:?}");
         let keep = fixture.hints().iter().find(|hint| hint.id == "keep");
         assert_eq!(keep.unwrap().key, format!("{ctrl}+K"));
     }
@@ -994,7 +996,8 @@ fn footer_speaks_of_all_selected_clips() {
         rows[1].marked = false;
         fixture.set_rows(rows);
         fixture.window.set_selected(1);
-        assert_eq!(fixture.actions(), format!("{actions}, {WAYS}"));
+        let all = format!("{actions}, {WAYS}, Clear selection");
+        assert_eq!(fixture.actions(), all);
     }
 }
 

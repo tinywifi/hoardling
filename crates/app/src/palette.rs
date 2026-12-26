@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(marks("pas en"), [0..3, 16..18]);
         assert_eq!(marks("ress"), [11..15]);
         assert_eq!(marks("pa paste"), [0..5]);
-        assert!(marks("sends").is_empty());
+        assert!(marks("message").is_empty());
         let german = open_in("de", |id| {
             if id == "paste" {
                 Applies::Yes
