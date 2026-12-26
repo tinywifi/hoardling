@@ -306,7 +306,7 @@ fn too_many(app: &App, old: &str, new: &str) -> String {
 fn cut_short(rows: &Rows) -> bool {
     (0..rows.len()).any(|at| {
         matches!(
-            rows.row(at),
+            rows.row(at, None),
             Some(Row::Line { change, cut_start, cut_end, .. })
                 if change != Change::Same && (cut_start || cut_end)
         )
