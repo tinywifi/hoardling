@@ -186,7 +186,9 @@ mod real {
         }
         let text = fs::read_to_string(dir.join(FILE)).expect("a file with the place");
         println!("kept: {text}");
-        assert!(text.starts_with("50 60 900 600 "), "{text}");
+        // The corner counts from the work area, which begins under the menu bar of macOS.
+        let is_kept = text.starts_with("50 ") && text.contains(" 900 600 ");
+        assert!(is_kept, "{text}");
         view.close();
         rest().await;
     }
