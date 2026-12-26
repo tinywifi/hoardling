@@ -739,8 +739,11 @@ fn the_end_of_a_clean_up_that_was_asked_for_is_told_when_the_file_is_small() {
     let look = move || {
         let (tell, path) = (tell.clone(), path.clone());
         let look: worker::Look = Box::new(move |store| {
-            let size = fs::metadata(&path).unwrap().len();
-            tell.send((store.is_some(), size)).unwrap();
+            // What was just stored can be only in the log.
+            let files = [path.clone(), path.with_extension("db-wal")];
+            let sizes = files.map(|file| fs::metadata(file).map_or(0, |file| file.len()));
+            tell.send((store.is_some(), sizes.iter().sum::<u64>()))
+                .unwrap();
             nothing()
         });
         Job::Compact(look)
