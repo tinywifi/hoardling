@@ -875,7 +875,10 @@ fn a_backup_that_is_put_back_never_gets_the_log_of_the_old_history() {
                 Store::start_anew(&path, &key),
             ] {
                 let refused = opened.err();
-                assert!(matches!(refused, Some(Error::NotEncrypted)), "{refused:?}");
+                assert!(
+                    matches!(refused, Some(Error::NotEncrypted { .. })),
+                    "{refused:?}"
+                );
             }
             assert!(files_in(dir.path()) == before, "{what}");
             if gone {
@@ -930,7 +933,10 @@ fn a_backup_that_cannot_be_encrypted_is_still_not_opened_unasked() {
         assert!(files_in(dir.path())["clips.db.key"] == before["clips.db.key"]);
         for _ in 0..2 {
             let refused = Store::open(&path).err();
-            assert!(matches!(refused, Some(Error::NotEncrypted)), "{refused:?}");
+            assert!(
+                matches!(refused, Some(Error::NotEncrypted { .. })),
+                "{refused:?}"
+            );
         }
         drop(other);
     }
@@ -1041,7 +1047,7 @@ fn opening_a_readable_history_never_deletes_the_key_file_of_another() {
         let said = Store::open(&path).err();
         assert!(holds(dir.path(), &sample().key_file), "{left}: {said:?}");
         assert!(
-            matches!(said, Some(Error::NotEncrypted)),
+            matches!(said, Some(Error::NotEncrypted { .. })),
             "{left}: {said:?}"
         );
     }
@@ -1070,7 +1076,10 @@ fn the_last_readable_copy_never_gets_the_log_of_the_encrypted_history() {
         fs::remove_file(&path).unwrap();
         fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
         let first = Store::open(&path).err();
-        assert!(matches!(first, Some(Error::NotEncrypted)), "{first:?}");
+        assert!(
+            matches!(first, Some(Error::NotEncrypted { .. })),
+            "{first:?}"
+        );
         let opened = if encrypt {
             lock::encrypt(&path, "another")
                 .map_err(Error::Lock)
@@ -1090,21 +1099,39 @@ fn the_last_readable_copy_never_gets_the_log_of_the_encrypted_history() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+// Another Hoardling is at work on the history just then.
+fn closed_by_a_refused_change(path: &Path) -> Store {
+    let mut store = open(path);
+    let lock_file = fs::File::open(path.with_extension("db.lock")).unwrap();
+    let other = lock::hold_lock(lock_file).unwrap();
+    assert!(store.decrypt().closed.is_some());
+    drop(other);
+    store
+}
+
 // Without its first page the history cannot be opened, but its other pages are newer than the copy.
 #[test]
 fn an_old_readable_copy_does_not_replace_a_newer_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = encrypted(dir.path());
-    killed_after("mark", &path);
-    lose_the_first_page(&path);
-    let newer = fs::read(&path).unwrap();
-    fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
-    let said = Store::open(&path).err();
-    assert!(
-        holds(dir.path(), &newer),
-        "{said:?} {:?}",
-        names(dir.path())
-    );
+    for is_closed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        let store = is_closed.then(|| closed_by_a_refused_change(&path));
+        killed_after("mark", &path);
+        lose_the_first_page(&path);
+        let newer = fs::read(&path).unwrap();
+        fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
+        let said = match store {
+            Some(mut store) => store.open_again().err(),
+            None => Store::open(&path).err(),
+        };
+        // It has to be named as well, because the person is asked now, and nothing else tells of it.
+        match said {
+            Some(Error::NotEncrypted {
+                recovered_from: Some(kept),
+            }) => assert!(fs::read(kept).unwrap() == newer),
+            said => panic!("{said:?} {:?}", names(dir.path())),
+        }
+    }
 }
 
 #[test]
@@ -1530,7 +1557,7 @@ fn a_backup_never_costs_the_copies_that_a_change_has_left() {
         fs::write(dir.path().join("clips.db.new"), copy).unwrap();
         for _ in 0..2 {
             let said = Store::open(&path).err();
-            assert!(matches!(said, Some(Error::NotEncrypted)), "{said:?}");
+            assert!(matches!(said, Some(Error::NotEncrypted { .. })), "{said:?}");
             assert!(holds(dir.path(), copy));
             assert!(is_aside(dir.path(), &[("", &sample().encrypted)]));
         }
@@ -1601,7 +1628,7 @@ fn a_store_that_is_closed_while_another_hoardling_changes_it_does_not_call_it_da
     drop(other);
     lock::decrypt(&path, &key).unwrap();
     let said = store.open_again().err();
-    assert!(matches!(said, Some(Error::NotEncrypted)), "{said:?}");
+    assert!(matches!(said, Some(Error::NotEncrypted { .. })), "{said:?}");
 }
 
 #[test]
@@ -1963,7 +1990,7 @@ fn what_the_other_program_does() {
             Store::open_with(&path, &lock::unlock(&path, PASSWORD).unwrap())
         }
         // One that was killed while it encrypted leaves its key file.
-        Err(Error::NotEncrypted) => {
+        Err(Error::NotEncrypted { .. }) => {
             let _ = lock::stay_readable(&path);
             Store::open(&path)
         }
@@ -2307,7 +2334,7 @@ fn three_that_add_and_change_and_are_killed_lose_no_clip() {
     errors.dedup();
     println!("{errors:#?}");
     println!("left: {:?}", names(dir.path()));
-    if matches!(Store::open(&path), Err(Error::NotEncrypted)) {
+    if matches!(Store::open(&path), Err(Error::NotEncrypted { .. })) {
         lock::stay_readable(&path).unwrap();
     }
     let store = match Store::open(&path) {

@@ -198,7 +198,13 @@ pub enum Error {
     /// that nothing is recorded in it before the person has decided. Next is
     /// [`encrypt`](crate::lock::encrypt) and then [`Store::open_with`], or
     /// [`stay_readable`](crate::lock::stay_readable) and then [`Store::open`].
-    NotEncrypted,
+    NotEncrypted {
+        /// The damaged history that was set aside last, if there is one. When a history
+        /// has lost its beginning, an old readable copy takes its place, and the newer
+        /// clips are only in the damaged one. The person has to be told now, because
+        /// nothing names it after this decision.
+        recovered_from: Option<PathBuf>,
+    },
     /// What went wrong with the key or the encryption, or while a history was
     /// opened. Only `Damaged` and `KeyDoesNotFit` say something about the history
     /// itself, so only then offer to start a new one. Nothing was changed, with one
@@ -230,7 +236,7 @@ impl fmt::Display for Error {
             }
             Error::NotSetAside => write!(f, "that is not a history that was set aside"),
             Error::NeedsPassword { .. } => write!(f, "the history needs its password"),
-            Error::NotEncrypted => write!(f, "the history is not encrypted any more"),
+            Error::NotEncrypted { .. } => write!(f, "the history is not encrypted any more"),
             Error::Lock(e) => write!(f, "{e}"),
         }
     }
@@ -431,10 +437,8 @@ impl Store {
 
     fn open_readable(path: &Path) -> Result<Opened, Error> {
         let (found, _alone) = clean_up(path)?;
-        let last = last_aside(path);
         // For when the last start ended before it had made a new history.
-        let damaged = last.iter().find(|last| last.damaged);
-        let damaged = damaged.map(|last| last.path.clone());
+        let damaged = last_damaged(path);
         if found != Found::Plain {
             return Err(Error::NeedsPassword {
                 found,
@@ -443,12 +447,14 @@ impl Store {
             });
         }
         if with_ending(path, ".key").try_exists()? {
-            return Err(Error::NotEncrypted);
+            return Err(Error::NotEncrypted {
+                recovered_from: damaged,
+            });
         }
         if !is_plain(path)? {
             return Err(Error::NotPlain);
         }
-        keep_leftovers(path, last.as_ref())?;
+        keep_leftovers(path)?;
         let store = match Self::open_file(path, None, true, damaged) {
             Err(Error::Db(e)) if is_damage(&e) => {
                 // It may have been replaced since the first look.
@@ -541,8 +547,7 @@ impl Store {
             let name = kept.clone().unwrap_or_else(|| free_name(path, "kept"));
             take_along(&copy, &name)?;
         }
-        let damaged = || last_aside(path).filter(|last| last.damaged);
-        let aside = kept.or_else(|| Some(damaged()?.path));
+        let aside = kept.or_else(|| last_damaged(path));
         Self::open_file(path, Some(key), true, aside)?.opened(path)
     }
 
@@ -607,7 +612,11 @@ impl Store {
                     plain_copy: lock::plain_copy(path),
                 });
             }
-            (Found::Plain, Some(_)) if has_content(path) => return Err(Error::NotEncrypted),
+            (Found::Plain, Some(_)) if has_content(path) => {
+                return Err(Error::NotEncrypted {
+                    recovered_from: last_damaged(path),
+                });
+            }
             _ => {}
         }
         self.conn.open_again().map_err(by_kind)?;
@@ -2039,6 +2048,12 @@ fn last_aside(path: &Path) -> Option<Aside> {
     aside.max_by_key(|aside| (aside.ms <= now, aside.ms, aside.damaged))
 }
 
+// None as well if the last one was not damaged.
+fn last_damaged(path: &Path) -> Option<PathBuf> {
+    let last = last_aside(path).filter(|last| last.damaged);
+    last.map(|last| last.path)
+}
+
 // A readable copy that went along with a history from `path`.
 pub(crate) fn readable_aside(path: &Path) -> Option<PathBuf> {
     let history = path.file_name()?.to_str()?;
@@ -2056,7 +2071,7 @@ fn files_beside(path: &Path) -> Option<impl Iterator<Item = PathBuf>> {
 // What belongs to a history has to stay when the history itself is missing or
 // empty, for example after a crash in the middle of `move_history`. SQLite would
 // delete the log, and the key would be taken for one of the new history.
-fn keep_leftovers(path: &Path, last: Option<&Aside>) -> std::io::Result<()> {
+fn keep_leftovers(path: &Path) -> std::io::Result<()> {
     let there = |ending: &&str| with_ending(path, ending).exists();
     let mut left: Vec<&str> = ENDINGS[1..].iter().copied().filter(there).collect();
     if left.is_empty() {
@@ -2070,11 +2085,11 @@ fn keep_leftovers(path: &Path, last: Option<&Aside>) -> std::io::Result<()> {
             None
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            last.filter(|last| left.iter().all(|ending| belongs_to(last, path, ending)))
+            last_aside(path).filter(|last| left.iter().all(|ending| belongs_to(last, path, ending)))
         }
         Err(e) => return Err(e),
     };
-    let to = to.map_or_else(|| free_name(path, "left"), |last| last.path.clone());
+    let to = to.map_or_else(|| free_name(path, "left"), |last| last.path);
     move_history(path, &to, &left).map(drop)
 }
 
@@ -2356,7 +2371,7 @@ mod tests {
                 assert_eq!(opened.plain_copy, None);
                 opened.store
             }
-            Err(Error::NotEncrypted) => {
+            Err(Error::NotEncrypted { .. }) => {
                 lock::stay_readable(path).unwrap();
                 Store::open(path).unwrap().store
             }
@@ -2563,7 +2578,10 @@ mod tests {
         let opened = Store::open(&path).err();
         let kept = files_in(dir.path()).into_values().any(|file| file == other);
         assert!(kept, "the only key of another history is gone");
-        assert!(matches!(opened, Some(Error::NotEncrypted)), "{opened:?}");
+        assert!(
+            matches!(opened, Some(Error::NotEncrypted { .. })),
+            "{opened:?}"
+        );
     }
 
     // What a crash at each step of a change would leave.
