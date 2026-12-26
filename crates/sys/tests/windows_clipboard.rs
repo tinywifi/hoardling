@@ -2,8 +2,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::env;
-use std::io::Write;
-use std::process::Command;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
@@ -17,14 +17,16 @@ use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRES
 use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardFormatNameW, GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE,
-    PeekMessageW, RegisterClassW, WM_RENDERFORMAT, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW,
+    GetWindowThreadProcessId, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+    WM_RENDERFORMAT, WNDCLASSW,
 };
 use windows::core::{PCSTR, PCWSTR, w};
 
@@ -248,6 +250,20 @@ fn page(fragment: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Of the clipboard that is open. Nothing if there is no memory behind the format.
+fn raw_data(id: u32) -> Option<Vec<u8>> {
+    unsafe {
+        let global = HGLOBAL(GetClipboardData(id).ok()?.0);
+        let ptr = GlobalLock(global);
+        if ptr.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(ptr as *const u8, GlobalSize(global)).to_vec();
+        let _ = GlobalUnlock(global);
+        Some(bytes)
+    }
+}
+
 // Reads back the memory formats that tests care about.
 fn raw_formats() -> Vec<(u32, Vec<u8>)> {
     open_clipboard(None);
@@ -260,18 +276,8 @@ fn raw_formats() -> Vec<(u32, Vec<u8>)> {
                 break;
             }
             let memory = matches!(id, CF_UNICODETEXT | 15 | 8 | CF_DIBV5) || id >= 0xC000;
-            if !memory {
-                continue;
-            }
-            let Ok(handle) = GetClipboardData(id) else {
-                continue;
-            };
-            let global = HGLOBAL(handle.0);
-            let ptr = GlobalLock(global);
-            if !ptr.is_null() {
-                let bytes = std::slice::from_raw_parts(ptr as *const u8, GlobalSize(global));
-                out.push((id, bytes.to_vec()));
-                let _ = GlobalUnlock(global);
+            if memory && let Some(data) = raw_data(id) {
+                out.push((id, data));
             }
         }
         CloseClipboard().unwrap();
@@ -1535,6 +1541,130 @@ fn a_delivery_to_another_program_does_not_look_like_a_new_copy() {
         is_the_same &= (taken, events) == (promised, 0);
     }
     assert!(is_the_same, "a delivery changes the number or is told");
+}
+
+/// The owner and the formats, without asking for a text that is only promised.
+fn describe(program: u32) -> String {
+    let owner = unsafe { GetClipboardOwner() }.ok().map(|window| {
+        let (mut class, mut process) = ([0; 64], 0);
+        let len = unsafe { GetClassNameW(window, &mut class) } as usize;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+        let whose = match process {
+            0 => "of nobody",
+            id if id == program => "of the program",
+            _ => "of another program",
+        };
+        format!("{} {whose}", String::from_utf16_lossy(&class[..len]))
+    });
+    let is_unfinished = clipboard::may_be_unfinished();
+    open_clipboard(None);
+    let mut formats = Vec::new();
+    let mut id = 0;
+    loop {
+        id = unsafe { EnumClipboardFormats(id) };
+        if id == 0 {
+            break;
+        }
+        let mut name = [0; 64];
+        let len = unsafe { GetClipboardFormatNameW(id, &mut name) } as usize;
+        let name = String::from_utf16_lossy(&name[..len]);
+        formats.push(match &*name {
+            "" => id.to_string(),
+            "DataObject" | "Ole Private Data" => match raw_data(id) {
+                None => format!("{name} (no handle)"),
+                Some(data) if data.iter().all(|byte| *byte == 0) => {
+                    format!("{name} ({} bytes, all 0)", data.len())
+                }
+                Some(data) => format!("{name} ({} bytes)", data.len()),
+            },
+            _ => name,
+        });
+    }
+    unsafe { CloseClipboard() }.unwrap();
+    format!(
+        "owner {}, unfinished {is_unfinished}, formats {}",
+        owner.as_deref().unwrap_or("none"),
+        formats.join(", ")
+    )
+}
+
+/// Only prints, for what only a real system can tell: whether the delivery at the end of a program
+/// can be told from a new copy.
+#[test]
+fn an_ole_copy_until_its_program_has_ended() {
+    let _turn = serial();
+    let count = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&count);
+    let _listener = Listener::new(Box::new(move || seen.set(seen.get() + 1))).unwrap();
+    // With the events since the last look.
+    let look = || {
+        let start = Instant::now();
+        pump_until(|| start.elapsed() > Duration::from_millis(500));
+        (clipboard::change_number(), count.take())
+    };
+    for (case, at_once, at_the_end) in [
+        ("delivered at the end", false, true),
+        ("delivered at once", true, false),
+        ("never delivered", false, false),
+    ] {
+        raw_set(&[]);
+        look();
+        // It goes on when one of these is deleted.
+        let (copied, delivered) = (
+            tempfile::NamedTempFile::new().unwrap(),
+            tempfile::NamedTempFile::new().unwrap(),
+        );
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             Add-Type -Namespace Test -Name Ole -MemberDefinition \
+             '[DllImport(\"ole32.dll\")] public static extern int OleFlushClipboard();'; \
+             function Wait-While($file) {{ while (Test-Path $file) {{ \
+             [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }} }}; \
+             [Windows.Forms.Clipboard]::SetDataObject('promised', ${at_once}); \
+             [Console]::Out.WriteLine('copied'); \
+             Wait-While '{}'; \
+             if (${at_the_end}) {{ [void][Test.Ole]::OleFlushClipboard() }}; \
+             [Console]::Out.WriteLine('delivered'); \
+             Wait-While '{}'",
+            copied.path().display(),
+            delivered.path().display(),
+        );
+        let mut program = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = program.id();
+        let lines = BufReader::new(program.stdout.take().unwrap()).lines();
+        let (send, words) = mpsc::channel();
+        thread::spawn(move || {
+            lines
+                .map_while(Result::ok)
+                .try_for_each(|line| send.send(line))
+        });
+        let wait_for = |word: &str| {
+            let said = words.recv_timeout(Duration::from_secs(60));
+            assert_eq!(said.as_deref(), Ok(word), "{case}");
+        };
+        let print = |stage: &str| {
+            let (number, events) = look();
+            let state = describe(id);
+            // Looking must not have changed anything.
+            let after = clipboard::change_number();
+            report(&format!(
+                "OLE copy, {case}, {stage}: number {number}, then {after}, {events} events, {state}"
+            ));
+        };
+
+        wait_for("copied");
+        print("copied");
+        copied.close().unwrap();
+        wait_for("delivered");
+        print("before the end");
+        delivered.close().unwrap();
+        program.wait().unwrap();
+        print("ended");
+    }
 }
 
 // The previous owner gets a message when we empty the clipboard. Here it owns
