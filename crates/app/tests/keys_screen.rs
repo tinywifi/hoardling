@@ -54,7 +54,7 @@ impl Fixture {
     fn in_language(language: &str) -> Self {
         let mut store = Store::in_memory().unwrap();
         let clip = match store.add(&capture("Best regards, Mira Holub")).unwrap() {
-            Added::New(id) | Added::Moved(id) => id,
+            Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
             Added::TooLarge => panic!("too large"),
         };
         let group = store.add_group(None, "Invoices").unwrap();

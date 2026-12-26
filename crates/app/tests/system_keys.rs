@@ -122,7 +122,7 @@ fn two_hotkeys_on_the_same_keys_are_told_at_the_start() {
 
 fn add(store: &mut Store, text: &str) -> ClipId {
     match store.add(&capture(text)).unwrap() {
-        Added::New(id) | Added::Moved(id) => id,
+        Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
         Added::TooLarge => panic!("too large"),
     }
 }
