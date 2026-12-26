@@ -308,7 +308,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::History, "max-history-mb", "Size of the history", "Deletes the oldest clips above this amount of data for good, and counts only those that can go. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }),
     setting(Area::History, "kind-limits", "Limits by kind", "Deletes images, files or other clips for good after their own number of days, which counts instead of “Keep history for”. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::List).not_measured(),
     setting(Area::History, "max-clip-mb", "Maximum clip size", "Copies above this size are not saved. You are told when that happens.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: false }).not_measured(),
-    setting(Area::History, "clear-on-quit", "Clear history when quitting", "Deletes the history for good when Hoardling closes. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Switch),
+    setting(Area::History, "clear-on-quit", "Clear history when quitting", "Deletes the history for good when Hoardling closes, unless it is locked. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Switch),
     command(Area::History, "history-size", "Size on disk", "Shows where the history is stored, how large it is and which clips take the most space."),
     command(Area::History, "compact", "Compact the history file", "Gives the space of deleted clips back to the disk. This can take a while with a large history.").not_measured(),
     setting(Area::History, "kept-first", "Kept clips first", "Lists every kept clip at the top, not only the pinned ones.", Control::Switch),

@@ -179,9 +179,18 @@ fn cancel_leaves_the_history_alone() {
     assert_eq!(clips(&app), ["mine"]);
 }
 
-#[test]
-fn the_end_of_hoardling_stops_an_import_and_saves_what_was_copied_meanwhile() {
-    let app = app_on(&["mine"], Settings::default());
+/// What is left of a kept clip, a long import and a copy that was made during it.
+fn after_an_end_during_an_import(clear_on_quit: bool, end: fn(&App)) -> Vec<String> {
+    let settings = Settings {
+        clear_on_quit,
+        ..Settings::default()
+    };
+    let app = app_on(&["mine"], settings);
+    app.view.send(Job::With(Box::new(|store| {
+        let id = store.recent(1, None).unwrap()[0].id;
+        store.set_keep(&[id], true).unwrap();
+        Box::new(|_| {})
+    })));
     let folder = tempfile::tempdir().unwrap();
     let texts: Vec<String> = (0..20_000).map(|n| format!("clip {n}")).collect();
     let texts: Vec<_> = texts.iter().map(|text| Some(text.as_str())).collect();
@@ -193,9 +202,58 @@ fn the_end_of_hoardling_stops_an_import_and_saves_what_was_copied_meanwhile() {
         with(app, |data| data.get_progress()) >= 0.0
     });
     app.copy("new");
-    app.view.finish();
+    end(&app);
+    stored(&app)
+}
+
+/// Once the app has ended.
+fn stored(app: &App) -> Vec<String> {
     let store = Store::open(&app.dir.path().join(HISTORY)).unwrap().store;
-    assert_eq!(store.clips().unwrap(), 2);
+    let rows = store.recent(10, None).unwrap();
+    rows.into_iter().map(|row| row.preview).collect()
+}
+
+#[test]
+fn the_end_of_hoardling_stops_an_import_and_saves_what_was_copied_meanwhile() {
+    let left = after_an_end_during_an_import(false, |app| app.view.finish());
+    assert_eq!(left, ["new", "mine"]);
+}
+
+#[test]
+fn quitting_during_an_import_clears_the_history_if_the_person_wants_that() {
+    let quit = |app: &App| {
+        app.view.quit();
+        // Waits for the end, which the event loop does otherwise.
+        app.view.make_way_at_once();
+    };
+    for clears in [false, true] {
+        let left = after_an_end_during_an_import(clears, quit);
+        let expected: &[&str] = if clears { &["mine"] } else { &["new", "mine"] };
+        assert_eq!(left, expected);
+    }
+    // The next copy of Hoardling goes on with all of it.
+    let left = after_an_end_during_an_import(true, |app| app.view.make_way_at_once());
+    assert_eq!(left, ["new", "mine"]);
+}
+
+#[test]
+fn clearing_at_the_end_takes_imported_clips_and_leaves_backups() {
+    let settings = Settings {
+        clear_on_quit: true,
+        ..Settings::default()
+    };
+    let app = app_on(&["mine"], settings);
+    let folder = tempfile::tempdir().unwrap();
+    import(&app, &ditto(folder.path(), &[Some("one"), Some("two")]));
+    with(&app, |data| data.invoke_back());
+    let backup = folder.path().join("mine.db");
+    app.fake.choose(Some(backup.clone()));
+    begin(&app, TransferAction::BackupNow);
+    assert_eq!(outcome(&app), ["The backup was made."]);
+    app.view.finish();
+    assert!(stored(&app).is_empty());
+    let kept = Store::open(&backup).unwrap().store;
+    assert_eq!(kept.clips().unwrap(), 3);
 }
 
 #[test]

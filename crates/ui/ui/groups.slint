@@ -203,8 +203,10 @@ export global Groups {
 }
 
 // A button that says beside it what it does, because a person has to know before pressing it.
-component Answer inherits HorizontalLayout {
+component Answer inherits VerticalLayout {
     in property <Help> help;
+    // The words stand below the button, where there is no room beside it.
+    in property <bool> stacked;
     // As wide as the widest button, so that what they do starts at one line.
     in property <length> column;
     out property <length> button-width: button.preferred-width;
@@ -217,29 +219,38 @@ component Answer inherits HorizontalLayout {
         button.focus();
     }
 
-    spacing: 2 * Theme.gap;
+    HorizontalLayout {
+        alignment: root.stacked ? start : stretch;
+        spacing: 2 * Theme.gap;
 
-    VerticalLayout {
-        width: root.column;
-        alignment: start;
+        VerticalLayout {
+            width: root.column;
+            alignment: start;
 
-        button := Button {
-            help: root.help;
-            describes-itself: true;
-            chosen => { root.chosen(); }
+            button := Button {
+                help: root.help;
+                describes-itself: true;
+                chosen => { root.chosen(); }
+            }
+        }
+
+        if !root.stacked: VerticalLayout {
+            horizontal-stretch: 1;
+            // Level with the word in the button.
+            padding-top: 7px;
+
+            Paragraph {
+                accessible-role: none;
+                text: root.help.description;
+                quiet: true;
+            }
         }
     }
 
-    VerticalLayout {
-        horizontal-stretch: 1;
-        // Level with the word in the button.
-        padding-top: 7px;
-
-        Paragraph {
-            accessible-role: none;
-            text: root.help.description;
-            quiet: true;
-        }
+    if root.stacked: Paragraph {
+        accessible-role: none;
+        text: root.help.description;
+        quiet: true;
     }
 }
 
@@ -482,6 +493,7 @@ export component GroupsScreen inherits Rectangle {
 
             if Groups.step == GroupStep.ask: VerticalLayout {
                 property <length> column: max(keep.button-width, delete.button-width, stay.button-width);
+                property <bool> stacked: pane.width < self.column + 160px;
                 property <int> asked: Groups.asked;
 
                 padding-left: Theme.gap;
@@ -514,6 +526,7 @@ export component GroupsScreen inherits Rectangle {
                 keep := Answer {
                     help: Groups.keep-clips;
                     column: parent.column;
+                    stacked: parent.stacked;
                     init => { self.take-focus(); }
                     chosen => { Groups.answer(false); }
                     changed focused => {
@@ -526,6 +539,7 @@ export component GroupsScreen inherits Rectangle {
                 delete := Answer {
                     help: Groups.delete-clips;
                     column: parent.column;
+                    stacked: parent.stacked;
                     chosen => { Groups.answer(true); }
                     changed focused => {
                         if self.focused {
@@ -537,6 +551,7 @@ export component GroupsScreen inherits Rectangle {
                 stay := Answer {
                     help: Groups.back;
                     column: parent.column;
+                    stacked: parent.stacked;
                     chosen => { Groups.left(); }
                     changed focused => {
                         if self.focused {

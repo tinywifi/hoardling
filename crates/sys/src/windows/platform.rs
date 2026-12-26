@@ -109,6 +109,10 @@ impl Platform for Windows {
         Ok(())
     }
 
+    fn set_skipping(&self, text: Option<&str>) -> Result<(), Error> {
+        self.shell.set_skipping(text)
+    }
+
     fn set_tray_words(&self, words: [&str; 3]) {
         self.shell.set_words(words);
     }

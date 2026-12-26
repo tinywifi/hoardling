@@ -900,6 +900,25 @@ fn the_html_of_a_clip_takes_the_place_of_its_text_and_goes_again() {
 }
 
 #[test]
+fn the_html_of_a_clip_is_hidden_with_its_text() {
+    let app = open(Look::Sheet, &["one"]);
+    app.copy_as(vec![
+        format("text/plain", "a secret"),
+        format("text/html", "<b>a secret</b>"),
+    ]);
+    app.view.change_settings(Settings {
+        hide_text: true,
+        ..app.view.settings()
+    });
+    assert!(app.view.run("show-source", false));
+    app.until("the source", |app| {
+        let detail = app.window().get_preview().detail;
+        detail.starts_with("HTML source")
+    });
+    assert!(!app.window().get_preview().text.contains("secret"));
+}
+
+#[test]
 fn a_clip_without_html_says_so_and_keeps_its_preview() {
     let app = open(Look::Glide, &["one"]);
     app.copy_as(vec![format("text/plain", "two")]);
@@ -1011,6 +1030,8 @@ fn a_digit_never_pastes_a_clip_under_a_sentence() {
         for size in [size, least] {
             for at in [0, 5, 8] {
                 let app = twelve(look, size);
+                // Far away, so that the row is built because it is chosen.
+                app.select(11);
                 app.select(at);
                 app.view.tell(Cause::SettingsProblem, long);
                 settle();
@@ -1024,7 +1045,7 @@ fn a_digit_never_pastes_a_clip_under_a_sentence() {
                 for index in first..=last.min(first + 8) {
                     assert!(!is_covered(index), "{look:?}, open {at}: {index}");
                 }
-                assert!(!is_covered(at), "{look:?}: the chosen clip {at}");
+                assert!(!is_covered(at), "{look:?}, {size:?}: the chosen clip {at}");
                 let expected = app.lines()[first as usize].clone();
                 assert_eq!(pasted_by(&app, 1), Some(expected), "{look:?}, open {at}");
             }
@@ -1044,11 +1065,12 @@ fn a_digit_never_pastes_a_clip_under_the_places_or_the_actions() {
                 let clips = window.global::<Clips>();
                 let first = clips.get_first_row();
                 let all = ElementQuery::from_root(&window)
-                    .match_accessible_role(AccessibleRole::ListItem)
+                    .match_accessible_role(AccessibleRole::List)
                     .find_all();
-                let mut others = all.into_iter().filter(|item| {
-                    let label = item.accessible_label().unwrap_or_default();
-                    !label.starts_with("clip ")
+                // The whole list, since its ground hides the rows below its last entry too.
+                let mut others = all.into_iter().filter(|list| {
+                    let label = list.accessible_label().unwrap_or_default();
+                    label != "Clips"
                 });
                 let row = row_of(&app, first);
                 let covered = row.is_none_or(|row| others.any(|other| overlap(&row, &other)));
@@ -1142,6 +1164,13 @@ fn inset_names_the_open_place_and_esc_leaves_it() {
     let heads = |name: &str| {
         let found = ElementHandle::find_by_accessible_label(&window, name);
         let heads = found.filter(|e| e.accessible_role() == Some(AccessibleRole::Text));
+        // What is only read aloud says the marked place too.
+        let heads = heads.filter(|e| {
+            matches!(
+                e.accessible_live_region(),
+                None | Some(AccessibleLiveness::Off)
+            )
+        });
         heads.filter(|e| e.absolute_position().y < 30.0).count()
     };
     app.press(Key::Backtab);

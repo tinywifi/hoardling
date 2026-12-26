@@ -14,11 +14,13 @@ use std::time::{Duration, SystemTime};
 pub fn notice(cause: Cause, text: &str) -> Notice {
     use Cause::*;
     let kind = match cause {
-        Paused => Kind::Pause,
+        Paused | Skipping => Kind::Pause,
         UnreadSettings | BrokenRule | RecordingNotResumed | NotSaved | SettingsNotSaved
-        | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved => Kind::Failure,
+        | EditNotSaved | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved => {
+            Kind::Failure
+        }
         CopyNotSaved | HistoryTrouble | NotDone | NotPasted | Hotkey(_) | WinVNotChanged
-        | LoginNotChecked | SearchFailed | Backup => Kind::FailedOperation,
+        | EditedFile | LoginNotChecked | SearchFailed | Backup => Kind::FailedOperation,
         SearchCutShort | Reading | ThemeFile => Kind::Standing,
         _ => Kind::News,
     };

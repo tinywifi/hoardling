@@ -1,5 +1,5 @@
 use hoardling_core::transform::hex_colour;
-use hoardling_core::{Capture, Format, Kind, Origin, percent_decode};
+use hoardling_core::{Capture, Format, Kind, Origin, Row, percent_decode};
 use png::Transformations;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::borrow::Cow;
@@ -87,6 +87,35 @@ impl Preview {
             ..Default::default()
         })
     }
+
+    /// The same without what is in the clip.
+    pub fn hidden(self, row: &Row) -> Preview {
+        let has_words = row.title.is_some() || matches!(row.kind, Kind::Text | Kind::Files);
+        let content = if has_words {
+            Content::Text(hidden_line(row))
+        } else {
+            Content::Nothing
+        };
+        Preview { content, ..self }
+    }
+}
+
+/// What the list shows of a clip while its text is hidden: the title, or else the first few
+/// characters.
+pub fn hidden_line(row: &Row) -> String {
+    match (&row.title, row.kind) {
+        (Some(title), _) => title.clone(),
+        (None, Kind::Text | Kind::Files) => beginning(&row.preview),
+        // It names the kind and nothing of what is in the clip.
+        (None, Kind::Image | Kind::Other) => row.preview.clone(),
+    }
+}
+
+/// Never more than a quarter, since the text can be a password.
+pub(crate) fn beginning(text: &str) -> String {
+    let shown = (text.chars().count() / 4).min(4);
+    let more = (!text.is_empty()).then_some('…');
+    text.chars().take(shown).chain(more).collect()
 }
 
 fn data<'a>(clip: &'a Capture, name: &str) -> Cow<'a, str> {
@@ -312,6 +341,61 @@ pub(crate) fn fit((width, height): (u32, u32), room: (u32, u32)) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hoardling_core::ClipId;
+
+    #[test]
+    fn a_hidden_clip_shows_its_title_or_a_few_characters() {
+        let row = |kind, preview: &str, title: Option<&str>| Row {
+            id: ClipId(1),
+            seq: 1,
+            kind,
+            preview: preview.into(),
+            source_app: None,
+            used_at: 0,
+            size: 1,
+            keep: false,
+            group: None,
+            pin: None,
+            title: title.map(String::from),
+            hotkey: None,
+            template: false,
+        };
+        let text = |text: &str| hidden_line(&row(Kind::Text, text, None));
+        assert_eq!(text("correct horse battery"), "corr…");
+        assert_eq!(text("hunter12"), "hu…");
+        assert_eq!(text("äöüß"), "ä…");
+        assert_eq!(text("123"), "…");
+        assert_eq!(text(""), "");
+        assert_eq!(hidden_line(&row(Kind::Files, "plan.txt", None)), "pl…");
+        let titled = row(Kind::Text, "correct horse", Some("Bank"));
+        assert_eq!(hidden_line(&titled), "Bank");
+        let image = row(Kind::Image, "Image 8 × 6", None);
+        assert_eq!(hidden_line(&image), "Image 8 × 6");
+
+        let shown = |content, row: &Row| {
+            let size = Size::Characters(13);
+            let hidden = Preview {
+                size,
+                content,
+                ..Preview::default()
+            }
+            .hidden(row);
+            assert_eq!(hidden.size, size);
+            hidden.content
+        };
+        let picture = || Content::Image(SharedPixelBuffer::new(1, 1));
+        assert!(matches!(shown(picture(), &image), Content::Nothing));
+        let of_text = |content, row: &Row| match shown(content, row) {
+            Content::Text(text) => text,
+            _ => panic!("something else is shown"),
+        };
+        let named = row(Kind::Image, "Image 8 × 6", Some("Map"));
+        assert_eq!(of_text(picture(), &named), "Map");
+        let colour = Content::Colour("#ff0000ff".into(), [255, 0, 0, 255]);
+        assert_eq!(of_text(colour, &row(Kind::Text, "#ff0000ff", None)), "#f…");
+        let whole = Content::Text("correct horse".into());
+        assert_eq!(of_text(whole, &titled), "Bank");
+    }
 
     fn clip(name: &str, data: &[u8]) -> Preview {
         let format = Format {

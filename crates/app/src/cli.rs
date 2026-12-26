@@ -45,6 +45,8 @@ const NAMES: [&str; 15] = [
     "compact", "export", "import", "backup", "quit",
 ];
 
+const FOR_UPDATE: &str = "quit-for-update";
+
 /// The longest text that `add` takes.
 pub(crate) const MAX_TEXT: usize = 64 * 1024 * 1024;
 
@@ -77,6 +79,9 @@ pub enum Command {
     Import(PathBuf),
     Backup(PathBuf),
     Quit,
+    /// From an installer, which puts another version in the place of this one or removes it. Not in the
+    /// help. The history is not cleared for it.
+    QuitForUpdate,
     Help,
     Version,
 }
@@ -111,6 +116,7 @@ impl Command {
             "import" => Command::Import(file(name, argument)?),
             "backup" => Command::Backup(file(name, argument)?),
             "quit" => Command::Quit,
+            FOR_UPDATE => Command::QuitForUpdate,
             _ => return Err("the Hoardling that is running does not know this command".into()),
         })
     }
@@ -135,9 +141,15 @@ impl Command {
             Command::Import(_) => "import",
             Command::Backup(_) => "backup",
             Command::Quit => "quit",
+            Command::QuitForUpdate => FOR_UPDATE,
             Command::Help => "--help",
             Command::Version => "--version",
         }
+    }
+
+    /// Whether the Hoardling that gets it ends.
+    pub fn quits(&self) -> bool {
+        matches!(self, Command::Quit | Command::QuitForUpdate)
     }
 
     /// None if a file name is not valid text.
@@ -288,6 +300,7 @@ fn parse_with(
         "--help" | "-h" | "help" => return Ok(Command::Help),
         "--version" | "-V" => return Ok(Command::Version),
         "--elevated" => return elevated(rest),
+        FOR_UPDATE => {}
         name if !NAMES.contains(&name) => return Err(unknown(name)),
         _ => {}
     }
@@ -394,7 +407,7 @@ mod tests {
 
     #[test]
     fn every_command_parses() {
-        let cases: [(&[&str], Command); 17] = [
+        let cases: [(&[&str], Command); 18] = [
             (&["list"], Command::List),
             (&["print", "42"], Command::Print(ClipId(42))),
             (&["compact"], Command::Compact),
@@ -418,6 +431,7 @@ mod tests {
             (&["import", "b c.db"], Command::Import(here("b c.db"))),
             (&["backup", "d.db"], Command::Backup(here("d.db"))),
             (&["quit"], Command::Quit),
+            (&["quit-for-update"], Command::QuitForUpdate),
         ];
         for (args, want) in cases {
             assert_eq!(parsed(args), Ok(want), "{args:?}");
@@ -624,6 +638,7 @@ mod tests {
             Command::Import(here("x")),
             Command::Backup(here("x")),
             Command::Quit,
+            Command::QuitForUpdate,
         ] {
             let argument = command.argument().unwrap().into_owned();
             let back = Command::from_parts(command.name(), argument);

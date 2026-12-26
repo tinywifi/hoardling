@@ -193,6 +193,7 @@ impl Fixture {
             made: Cell::default(),
         };
         fixture.send(WindowEvent::WindowActiveChanged(true));
+        fixture.resize(720.0, 440.0);
         if let Some(open) = state.open {
             fixture.open_screen(Pick::Open);
             wait(PAUSE);
@@ -201,6 +202,10 @@ impl Fixture {
             wait(PAUSE);
         }
         fixture.open_screen(state.pick);
+        // The store lists the groups before the page comes.
+        fixture
+            .app
+            .until("the groups", |app| app.view.shown() == Screen::Groups);
         // Only the list of clips says which group is open, and it is not shown here.
         fixture.last.borrow_mut().open = state.open;
         fixture.last.replace(fixture.snapshot());

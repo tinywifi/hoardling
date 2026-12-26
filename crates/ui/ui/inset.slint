@@ -251,7 +251,10 @@ component History inherits Rectangle {
             folded(by) => { clips.fold(by); }
 
             property <length> reach: self.selected ? self.bottom : -1px;
-            changed reach => {
+            changed reach => { self.note-reach(); }
+            // A row that is built because it was chosen has nothing that changes.
+            init => { self.note-reach(); }
+            function note-reach() {
                 if self.reach >= 0px {
                     root.selection-bottom = self.reach;
                 }

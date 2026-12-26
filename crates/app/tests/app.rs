@@ -1888,10 +1888,8 @@ fn problems_wait_for_the_window() {
         ..Settings::default()
     };
     let app = App::with(Store::in_memory().unwrap(), settings);
-    app.catch_up();
     app.copy(&"a".repeat((1 << 20) + 1));
-    let call = app.calls.recv_timeout(PATIENCE).unwrap();
-    call(&app.view);
+    app.wait();
     assert!(!app.view.is_open());
     app.view.on_event(HOTKEY);
     assert!(app.window().get_notice().contains("larger than 1 MB"));
