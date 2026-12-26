@@ -194,9 +194,11 @@ impl Requests {
         let _ = self.queue.send(Request::Paste(Box::new(order), aim));
     }
 
-    /// Ends this thread and then the worker, once both have done what they were given before.
+    /// Ends this thread and then the worker, once both have done what they were given before. Only a
+    /// paste ends on its way, since it can take minutes and types into another program.
     /// `main_waits` says that the main thread does nothing else until then.
     pub fn stop(&self, main_waits: bool) {
+        self.opened();
         let _ = self.queue.send(Request::Stop(main_waits));
     }
 }

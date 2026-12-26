@@ -1353,6 +1353,10 @@ impl View {
     }
 
     fn on_clipboard(self: &Rc<Self>, done: Done) {
+        if self.gate.ending.load(Ordering::SeqCst) {
+            // The person has quit, so our window does not come back for it.
+            return;
+        }
         match done {
             Done::Pasted(Pasted::OnlyCopied(why), chosen) => {
                 let text = only_copied(&self.lang(), why);

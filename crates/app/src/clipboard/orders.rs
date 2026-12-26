@@ -925,6 +925,24 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_under_way_ends_with_hoardling() {
+        let the_end = |thread: &Thread| {
+            thread.requests.stop(false);
+            while thread.done.recv_timeout(PATIENCE).is_ok() {}
+        };
+        let thread = between_two_clips();
+        the_end(&thread);
+        assert_eq!(thread.sent(), [pasted("one")]);
+
+        let long = "ab".repeat(2000);
+        let thread = Thread::new(vec![text(&long)]);
+        thread.begin(order(What::Type { agreed: true }, &[1]));
+        thread.until(|fake| !fake.typed().is_empty());
+        the_end(&thread);
+        assert!(thread.fake.typed().len() < long.len());
+    }
+
+    #[test]
     fn a_clip_does_not_count_as_used_in_the_history_that_came_after_it() {
         let thread = between_two_clips();
         thread.requests.forget();
