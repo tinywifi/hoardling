@@ -251,6 +251,19 @@ fn a_start_can_give_up_what_earlier_sessions_deleted() {
 }
 
 #[test]
+fn the_next_store_can_go_on_with_what_was_given_up() {
+    let (mut bench, [first, second]) = Bench::with(["first", "second"]);
+    bench.store.delete(&[first]).unwrap();
+    bench.store.end_undo().unwrap();
+    bench.store.delete(&[second]).unwrap();
+    let ended = bench.store.undo_ended();
+    bench.reopen();
+    bench.store.end_undo_until(ended);
+    assert_eq!(bench.store.undo_delete().unwrap(), Some(1));
+    assert_eq!(bench.store.undo_delete().unwrap(), None);
+}
+
+#[test]
 fn a_clock_set_back_does_not_end_the_undo() {
     let (mut bench, [a, b]) = Bench::with(["a", "b"]);
     bench.store.delete(&[a]).unwrap();

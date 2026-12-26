@@ -13,6 +13,7 @@ pub mod guard;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod http;
 pub mod keep;
+pub mod keyboard;
 // Only the Windows and macOS code sends the steps.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub mod keystroke;
@@ -41,7 +42,7 @@ pub mod window;
 pub mod windows;
 
 pub use clipboard::{Copied, Fields, TooLarge};
-pub use clock::utc_offset_minutes;
+pub use clock::{double_click_time, utc_offset_minutes};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use fake::{Target, start};
 #[cfg(target_os = "macos")]

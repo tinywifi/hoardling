@@ -92,6 +92,152 @@ export global TextTools {
     callback named(name: string) -> bool;
     // Nothing is picked after it.
     callback removed(tool: string);
+
+    // The text of the search field, which has the focus.
+    in-out property <string> typed;
+    // The screen says these four: the search field has the focus, a name is being written, the rows of
+    // the list that one page has, and that the half second after a change is over.
+    in-out property <bool> active: true;
+    in-out property <bool> naming;
+    in-out property <int> page: 1;
+    // Something else stands under the pointer or the keys than a moment ago. The next click or Enter
+    // may still be meant for how it was before.
+    in-out property <bool> settling;
+    // These go up when the list has to follow, and when that half second begins anew.
+    out property <int> picks;
+    out property <int> changes;
+
+    // For the footer: there is a result to paste, a tool is picked, and it can be removed. Only while
+    // the keys of the search field work.
+    out property <bool> can-use: self.active && self.usable;
+    out property <bool> tool: self.current >= 0 && self.current < self.tools.length;
+    out property <bool> own: self.active && self.mine;
+
+    out property <string> picked-id: self.tool ? self.tools[self.current].id : "";
+    out property <bool> mine: self.tool && self.tools[self.current].own;
+    // Something was typed, but no tool is picked. The result is only that of the steps then.
+    out property <bool> astray: !self.tool && !self.typed.is-empty;
+    out property <bool> usable: self.empty.is-empty && self.ready && self.failure.is-empty && (self.tool || (self.steps > 0 && !self.astray));
+    // The one that the app was told last.
+    in-out property <string> told;
+
+    // The search field hands its keys to it first. True if the key is used up.
+    public function key(event: KeyEvent) -> bool {
+        let last = self.tools.length - 1;
+        if Keys.alone(event) {
+            if event.text == Key.UpArrow {
+                self.pick(max(self.current - 1, -1));
+            } else if event.text == Key.DownArrow {
+                self.pick(min(self.current + 1, last));
+            } else if event.text == Key.PageUp {
+                self.pick(max(self.current - self.page, min(0, last)));
+            } else if event.text == Key.PageDown {
+                self.pick(min(self.current + self.page, last));
+            } else if event.text == Key.Home && self.typed.is-empty {
+                self.pick(min(0, last));
+            } else if event.text == Key.End && self.typed.is-empty {
+                self.pick(last);
+            } else if event.text == Key.Return {
+                if !event.repeat {
+                    self.use();
+                }
+            } else if event.text == Key.Backspace && self.typed.is-empty && self.steps > 0 {
+                if !event.repeat {
+                    self.take-back();
+                }
+            } else if Keys.remove(event) && self.typed.is-empty {
+                if !event.repeat && self.mine {
+                    self.remove-own();
+                }
+            } else {
+                return false;
+            }
+            return true;
+        }
+        if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
+            if event.text == Key.Return {
+                if !event.repeat {
+                    self.add-step();
+                }
+                return true;
+            }
+            if event.text == "s" {
+                if !event.repeat {
+                    self.save-result();
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function pick(index: int) {
+        if index < 0 {
+            self.pick-none();
+        } else {
+            self.current = index;
+            self.picks += 1;
+        }
+        // The second click of two would take the result away that it is meant for.
+        if self.told != self.picked-id {
+            self.told = self.picked-id;
+            self.picked(self.picked-id);
+        }
+    }
+
+    public function pick-none() {
+        self.current = -1;
+        self.picks += 1;
+    }
+
+    // `Calm` does the same around a page, but the keys of this one come from the search field. Every
+    // button still has to hear of a second click, to give the focus back.
+    public function change() {
+        self.settling = true;
+        self.changes += 1;
+    }
+
+    public function use() {
+        if self.usable && !self.settling {
+            self.change();
+            self.pasted();
+        }
+    }
+
+    public function save-result() {
+        if self.usable && !self.settling {
+            self.change();
+            self.saved();
+        }
+    }
+
+    public function add-step() {
+        if self.usable && self.tool && !self.settling {
+            self.step-added();
+            self.next();
+        }
+    }
+
+    public function take-back() {
+        if !self.settling {
+            self.step-taken-back();
+            self.next();
+        }
+    }
+
+    public function remove-own() {
+        if !self.settling {
+            self.removed(self.picked-id);
+            self.next();
+        }
+    }
+
+    function next() {
+        self.told = "";
+        self.pick-none();
+        self.typed = "";
+        self.change();
+    }
 }
 
 component Tool inherits Described {
@@ -360,186 +506,62 @@ component Side inherits Rectangle {
     }
 }
 
-// The search field of the frame has the focus. It hands its keys to `key` first, and its text is `typed`.
 export component TextScreen inherits Rectangle {
-    in-out property <string> typed;
     // The search field has the focus.
     in property <bool> active: true;
-
-    // For the footer: there is a result to paste, a tool is picked, and it can be removed. Only while
-    // the keys of the search field work.
-    out property <bool> can-use: root.active && root.usable;
-    out property <bool> tool: TextTools.current >= 0 && TextTools.current < TextTools.tools.length;
-    out property <bool> own: root.active && root.mine;
-    // A name is being written.
-    out property <bool> naming;
 
     // The search field has to take the focus again.
     callback finished();
 
-    property <string> id: root.tool ? TextTools.tools[TextTools.current].id : "";
-    property <bool> mine: root.tool && TextTools.tools[TextTools.current].own;
-    // Something was typed, but no tool is picked. The result is only that of the steps then.
-    property <bool> astray: !root.tool && !root.typed.is-empty;
-    property <bool> usable: TextTools.empty.is-empty && TextTools.ready && TextTools.failure.is-empty && (root.tool || (TextTools.steps > 0 && !root.astray));
-    // The one that the app was told last.
-    property <string> told;
-    // Something else stands under the pointer or the keys than a moment ago. The next click or Enter
-    // may still be meant for how it was before.
-    property <bool> settling;
     // With fewer lines the text as it was copied has no room beside a line of steps.
     property <bool> roomy: right.height > 300px;
     property <bool> alone: TextTools.line.is-empty;
+    property <string> typed: TextTools.typed;
+    property <string> id: TextTools.picked-id;
+    property <int> picks: TextTools.picks;
+    property <int> changes: TextTools.changes;
+
+    init => { TextTools.active = self.active; }
+    changed active => { TextTools.active = self.active; }
 
     // After the screen appeared. The app has set the text and no steps.
     public function open() {
-        root.typed = "";
-        root.naming = false;
+        TextTools.typed = "";
+        TextTools.naming = false;
         TextTools.search("");
-        root.pick-none();
+        TextTools.pick-none();
         TextTools.picked("");
-        root.change();
-    }
-
-    // True if the key is used up.
-    public function key(event: KeyEvent) -> bool {
-        let page = max(1, floor(list.height / Theme.row) - 1);
-        let last = TextTools.tools.length - 1;
-        if Keys.alone(event) {
-            if event.text == Key.UpArrow {
-                root.pick(max(TextTools.current - 1, -1));
-            } else if event.text == Key.DownArrow {
-                root.pick(min(TextTools.current + 1, last));
-            } else if event.text == Key.PageUp {
-                root.pick(max(TextTools.current - page, min(0, last)));
-            } else if event.text == Key.PageDown {
-                root.pick(min(TextTools.current + page, last));
-            } else if event.text == Key.Home && root.typed.is-empty {
-                root.pick(min(0, last));
-            } else if event.text == Key.End && root.typed.is-empty {
-                root.pick(last);
-            } else if event.text == Key.Return {
-                if !event.repeat {
-                    root.use();
-                }
-            } else if event.text == Key.Backspace && root.typed.is-empty && TextTools.steps > 0 {
-                if !event.repeat {
-                    root.take-back();
-                }
-            } else if Keys.remove(event) && root.typed.is-empty {
-                if !event.repeat && root.mine {
-                    root.remove();
-                }
-            } else {
-                return false;
-            }
-            return true;
-        }
-        if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
-            if event.text == Key.Return {
-                if !event.repeat {
-                    root.add-step();
-                }
-                return true;
-            }
-            if event.text == "s" {
-                if !event.repeat {
-                    root.save();
-                }
-                return true;
-            }
-        }
-        return false;
-    }
-
-    function pick(index: int) {
-        if index < 0 {
-            root.pick-none();
-        } else {
-            TextTools.current = index;
-            list.ensure-row-visible(index, ScrollBehavior.instant);
-        }
-        // The second click of two would take the result away that it is meant for.
-        if root.told != root.id {
-            root.told = root.id;
-            TextTools.picked(root.id);
-        }
-    }
-
-    function pick-none() {
-        TextTools.current = -1;
-        list.content-y = 0;
-    }
-
-    // `Calm` does the same around a page, but the keys of this one come from the search field. Every
-    // button still has to hear of a second click, to give the focus back.
-    function change() {
-        root.settling = true;
-        moment.restart();
-    }
-
-    function use() {
-        if root.usable && !root.settling {
-            root.change();
-            TextTools.pasted();
-        }
-    }
-
-    function save() {
-        if root.usable && !root.settling {
-            root.change();
-            TextTools.saved();
-        }
-    }
-
-    function add-step() {
-        if root.usable && root.tool && !root.settling {
-            TextTools.step-added();
-            root.next();
-        }
-    }
-
-    function take-back() {
-        if !root.settling {
-            TextTools.step-taken-back();
-            root.next();
-        }
-    }
-
-    function remove() {
-        if !root.settling {
-            TextTools.removed(root.id);
-            root.next();
-        }
-    }
-
-    function next() {
-        root.told = "";
-        root.pick-none();
-        root.typed = "";
-        root.change();
+        TextTools.change();
     }
 
     changed typed => {
         TextTools.search(root.typed);
-        root.pick(root.typed.is-empty || TextTools.tools.length == 0 ? -1 : 0);
+        TextTools.pick(root.typed.is-empty || TextTools.tools.length == 0 ? -1 : 0);
         // One more Backspace than there are letters is not meant for a step.
         if root.typed.is-empty {
-            root.change();
+            TextTools.change();
         }
     }
+    changed picks => {
+        if TextTools.current < 0 {
+            list.content-y = 0;
+        } else {
+            list.ensure-row-visible(TextTools.current, ScrollBehavior.instant);
+        }
+    }
+    changed changes => { moment.restart(); }
 
     // The app may have taken the tool away that was picked, and may bring it back.
     changed id => {
         if root.id.is-empty {
-            root.told = "";
+            TextTools.told = "";
         }
     }
 
     moment := Timer {
-        interval: 500ms;
-        running: root.settling;
-        triggered => { root.settling = false; }
+        interval: Describe.pause;
+        running: TextTools.settling;
+        triggered => { TextTools.settling = false; }
     }
 
     left := Rectangle {
@@ -553,8 +575,13 @@ export component TextScreen inherits Rectangle {
         accessible-delegate-focus: TextTools.current;
 
         list := ListView {
+            // One row stays in view as a landmark.
+            property <int> page: max(1, floor(self.height / Theme.row) - 1);
+
             y: Theme.gap;
             height: parent.height - Theme.gap;
+            init => { TextTools.page = self.page; }
+            changed page => { TextTools.page = self.page; }
 
             for tool[index] in TextTools.tools: VerticalLayout {
                 width: list.width;
@@ -574,10 +601,10 @@ export component TextScreen inherits Rectangle {
                     chosen: index == TextTools.current;
                     active: root.active;
                     picked => {
-                        root.pick(index);
+                        TextTools.pick(index);
                         root.finished();
                     }
-                    used => { root.use(); }
+                    used => { TextTools.use(); }
 
                     accessible-role: list-item;
                     accessible-label: tool.help.label;
@@ -585,7 +612,7 @@ export component TextScreen inherits Rectangle {
                     accessible-item-index: index;
                     accessible-item-selectable: true;
                     accessible-item-selected: self.chosen;
-                    accessible-action-default => { root.pick(index); }
+                    accessible-action-default => { TextTools.pick(index); }
                 }
             }
         }
@@ -693,14 +720,14 @@ export component TextScreen inherits Rectangle {
                         }
                     }
 
-                    if TextTools.steps > 0 || root.mine: Button {
+                    if TextTools.steps > 0 || TextTools.mine: Button {
                         horizontal-stretch: 0;
                         help: TextTools.steps > 0 ? TextTools.back : TextTools.remove;
                         chosen => {
                             if TextTools.steps > 0 {
-                                root.take-back();
+                                TextTools.take-back();
                             } else {
-                                root.remove();
+                                TextTools.remove-own();
                             }
                             root.finished();
                         }
@@ -713,11 +740,11 @@ export component TextScreen inherits Rectangle {
                     help: TextTools.name;
                     hint: TextTools.name-hint;
                     refusal: TextTools.refusal;
-                    changed written => { root.naming = self.written; }
+                    changed written => { TextTools.naming = self.written; }
                     edited(name) => { return TextTools.named(name); }
                     accepted => {
-                        root.naming = false;
-                        root.change();
+                        TextTools.naming = false;
+                        TextTools.change();
                         root.finished();
                     }
                 }
@@ -738,10 +765,10 @@ export component TextScreen inherits Rectangle {
                 vertical-stretch: 3;
                 data: TextTools.result;
                 // The steps of an own one stand above already.
-                about: root.tool && !root.mine && right.height > 200px ? Describe.text(TextTools.tools[TextTools.current].help) : "";
+                about: TextTools.tool && !TextTools.mine && right.height > 200px ? Describe.text(TextTools.tools[TextTools.current].help) : "";
                 failure: TextTools.failure;
-                old: !TextTools.ready || root.astray;
-                hint: root.tool || TextTools.steps > 0 ? "" : TextTools.hint;
+                old: !TextTools.ready || TextTools.astray;
+                hint: TextTools.tool || TextTools.steps > 0 ? "" : TextTools.hint;
             }
 
             HorizontalLayout {
@@ -755,9 +782,9 @@ export component TextScreen inherits Rectangle {
                 // The one that is cut where the window is too narrow for all of them.
                 Button {
                     help: TextTools.add;
-                    locked: !root.usable || !root.tool;
+                    locked: !TextTools.usable || !TextTools.tool;
                     chosen => {
-                        root.add-step();
+                        TextTools.add-step();
                         root.finished();
                     }
                 }
@@ -767,9 +794,9 @@ export component TextScreen inherits Rectangle {
                 Button {
                     min-width: self.preferred-width;
                     help: TextTools.save;
-                    locked: !root.usable;
+                    locked: !TextTools.usable;
                     chosen => {
-                        root.save();
+                        TextTools.save-result();
                         root.finished();
                     }
                 }
@@ -778,9 +805,9 @@ export component TextScreen inherits Rectangle {
                     min-width: self.preferred-width;
                     help: TextTools.paste;
                     primary: true;
-                    locked: !root.usable;
+                    locked: !TextTools.usable;
                     chosen => {
-                        root.use();
+                        TextTools.use();
                         root.finished();
                     }
                 }
@@ -791,7 +818,7 @@ export component TextScreen inherits Rectangle {
     // The focus stays in the search field, so nothing else would tell a screen reader what is picked.
     // Nothing of the text itself.
     Rectangle {
-        property <string> name: root.tool ? TextTools.tools[TextTools.current].help.label : root.astray ? "" : TextTools.line;
+        property <string> name: TextTools.tool ? TextTools.tools[TextTools.current].help.label : TextTools.astray ? "" : TextTools.line;
         property <string> note: TextTools.failure.is-empty ? TextTools.result.note : "";
 
         x: 0;

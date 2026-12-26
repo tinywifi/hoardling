@@ -66,7 +66,12 @@ const ASKS_MORE: &[&str] = &[
     "send-to",
 ];
 
-const MOST_RECENT: usize = 5;
+pub(crate) const MOST_RECENT: usize = 5;
+
+pub(crate) fn asks_more(id: &str) -> bool {
+    ASKS_MORE.contains(&id)
+}
+
 // The rank of a word that is in the description and not in the label.
 const ABOUT: u8 = 2;
 
@@ -119,7 +124,7 @@ impl Palette {
                     text: lang.text(entry).to_string(),
                     area: lang.area(entry.area).to_string(),
                     key,
-                    asks_more: ASKS_MORE.contains(&entry.id),
+                    asks_more: asks_more(entry.id),
                 };
                 Listed {
                     label: fold(&row.label),

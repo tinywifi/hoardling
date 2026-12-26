@@ -1,11 +1,20 @@
 use super::volume;
 use crate::Error;
-use crate::autostart::{Entry, is_gone};
+use crate::autostart::{Entry, is_gone, with_switch};
+use objc2::msg_send;
+use objc2::rc::autoreleasepool;
+use objc2::runtime::AnyClass;
+use objc2_foundation::{NSString, NSURL};
+use std::ffi::{CStr, OsString};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const LABEL: &str = "cc.tinywifi.hoardling";
+const SERVICE_MANAGEMENT: &CStr =
+    c"/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement";
+// SMAppServiceStatusRequiresApproval
+const REQUIRES_APPROVAL: isize = 2;
 
 pub fn set(on: bool) -> Result<(), Error> {
     let dir = agents_dir()?;
@@ -19,7 +28,27 @@ pub fn set(on: bool) -> Result<(), Error> {
 
 pub(crate) fn current() -> Result<Entry, Error> {
     let exe = std::env::current_exe().map_err(io_error)?;
-    entry(&agents_dir()?, &exe)
+    let dir = agents_dir()?;
+    let found = entry(&dir, &exe)?;
+    Ok(with_switch(found, || is_switched_off(&plist_path(&dir))))
+}
+
+// By the person, under "Allow in the Background" in the System Settings. `launchctl
+// print-disabled` does not know of that switch.
+fn is_switched_off(plist: &Path) -> bool {
+    // Loaded here, so that nothing of it is in memory before.
+    // SAFETY: a plain dlopen of a system framework by absolute path.
+    unsafe { libc::dlopen(SERVICE_MANAGEMENT.as_ptr(), libc::RTLD_LAZY) };
+    // Before macOS 13 there is neither the class nor the switch.
+    let (Some(service), Some(plist)) = (AnyClass::get(c"SMAppService"), plist.to_str()) else {
+        return false;
+    };
+    autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(plist));
+        // SAFETY: as old as the class, takes a file URL and gives an NSInteger.
+        let status: isize = unsafe { msg_send![service, statusForLegacyURL: &*url] };
+        status == REQUIRES_APPROVAL
+    })
 }
 
 fn entry(dir: &Path, exe: &Path) -> Result<Entry, Error> {
@@ -82,7 +111,13 @@ fn may_exist(program: &Path) -> bool {
 }
 
 fn agents_dir() -> Result<PathBuf, Error> {
-    let home = std::env::var_os("HOME").ok_or_else(|| Error::Os("HOME is not set".into()))?;
+    agents_dir_in(std::env::var_os("HOME"))
+}
+
+fn agents_dir_in(home: Option<OsString>) -> Result<PathBuf, Error> {
+    // Any other, also an empty one, would lead to a folder below the current one.
+    let home = home.filter(|home| Path::new(home).is_absolute());
+    let home = home.ok_or_else(|| Error::Os("HOME is not set to a full path".into()))?;
     Ok(Path::new(&home).join("Library/LaunchAgents"))
 }
 
@@ -216,6 +251,15 @@ mod tests {
     }
 
     #[test]
+    fn without_a_home_there_is_no_folder() {
+        assert!(agents_dir_in(None).is_err());
+        assert!(agents_dir_in(Some("".into())).is_err());
+        assert!(agents_dir_in(Some("Users/a".into())).is_err());
+        let dir = agents_dir_in(Some("/Users/a".into())).unwrap();
+        assert_eq!(dir, Path::new("/Users/a/Library/LaunchAgents"));
+    }
+
+    #[test]
     fn control_characters_are_refused() {
         assert!(plist("/Apps/bad\u{1}name").is_err());
     }
@@ -324,6 +368,26 @@ mod tests {
         assert_eq!(entry(&dir, &ours).unwrap(), Entry::Other);
         assert!(disable(&dir, &ours).is_err());
         let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn an_entry_that_nobody_has_switched_off_is_not_taken_for_one() {
+        let dir = temp_dir("autostart-switch").join("LaunchAgents");
+        assert!(!is_switched_off(&plist_path(&dir)));
+        enable(&dir, &std::env::current_exe().unwrap()).unwrap();
+        assert!(!is_switched_off(&plist_path(&dir)));
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Run it, move the switch of this program in the System Settings, and run it again.
+    #[test]
+    #[ignore = "leaves a login entry for this program behind"]
+    fn what_this_mac_says_of_the_entry() {
+        if current().unwrap() == Entry::Missing {
+            set(true).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+        println!("the login entry is {:?}", current().unwrap());
     }
 
     #[test]

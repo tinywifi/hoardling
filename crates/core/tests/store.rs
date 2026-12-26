@@ -674,7 +674,8 @@ fn a_file_that_can_only_be_read_is_not_opened() {
     // Stands in for a program that lets others read the file and not write it.
     let path = path.to_str().unwrap().replace('\\', "/");
     let uri = format!("file:///{}?mode=ro", path.trim_start_matches('/'));
-    assert!(Store::open(Path::new(&uri)).err().unwrap().may_pass());
+    let error = Store::open(Path::new(&uri)).err().unwrap();
+    assert!(error.may_pass() && !error.is_locked());
 }
 
 #[test]
@@ -693,7 +694,8 @@ fn an_add_does_not_have_to_wait_for_another_writer() {
     let other = rusqlite::Connection::open(&path).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     let start = Instant::now();
-    assert!(store.try_add(&one, &one.hash()).unwrap_err().may_pass());
+    let error = store.try_add(&one, &one.hash()).unwrap_err();
+    assert!(error.may_pass() && error.is_locked());
     assert!(start.elapsed() < Duration::from_secs(1));
     // The next one waits again.
     assert!(store.add(&one).is_err());

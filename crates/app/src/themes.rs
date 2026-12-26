@@ -353,8 +353,9 @@ mod tests {
 
     #[test]
     fn text_needs_four_and_a_half_to_one() {
-        let white =
-            format!("{LIGHT}surface = \"#ffffff\"\nhover = \"#ffffff\"\nmarked = \"#ffffff\"\n");
+        let backgrounds = ["surface", "hover", "marked", "found", "found-on-marked"];
+        let white = backgrounds.map(|name| format!("{name} = \"#ffffff\"\n"));
+        let white = format!("{LIGHT}{}", white.concat());
         parse(&format!("{white}text = \"#767676\"\n")).unwrap();
         let said = refusal(&format!("{white}text = \"#777777\"\n"));
         assert!(

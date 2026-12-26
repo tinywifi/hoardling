@@ -25,10 +25,10 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { QuietLabel } from "../ui/parts.slint";
-    import { Password, Passwords, Unlock, UnlockPage, UnlockScreen } from "../ui/unlock.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { QuietLabel } from "../../ui/ui/parts.slint";
+    import { Password, Passwords, Unlock, UnlockPage, UnlockScreen } from "../../ui/ui/unlock.slint";
 
     export { Describe, Help, Passwords, Theme, Unlock, UnlockPage }
 
@@ -58,7 +58,7 @@ slint::slint! {
         }
 
         public function leave() {
-            screen.leave();
+            Unlock.leave();
         }
 
         public function focus-other() {
@@ -78,7 +78,7 @@ slint::slint! {
                 key-pressed(event) => {
                     if event.text == Key.Escape {
                         root.escapes += 1;
-                        if !screen.escape() {
+                        if !Unlock.escape() {
                             root.closed();
                         }
                         return accept;

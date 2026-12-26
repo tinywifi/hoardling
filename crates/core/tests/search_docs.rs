@@ -1,7 +1,9 @@
 //! Runs every example in docs/search.md. The page may show an example only in
 //! a table whose header is known here, so that none goes untested.
 
-use hoardling_core::{Added, Capture, ClipId, Format, Origin, Pin, Query, QueryError, Store};
+use hoardling_core::{
+    Added, Capture, ClipId, Format, Found, Origin, Pin, Query, QueryError, Store,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const PAGE: &str = include_str!("../../../docs/search.md");
@@ -162,10 +164,14 @@ fn add(store: &mut Store, capture: &Capture) -> ClipId {
 
 // Clips are told apart by id: two texts can look the same in the list.
 fn found(store: &Store, input: &str, line: usize) -> Vec<ClipId> {
-    let q = Query::parse(input, now(), 0).unwrap_or_else(|e| panic!("line {line}: {input:?}: {e}"));
-    let report = store.search_report(&q, 100).unwrap();
+    let report = report(store, input, line);
     assert!(!report.cut_short, "line {line}: {input:?} may miss a match");
     report.rows.into_iter().map(|r| r.id).collect()
+}
+
+fn report(store: &Store, input: &str, line: usize) -> Found {
+    let q = Query::parse(input, now(), 0).unwrap_or_else(|e| panic!("line {line}: {input:?}: {e}"));
+    store.search_report(&q, 100).unwrap()
 }
 
 // The address under which a system copies a file.
@@ -282,10 +288,10 @@ fn run_text_limit(row: &[String], line: usize) {
     add(&mut store, &copy("text/plain", text.into_bytes(), 0));
     // Long words, short words and patterns take different ways through the search.
     for input in ["needle", "ne", "need*e", "/needle/", "/^x.*needle$/"] {
-        let q = Query::parse(input, now(), 0).unwrap();
-        let report = store.search_report(&q, 100).unwrap();
+        let report = report(&store, input, line);
         let found = yes(&row[1], line);
         assert_eq!(!report.rows.is_empty(), found, "line {line}: {input}");
+        // The search does not keep it to itself that there is more text than it looked at.
         assert_eq!(report.cut_short, !found, "line {line}: {input}");
     }
 }

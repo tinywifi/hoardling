@@ -19,9 +19,9 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { BackupLine, Transfer, TransferAction, TransferPage, TransferScreen } from "../ui/transfer.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { BackupLine, Transfer, TransferAction, TransferPage, TransferScreen } from "../../ui/ui/transfer.slint";
 
     export { BackupLine, Describe, Help, Theme, Transfer, TransferAction, TransferPage }
 
@@ -45,7 +45,7 @@ slint::slint! {
                 focus-on-tab-navigation: false;
                 key-pressed(event) => {
                     if event.text == Key.Escape {
-                        if !screen.escape() {
+                        if !Transfer.escape() {
                             root.closed();
                         }
                         return accept;

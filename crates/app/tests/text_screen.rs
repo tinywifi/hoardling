@@ -24,10 +24,10 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { Keys, QuietLabel } from "../ui/parts.slint";
-    import { NamePart, TextScreen, TextTools, ToolRow, ToolText } from "../ui/text.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { Keys, QuietLabel } from "../../ui/ui/parts.slint";
+    import { NamePart, TextScreen, TextTools, ToolRow, ToolText } from "../../ui/ui/text.slint";
 
     export { Describe, Help, Keys, NamePart, TextTools, Theme, ToolRow, ToolText }
 
@@ -40,12 +40,12 @@ slint::slint! {
     export component Frame inherits Window {
         in property <[Hint]> keys;
         in property <string> placeholder: "Search the text tools";
-        out property <bool> can-use: screen.can-use;
-        out property <bool> tool: screen.tool;
-        out property <bool> own: screen.own;
-        out property <bool> naming: screen.naming;
+        out property <bool> can-use: TextTools.can-use;
+        out property <bool> tool: TextTools.tool;
+        out property <bool> own: TextTools.own;
+        out property <bool> naming: TextTools.naming;
         out property <bool> searching: field.has-focus;
-        in-out property <string> typed <=> screen.typed;
+        in-out property <string> typed <=> TextTools.typed;
         callback escaped();
 
         public function open() {
@@ -83,12 +83,12 @@ slint::slint! {
                         field := TextInput {
                             x: Theme.edge;
                             width: parent.width - 2 * self.x;
-                            text <=> screen.typed;
+                            text <=> TextTools.typed;
                             color: Theme.text;
                             font-size: 15px;
                             vertical-alignment: center;
                             single-line: true;
-                            key-pressed(event) => { return screen.key(event) ? accept : reject; }
+                            key-pressed(event) => { return TextTools.key(event) ? accept : reject; }
                             accessible-role: text-input;
                             accessible-label: root.placeholder;
                         }
@@ -1548,7 +1548,7 @@ fn a_screen_reader_gets_the_list_and_both_texts() {
 fn a_long_text_is_scrolled_by_keyboard() {
     let text: String = (0..3_000).map(|n| format!("line {n}\n")).collect();
     let fixture = Fixture::new(Some(&text));
-    assert!(fixture.says("3000 lines, 28890 characters, only the start is shown"));
+    assert!(fixture.says("3,000 lines, 28,890 characters, only the start is shown"));
     fixture.write("upper");
     let result = fixture.screen().get_result().text;
     assert_eq!(result.chars().count(), SHOWN);

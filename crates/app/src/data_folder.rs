@@ -317,6 +317,7 @@ pub(crate) mod tests {
         assert_eq!(of(path), Access::Open);
     }
 
+    /// Unlike `eprintln`, this is also shown for a test that passes.
     #[track_caller]
     pub(crate) fn not_tested(why: &str) {
         let at = std::panic::Location::caller();

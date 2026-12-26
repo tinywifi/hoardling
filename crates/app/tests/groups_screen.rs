@@ -22,11 +22,11 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { QuietLabel } from "../ui/parts.slint";
-    import { Hit, PickRow } from "../ui/commands.slint";
-    import { GroupAction, Groups, GroupsScreen, GroupStep } from "../ui/groups.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { QuietLabel } from "../../ui/ui/parts.slint";
+    import { Hit, PickRow } from "../../ui/ui/commands.slint";
+    import { GroupAction, Groups, GroupsScreen, GroupStep } from "../../ui/ui/groups.slint";
 
     export { Describe, GroupAction, Groups, GroupStep, Help, Hit, PickRow, Theme }
 
@@ -2428,7 +2428,7 @@ fn only_what_acts_waits_in_the_pause() {
     // A space in a name is a letter.
     fixture.press(Key::F2);
     fixture.type_text(" 2");
-    assert!(fixture.typed_name().starts_with(" 2"));
+    assert!(fixture.typed_name().ends_with(" 2"));
 }
 
 /// Typing and the arrow keys only make sense for what stands there now. None of these takes as long as
@@ -2444,9 +2444,9 @@ fn whoever_goes_on_with_the_new_step_does_not_wait() {
     show(&fixture.frame, &fixture.state, Pick::Open, Some(8));
     wait(1);
     fixture.press(Key::F2);
-    fixture.type_text("My");
+    fixture.type_text(" 2");
     fixture.press_at_once(Key::Return);
-    assert_eq!(fixture.calls(), ["renamed 8 to MyReplies"]);
+    assert_eq!(fixture.calls(), ["renamed 8 to Replies 2"]);
 
     // Out of a question and on to the next group.
     fixture.press(Key::Delete);
@@ -2969,7 +2969,7 @@ fn the_group_for_new_clips_is_marked_in_words() {
     fixture.go_to(7);
     fixture.part(
         AccessibleRole::Text,
-        "1204 clips\nNew clips go into this group.",
+        "1,204 clips\nNew clips go into this group.",
     );
     // With a group open, the first line leads back to all clips.
     assert_eq!(fixture.rows()[0].label, "All clips");
@@ -3080,10 +3080,11 @@ fn names_of_any_length_leave_room_for_the_rest() {
         fixture.go_to(6);
         let list = (width * 0.4_f32).round();
         for label in fixture.by_id("Entry::label") {
+            let cut = label.accessible_label().unwrap().len() > 100;
             let label = area_of(&label);
             assert!(label.x + label.width <= list - 22.0, "{label:?}");
-            // Six levels in, there is still something to read.
-            assert!(label.width > 40.0, "{label:?}");
+            // Six levels in, there is still something to read. A short name takes no more than it needs.
+            assert!(!cut || label.width > 40.0, "{label:?}");
         }
         for text in ElementHandle::find_by_element_type_name(&fixture.frame, "Paragraph") {
             let text = area_of(&text);
@@ -3195,7 +3196,7 @@ fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
 }
 
 /// Whether the last thing to see in a stretch of a line is the mark for a text that goes on. All of
-/// its ink is near the foot of the letters.
+/// its ink is below the middle of the line, and every letter reaches above it.
 fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, area: Area) -> bool {
     let (left, right) = (area.x as usize, (area.x + area.width) as usize);
     let rows = area.y as usize + 2..(area.y + area.height) as usize - 2;
@@ -3205,9 +3206,10 @@ fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, area: Area) -> bool {
         .filter(|(x, y)| picture[y * width + x] != paper)
         .collect();
     let last = inked.iter().map(|(x, _)| *x).max().unwrap();
-    let foot = inked.iter().map(|(_, y)| *y).max().unwrap();
-    let mut end = inked.iter().filter(|(x, _)| x + 8 > last);
-    end.all(|(_, y)| y + 7 > foot)
+    let middle = (area.y + area.height / 2.0) as usize;
+    // One dot and the gap before it. In some fonts all three are not much wider than a letter.
+    let mut end = inked.iter().filter(|(x, _)| x + 4 > last);
+    end.all(|(_, y)| *y > middle)
 }
 
 #[test]

@@ -1,6 +1,6 @@
-use super::MAX_CLIP_BYTES;
+use super::{MAX_CLIP_BYTES, TOO_LARGE};
 use crate::windows_formats::{
-    dib_to_png, hdrop_to_uris, html_fragment, is_png, trim_nul, trim_png, utf16_text,
+    NoPng, dib_to_png, hdrop_to_uris, html_fragment, is_png, trim_nul, trim_png, utf16_text,
 };
 
 const BAD_PICTURE: &str = "the picture is damaged or of an unknown type";
@@ -65,7 +65,10 @@ pub fn data(name: &str, mut data: Vec<u8>) -> Result<Vec<u8>, &'static str> {
             data
         }
         "PNG" | "image/png" => return Err(BAD_PICTURE),
-        "CF_DIB" | "CF_DIBV5" => dib_to_png(&data).ok_or(BAD_PICTURE)?,
+        "CF_DIB" | "CF_DIBV5" => dib_to_png(&data, MAX_CLIP_BYTES).map_err(|why| match why {
+            NoPng::Broken => BAD_PICTURE,
+            NoPng::TooLarge(_) => TOO_LARGE,
+        })?,
         "CF_HDROP" => hdrop_to_uris(&data, &ansi_text)
             .ok_or(BAD_FILES)?
             .into_bytes(),

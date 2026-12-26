@@ -105,6 +105,8 @@ export global Settings {
     // How many settings a search has found, for a screen reader. Empty without a search or a hit.
     in property <string> hits;
     in property <string> remove;
+    // Said when the text of an entry was deleted instead of the entry.
+    in property <string> emptied;
     // Why the last text was not taken. To be set before the callback returns false.
     in property <string> refusal;
 
@@ -129,7 +131,8 @@ export global Settings {
     callback run(command: string);
     // The notice leads somewhere, and somebody goes there.
     callback noticed();
-    // Everything typed is handed over or dropped. No question is open any more, and none got a yes.
+    // Everything typed is handed over, and no question got a yes. An entry that was refused stays open in
+    // its list until the rows are set anew, so this is the time to do that.
     callback left();
 
     // The rest is between the components below.
@@ -578,6 +581,7 @@ component Control inherits VerticalLayout {
         entries: root.line.entries;
         add: root.line.add;
         remove: Settings.remove;
+        emptied: Settings.emptied;
         refusal: Settings.refusal;
         added(text) => {
             let taken = Settings.added(root.id, text);
@@ -1076,6 +1080,13 @@ export component SettingsScreen inherits Rectangle {
             root.reveal-focus();
         }
     }
+    // The focus would go with the notice.
+    property <bool> has-notice: !Settings.notice.text.is-empty;
+    changed has-notice => {
+        if !root.has-notice && Settings.focused.kind == SettingKind.notice {
+            sections.focus();
+        }
+    }
     changed typed => { root.turn-over(); }
     changed section => { root.turn-over(); }
 
@@ -1135,6 +1146,8 @@ export component SettingsScreen inherits Rectangle {
                             let what = { kind: SettingKind.notice, id: "", part: "", open: false };
                             if self.focused {
                                 Settings.enter(what);
+                            } else if self.word.is-empty {
+                                sections.focus();
                             } else {
                                 Settings.leave(what);
                             }

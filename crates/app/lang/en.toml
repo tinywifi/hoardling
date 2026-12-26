@@ -1,6 +1,74 @@
+[say]
+group-title-open = "Open a group"
+group-title-new-parent = "Where should the new group go?"
+group-title-rename = "Rename which group?"
+group-title-move = "Move which group?"
+group-title-move-into = "Move “{group}” into"
+group-title-delete = "Delete which group?"
+group-title-delete-ask = "Delete group “{group}”"
+group-title-active = "Which group should new clips go into?"
+group-title-name = "Name of the new group"
+group-title-new-name = "New name for “{group}”"
+group-all-clips = "All clips"
+group-top = "Top level"
+group-none = "No group"
+group-new = "New group “{name}”"
+group-no-name = "(no name)"
+group-none-yet = "There is no group yet. Make a group first."
+group-no-clip = "No clip is chosen. Choose a clip first."
+group-not-grouped = "No chosen clip is in a group, so there is nothing to take out."
+group-nowhere = "There is nowhere to move “{group}” to. Make a new group, or rename the one with the same name."
+group-apart = "The open group and the group filter have no clips in common, so nothing is found. Clear the filter or open another group."
+group-gone = "That group is not there any more. Choose another one."
+group-name-empty = "A group needs a name. Type one."
+group-name-long = "That name is too long. Use at most {max} characters."
+group-name-taken = "There is already a group called “{name}” in that place. Choose another name."
+group-footer = "New clips go into “{group}”."
+group-active-missing = "The group for new clips, “{group}”, does not exist any more. New clips are not put into a group until you choose one."
+group-active-deleted = "The group for new clips was deleted. New clips are not put into a group until you choose one."
+group-delete-ask = "Delete the group “{group}”?"
+group-delete-all = "You can undo all of it for 10 minutes or until Hoardling quits."
+group-deleted = "Deleted “{group}”. Undo brings it back, for 10 minutes or until Hoardling quits."
+
+[say.group-title-move-clips]
+one = "Move {count} clip to a group"
+other = "Move {count} clips to a group"
+
+[say.group-delete-clips]
+one = "It holds {count} clip."
+other = "It holds {count} clips."
+
+[say.group-delete-inside]
+one = "The group inside it is deleted too."
+other = "The {count} groups inside it are deleted too."
+
+[say.group-delete-keep]
+one = "It is marked Keep, and the group is gone for good."
+other = "They are marked Keep, and the group is gone for good."
+
+[say.group-delete-keep-inside]
+one = "It is marked Keep, and the groups are gone for good."
+other = "They are marked Keep, and the groups are gone for good."
+
+[say.group-deleted-clips]
+one = "Deleted “{group}” and {count} clip. Undo brings them back, for 10 minutes or until Hoardling quits."
+other = "Deleted “{group}” and {count} clips. Undo brings them back, for 10 minutes or until Hoardling quits."
+
+[say.group-deleted-groups]
+one = "Deleted “{group}” and the group inside it. Undo brings them back, for 10 minutes or until Hoardling quits."
+other = "Deleted “{group}” and the {count} groups inside it. Undo brings them back, for 10 minutes or until Hoardling quits."
+
 [say.clips]
 one = "{count} clip"
 other = "{count} clips"
+
+[say.matches]
+one = "{count} match"
+other = "{count} matches"
+
+[say.matches-at-least]
+one = "At least {count} match"
+other = "At least {count} matches"
 
 [say.choice.hotkey-again]
 close = "Close the window"
@@ -94,7 +162,7 @@ hotkey-needed-mac = "{key} is needed in other apps; hold Control, Option or Comm
 hotkey-copies = "Other apps use this key to copy, cut or paste, and will no longer get it."
 hotkey-altgr = "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
 hotkey-shortcut = "Other apps lose this shortcut while Hoardling runs."
-hotkey-field = "The search field uses this key to edit, and will no longer get it in Hoardling."
+hotkey-field = "In a text field this key edits the text. Hoardling runs this command instead."
 
 [say.settings]
 sections = "Sections"
@@ -112,6 +180,7 @@ add-app = "Add an app"
 add-title = "Add a window title"
 add-page = "Add an address"
 remove = "Remove"
+emptied = "Press Delete to remove it."
 on = "on"
 off = "off"
 no-key = "no key"
@@ -662,13 +731,14 @@ lost = "The system could not set {new}, and {old} stopped working. Restart Hoard
 not-released = "{keys} could not be released. Restart Hoardling to free the key."
 twice = "There are two hotkeys for {holder}. Only the first one works, so remove one."
 typing = "{keys} is needed for typing; hold Ctrl, Alt or Cmd with it."
+editing = "{keys} is needed for typing. Choose another key."
 enter = "{keys} only pastes, copies or opens."
 
 # The screen with the scripts.
 [say.scripts]
 change = "Change"
 list = "Scripts"
-empty = "A script can change, file or drop a clip when you copy it, paste it or ask for it. Add the example to see one, then change it as you like."
+empty = "A script can change or file a clip when you copy it, paste it or ask for it. Add the example to see one, then change it as you like."
 off = "Scripts are off, so none of them runs."
 run = "Run"
 edit = "Edit"
@@ -680,11 +750,11 @@ folder-text = "Opens the folder that holds your scripts."
 example = "Add the example"
 example-text = "Writes a small script into the folder that you can try on a clip."
 apply = "Change the clip"
-apply-text = "Changes the selected clip to what is shown here."
+apply-text = "Changes the clip as the question says."
 discard = "Leave it"
 discard-text = "Keeps the clip as it is."
 would-change = "“{name}” would change the clip like this."
-would-drop = "“{name}” would drop the clip."
+would-drop = "“{name}” would delete the clip."
 no-change = "“{name}” would change nothing."
 what-text = "Text"
 what-title = "Title"
@@ -702,11 +772,33 @@ without-text = "a clip without text"
 no-clip = "No clip is selected."
 meanwhile = "The clip has changed meanwhile, so nothing was done."
 switched-off = "off"
-line-endings = "Only the line endings change."
+line-endings = "In the text, only the line endings change."
+files-removed = "What is in the clip now, such as copied files, is removed."
+title-removed = "The title is removed."
+group-removed = "The group is removed."
+asked = "Clip: {name}"
+picture-removed = "The picture is removed."
+nothing-left = "Nothing is left in the clip."
+formatting-lost = "Only the plain text is kept, so the clip loses its formatting."
+blanks = "{what}: only the spaces at the start or end differ."
+deleted-meanwhile = "The clip was deleted meanwhile, so nothing was done."
+example-failed = "The example could not be written. Check that the folder of the scripts can be written to. {error}"
 
 [say.scripts.too-many-lines]
 one = "The text has too many lines to compare. It changes from {from} lines to {count} line."
 other = "The text has too many lines to compare. It changes from {from} to {count} lines."
+
+[say.scripts.text-new-long]
+one = "The clip gets a text of {count} line, too many to show."
+other = "The clip gets a text of {count} lines, too many to show."
+
+[say.scripts.too-many-same]
+one = "The text has too many lines to compare. It changes and keeps its {count} line."
+other = "The text has too many lines to compare. It changes and keeps its {count} lines."
+
+[say.scripts.too-many-from-one]
+one = "The text has too many lines to compare. It changes from 1 line to {count} line."
+other = "The text has too many lines to compare. It changes from 1 line to {count} lines."
 
 [say.scripts.use]
 copy = "on copy"
@@ -724,7 +816,7 @@ demand-programs = "Runs when you ask for it. Programs that it uses start at once
 [say.scripts.result]
 changed = "changed"
 unchanged = "no change"
-dropped = "dropped"
+dropped = "deleted"
 failed = "failed"
 running = "Running"
 kept = "left as it was"
@@ -732,7 +824,7 @@ kept = "left as it was"
 [say.scripts.fault]
 rename = "Rename the file so that its name ends in .rhai, not .rhai.txt."
 unreadable = "The file could not be read ({error}). Check that you may open it."
-too-many = "Only the first {most} scripts run. Remove some."
+too-many = "Only the first {most} scripts that are on run. Switch one off or remove one."
 too-large = "The file is larger than {most} KiB. Make it shorter."
 not-utf8 = "The file is not UTF-8 text. Save it as UTF-8."
 no-use = "The first line has to be // use: copy, // use: paste or // use: demand."
@@ -799,6 +891,7 @@ keep = "Cancel"
 keep-text = "Opens nothing and writes no file."
 open = "Open in {program}"
 open-text = "Writes the text to a file that anyone with access to it can read, until you finish editing."
+not-saved = "The text you changed is not saved yet, and Hoardling keeps it only until it quits. Edit the clip again to save it."
 
 [say.compare]
 lines = "Lines of both clips"
@@ -812,6 +905,7 @@ place = "Change {number} of {count}"
 removed = "Removed: {text}"
 added = "Added: {text}"
 changed = "Changed: {old}. Now: {new}"
+cut = "{text}, shortened"
 
 [say.qr]
 code = "QR code"
@@ -833,6 +927,8 @@ too-many-lines = "These two texts have more than {most} lines together, which is
 rough = "The comparison took too long, so some equal lines may show as removed and added."
 no-code = "There is no text to show as a QR code."
 loses-formatting = "Saving keeps only the plain text, so this clip loses its formatting."
+empty = "An empty text is not saved, so this clip keeps the text it had."
+too-large = "A clip may have up to {most} MB, so this text is not saved yet. Shorten it, or raise “Maximum clip size”."
 
 [say.edit.found]
 one = "{count} found"
@@ -880,6 +976,12 @@ batch-file = "A batch file cannot edit clips. Choose the program itself in the s
 not-utf8 = "What you saved is not UTF-8 text, so the clip was not changed. Save it again as UTF-8. Your file is still here: {path}"
 not-png = "What you saved is not a PNG image, so the clip was not changed. Save it again as PNG. Your file is still here: {path}"
 too-large = "What you saved is larger than the maximum clip size, so the clip was not changed. Make it smaller and save it again. Your file is still here: {path}"
+not-stored = "What you saved could not be stored, so the clip was not changed. Save it again. Your file is still here: {path}"
+
+[say.external.left]
+one = "A file from editing in another program holds changes that the clip does not have, so it was not deleted. It is here: {files}"
+other = "{count} files from editing in another program hold changes that the clips do not have, so they were not deleted. They are here: {files}"
+
 
 [say.unlock]
 locked = "The history is locked. Type its password to open it."
@@ -1198,13 +1300,34 @@ deep = "This JSON has more than {limit} levels inside each other."
 large = "The result would be larger than {limit} MB."
 unknown = "There is no tool called “{step}”."
 
+[say.screens]
+not-recording = "Nothing is recorded. The Hoardling icon says why."
+unread-settings = "Nothing is recorded until you correct the file settings.toml and start Hoardling again."
+back = "back"
+close = "close"
+choose = "choose"
+nothing-fits = "Nothing fits what you typed."
+commands = "Find a command or setting"
+groups = "Find a group"
+text = "Find a text tool"
+settings = "Find a setting"
+keys = "Find a command"
+rules = "Rules for what is recorded"
+scripts = "Scripts"
+editor = "Edit"
+compare = "Compare"
+qr = "QR code"
+status = "Status"
+sync = "Sync"
+transfer = "Import, export and backups"
+unlock = "Encryption"
+
 [say.commands]
 name = "Commands"
 nothing = "No command or setting has that in its name or description. Try another word, or delete it to see every command."
 recent = "used last"
 about = "in the description"
 setting = "setting"
-not-measured = "Cost: not measured yet."
 
 [say.commands.key]
 run = "run"

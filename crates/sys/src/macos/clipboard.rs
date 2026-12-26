@@ -932,6 +932,97 @@ mod tests {
         assert!(matches!(read(0), Err(NoData::TooLarge(None))));
     }
 
+    /// As a program makes it of a screenshot: made-up letters on white, and noise on every
+    /// fourth part of the width.
+    fn screenshot(wide: usize, high: usize) -> Retained<NSData> {
+        // SAFETY: without planes the system makes the room itself, and the numbers fit together.
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                wide as isize,
+                high as isize,
+                8,
+                4,
+                true,
+                false,
+                objc2_app_kit::NSDeviceRGBColorSpace,
+                wide as isize * 4,
+                32,
+            )
+        };
+        let rep = rep.expect("a picture");
+        // SAFETY: the picture has this many bytes and nobody else uses them.
+        let pixels = unsafe { std::slice::from_raw_parts_mut(rep.bitmapData(), wide * high * 4) };
+        let mix = |value: usize| (value.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as u8;
+        for (at, pixel) in pixels.as_chunks_mut().0.iter_mut().enumerate() {
+            let [x, y] = [at % wide, at / wide];
+            let letter = mix(x / 10 + y / 24 * 1000);
+            let is_ink = x % 10 < 8 && y % 24 < 14 && letter >> (x % 10 / 2) & 1 == 1;
+            let grey = match (x * 4 / wide == 3, is_ink) {
+                (true, _) => (x / 32 + y / 32) as u8 / 2 + mix(at) % 6,
+                (false, true) => 30,
+                (false, false) => 255,
+            };
+            *pixel = [grey, grey, grey, 255];
+        }
+        rep.TIFFRepresentation().expect("a TIFF")
+    }
+
+    /// The memory of this program in bytes, as the Activity Monitor shows it.
+    fn footprint() -> u64 {
+        // SAFETY: zeros are a valid value, and the room has the form that is asked for.
+        unsafe {
+            let mut info: libc::rusage_info_v0 = std::mem::zeroed();
+            let room = (&raw mut info).cast();
+            let failed = libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V0, room);
+            assert_eq!(failed, 0);
+            info.ri_phys_footprint
+        }
+    }
+
+    /// `cargo test --release -p hoardling-sys --lib three_4k_screens -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures time and memory"]
+    fn a_picture_of_three_4k_screens_is_saved() {
+        const LIMIT: usize = 64 << 20;
+        let item = NSPasteboardItem::new();
+        let size = objc2::rc::autoreleasepool(|_| {
+            let tiff = screenshot(3 * 3840, 2160);
+            assert!(item.setData_forType(&tiff, &NSString::from_str(TIFF)));
+            tiff.length()
+        });
+        assert!(size > LIMIT, "{size}");
+        let offers = offers(&[types(&[TIFF])]);
+
+        let most = std::sync::atomic::AtomicU64::new(0);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let before = footprint();
+        let (png, took) = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    most.fetch_max(footprint(), Ordering::Relaxed);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            });
+            let started = std::time::Instant::now();
+            let png = read_offer(&item, &offers[0], LIMIT, &mut Reads::default());
+            let took = started.elapsed();
+            done.store(true, Ordering::Relaxed);
+            (png.ok().expect("the picture"), took)
+        });
+        assert!(hoardling_core::is_png(&png));
+        let mb = |bytes: u64| bytes as f64 / 1e6;
+        println!(
+            "TIFF {:.1} MB, PNG {:.1} MB, {:.1} MB before, {:.1} MB at most, {} ms",
+            mb(size as u64),
+            mb(png.len() as u64),
+            mb(before),
+            mb(most.into_inner()),
+            took.as_millis()
+        );
+    }
+
     #[test]
     fn text_of_several_items_is_joined_with_newlines() {
         let items = vec![

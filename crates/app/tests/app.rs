@@ -1,254 +1,32 @@
 //! The app without a system: the real window, worker and store, on a clipboard in memory.
 
+mod desk;
+
+use desk::*;
+use hoardling::PreviewKind;
 use hoardling::cli::Command;
+use hoardling::commands;
+use hoardling::health::{self, Action, NotSaved, Problem};
 use hoardling::instance::Answer;
-use hoardling::settings::{Loaded, PatternRule, Settings, Theme};
+use hoardling::log;
+use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
-use hoardling::view::{self, Call, View};
-use hoardling::{MainWindow, PreviewKind};
+use hoardling::view;
+use hoardling::worker::Job;
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::fake::Fake;
-use hoardling_sys::{Blocked, Event, Platform};
-use slint::language::{ColorScheme, KeyboardModifiers};
+use hoardling_sys::{Blocked, Error, Event, Platform};
+use i_slint_backend_testing::ElementHandle;
+use slint::language::ColorScheme;
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, PhysicalSize};
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, UNIX_EPOCH};
-use tempfile::TempDir;
-
-const PATIENCE: Duration = Duration::from_secs(20);
-const HOTKEY: Event = Event::Hotkey(1);
-
-struct App {
-    view: Rc<View>,
-    fake: Fake,
-    calls: Receiver<Call>,
-    post: Sender<Call>,
-    /// Where the settings are saved.
-    dir: TempDir,
-}
-
-impl App {
-    fn new() -> App {
-        App::with(Store::in_memory().unwrap(), Settings::default())
-    }
-
-    fn with(store: Store, settings: Settings) -> App {
-        App::on(Fake::default(), store, settings)
-    }
-
-    fn on(fake: Fake, store: Store, settings: Settings) -> App {
-        let mut loaded = Settings::load(Path::new("no such folder"));
-        loaded.settings = settings;
-        App::loaded(fake, store, loaded)
-    }
-
-    fn loaded(fake: Fake, store: Store, loaded: Loaded) -> App {
-        i_slint_backend_testing::init_no_event_loop();
-        let (post, calls) = mpsc::channel();
-        let send = post.clone();
-        let later = move |call| {
-            let _ = send.send(call);
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let platform = Box::new(fake.clone());
-        let view = View::new(dir.path(), store, loaded, platform, later).unwrap();
-        App {
-            view,
-            fake,
-            calls,
-            post,
-            dir,
-        }
-    }
-
-    /// As the thread of the command line does it.
-    fn obey(&self, command: Command) -> JoinHandle<Answer> {
-        let (gate, post) = (self.view.gate(), self.post.clone());
-        thread::spawn(move || {
-            view::obey(command, &gate, |call| {
-                let _ = post.send(call);
-            })
-        })
-    }
-
-    fn answer(&self, command: Command) -> Answer {
-        let answer = self.obey(command);
-        self.until("an answer", |_| answer.is_finished());
-        answer.join().unwrap()
-    }
-
-    /// Handles what the other threads send until `done` holds.
-    fn until(&self, what: &str, done: impl Fn(&App) -> bool) {
-        let end = Instant::now() + PATIENCE;
-        while !done(self) {
-            assert!(Instant::now() < end, "still waiting: {what}");
-            if let Ok(call) = self.calls.recv_timeout(Duration::from_millis(10)) {
-                call(&self.view);
-            }
-            settle();
-        }
-    }
-
-    /// Lets the pause come to its end.
-    fn resume(&self) {
-        self.view.pause(false);
-        self.until("the end of the pause", |app| {
-            app.fake.calls().ends_with(&["resume"])
-        });
-    }
-
-    /// Handles what they send for long enough that a copy would have shown up in the list.
-    fn wait(&self) {
-        let end = Instant::now() + Duration::from_millis(300);
-        self.until("some time has passed", |_| Instant::now() > end);
-    }
-
-    fn copy(&self, text: &str) {
-        self.fake.copy(capture(text), vec![source("notepad.exe")]);
-        self.view.on_event(Event::ClipboardChanged);
-    }
-
-    /// This program marks what is on the clipboard as private.
-    fn mark(&self, program: &str) {
-        let reads = self.fake.reads();
-        self.fake.mark_private(vec![source(program)]);
-        self.view.on_event(Event::ClipboardChanged);
-        self.until("the mark is seen", |app| app.fake.reads() > reads);
-    }
-
-    /// Copies something new, and gives its text once it is listed and selected.
-    fn copy_secret(&self, number: u32) -> String {
-        let secret = format!("secret {number}");
-        self.copy(&secret);
-        self.until("the copy", |app| {
-            app.lines().first().is_some_and(|line| *line == secret)
-        });
-        self.select(0);
-        secret
-    }
-
-    /// Opens the window on these clips, the last one on top.
-    fn open_with(texts: &[&str]) -> App {
-        let app = App::new();
-        app.view.on_event(HOTKEY);
-        for (n, text) in texts.iter().enumerate() {
-            app.copy(text);
-            app.until("the copy is listed", |app| app.lines().len() == n + 1);
-        }
-        app.select(0);
-        app
-    }
-
-    /// The same with clips from an earlier run.
-    fn open_on_old(texts: &[&str]) -> App {
-        let mut store = Store::in_memory().unwrap();
-        for text in texts {
-            store.add(&capture(text)).unwrap();
-        }
-        let app = App::with(store, Settings::default());
-        app.view.on_event(HOTKEY);
-        app.until("the rows", |app| app.lines().len() == texts.len());
-        app
-    }
-
-    fn window(&self) -> MainWindow {
-        self.view.window().expect("an open window")
-    }
-
-    fn lines(&self) -> Vec<String> {
-        let rows = self.view.window().map(|w| w.get_rows());
-        let rows = rows
-            .into_iter()
-            .flat_map(|rows| rows.iter().collect::<Vec<_>>());
-        rows.map(|row| row.line.into()).collect()
-    }
-
-    /// Like a click on that row.
-    fn select(&self, index: i32) {
-        let window = self.window();
-        window.set_selected(index);
-        window.invoke_moved(index, KeyboardModifiers::default());
-        settle();
-    }
-
-    fn selected_line(&self) -> String {
-        self.lines()[self.window().get_selected() as usize].clone()
-    }
-
-    fn press(&self, key: impl Into<SharedString>) {
-        let text = key.into();
-        let window = self.window();
-        window
-            .window()
-            .dispatch_event(WindowEvent::WindowActiveChanged(true));
-        window
-            .window()
-            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        window
-            .window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
-        settle();
-    }
-
-    fn resize(&self, width: u32, height: u32) {
-        let size = slint::PhysicalSize::new(width, height);
-        self.window().window().set_size(size);
-        settle();
-    }
-
-    fn hold(&self, key: Key) {
-        let text = key.into();
-        self.window()
-            .window()
-            .dispatch_event(WindowEvent::KeyPressed { text });
-    }
-
-    fn type_text(&self, text: &str) {
-        for letter in text.chars() {
-            self.press(letter);
-        }
-    }
-
-    fn calls(&self, after: &str) -> Vec<&'static str> {
-        let calls = self.fake.calls();
-        let at = calls.iter().rposition(|call| *call == after).unwrap();
-        calls[at + 1..].to_vec()
-    }
-}
-
-fn settle() {
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-}
-
-fn capture(text: &str) -> Capture {
-    Capture {
-        formats: vec![format("text/plain", text), format("text/html", text)],
-        source_app: None,
-        at: UNIX_EPOCH.elapsed().unwrap().as_millis() as i64,
-        origin: Origin::default(),
-    }
-}
-
-fn source(program: &str) -> Source {
-    Source {
-        program: Some(program.into()),
-        ..Source::default()
-    }
-}
-
-fn format(name: &str, text: &str) -> Format {
-    Format {
-        name: name.into(),
-        data: text.into(),
-    }
-}
+use std::time::{Duration, Instant};
 
 #[test]
 fn copy_shows_up_in_the_list() {
@@ -1014,14 +792,127 @@ fn unreadable_settings_pause_recording() {
     app.copy("secret");
     app.view.open();
     let notice = app.window().get_notice();
-    assert!(notice.contains("settings.toml") && notice.contains("Pause recording"));
+    assert!(notice.contains("could not be read: "), "{notice}");
+    assert!(notice.ends_with(UNREAD), "{notice}");
     app.wait();
     assert_eq!(app.lines(), [""; 0]);
+}
 
-    app.view.on_event(Event::TrayPause);
-    app.until("the end", |app| app.calls("come_forward") == ["resume"]);
+const UNREAD: &str =
+    "Nothing is recorded until you correct the file settings.toml and start Hoardling again.";
+
+fn app_with_unread_settings() -> App {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("settings.toml"), "skip_apps = ['Vault', 7]").unwrap();
+    let loaded = Settings::load(dir.path());
+    let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
+    app.view.open();
+    app
+}
+
+fn still_records_nothing(app: &App, way: &str) {
+    app.wait();
+    let notice = app.window().get_notice();
+    assert!(notice.ends_with(UNREAD), "{way}: {notice}");
+    app.copy("secret");
+    app.wait();
+    assert!(app.view.is_paused() && app.lines().is_empty(), "{way}");
+    assert!(!app.fake.calls().contains(&"resume"), "{way}");
+}
+
+#[test]
+fn only_record_anyway_goes_on_without_the_settings_that_were_not_read() {
+    type Way = fn(&App);
+    let ways: [(&str, Way); 4] = [
+        ("the tray", |app| app.view.on_event(Event::TrayPause)),
+        ("the list of commands", |app| {
+            let pause = commands::find("pause").unwrap();
+            (pause.run)(&app.view, &app.view.marked());
+        }),
+        ("the command line", |app| {
+            assert!(app.answer(Command::Resume).is_err());
+        }),
+        ("a mended rule", |app| {
+            app.view.change_settings(broken_rule());
+            // It fails because of the rule.
+            app.view.record_anyway();
+            app.until("the reason", |app| {
+                app.window().get_notice().contains(BROKEN_RULE)
+            });
+            app.view.change_settings(Settings::default());
+        }),
+    ];
+    let app = app_with_unread_settings();
+    for (name, way) in ways {
+        app.window().set_notice("".into());
+        way(&app);
+        still_records_nothing(&app, name);
+    }
+
+    app.view.record_anyway();
+    app.until("the end of the pause", |app| !app.view.is_paused());
     app.copy("two");
-    app.until("the next copy", |app| app.lines() == ["two"]);
+    app.until("the copy", |app| app.lines() == ["two"]);
+    // From now on a pause is one like any other.
+    app.view.pause(true);
+    app.resume();
+    app.copy("three");
+    app.until("the next copy", |app| app.lines() == ["three", "two"]);
+}
+
+#[test]
+fn a_try_to_record_anyway_that_fails_changes_nothing() {
+    let app = app_with_unread_settings();
+    app.fake.refuse("resume");
+    app.view.record_anyway();
+    app.until("the reason", |app| {
+        app.window().get_notice().contains("still not recorded")
+    });
+    app.fake.refuse_nothing();
+    app.view.on_event(Event::TrayPause);
+    app.wait();
+    assert!(app.view.is_paused());
+    assert_eq!(app.window().get_notice(), UNREAD);
+
+    // Paused again before it had its turn.
+    app.view.record_anyway();
+    app.view.pause(true);
+    app.wait();
+    app.view.pause(false);
+    app.wait();
+    assert!(app.view.is_paused());
+}
+
+#[test]
+fn a_start_with_the_computer_opens_no_window_even_if_nothing_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("settings.toml"), "theme = [").unwrap();
+    let loaded = Settings::load(dir.path());
+    let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
+    app.view.start_hidden(|text| {
+        assert_eq!(text, "Nothing is recorded. The Hoardling icon says why.");
+        Ok(())
+    });
+    assert!(app.view.is_paused() && !app.view.is_open());
+
+    app.view.on_event(Event::TrayOpen);
+    let notice = app.window().get_notice();
+    assert!(notice.starts_with("About the settings: "), "{notice}");
+}
+
+#[test]
+fn a_start_with_the_computer_opens_the_window_only_if_nothing_else_tells_of_the_trouble() {
+    let refused = |_: &str| Err(Error::Os("no notice".into()));
+    let app = App::new();
+    app.view.start_hidden(refused);
+    assert!(!app.view.is_open());
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("settings.toml"), "theme = [").unwrap();
+    let loaded = Settings::load(dir.path());
+    let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
+    app.view.start_hidden(refused);
+    assert!(app.view.is_open());
 }
 
 #[test]
@@ -1463,6 +1354,23 @@ fn a_slow_program_does_not_hold_up_the_end_of_the_session() {
 }
 
 #[test]
+fn what_the_end_of_the_session_loses_is_in_the_log() {
+    let app = App::open_with(&["one"]);
+    let (_go_on, may_go_on) = mpsc::channel::<()>();
+    app.view.send(Job::With(Box::new(move |_| {
+        let _ = may_go_on.recv();
+        Box::new(|_| {})
+    })));
+    app.view.send(Job::With(Box::new(|store| {
+        store.add(&capture("the edit")).unwrap();
+        Box::new(|_| {})
+    })));
+    app.view.finish();
+    let lines = log::recent();
+    assert!(lines.iter().any(|line| line.contains("may be lost")));
+}
+
+#[test]
 fn copies_that_wait_for_a_locked_history_get_time_at_the_end() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
@@ -1659,6 +1567,51 @@ fn nothing_is_recorded_while_paused() {
 }
 
 #[test]
+fn a_read_without_a_copy_leaves_no_copy_missed() {
+    use hoardling_sys::Clipboard;
+
+    let app = App::open_with(&["one"]);
+    let shown = |app: &App| {
+        let change = app.fake.number();
+        let shown = health::Event::Shown { change };
+        app.view.health.borrow_mut().handle(shown)
+    };
+    assert_eq!(shown(&app), Action::Nothing);
+    // Somebody empties the clipboard, and then our own paste is on it.
+    for formats in [&[][..], &[format("text/plain", "ours")]] {
+        app.fake.write(formats).unwrap();
+        app.view.on_event(Event::ClipboardChanged);
+        app.wait();
+        assert_eq!(shown(&app), Action::Nothing);
+    }
+    // Without an event it is one.
+    app.fake.write(&[]).unwrap();
+    assert_eq!(shown(&app), Action::RestartListener);
+}
+
+#[test]
+fn a_copy_that_a_closed_history_does_not_get_is_told() {
+    let app = App::open_with(&["one"]);
+    let stays_closed = || -> (Option<Store>, view::Call) { (None, Box::new(|_| {})) };
+    app.view.send(Job::Reopen(Box::new(stays_closed)));
+    app.wait();
+    app.window().set_notice("".into());
+    // Somebody has locked it, and the window asks for the key.
+    app.view.set_no_history(true);
+    app.copy("two");
+    app.wait();
+    assert_eq!(app.window().get_notice(), "");
+    assert_eq!(app.view.health.borrow().status().saving, None);
+
+    app.view.set_no_history(false);
+    app.copy("three");
+    let lost = "The last copy was not saved: the history is not open.";
+    app.until("the reason", |app| app.window().get_notice() == lost);
+    let saving = app.view.health.borrow().status().saving.clone();
+    assert_eq!(saving, Some(Problem::NotSaved(NotSaved::Other)));
+}
+
+#[test]
 fn a_pause_reaches_a_read_that_is_still_to_come() {
     let app = App::open_with(&["one"]);
     app.fake.set_unfinished(true);
@@ -1831,4 +1784,130 @@ fn quitting_keeps_the_last_copy() {
     }
     let store = Store::open(&path).unwrap().store;
     assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
+}
+
+#[test]
+fn a_row_key_pastes_that_row() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.view.run("paste-row:2", false);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
+fn a_row_key_during_a_search_pastes_no_old_row() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.type_text("apple");
+    app.view.run("paste-row:1", false);
+    app.wait();
+    assert_eq!(app.fake.written(), []);
+    app.view.run("paste-row:1", false);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
+fn a_row_key_pastes_nothing_after_a_failed_search() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.type_text("/[/");
+    app.until("the error", |app| !app.window().get_notice().is_empty());
+    app.view.run("paste-row:1", false);
+    app.wait();
+    assert_eq!(app.fake.written(), []);
+}
+
+fn spoken(app: &App) -> String {
+    let window = app.window();
+    let mut found = ElementHandle::find_by_element_id(&window, "MainWindow::spoken");
+    let label = found.next().expect("the spoken line").accessible_label();
+    label.unwrap_or_default().into()
+}
+
+fn half_a_second() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
+}
+
+#[test]
+fn after_a_search_a_screen_reader_hears_how_many_matches_there_are() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    assert_eq!(app.window().get_count(), "3");
+    app.press(Key::DownArrow);
+    let before = spoken(&app);
+    assert!(before.starts_with("pear"), "{before}");
+    app.type_text("apple");
+    app.until("the matches", |app| app.window().get_count() == "2 / 3");
+    assert_eq!(spoken(&app), before);
+    half_a_second();
+    assert_eq!(spoken(&app), "2 matches");
+
+    app.press(Key::DownArrow);
+    assert!(spoken(&app).starts_with("apple"), "{}", spoken(&app));
+    app.press(Key::Escape);
+    app.until("everything", |app| app.window().get_count() == "3");
+    half_a_second();
+    assert!(!spoken(&app).contains("match"), "{}", spoken(&app));
+}
+
+#[test]
+fn a_move_right_after_a_search_is_not_talked_over() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.type_text("apple");
+    app.until("the matches", |app| app.lines().len() == 2);
+    app.press(Key::DownArrow);
+    half_a_second();
+    assert_eq!(app.window().get_status(), "");
+}
+
+#[test]
+fn the_matches_are_told_in_the_language_of_the_window() {
+    let settings = Settings {
+        language: "de".into(),
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.on_event(HOTKEY);
+    app.copy("apple");
+    app.until("the copy", |app| app.lines().len() == 1);
+    app.type_text("apple");
+    app.until("the match", |app| app.window().get_count() == "1 / 1");
+    half_a_second();
+    assert_eq!(app.window().get_status(), "1 Treffer");
+}
+
+// The clock of the worker stands still while a Mac sleeps.
+#[test]
+fn what_had_to_leave_during_sleep_leaves_when_the_computer_wakes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&capture("one")).unwrap();
+    let app = App::with(store, Settings::default());
+    app.view.on_event(HOTKEY);
+    app.until("the clip", |app| app.lines() == ["one"]);
+    app.press(Key::Delete);
+    app.until("an empty list", |app| app.window().get_count() == "");
+    app.wait();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let long_ago = "UPDATE clips SET deleted_at = 1";
+    assert_eq!(other.execute(long_ago, []).unwrap(), 1);
+    app.wait();
+    let count = || -> u32 {
+        let clips = "SELECT count(*) FROM clips";
+        other.query_row(clips, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(count(), 1);
+    app.view.on_woke();
+    app.until("it to leave the file", |_| count() == 0);
+}
+
+#[test]
+fn a_private_mark_leaves_no_copy_missed() {
+    let app = App::open_with(&["one"]);
+    app.fake.mark_private(vec![source("notepad.exe")]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.wait();
+    let change = hoardling_sys::Clipboard::number(&app.fake);
+    let shown = health::Event::Shown { change };
+    assert_eq!(app.view.health.borrow_mut().handle(shown), Action::Nothing);
+    assert_eq!(app.window().get_notice(), "");
 }

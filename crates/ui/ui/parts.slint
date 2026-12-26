@@ -76,7 +76,7 @@ export component Calm inherits FocusScope {
     }
 
     pause := Timer {
-        interval: 500ms;
+        interval: Describe.pause;
         running: root.fresh;
         triggered => { root.fresh = false; }
     }
@@ -717,7 +717,8 @@ component Field inherits Rectangle {
     }
     changed has-focus => {
         if root.has-focus {
-            if root.untouched && root.preselected {
+            // Every field of a Mac selects its text after Tab, as on the other systems. Slint does not there.
+            if (root.untouched && root.preselected) || (Describe.tab-down && !root.locked) {
                 input.select-all();
             } else if !root.placed {
                 root.go-to-end();

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/sync", "crates/sys", "crates/app"]
+members = ["crates/core", "crates/sync", "crates/sys", "crates/ui", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ license = "MIT"
 hoardling-core = { path = "crates/core", default-features = false }
 hoardling-sync = { path = "crates/sync" }
 hoardling-sys = { path = "crates/sys" }
+hoardling-ui = { path = "crates/ui" }
 global-hotkey = { version = "0.11", default-features = false }
 tray-icon = { version = "0.29", default-features = false }
 aes = { version = "0.9", default-features = false, features = ["zeroize"] }
@@ -48,7 +49,8 @@ semver = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 similar = { version = "3.3", default-features = false, features = ["std"] }
-slint = { version = "1.19", default-features = false, features = ["accessibility", "backend-winit", "compat-1-18", "renderer-software", "std"] }
+# The access to the events of winit can change with every minor version.
+slint = { version = "~1.19", default-features = false, features = ["accessibility", "backend-winit", "compat-1-18", "renderer-software", "std", "unstable-winit-030"] }
 slint-build = { version = "1.19", default-features = false, features = ["compat-1-18"] }
 # Snow does not build without a cipher and a curve of its own, though sync brings both.
 snow = { version = "0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }

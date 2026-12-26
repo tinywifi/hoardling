@@ -426,6 +426,25 @@ export global Unlock {
     callback decrypt(password: string);
     callback more();
     callback back();
+
+    // Before the window hides and before another screen comes.
+    public function leave() {
+        Passwords.wipe();
+    }
+
+    // For the frame's Esc. False if there is no page to step back to, so that the window closes.
+    public function escape() -> bool {
+        let first = self.page == UnlockPage.locked || self.page == UnlockPage.shut || self.page == UnlockPage.home;
+        // What the password was typed for goes on, so nobody may step back from it.
+        if !first && (self.checking || self.page == UnlockPage.running) {
+            return true;
+        }
+        Passwords.wipe();
+        if !first {
+            self.back();
+        }
+        return !first;
+    }
 }
 
 component Words inherits VerticalLayout {
@@ -906,25 +925,6 @@ export component UnlockScreen inherits Rectangle {
     public function open() {
         Passwords.wipe();
         Unlock.opens += 1;
-    }
-
-    // Before the window hides and before another screen comes.
-    public function leave() {
-        Passwords.wipe();
-    }
-
-    // For the frame's Esc. False if there is no page to step back to, so that the window closes.
-    public function escape() -> bool {
-        let first = Unlock.page == UnlockPage.locked || Unlock.page == UnlockPage.shut || Unlock.page == UnlockPage.home;
-        // What the password was typed for goes on, so nobody may step back from it.
-        if !first && (Unlock.checking || Unlock.page == UnlockPage.running) {
-            return true;
-        }
-        Passwords.wipe();
-        if !first {
-            Unlock.back();
-        }
-        return !first;
     }
 
     property <UnlockPage> page: Unlock.page;

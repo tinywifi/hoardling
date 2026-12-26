@@ -21,17 +21,18 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
-    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
-    MapVirtualKeyExW, SendInput, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
-    VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT,
-    VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB,
-    VK_UP, VkKeyScanExW,
+    IsWindowEnabled, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_VSC, MapVirtualKeyExW, SendInput, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE,
+    VK_TAB, VK_UP, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GW_HWNDNEXT, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow,
-    GetForegroundWindow, GetShellWindow, GetTopWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
-    ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    EnumThreadWindows, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow,
+    GetForegroundWindow, GetLastActivePopup, GetShellWindow, GetTopWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE,
+    SetForegroundWindow, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
 
@@ -154,7 +155,8 @@ pub fn paste() -> Result<Pasted, Error> {
 }
 
 /// `paste_with` for a window that is in front already. It never brings one
-/// forward, and answers `NotInFront` when the person has gone to another.
+/// forward, and answers `NotInFront` when the person has gone to another. A dialog
+/// that the window waits for takes the keys for it, but no Enter.
 pub fn paste_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     // SAFETY: plain query.
     let own_pid = unsafe { GetCurrentProcessId() };
@@ -308,7 +310,7 @@ fn send_after(
 ) -> Result<Pasted, Error> {
     let layout = layout_of(target.thread);
     let steps = chord_steps(keystrokes, layout)?;
-    if let Err(blocked) = ready() {
+    if let Err(blocked) = ready().and_then(|()| may_get(target, &steps)) {
         return Ok(Pasted::OnlyCopied(blocked));
     }
     type_steps(&steps, layout)?;
@@ -318,7 +320,7 @@ fn send_after(
 fn copy_from(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<Copied, Error> {
     let layout = layout_of(target.thread);
     let steps = chord_steps(keystrokes, layout)?;
-    if let Err(blocked) = reach(target, own_pid) {
+    if let Err(blocked) = reach(target, own_pid).and_then(|()| may_get(target, &steps)) {
         return Ok(Copied::NotSent(blocked));
     }
     copy_after(|| type_steps(&steps, layout))
@@ -337,7 +339,7 @@ pub(super) fn copy_if_in_front(
     let Ok(steps) = chord_steps(keystrokes, layout) else {
         return not_sent;
     };
-    if let Err(blocked) = in_front(target, own_pid) {
+    if let Err(blocked) = in_front(target, own_pid).and_then(|()| may_get(target, &steps)) {
         return Ok(Copied::NotSent(blocked));
     }
     let steps = with_releases(&held_keys(&steps), &steps);
@@ -366,10 +368,11 @@ fn copy_after(send: impl FnOnce() -> Result<(), Error>) -> Result<Copied, Error>
     Ok(wait_for_copy(arrived, std::thread::sleep))
 }
 
-// Makes sure keys sent now go to the remembered window and nowhere else.
+// Makes sure keys sent now go to the remembered window, or to a dialog that it waits
+// for, and nowhere else.
 pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     may_be_typed_into(target, own_pid)?;
-    if !bring_to_front(target.handle()) {
+    if !bring_to_front(target) {
         return Err(Blocked::NotInFront);
     }
     Ok(())
@@ -377,8 +380,33 @@ pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
 
 pub(super) fn in_front(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     may_be_typed_into(target, own_pid)?;
+    if !gets_the_keys(target) {
+        return Err(Blocked::NotInFront);
+    }
+    Ok(())
+}
+
+/// Whether the window is in front, or a dialog of the same program that it waits for.
+/// Such a dialog has disabled the window. A search box that belongs to it has not.
+fn gets_the_keys(target: &Target) -> bool {
+    // SAFETY: plain queries, and a stale window is allowed.
+    let front = unsafe { GetForegroundWindow() };
+    let is_waiting = || !unsafe { IsWindowEnabled(target.handle()) }.as_bool();
+    let owner = |&window: &HWND| unsafe { GetWindow(window, GW_OWNER) }.ok();
+    front == target.handle()
+        || is_waiting()
+            && Target::capture(front).is_some_and(|front| front.pid == target.pid)
+            && std::iter::successors(Some(front), owner)
+                .take(100)
+                .any(|window| window == target.handle())
+}
+
+// For a target that gets the keys. In a dialog, Enter would answer a question that
+// nobody has read.
+fn may_get(target: &Target, steps: &[Step]) -> Result<(), Blocked> {
     // SAFETY: plain query.
-    if unsafe { GetForegroundWindow() } != target.handle() {
+    let is_dialog = unsafe { GetForegroundWindow() } != target.handle();
+    if is_dialog && steps.iter().any(|(key, _)| *key == VK_RETURN) {
         return Err(Blocked::NotInFront);
     }
     Ok(())
@@ -520,20 +548,26 @@ unsafe fn read_integrity_rid(token: HANDLE) -> Option<u32> {
     }
 }
 
-fn bring_to_front(target: HWND) -> bool {
+fn bring_to_front(target: &Target) -> bool {
+    let window = target.handle();
     // SAFETY: handle-only calls on a window we just checked exists.
     unsafe {
-        if IsIconic(target).as_bool() {
-            let _ = ShowWindow(target, SW_RESTORE);
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
         }
-        if !SetForegroundWindow(target).as_bool() {
-            force_foreground(target);
+        // A window that waits for its dialog could come to the front, but takes no keys.
+        let window = if IsWindowEnabled(window).as_bool() {
+            window
+        } else {
+            GetLastActivePopup(window)
+        };
+        if !SetForegroundWindow(window).as_bool() {
+            force_foreground(window);
         }
     }
     let deadline = Instant::now() + FOCUS_WAIT;
     loop {
-        // SAFETY: plain query.
-        if unsafe { GetForegroundWindow() } == target {
+        if gets_the_keys(target) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -764,8 +798,8 @@ mod tests {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL, VK_E, VK_OEM_1,
-        VK_SHIFT, VK_V,
+        EnableWindow, GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL,
+        VK_E, VK_OEM_1, VK_SHIFT, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
@@ -909,6 +943,10 @@ mod tests {
     }
 
     fn open_probe(style: WINDOW_EX_STYLE) -> HWND {
+        open_probe_of(None, style)
+    }
+
+    fn open_probe_of(owner: Option<HWND>, style: WINDOW_EX_STYLE) -> HWND {
         let class = w!("HoardlingPasteProbe");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(probe_proc),
@@ -927,7 +965,7 @@ mod tests {
                 100,
                 300,
                 200,
-                None,
+                owner,
                 None,
                 None,
                 None,
@@ -983,6 +1021,44 @@ mod tests {
         assert_eq!(sent.unwrap(), Pasted::Sent);
         assert_eq!(behind, Err(Blocked::NotInFront));
         assert_eq!(front, other);
+    }
+
+    #[test]
+    fn a_dialog_in_front_of_its_window_takes_the_keys_for_it() {
+        let hwnd = open_probe_window();
+        let target = Target::capture(hwnd).expect("probe target");
+        let dialog = open_probe_of(Some(hwnd), WS_EX_TOPMOST);
+        let of_dialog = Target::capture(dialog).expect("dialog");
+        reach(&of_dialog, 0).unwrap();
+        // The person may as well have gone to a search box.
+        let of_search_box = in_front(&target, 0);
+        // SAFETY: we own the window.
+        let _ = unsafe { EnableWindow(hwnd, false) };
+        let other = open_probe_window();
+        reach(&Target::capture(other).expect("another window"), 0).unwrap();
+        let sent = paste_to(&target, 0, &[Keystroke::PASTE]);
+        // SAFETY: plain query.
+        let front = unsafe { GetForegroundWindow() };
+        let entered = send_after(&target, &keys(&["Enter"]), || in_front(&target, 0));
+        pump_until(|| !seen().is_empty(), Duration::from_secs(3));
+        assert!(wait_for_modifiers_up(Duration::from_secs(1)));
+        // The other way round it is another window.
+        // SAFETY: we own the window.
+        let is_back = unsafe {
+            let _ = EnableWindow(hwnd, true);
+            SetForegroundWindow(hwnd).as_bool()
+        };
+        let behind = in_front(&of_dialog, 0);
+        close(other);
+        // The dialog goes with it.
+        close(hwnd);
+        assert_eq!(of_search_box, Err(Blocked::NotInFront));
+        assert_eq!(sent.unwrap(), Pasted::Sent);
+        assert_eq!(front, dialog);
+        assert_eq!(entered.unwrap(), Pasted::OnlyCopied(Blocked::NotInFront));
+        assert_eq!(seen(), [press(VK_V, true, false, false)]);
+        assert!(is_back);
+        assert_eq!(behind, Err(Blocked::NotInFront));
     }
 
     #[test]

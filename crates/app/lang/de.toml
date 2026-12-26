@@ -19,9 +19,77 @@ sync = "Synchronisierung"
 system = "System"
 commandline = "Befehlszeile"
 
+[say]
+group-title-open = "Eine Gruppe öffnen"
+group-title-new-parent = "Wohin soll die neue Gruppe?"
+group-title-rename = "Welche Gruppe umbenennen?"
+group-title-move = "Welche Gruppe verschieben?"
+group-title-move-into = "„{group}“ verschieben nach"
+group-title-delete = "Welche Gruppe löschen?"
+group-title-delete-ask = "Gruppe „{group}“ löschen"
+group-title-active = "In welche Gruppe sollen neue Clips kommen?"
+group-title-name = "Name der neuen Gruppe"
+group-title-new-name = "Neuer Name für „{group}“"
+group-all-clips = "Alle Clips"
+group-top = "Oberste Ebene"
+group-none = "Keine Gruppe"
+group-new = "Neue Gruppe „{name}“"
+group-no-name = "(ohne Namen)"
+group-none-yet = "Es gibt noch keine Gruppe. Legen Sie zuerst eine an."
+group-no-clip = "Kein Clip ist ausgewählt. Wählen Sie zuerst einen aus."
+group-not-grouped = "Kein ausgewählter Clip liegt in einer Gruppe, es gibt also nichts herauszunehmen."
+group-nowhere = "„{group}“ lässt sich nirgendwohin verschieben. Legen Sie eine neue Gruppe an oder benennen Sie die gleichnamige um."
+group-apart = "Die geöffnete Gruppe und der Gruppenfilter haben keine Clips gemeinsam, deshalb wird nichts gefunden. Entfernen Sie den Filter oder öffnen Sie eine andere Gruppe."
+group-gone = "Diese Gruppe gibt es nicht mehr. Wählen Sie eine andere."
+group-name-empty = "Eine Gruppe braucht einen Namen. Geben Sie einen ein."
+group-name-long = "Dieser Name ist zu lang. Verwenden Sie höchstens {max} Zeichen."
+group-name-taken = "An dieser Stelle gibt es schon eine Gruppe „{name}“. Wählen Sie einen anderen Namen."
+group-footer = "Neue Clips kommen in „{group}“."
+group-active-missing = "Die Gruppe für neue Clips, „{group}“, gibt es nicht mehr. Neue Clips kommen in keine Gruppe, bis Sie eine wählen."
+group-active-deleted = "Die Gruppe für neue Clips wurde gelöscht. Neue Clips kommen in keine Gruppe, bis Sie eine wählen."
+group-delete-ask = "Die Gruppe „{group}“ löschen?"
+group-delete-all = "Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen."
+group-deleted = "„{group}“ gelöscht. Rückgängig holt sie zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+
+[say.group-title-move-clips]
+one = "{count} Clip in eine Gruppe verschieben"
+other = "{count} Clips in eine Gruppe verschieben"
+
+[say.group-delete-clips]
+one = "Sie enthält {count} Clip."
+other = "Sie enthält {count} Clips."
+
+[say.group-delete-inside]
+one = "Ihre Untergruppe wird mitgelöscht."
+other = "Ihre {count} Untergruppen werden mitgelöscht."
+
+[say.group-delete-keep]
+one = "Er wird als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht."
+other = "Sie werden als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht."
+
+[say.group-delete-keep-inside]
+one = "Er wird als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht."
+other = "Sie werden als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht."
+
+[say.group-deleted-clips]
+one = "„{group}“ und {count} Clip gelöscht. Rückgängig holt beides zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+other = "„{group}“ und {count} Clips gelöscht. Rückgängig holt alles zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+
+[say.group-deleted-groups]
+one = "„{group}“ samt Untergruppe gelöscht. Rückgängig holt beide zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+other = "„{group}“ samt {count} Untergruppen gelöscht. Rückgängig holt alle zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+
 [say.clips]
 one = "{count} Clip"
 other = "{count} Clips"
+
+[say.matches]
+one = "{count} Treffer"
+other = "{count} Treffer"
+
+[say.matches-at-least]
+one = "Mindestens {count} Treffer"
+other = "Mindestens {count} Treffer"
 
 [say.choice.hotkey-again]
 close = "Fenster schließen"
@@ -114,7 +182,7 @@ hotkey-needed-mac = "{key} wird in anderen Apps gebraucht; halten Sie dazu die C
 hotkey-copies = "Andere Apps verwenden diese Taste zum Kopieren, Ausschneiden oder Einfügen und bekommen sie dann nicht mehr."
 hotkey-altgr = "Auf vielen Tastaturen zählt AltGr als Strg+Alt, sodass sich ein Zeichen vielleicht nicht mehr tippen lässt."
 hotkey-shortcut = "Andere Apps verlieren dieses Tastenkürzel, solange Hoardling läuft."
-hotkey-field = "Das Suchfeld braucht diese Taste zum Bearbeiten und bekommt sie in Hoardling dann nicht mehr."
+hotkey-field = "In einem Textfeld bearbeitet diese Taste den Text. Hoardling führt stattdessen diesen Befehl aus."
 
 [say.settings]
 sections = "Bereiche"
@@ -132,6 +200,7 @@ add-app = "App hinzufügen"
 add-title = "Fenstertitel hinzufügen"
 add-page = "Adresse hinzufügen"
 remove = "Entfernen"
+emptied = "Drücken Sie Entf, um den Eintrag zu entfernen."
 on = "ein"
 off = "aus"
 no-key = "keine Taste"
@@ -1308,13 +1377,14 @@ lost = "Das System konnte {new} nicht einrichten, und {old} wirkt nicht mehr. St
 not-released = "{keys} konnte nicht freigegeben werden. Starten Sie Hoardling neu, um die Taste freizugeben."
 twice = "Es gibt zwei Tastenkürzel für {holder}. Nur das erste wirkt, entfernen Sie also eines."
 typing = "{keys} wird zum Schreiben gebraucht; halten Sie dazu Strg, Alt oder die Befehlstaste gedrückt."
+editing = "{keys} wird zum Schreiben gebraucht. Wählen Sie eine andere Taste."
 enter = "{keys} darf nur einfügen, kopieren oder öffnen."
 
 # Die Seite mit den Skripten.
 [say.scripts]
 change = "Ändern"
 list = "Skripte"
-empty = "Ein Skript kann einen Clip beim Kopieren, beim Einfügen oder auf Wunsch ändern, einordnen oder verwerfen. Legen Sie das Beispiel an, um eines zu sehen, und ändern Sie es nach Belieben."
+empty = "Ein Skript kann einen Clip beim Kopieren, beim Einfügen oder auf Wunsch ändern oder einordnen. Legen Sie das Beispiel an, um eines zu sehen, und ändern Sie es nach Belieben."
 off = "Skripte sind ausgeschaltet, daher läuft keines."
 run = "Ausführen"
 edit = "Bearbeiten"
@@ -1326,11 +1396,11 @@ folder-text = "Öffnet den Ordner mit Ihren Skripten."
 example = "Beispiel anlegen"
 example-text = "Schreibt ein kleines Skript in den Ordner, das Sie an einem Clip ausprobieren können."
 apply = "Clip ändern"
-apply-text = "Ändert den ausgewählten Clip so, wie hier gezeigt."
+apply-text = "Ändert den Clip so, wie die Frage es sagt."
 discard = "So lassen"
 discard-text = "Der Clip bleibt, wie er ist."
 would-change = "„{name}“ würde den Clip so ändern."
-would-drop = "„{name}“ würde den Clip verwerfen."
+would-drop = "„{name}“ würde den Clip löschen."
 no-change = "„{name}“ würde nichts ändern."
 what-text = "Text"
 what-title = "Titel"
@@ -1348,11 +1418,33 @@ without-text = "ein Clip ohne Text"
 no-clip = "Es ist kein Clip ausgewählt."
 meanwhile = "Der Clip hat sich inzwischen geändert, deshalb ist nichts geschehen."
 switched-off = "aus"
-line-endings = "Nur die Zeilenenden ändern sich."
+line-endings = "Im Text ändern sich nur die Zeilenenden."
+files-removed = "Was jetzt im Clip ist, etwa kopierte Dateien, wird entfernt."
+title-removed = "Der Titel wird entfernt."
+group-removed = "Die Gruppe wird entfernt."
+asked = "Clip: {name}"
+picture-removed = "Das Bild wird entfernt."
+nothing-left = "Im Clip bleibt nichts übrig."
+formatting-lost = "Es bleibt nur der reine Text, der Clip verliert also seine Formatierung."
+blanks = "{what}: Nur die Leerzeichen am Anfang oder Ende unterscheiden sich."
+deleted-meanwhile = "Der Clip wurde inzwischen gelöscht, deshalb ist nichts geschehen."
+example-failed = "Das Beispiel konnte nicht geschrieben werden. Prüfen Sie, ob in den Ordner der Skripte geschrieben werden kann. {error}"
 
 [say.scripts.too-many-lines]
 one = "Der Text hat zu viele Zeilen für einen Vergleich. Aus {from} Zeilen wird {count} Zeile."
 other = "Der Text hat zu viele Zeilen für einen Vergleich. Aus {from} Zeilen werden {count} Zeilen."
+
+[say.scripts.text-new-long]
+one = "Der Clip bekommt einen Text mit {count} Zeile, zu viele zum Anzeigen."
+other = "Der Clip bekommt einen Text mit {count} Zeilen, zu viele zum Anzeigen."
+
+[say.scripts.too-many-same]
+one = "Der Text hat zu viele Zeilen für einen Vergleich. Er ändert sich und behält {count} Zeile."
+other = "Der Text hat zu viele Zeilen für einen Vergleich. Er ändert sich und behält seine {count} Zeilen."
+
+[say.scripts.too-many-from-one]
+one = "Der Text hat zu viele Zeilen für einen Vergleich. Aus 1 Zeile wird {count} Zeile."
+other = "Der Text hat zu viele Zeilen für einen Vergleich. Aus 1 Zeile werden {count} Zeilen."
 
 [say.scripts.use]
 copy = "beim Kopieren"
@@ -1370,15 +1462,15 @@ demand-programs = "Läuft, wenn Sie es verlangen. Programme, die es benutzt, sta
 [say.scripts.result]
 changed = "geändert"
 unchanged = "unverändert"
-dropped = "verworfen"
+dropped = "gelöscht"
 failed = "Fehler"
 running = "Läuft"
-kept = "unverändert gelassen"
+kept = "belassen"
 
 [say.scripts.fault]
 rename = "Benennen Sie die Datei so um, dass ihr Name auf .rhai endet, nicht auf .rhai.txt."
 unreadable = "Die Datei ließ sich nicht lesen ({error}). Prüfen Sie, ob Sie sie öffnen dürfen."
-too-many = "Nur die ersten {most} Skripte laufen. Entfernen Sie einige."
+too-many = "Nur die ersten {most} eingeschalteten Skripte laufen. Schalten Sie eines aus oder entfernen Sie eines."
 too-large = "Die Datei ist größer als {most} KiB. Kürzen Sie sie."
 not-utf8 = "Die Datei ist kein UTF-8-Text. Speichern Sie sie als UTF-8."
 no-use = "Die erste Zeile muss // use: copy, // use: paste oder // use: demand lauten."
@@ -1445,6 +1537,7 @@ keep = "Abbrechen"
 keep-text = "Öffnet nichts und schreibt keine Datei."
 open = "In {program} öffnen"
 open-text = "Schreibt den Text in eine Datei, die jeder mit Zugriff darauf lesen kann, bis Sie das Bearbeiten beenden."
+not-saved = "Der geänderte Text ist noch nicht gespeichert, und Hoardling behält ihn nur bis zum Beenden. Bearbeiten Sie den Clip noch einmal, um ihn zu speichern."
 
 [say.compare]
 lines = "Zeilen beider Clips"
@@ -1458,6 +1551,7 @@ place = "Änderung {number} von {count}"
 removed = "Entfernt: {text}"
 added = "Hinzugefügt: {text}"
 changed = "Geändert: {old}. Jetzt: {new}"
+cut = "{text}, gekürzt"
 
 [say.qr]
 code = "QR-Code"
@@ -1479,6 +1573,8 @@ too-many-lines = "Die beiden Texte haben zusammen mehr als {most} Zeilen. Das si
 rough = "Der Vergleich hat zu lange gedauert. Deshalb können gleiche Zeilen als entfernt und hinzugefügt erscheinen."
 no-code = "Es gibt keinen Text, der sich als QR-Code zeigen lässt."
 loses-formatting = "Beim Speichern bleibt nur der reine Text, deshalb verliert dieser Clip seine Formatierung."
+empty = "Ein leerer Text wird nicht gespeichert, deshalb behält dieser Clip seinen bisherigen Text."
+too-large = "Ein Clip darf höchstens {most} MB groß sein, deshalb ist dieser Text noch nicht gespeichert. Kürzen Sie ihn, oder erhöhen Sie „Maximale Clipgröße“."
 
 [say.edit.found]
 one = "{count} gefunden"
@@ -1526,6 +1622,12 @@ batch-file = "Eine Batchdatei kann keine Clips bearbeiten. Wählen Sie in den Ei
 not-utf8 = "Was Sie gespeichert haben, ist kein Text in UTF-8, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als UTF-8. Ihre Datei liegt noch hier: {path}"
 not-png = "Was Sie gespeichert haben, ist kein PNG-Bild, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als PNG. Ihre Datei liegt noch hier: {path}"
 too-large = "Was Sie gespeichert haben, ist größer als die maximale Clipgröße, deshalb wurde der Clip nicht geändert. Verkleinern Sie es und speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
+not-stored = "Was Sie gespeichert haben, konnte nicht übernommen werden, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
+
+[say.external.left]
+one = "Eine Datei vom Bearbeiten in einem anderen Programm enthält Änderungen, die dem Clip fehlen, und wurde deshalb nicht gelöscht. Sie liegt hier: {files}"
+other = "{count} Dateien vom Bearbeiten in einem anderen Programm enthalten Änderungen, die den Clips fehlen, und wurden deshalb nicht gelöscht. Sie liegen hier: {files}"
+
 
 [say.unlock]
 locked = "Der Verlauf ist gesperrt. Geben Sie sein Passwort ein, um ihn zu öffnen."
@@ -1844,13 +1946,34 @@ deep = "Dieses JSON ist mehr als {limit} Ebenen tief verschachtelt."
 large = "Das Ergebnis wäre größer als {limit} MB."
 unknown = "Es gibt kein Werkzeug namens „{step}“."
 
+[say.screens]
+not-recording = "Nichts wird aufgezeichnet. Das Hoardling-Symbol sagt, warum."
+unread-settings = "Es wird nichts aufgezeichnet, bis Sie die Datei settings.toml korrigieren und Hoardling neu starten."
+back = "zurück"
+close = "schließen"
+choose = "auswählen"
+nothing-fits = "Nichts passt zu Ihrer Eingabe."
+commands = "Befehl oder Einstellung suchen"
+groups = "Gruppe suchen"
+text = "Textwerkzeug suchen"
+settings = "Einstellung suchen"
+keys = "Befehl suchen"
+rules = "Regeln für das Aufzeichnen"
+scripts = "Skripte"
+editor = "Bearbeiten"
+compare = "Vergleichen"
+qr = "QR-Code"
+status = "Status"
+sync = "Synchronisierung"
+transfer = "Import, Export und Sicherungen"
+unlock = "Verschlüsselung"
+
 [say.commands]
 name = "Befehle"
 nothing = "Kein Befehl und keine Einstellung hat das im Namen oder in der Beschreibung. Versuchen Sie ein anderes Wort, oder löschen Sie es, um alle Befehle zu sehen."
 recent = "zuletzt benutzt"
 about = "in der Beschreibung"
 setting = "Einstellung"
-not-measured = "Aufwand: noch nicht gemessen."
 
 [say.commands.key]
 run = "ausführen"

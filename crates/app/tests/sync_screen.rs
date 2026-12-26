@@ -23,9 +23,9 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { SyncAddress, SyncComputer, SyncField, SyncPage, SyncRow, SyncScreen, SyncSwitch, Syncing } from "../ui/sync.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { SyncAddress, SyncComputer, SyncField, SyncPage, SyncRow, SyncScreen, SyncSwitch, Syncing } from "../../ui/ui/sync.slint";
 
     export { Describe, Help, SyncAddress, SyncComputer, SyncField, SyncPage, SyncRow, SyncSwitch, Syncing, Theme }
 
@@ -49,7 +49,7 @@ slint::slint! {
                 focus-on-tab-navigation: false;
                 key-pressed(event) => {
                     if event.text == Key.Escape {
-                        if !screen.escape() {
+                        if !Syncing.escape() {
                             root.closed();
                         }
                         return accept;

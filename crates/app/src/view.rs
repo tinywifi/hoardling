@@ -1,20 +1,34 @@
 use crate::cli::Command;
 use crate::clipboard::{self, Done, Requests, is_late};
+use crate::commands::{self, Here};
 use crate::cues;
 use crate::direction::is_rtl;
-use crate::health::{self, Health, HotkeyFault, Unlogged};
+use crate::health::{self, Health, HotkeyFault, NotSaved, Unlogged};
+use crate::help;
+use crate::hotkeys::Press;
 use crate::instance::{Answer, wait_for_the_end};
+use crate::keymap::readable;
+use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
+use crate::log;
+use crate::palette::{Applies, MOST_RECENT};
 use crate::preview::{Content, Preview};
 use crate::recording::Recording;
+use crate::screens::commands::Choice;
+use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
+use crate::settings_view::{State, section_of, sections};
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
-use crate::worker::{self, Job, Reply, now_ms};
-use crate::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
+use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
+use crate::{
+    ClipRow, Describe, Frame, KeyHint, MainWindow, PickRow, PreviewData, PreviewFile, PreviewKind,
+    Screen, Theme,
+};
 use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
-    Blocked, Error, Event, Pasted, Platform, session_end, utc_offset_minutes, wake,
+    Blocked, Error, Event, Pasted, Platform, double_click_time, front, session_end,
+    utc_offset_minutes, wake,
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::Key;
@@ -22,12 +36,13 @@ use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
     SharedString, Timer, TimerMode, VecModel,
 };
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{io, mem};
 
@@ -62,6 +77,13 @@ const FINISH_WAIT: Duration = Duration::from_secs(2);
 
 /// Less than the client on the other side waits for its answer.
 const OBEY_WAIT: Duration = Duration::from_secs(5);
+
+/// A screen reader hears the number of matches this long after the last rows of a search. Sooner it
+/// would break off after every key.
+const SAY_MATCHES: Duration = Duration::from_millis(500);
+
+/// At least so long a second Enter or click can still be meant for what stood there before.
+const SETTLING: Duration = Duration::from_millis(500);
 
 /// Until then a window that was closed opens again at once. After it the memory counts for more.
 const PUT_AWAY: Duration = Duration::from_secs(60);
@@ -188,10 +210,33 @@ pub struct View {
     /// Gets something once the history is closed.
     ended: Receiver<()>,
     watches: RefCell<Option<(session_end::Watch, wake::Watch)>>,
+    front: RefCell<Option<front::Watch>>,
     /// It stays for a while after it was closed.
     window: RefCell<Option<MainWindow>>,
     put_away: Timer,
     size: Cell<Option<PhysicalSize>>,
+    /// The window is open and another app has the focus.
+    behind: Cell<bool>,
+    /// The screen in the place of the clips. This decides what is shown, and the window follows it.
+    page: RefCell<Option<Open>>,
+    /// Pages that were left and still have work.
+    kept: RefCell<Vec<Open>>,
+    /// Where the window is about to go.
+    going: RefCell<Option<Going>>,
+    /// The number of the last change of screens.
+    turns: Cell<u64>,
+    /// How often the window was closed, or was to be.
+    closings: Cell<u64>,
+    /// Runs right after a change of screens.
+    settling: Timer,
+    /// The search in the list of clips while another screen has the field.
+    searched: RefCell<String>,
+    /// The screens that Esc goes back to before the clips, the next one last, and what each opens at.
+    way_back: RefCell<Vec<(Screen, String)>>,
+    /// There are no clips to go back to: the history is locked or cannot be opened.
+    no_history: Cell<bool>,
+    /// The commands used last in the command list, newest first.
+    recent: RefCell<Vec<&'static str>>,
     /// The clips in the window, without their text.
     rows: RefCell<Vec<Row>>,
     model: RefCell<Rc<VecModel<ClipRow>>>,
@@ -200,14 +245,18 @@ pub struct View {
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
-    /// The moves and the paste since the search began. They are meant for its rows, not for the
-    /// ones that happen to be there still.
+    /// The moves, the paste and the command list since the search began. They are meant for its rows,
+    /// not for the ones that happen to be there still.
     waiting: RefCell<Vec<SharedString>>,
+    /// The key that is on its way through the window.
+    pressed: RefCell<Option<Pressed>>,
     /// The person has clicked a row since the search began, so the keys are for the rows they see.
     clicked: Cell<bool>,
+    saying: Timer,
     /// What to say when the window opens.
     notice: RefCell<String>,
-    health: RefCell<Health>,
+    /// What the status screen shows.
+    pub health: RefCell<Health>,
     /// The hotkeys that are not there, for example because another program has them.
     missing_keys: RefCell<Vec<u32>>,
     /// What the person knows about them.
@@ -219,6 +268,19 @@ pub struct View {
     /// The end of the pause is on its way.
     resuming: Cell<bool>,
     permission: Cell<Permission>,
+}
+
+struct Open {
+    screen: Screen,
+    serial: u64,
+    page: Rc<dyn Page>,
+}
+
+struct Going {
+    to: Screen,
+    at: String,
+    /// Or a new one.
+    page: Option<Rc<dyn Page>>,
 }
 
 /// How far the search is that is in the field. Until it is done the window has the rows of an
@@ -277,16 +339,30 @@ impl View {
             clipboard,
             ended,
             watches: RefCell::default(),
+            front: RefCell::default(),
             window: RefCell::default(),
             put_away: Timer::default(),
             size: Cell::default(),
+            behind: Cell::default(),
+            page: RefCell::default(),
+            kept: RefCell::default(),
+            going: RefCell::default(),
+            turns: Cell::default(),
+            closings: Cell::default(),
+            settling: Timer::default(),
+            searched: RefCell::default(),
+            way_back: RefCell::default(),
+            no_history: Cell::default(),
+            recent: RefCell::default(),
             rows: RefCell::default(),
             model: RefCell::default(),
             previewed: Cell::default(),
             ticket: Cell::default(),
             search: Cell::default(),
             waiting: RefCell::default(),
+            pressed: RefCell::default(),
             clicked: Cell::default(),
+            saying: Timer::default(),
             notice: RefCell::default(),
             health: RefCell::default(),
             missing_keys: RefCell::default(),
@@ -317,7 +393,7 @@ impl View {
             self.tell(&sentence(&format!("About the settings: {problem}")));
         }
         if loaded.pause_recording {
-            self.tell("To record again, switch off \"Pause recording\" in the tray menu.");
+            self.tell(&self.lang().say("screens.unread-settings", &[]));
         }
         if let Some(problem) = &rule_problem {
             self.tell(problem);
@@ -337,15 +413,26 @@ impl View {
         self.set_missing_keys();
     }
 
+    /// A copy. Whoever changes something in it hands it to `change_settings` right away, or it takes
+    /// back what somebody else has changed since.
+    pub fn settings(&self) -> Settings {
+        self.loaded.borrow().settings.clone()
+    }
+
+    pub fn lang(&self) -> Arc<Lang> {
+        self.lang.borrow().clone()
+    }
+
     /// The way in for every change that the person makes to the settings. It is saved, and
-    /// everything that has read them at the start goes by the new ones from now on.
-    pub fn change_settings(self: &Rc<Self>, settings: Settings) {
+    /// everything that has read them at the start goes by the new ones from now on. `false` when they
+    /// could not be saved, which is told here.
+    pub fn change_settings(self: &Rc<Self>, settings: Settings) -> bool {
         let (old, saved) = {
             let mut loaded = self.loaded.borrow_mut();
             let old = mem::replace(&mut loaded.settings, settings.clone());
             (old, loaded.save(&self.dir))
         };
-        if let Err(e) = saved {
+        if let Err(e) = &saved {
             self.tell(&sentence(&format!(
                 "The settings could not be saved, so the change is gone after the next start: {e}"
             )));
@@ -375,6 +462,8 @@ impl View {
             self.preview();
         }
         self.send(Job::Settings(Box::new(settings)));
+        self.follow(News::Settings);
+        saved.is_ok()
     }
 
     /// A rule that was mended ends the pause that it caused, and no other one.
@@ -455,8 +544,10 @@ impl View {
         }
     }
 
-    /// The system may have dropped the hotkeys while the computer slept.
+    /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker did
+    /// not see the time go by in which clips had to leave.
     pub fn on_woke(&self) {
+        self.send(Job::Purge);
         let lost = self.platform.register_again();
         let mut missing = self.missing_keys.borrow_mut();
         for (id, _) in lost {
@@ -496,6 +587,31 @@ impl View {
         }
     }
 
+    /// Asks the system to tell which app is in front.
+    pub fn watch_the_front(self: &Rc<Self>) {
+        let view = Rc::downgrade(self);
+        let changed = move |_| {
+            if let Some(view) = view.upgrade() {
+                (view.post)(Box::new(|view| view.on_front()));
+            }
+        };
+        match front::watch(Box::new(changed)) {
+            Ok(watch) => drop(self.front.replace(Some(watch))),
+            Err(e) => self.tell(&sentence(&format!(
+                "Hoardling cannot tell which app is in front. After its settings were open, a clip can go into the app that was used before them: {e}"
+            ))),
+        }
+    }
+
+    /// Another app came to the front, or ours came back. A screen stays open meanwhile, and the next clip is
+    /// for the app that was used last.
+    pub fn on_front(self: &Rc<Self>) {
+        if self.is_open() {
+            self.platform.remember_target();
+            self.follow(News::Front);
+        }
+    }
+
     /// Puts the entry for the start at login right, once at each start. `found` is what
     /// `autostart::current` answers, which can take long and so is asked on another thread. Not for
     /// settings that could not be read.
@@ -519,10 +635,13 @@ impl View {
         match event {
             Event::ClipboardChanged if self.paused.get() => {}
             Event::ClipboardChanged => self.clipboard.read(),
-            Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() => self.close(),
+            Event::Hotkey(id) if self.record_hotkey(id) => {}
+            Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() && !self.behind.get() => {
+                self.close();
+            }
             Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
             Event::Hotkey(_) => {}
-            Event::TrayPause => self.pause(!self.paused.get() || self.resuming.get()),
+            Event::TrayPause => self.switch_pause(),
             Event::TrayQuit => self.quit(),
         }
     }
@@ -546,15 +665,46 @@ impl View {
         open.map(MainWindow::clone_strong)
     }
 
+    /// The window has got the focus or lost it.
+    pub fn on_focus(&self, has: bool) {
+        self.behind.set(!has);
+    }
+
     pub fn open(self: &Rc<Self>) {
-        if !self.is_open() {
+        if !self.is_open() || self.behind.get() {
             self.platform.remember_target();
         }
-        self.show();
+        self.once_left(|view| view.show());
+    }
+
+    /// Now, or when the page of a window that was closed a moment ago has been left. A field in it hands
+    /// over what was typed before that. Not at all if the window is to be closed again meanwhile.
+    fn once_left(self: &Rc<Self>, call: impl FnOnce(&Rc<View>) + 'static) {
+        if self.is_open() || self.going.borrow().is_none() {
+            return call(self);
+        }
+        let (view, closings) = (self.clone(), self.closings.get());
+        Timer::single_shot(Duration::ZERO, move || {
+            if view.closings.get() == closings {
+                view.once_left(call);
+            }
+        });
+    }
+
+    /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
+    /// so, the icon in the tray has its mark, and the window tells the reason once it opens. `show`
+    /// is `notice::show`, which a Mac allows on no thread but the main one.
+    pub fn start_hidden(self: &Rc<Self>, show: impl FnOnce(&str) -> Result<(), Error>) {
+        let is_told =
+            !self.is_paused() || show(&self.lang().say("screens.not-recording", &[])).is_ok();
+        if !is_told {
+            self.open();
+        }
     }
 
     fn show(self: &Rc<Self>) {
         if !self.is_open() {
+            self.settling.stop();
             self.clipboard.opened();
             self.look_after_keys();
             // The search runs while the window is being built.
@@ -575,6 +725,7 @@ impl View {
             }
             let _ = window.show();
             self.platform.come_forward();
+            self.behind.set(false);
         }
     }
 
@@ -608,7 +759,14 @@ impl View {
         let view = with.clone();
         window.on_removed(move |index| view(&|view| view.on_removed(index)));
         let view = with.clone();
+        window.on_command(move |id| {
+            view(&|view| {
+                view.run(&id, false);
+            });
+        });
+        let view = with.clone();
         window.on_dismissed(move || view(&|view| view.close()));
+        keys::listen(self, window.window());
         window.window().on_close_requested(move || {
             with(&|view| view.close());
             CloseRequestResponse::KeepWindowShown
@@ -618,18 +776,26 @@ impl View {
 
     /// Lets go of everything the window showed. If it opens again soon, nobody can tell it from a new
     /// one.
-    pub fn close(&self) {
+    pub fn close(self: &Rc<Self>) {
+        self.closings.set(self.closings.get() + 1);
         let Some(window) = self.window() else {
             return;
         };
         self.size.set(Some(window.window().size()));
         let _ = window.hide();
+        self.forget_press();
+        if let Some(page) = self.page() {
+            page.hide(self, &window);
+        }
         // Also makes the list follow the selection again, if the person has scrolled it.
         window.invoke_run("first".into());
         window.set_rows(ModelRc::default());
         window.set_preview(PreviewData::default());
         window.set_keys(ModelRc::default());
         window.set_query("".into());
+        window.set_count("".into());
+        window.set_status("".into());
+        self.saying.stop();
         // It can name a rule, and that can be a password.
         window.set_notice("".into());
         let post = self.post.clone();
@@ -642,6 +808,16 @@ impl View {
         self.model.take();
         self.previewed.take();
         self.waiting.take();
+        self.searched.take();
+        self.way_back.take();
+        window.global::<Describe>().invoke_forget();
+        self.going.take();
+        if self.page().is_some() {
+            // Only later, since a field hands over what was typed once it has lost the focus.
+            window.invoke_focus_search();
+            self.going.replace(Some(Going::to(Screen::Clips, "")));
+            self.later(|view| view.arrive());
+        }
         self.platform.give_way();
         if self.permission.get() == Permission::AskNext {
             self.permission.set(Permission::Asked);
@@ -649,10 +825,346 @@ impl View {
         }
     }
 
-    fn put_window_away(&self) {
-        if !self.is_open() && self.window.take().is_some() {
-            self.platform.release_memory();
+    fn put_window_away(self: &Rc<Self>) {
+        if self.is_open() {
+            return;
         }
+        self.arrive();
+        self.window.take();
+        self.platform.release_memory();
+    }
+
+    /// The only way to another screen, `Screen::Clips` included. Opens the window if it is closed. `at`
+    /// is what the screen opens at, or empty.
+    pub fn go(self: &Rc<Self>, to: Screen, at: &str) {
+        self.way_back.take();
+        self.set_out(Going::to(to, at));
+    }
+
+    /// `go` with a page that was made for this, for example with the clips that it is about.
+    pub fn go_with(self: &Rc<Self>, to: Screen, page: Rc<dyn Page>) {
+        self.way_back.take();
+        self.set_out(Going {
+            page: Some(page),
+            ..Going::to(to, "")
+        });
+    }
+
+    /// `go` for a detour: Esc comes back to the screen that is open now, at `back_at`.
+    pub fn go_and_back(self: &Rc<Self>, to: Screen, at: &str, back_at: &str) {
+        self.come_back_here(back_at);
+        self.set_out(Going::to(to, at));
+    }
+
+    fn come_back_here(&self, at: &str) {
+        let here = self.shown();
+        let mut way_back = self.way_back.borrow_mut();
+        // Two clicks can ask for the same detour twice, and a window that was closed a moment ago still
+        // has its page.
+        if self.is_open() && way_back.last().is_none_or(|(last, _)| *last != here) {
+            way_back.push((here, at.to_string()));
+        }
+    }
+
+    /// Asks something: which one, yes or no, or for one line of text. `rows` makes the answers for what
+    /// was typed, and `then` gets the id of the one that was chosen and the text. An error is told, and
+    /// the question stays. See `screens::commands` for `answer` and `fitting`.
+    ///
+    /// A screen that asks is left like for any other screen, and it is a new page that comes back, at its
+    /// top. So `then` cannot reach the page that asked. It takes along what it needs and sends its work as
+    /// a `Job::With`, and the new page hears of the change through `follow`.
+    pub fn choose(
+        self: &Rc<Self>,
+        hint: &str,
+        rows: impl Fn(&str) -> Vec<PickRow> + 'static,
+        then: impl Fn(&Rc<View>, &str, &str) -> Result<(), String> + 'static,
+    ) {
+        // The next question goes back to where the first one was asked.
+        if !matches!(self.shown(), Screen::Clips | Screen::Commands) {
+            self.come_back_here("");
+        }
+        self.set_out(Going {
+            page: Some(Rc::new(Choice::new(hint, rows, then))),
+            ..Going::to(Screen::Commands, "")
+        });
+    }
+
+    fn set_out(self: &Rc<Self>, going: Going) {
+        if !self.is_open() {
+            self.platform.remember_target();
+            return self.once_left(move |view| {
+                view.show();
+                view.going.replace(Some(going));
+                view.arrive();
+            });
+        }
+        let Some(window) = self.window() else { return };
+        let (from, to) = (self.shown(), going.to);
+        let in_field = |screen| matches!(screen, Screen::Clips | Screen::Commands);
+        if from == to && going.page.is_none() && self.going.borrow().is_none() {
+            if in_field(to) {
+                window.invoke_focus_search();
+            }
+            let frame = window.global::<Frame>();
+            self.set_place(&frame, to, &going.at);
+            return frame.set_asks(frame.get_asks() + 1);
+        }
+        window.set_notice("".into());
+        let on_the_way = self.going.replace(Some(going)).is_some();
+        if from == Screen::Clips && !on_the_way {
+            let text = window.get_query();
+            let is_search = !text.starts_with('>');
+            self.searched.replace(if is_search {
+                text.into()
+            } else {
+                String::new()
+            });
+        }
+        window.invoke_focus_search();
+        if in_field(from) && in_field(to) {
+            return self.arrive();
+        }
+        // As in `close`.
+        self.later(|view| view.arrive());
+    }
+
+    /// Once the window has seen what happened so far. Slint runs its timers before that, so a timer
+    /// alone would come too early.
+    pub(crate) fn later(&self, call: impl FnOnce(&Rc<View>) + Send + 'static) {
+        let post = self.post.clone();
+        Timer::single_shot(Duration::ZERO, move || post(Box::new(call)));
+    }
+
+    /// The second half of a change of screens. Does nothing if none is due.
+    fn arrive(self: &Rc<Self>) {
+        let window = self.window.borrow().as_ref().map(MainWindow::clone_strong);
+        let (Some(going), Some(window)) = (self.going.take(), window) else {
+            return;
+        };
+        let left = self.page.take();
+        let was_page = left.is_some();
+        match left {
+            Some(open) => {
+                open.page.leave(self, &window);
+                self.kept.borrow_mut().push(open);
+                self.let_go();
+            }
+            None if going.to != Screen::Clips => {
+                // A list that is under way is for nobody.
+                self.ticket.set(self.ticket.get() + 1);
+                self.waiting.take();
+                self.saying.stop();
+                window.set_status("".into());
+            }
+            None => {}
+        }
+        let describe = window.global::<Describe>();
+        describe.invoke_forget();
+        describe.invoke_turn_page();
+        describe.set_in_place(going.to == Screen::Settings);
+
+        self.turns.set(self.turns.get() + 1);
+        let frame = window.global::<Frame>();
+        self.set_place(&frame, going.to, &going.at);
+        let new = |page| Open {
+            screen: going.to,
+            serial: self.turns.get(),
+            page,
+        };
+        let open = match going.page {
+            Some(page) => {
+                let kept = self.take_kept(|open| Rc::ptr_eq(&open.page, &page));
+                Some(kept.unwrap_or_else(|| new(page)))
+            }
+            None => {
+                let kept = self.take_kept(|open| open.screen == going.to);
+                kept.or_else(|| screens::page(going.to).map(new))
+            }
+        };
+        let page = open.as_ref().map(|open| open.page.clone());
+        self.page.replace(open);
+        let head = page.as_ref().map(|page| page.head(&self.lang()));
+        let (title, hint) = match head {
+            None => Default::default(),
+            Some(Head::Title(title)) => (title, String::new()),
+            Some(Head::Search(hint)) => (String::new(), hint),
+        };
+        frame.set_title(title.into());
+        frame.set_hint(hint.into());
+        match page {
+            Some(page) => {
+                // The command list goes on with what was typed.
+                if going.to != Screen::Commands {
+                    window.set_query("".into());
+                }
+                page.show(self, &window, &going.at);
+            }
+            None => {
+                let text = SharedString::from(self.searched.borrow().as_str());
+                if window.get_query() != text {
+                    window.invoke_write_query(text);
+                }
+                self.refresh();
+            }
+        }
+        if frame.get_shown() == going.to {
+            // Nothing is built anew, so nothing else would take the focus back from the search field.
+            frame.set_asks(frame.get_asks() + 1);
+        }
+        frame.set_asked_by_screen(!self.way_back.borrow().is_empty());
+        frame.set_shown(going.to);
+        frame.set_turn(format!("{:?} {}", going.to, self.turns.get()).into());
+        if self.is_open() {
+            self.settling
+                .start(TimerMode::SingleShot, settling_time(), || {});
+            self.show_keys(&window);
+        } else if was_page {
+            // Its parts keep their words until they are drawn again, and nobody draws a hidden window.
+            self.window.take();
+        }
+    }
+
+    /// Right after a change of screens, and before it is complete: what comes now was meant for the screen
+    /// before.
+    pub(crate) fn is_too_soon(&self) -> bool {
+        self.settling.running() || self.going.borrow().is_some()
+    }
+
+    fn set_place(&self, frame: &Frame, screen: Screen, at: &str) {
+        let section = (screen == Screen::Settings && !at.is_empty()).then(|| {
+            let sections = sections(&self.settings(), State::default(), &self.lang());
+            section_of(&sections, at)
+        });
+        frame.set_section(section.flatten().unwrap_or_default().into());
+        frame.set_at(at.into());
+    }
+
+    /// The last one that is meant.
+    fn take_kept(&self, is_meant: impl Fn(&Open) -> bool) -> Option<Open> {
+        let mut kept = self.kept.borrow_mut();
+        let at = kept.iter().rposition(is_meant)?;
+        Some(kept.remove(at))
+    }
+
+    /// A page that is open or still has work, for `go_with`: the one about a certain clip, for example.
+    pub fn find_page<P: Page>(&self, is_meant: impl Fn(&P) -> bool) -> Option<Rc<P>> {
+        let (page, kept) = (self.page.borrow(), self.kept.borrow());
+        let pages = page.iter().chain(kept.iter().rev());
+        let mut pages = pages.filter_map(|open| (open.page.clone() as Rc<dyn Any>).downcast().ok());
+        pages.find(|page: &Rc<P>| is_meant(page))
+    }
+
+    /// Drops the pages that were left and have no work any more. A page calls it when its work ends.
+    pub fn let_go(&self) {
+        self.kept.borrow_mut().retain(|open| open.page.stays());
+    }
+
+    pub fn shown(&self) -> Screen {
+        let page = self.page.borrow();
+        page.as_ref().map_or(Screen::Clips, |open| open.screen)
+    }
+
+    fn page(&self) -> Option<Rc<dyn Page>> {
+        self.page.borrow().as_ref().map(|open| open.page.clone())
+    }
+
+    /// Esc on a screen.
+    fn back(self: &Rc<Self>) {
+        let (Some(window), Some(page)) = (self.window(), self.page()) else {
+            return;
+        };
+        if page.escape(&window) {
+            return self.show_keys(&window);
+        }
+        if self.no_history.get() {
+            return self.close();
+        }
+        self.go_back();
+    }
+
+    fn go_back(self: &Rc<Self>) {
+        self.set_out(self.one_back());
+    }
+
+    fn one_back(&self) -> Going {
+        let back = self.way_back.borrow_mut().pop();
+        let (screen, at) = back.unwrap_or((Screen::Clips, String::new()));
+        Going::to(screen, &at)
+    }
+
+    /// The question has its answer. Nothing happens if the answer has led to another screen.
+    pub(crate) fn done_with(self: &Rc<Self>, page: &Rc<impl Page>) {
+        let same = |open: Rc<dyn Page>| std::ptr::addr_eq(Rc::as_ptr(&open), Rc::as_ptr(page));
+        if self.page().is_some_and(same) && self.going.borrow().is_none() {
+            let Some(window) = self.window() else { return };
+            // The way back takes away what was said before it.
+            let told = window.get_notice();
+            self.go_back();
+            window.set_notice(told);
+        }
+    }
+
+    /// Whether Esc closes the window on every screen, because there are no clips to go back to.
+    pub fn set_no_history(&self, on: bool) {
+        self.no_history.set(on);
+    }
+
+    /// Tells the open screen what has changed.
+    pub fn follow(self: &Rc<Self>, news: News) {
+        let Some(page) = self.page() else {
+            if news == News::Clips {
+                self.refresh();
+            }
+            return;
+        };
+        if let Some(window) = self.window() {
+            page.follow(self, &window, news);
+            self.show_keys(&window);
+        }
+    }
+
+    /// Looks something up in the history that only this page wants to know. `then` gets `None` while the
+    /// history is not open, which the person has been told by then. The answer is dropped if that page was
+    /// left, also when the same screen is open again. A change of the history goes through `send` as a
+    /// `Job::With`, because its failure has to be told in any case, in a `Job::OrElse` if the page waits.
+    pub fn ask<P: Page, T: Send + 'static>(
+        &self,
+        page: &P,
+        work: impl FnOnce(&Store) -> T + Send + 'static,
+        then: impl FnOnce(&Rc<View>, &P, Option<T>) + Send + 'static,
+    ) {
+        let Some(serial) = self.serial(page) else {
+            return;
+        };
+        self.send(Job::Read(Box::new(move |store| {
+            let found = store.map(work);
+            Box::new(move |view| {
+                if let Some(page) = view.still_open::<P>(serial) {
+                    then(view, &page, found);
+                }
+            })
+        })));
+    }
+
+    /// The number of this page for `still_open`. Another one of the same screen can be there too.
+    pub fn serial(&self, page: &impl Page) -> Option<u64> {
+        let (open, kept) = (self.page.borrow(), self.kept.borrow());
+        let mut pages = open.iter().chain(kept.iter());
+        let it = pages.find(|open| std::ptr::addr_eq(Rc::as_ptr(&open.page), page))?;
+        Some(it.serial)
+    }
+
+    /// The page that asked, for an answer from another thread. `None` once it was left.
+    pub fn still_open<P: Page>(&self, serial: u64) -> Option<Rc<P>> {
+        let (page, kept) = (self.page.borrow(), self.kept.borrow());
+        let mut pages = page.iter().chain(kept.iter());
+        let open = pages.find(|open| open.serial == serial)?;
+        (open.page.clone() as Rc<dyn Any>).downcast().ok()
+    }
+
+    /// What the tray menu does.
+    pub fn switch_pause(&self) {
+        self.pause(!self.paused.get() || self.resuming.get());
     }
 
     /// What the person wants.
@@ -665,6 +1177,19 @@ impl View {
         }
         self.broken_rule.take();
         self.stop_recording();
+    }
+
+    /// "Record anyway": the person has decided to go on without the settings that could not be read.
+    /// Nothing else ends that pause before the next start.
+    pub fn record_anyway(&self) {
+        self.resuming.set(true);
+        (self.post)(Box::new(|view| {
+            let was_unread = mem::take(&mut view.loaded.borrow_mut().pause_recording);
+            view.end_pause();
+            if view.paused.get() {
+                view.loaded.borrow_mut().pause_recording = was_unread;
+            }
+        }));
     }
 
     fn stop_recording(&self) {
@@ -688,37 +1213,41 @@ impl View {
     }
 
     fn record_again(&self) -> Result<(), String> {
-        let mut loaded = self.loaded.borrow_mut();
-        // The person has decided to go on with the settings as they are.
-        let was_unread = mem::replace(&mut loaded.pause_recording, false);
-        let recording = Recording::new(&loaded, self.lang.borrow().clone());
+        let loaded = self.loaded.borrow();
+        if loaded.pause_recording {
+            return Err(self.lang().say("screens.unread-settings", &[]));
+        }
+        let recording = Recording::new(&loaded, self.lang());
+        if let Some(problem) = recording.problem() {
+            self.broken_rule.replace(Some(problem.clone()));
+            return Err(problem);
+        }
         // Taken after the start it could be that of a copy whose event is on its way.
         let number = self.platform.clipboard().number();
-        let started = match recording.problem() {
-            Some(problem) => {
-                self.broken_rule.replace(Some(problem.clone()));
-                Err(problem)
-            }
-            None => self
-                .platform
-                .set_paused(false)
-                .map_err(|e| sentence(&format!("Copies are still not recorded: {e}"))),
-        };
-        if started.is_err() {
-            loaded.pause_recording = was_unread;
-        } else {
-            self.clipboard.resume(number, Arc::new(recording));
-            self.paused.set(false);
-        }
-        started
+        self.platform
+            .set_paused(false)
+            .map_err(|e| sentence(&format!("Copies are still not recorded: {e}")))?;
+        self.clipboard.resume(number, Arc::new(recording));
+        self.paused.set(false);
+        Ok(())
     }
 
     /// Copies that are already on their way are still saved.
-    pub fn quit(&self) {
+    pub fn quit(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.close();
-        self.clipboard.stop(false);
+        if self.going.borrow().is_some() {
+            // Behind what the open screen saves when it is left. Two timers for the same moment do not
+            // run in their order.
+            self.later(|view| {
+                view.arrive();
+                view.clipboard.stop(false);
+            });
+        } else {
+            self.clipboard.stop(false);
+        }
         Timer::single_shot(QUIT_WAIT, || {
+            log::note("history", ENDED_EARLY);
             let _ = slint::quit_event_loop();
         });
     }
@@ -728,10 +1257,14 @@ impl View {
     pub fn finish(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.clipboard.stop(true);
-        if self.ended.recv_timeout(FINISH_WAIT).is_err() {
+        let mut ended = self.ended.recv_timeout(FINISH_WAIT);
+        if ended.is_err() {
             // The program that the last copy comes from may be slow. The ones before it are safe.
             self.send(Job::Stop);
-            let _ = self.ended.recv_timeout(FINISH_WAIT);
+            ended = self.ended.recv_timeout(FINISH_WAIT);
+        }
+        if ended == Err(RecvTimeoutError::Timeout) {
+            log::note("history", ENDED_EARLY);
         }
         // An installer that wants to replace us waits until we end by ourselves.
         let _ = slint::quit_event_loop();
@@ -773,17 +1306,32 @@ impl View {
                 ticket,
                 rows,
                 cut_short,
-            } => self.on_rows(ticket, rows, cut_short),
+                clips,
+            } => self.on_rows(ticket, rows, cut_short, clips),
             Reply::NoRows { ticket, why } => self.on_no_rows(ticket, &why),
             Reply::Preview(id, preview) => self.on_preview(id, preview),
             Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
-            Reply::Changed => self.refresh(),
+            Reply::Changed => self.follow(News::Clips),
+            Reply::Then(call) => call(self),
             Reply::NotPasted(why, chosen) => self.explain(&why, chosen, false),
             Reply::Problem(text) => self.tell(&sentence(&text)),
+            Reply::NotSaved(why, text) => self.not_saved(why, &text),
+            // A locked history says so in the window, for as long as it is locked.
+            Reply::NoHistory if self.no_history.get() => {}
+            Reply::NoHistory => {
+                let text = "The last copy was not saved: the history is not open";
+                self.not_saved(NotSaved::Other, text);
+            }
             Reply::Stopped => {
                 let _ = slint::quit_event_loop();
             }
         }
+    }
+
+    fn not_saved(&self, why: NotSaved, text: &str) {
+        let event = health::Event::NotSaved(why);
+        self.health.borrow_mut().handle(event);
+        self.tell(&sentence(text));
     }
 
     fn on_clipboard(self: &Rc<Self>, done: Done) {
@@ -799,7 +1347,16 @@ impl View {
             Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
             Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen, false),
             Done::NotRead(e) => self.tell(&not_read(&e)),
-            Done::LeftOut(why) => self.tell(&why),
+            Done::NoCopy { change, own, rule } => {
+                self.health.borrow_mut().handle(if own {
+                    health::Event::Seen { change }
+                } else {
+                    health::Event::Copied { change }
+                });
+                if let Some(rule) = rule {
+                    self.tell(&rule);
+                }
+            }
         }
     }
 
@@ -815,27 +1372,158 @@ impl View {
         }
     }
 
-    fn on_key(&self, text: &str, held: &KeyboardModifiers, repeated: bool) -> bool {
-        let command = {
-            let loaded = self.loaded.borrow();
-            loaded.settings.keys.pressed(text, held).map(str::to_string)
-        };
-        command.is_some_and(|id| repeated && !MOVES.contains(&id.as_str()) || self.run(&id))
+    /// A key goes down, and nothing in the window has heard of it. `true` when nothing may.
+    pub fn on_press(self: &Rc<Self>, press: Press, repeat: bool) -> bool {
+        let recorded = self.record(Stroke::Down { press, repeat });
+        self.pressed.replace((!recorded).then(|| press.into()));
+        recorded
     }
 
-    /// Does what a command id stands for. `false` when it means nothing here.
-    pub fn run(&self, id: &str) -> bool {
-        let Some(window) = self.window() else {
+    /// The window has got all that belongs to the press. What did not come to `on_key` by now, such as
+    /// Enter in a field of a screen, must not count for a key that comes later.
+    pub(crate) fn forget_press(&self) {
+        self.pressed.take();
+    }
+
+    pub fn on_release(self: &Rc<Self>, code: &str) -> bool {
+        self.record(Stroke::Up(code))
+    }
+
+    fn record(self: &Rc<Self>, stroke: Stroke) -> bool {
+        let page = self.window().zip(self.page());
+        page.is_some_and(|(window, page)| page.record(self, &window, stroke))
+    }
+
+    fn record_hotkey(self: &Rc<Self>, id: u32) -> bool {
+        let keys = match id {
+            WINDOW_KEY => self.loaded.borrow().settings.hotkey.clone(),
+            WIN_V => "Win+V".into(),
+            _ => return false,
+        };
+        Pressed::of_hotkey(&keys).is_some_and(|pressed| {
+            let press = pressed.press();
+            let repeat = false;
+            self.record(Stroke::Down { press, repeat }) | self.record(Stroke::Up(press.code))
+        })
+    }
+
+    fn on_key(self: &Rc<Self>, text: &str, held: &KeyboardModifiers, repeated: bool) -> bool {
+        let is_escape = text == SharedString::from(Key::Escape).as_str();
+        let pressed = self.pressed.take();
+        let command = if is_escape && self.shown() != Screen::Clips {
+            Some("clear".to_string())
+        } else {
+            let keys = &self.loaded.borrow().settings.keys;
+            let by_key = pressed.as_ref().and_then(|p| keys.on_press(p.press()));
+            // Such as an arrow of the number pad, or a digit that needs Shift.
+            by_key
+                .or_else(|| keys.pressed(text, held))
+                .map(str::to_string)
+        };
+        let Some(id) = command else {
+            return self.type_in_search(text, held);
+        };
+        repeated && !MOVES.contains(&id.as_str())
+            || self.run(&id, repeated)
+            || self.type_in_search(text, held)
+    }
+
+    /// A letter that nothing on the screen had a use for goes into its search field.
+    fn type_in_search(&self, text: &str, held: &KeyboardModifiers) -> bool {
+        let Some(window) = self.window().filter(|w| !w.get_searching()) else {
             return false;
         };
-        let pastes = matches!(id, "paste" | "paste-plain");
-        let clicked = self.clicked.get();
-        let waits = pastes || MOVES.contains(&id) && !id.starts_with("scroll");
-        if waits && !clicked && self.search.get() == Search::UnderWay {
+        let is_private = |c: char| ('\u{e000}'..='\u{f8ff}').contains(&c);
+        let is_text =
+            !text.trim().is_empty() && !text.contains(|c| char::is_control(c) || is_private(c));
+        // Ctrl and Alt together write signs on many keyboards.
+        let is_chord = held.meta || held.control != held.alt;
+        let searches = window.global::<Frame>().get_title().is_empty();
+        let types = is_text && !is_chord && searches && self.shown() != Screen::Clips;
+        if types {
+            window.invoke_type_in_search(text.into());
+        }
+        types
+    }
+
+    /// Does what a command id stands for, whoever asks for it. `held` is for a key that repeats.
+    /// `false` when it means nothing here.
+    pub fn run(self: &Rc<Self>, id: &str, held: bool) -> bool {
+        let Some(window) = self.window() else {
+            return self.run_on(id, &Here::default());
+        };
+        let settling = self.is_too_soon() && id != "clear" && !MOVES.contains(&id);
+        let Some(page) = self.page() else {
+            return settling || self.run_in_list(&window, id) || self.run_on(id, &self.marked());
+        };
+        if id == "clear" {
+            self.back();
+            return true;
+        }
+        // What the screen refuses must not be done for the clips behind it.
+        settling || page.run(&window, id, held) || self.run_on(id, &Here::default())
+    }
+
+    /// Does a command of the table for these clips. `false` when it does not apply.
+    pub fn run_on(self: &Rc<Self>, id: &str, here: &Here) -> bool {
+        let Some(command) = commands::find(id) else {
+            return false;
+        };
+        let here = here.of(id);
+        match (command.applies)(self, &here) {
+            Applies::Yes => (command.run)(self, &here),
+            Applies::No => return false,
+            Applies::Because(why) => self.tell(&self.lang().say(why, &[])),
+        }
+        true
+    }
+
+    /// The clips that a command for the list works on. None while a screen is in front of them.
+    pub fn marked(&self) -> Here {
+        let list = self.window().filter(|_| self.shown() == Screen::Clips);
+        let row = list.and_then(|window| {
+            let rows = self.rows.borrow();
+            rows.get(selected(&window)).cloned()
+        });
+        Here {
+            clips: row.into_iter().collect(),
+            ..Here::default()
+        }
+    }
+
+    pub(crate) fn recent(&self) -> Vec<&'static str> {
+        self.recent.borrow().clone()
+    }
+
+    pub(crate) fn used(&self, id: &'static str) {
+        let mut recent = self.recent.borrow_mut();
+        recent.retain(|other| *other != id);
+        recent.insert(0, id);
+        recent.truncate(MOST_RECENT);
+    }
+
+    /// Whether a command is for the rows of the search that is under way. It runs once they are there.
+    fn waits(&self, id: &str) -> bool {
+        let waits = !self.clicked.get() && self.search.get() == Search::UnderWay;
+        if waits {
             self.waiting.borrow_mut().push(id.into());
         }
+        waits
+    }
+
+    fn run_in_list(&self, window: &MainWindow, id: &str) -> bool {
+        if id == "commands" {
+            return self.waits(id);
+        }
+        let pastes = matches!(id, "paste" | "paste-plain");
+        // They count from the row on top, and that is still an old one when `waiting` runs.
+        let row = id.starts_with("paste-row:");
+        let clicked = self.clicked.get();
+        if pastes || MOVES.contains(&id) && !id.starts_with("scroll") {
+            self.waits(id);
+        }
         // What removes or changes clips is for the rows that the person sees, so it never waits.
-        if pastes && !clicked && self.search.get() != Search::Done {
+        if (pastes || row) && !clicked && self.search.get() != Search::Done {
             return true;
         }
         let known = window.invoke_run(id.into());
@@ -846,17 +1534,74 @@ impl View {
 
     fn on_moved(&self) {
         self.clicked.set(true);
+        self.saying.stop();
         self.preview();
     }
 
-    fn show_keys(&self, window: &MainWindow) {
-        window.set_keys(cues::hints(window, &self.loaded.borrow().settings.keys));
+    /// What the footer shows depends on something in the open screen that has changed.
+    pub fn keys_changed(&self) {
+        if let Some(window) = self.window() {
+            self.show_keys(&window);
+        }
     }
 
-    fn on_search(&self) {
+    fn show_keys(&self, window: &MainWindow) {
+        let Some(page) = self.page() else {
+            return window.set_keys(cues::hints(window, &self.loaded.borrow().settings.keys));
+        };
+        let mut hints = page.keys(self, window);
+        let does = if self.no_history.get() {
+            "close"
+        } else {
+            "back"
+        };
+        let clear = help::entry("clear");
+        hints.push(KeyHint {
+            // It works there whatever key the command has.
+            key: readable("Escape").into(),
+            action: self.lang().say(&format!("screens.{does}"), &[]).into(),
+            label: clear.map_or("", |entry| entry.label).into(),
+            description: clear.map_or("", |entry| entry.text).into(),
+        });
+        window.set_keys(ModelRc::new(VecModel::from(hints)));
+    }
+
+    /// Shows the clips with another search than they had.
+    pub(crate) fn search_clips(self: &Rc<Self>, text: &str) {
+        let is_there = self.shown() == Screen::Clips && self.going.borrow().is_none();
+        if let Some(window) = self.window().filter(|_| is_there) {
+            window.invoke_write_query(text.into());
+            window.invoke_focus_search();
+            return self.on_search();
+        }
+        self.searched.replace(text.into());
+        self.search.set(Search::UnderWay);
+        self.clicked.set(false);
+        self.go(Screen::Clips, "");
+    }
+
+    fn on_search(self: &Rc<Self>) {
+        if self.going.borrow().is_some() {
+            return;
+        }
+        if let Some(window) = self.window() {
+            let text = window.get_query();
+            if let Some(page) = self.page() {
+                window.set_notice("".into());
+                page.typed(self, &window, &text);
+                return self.keys_changed();
+            }
+            if text.starts_with('>') {
+                if !self.waits("commands") {
+                    self.run_on("commands", &self.marked());
+                }
+                return;
+            }
+        }
         self.search.set(Search::UnderWay);
         self.clicked.set(false);
         self.waiting.take();
+        self.saying.stop();
         self.refresh();
         if let Some(window) = self.window() {
             window.set_notice("".into());
@@ -880,7 +1625,7 @@ impl View {
         });
     }
 
-    fn on_rows(&self, ticket: u64, mut rows: Vec<Row>, cut_short: bool) {
+    fn on_rows(self: &Rc<Self>, ticket: u64, mut rows: Vec<Row>, cut_short: bool, clips: u64) {
         let Some(window) = self.window().filter(|_| ticket == self.ticket.get()) else {
             return;
         };
@@ -896,6 +1641,8 @@ impl View {
             let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
             found.unwrap_or(old.min(rows.len().saturating_sub(1)))
         };
+        let more = cut_short || rows.len() == MOST_ROWS as usize;
+        self.show_count(&window, rows.len() as u64, more, clips, searched);
         self.rows.replace(rows);
         window.set_loading(false);
         // Any other sentence is about something the person did since, so it stays.
@@ -916,18 +1663,45 @@ impl View {
         self.show_keys(&window);
         self.preview();
         for id in self.waiting.take() {
-            window.invoke_run(id);
+            if id != "commands" {
+                self.run(&id, false);
+            } else if self.is_open() {
+                // Not by `run`, which does nothing right after a change of screens: `>` is typed.
+                self.run_on(&id, &self.marked());
+            }
         }
     }
 
-    fn on_no_rows(&self, ticket: u64, why: &str) {
+    fn show_count(&self, window: &MainWindow, found: u64, more: bool, clips: u64, searched: bool) {
+        let lang = self.lang.borrow();
+        let searches = !window.get_query().is_empty();
+        window.set_count(count(&lang, searches.then_some((found, more)), clips).into());
+        // The window says by itself that there are none.
+        if !searched || !searches || found == 0 {
+            return;
+        }
+        let key = if more { "matches-at-least" } else { "matches" };
+        let said = SharedString::from(lang.count(key, found, &[]));
+        let window = window.as_weak();
+        self.saying
+            .start(TimerMode::SingleShot, SAY_MATCHES, move || {
+                if let Some(window) = window.upgrade() {
+                    window.set_status(said.clone());
+                }
+            });
+    }
+
+    fn on_no_rows(self: &Rc<Self>, ticket: u64, why: &str) {
         if ticket != self.ticket.get() {
             return;
         }
         if self.search.get() == Search::UnderWay {
             self.search.set(Search::Failed);
         }
-        self.waiting.take();
+        if self.waiting.take().iter().any(|id| id == "commands") {
+            // The clip that it was meant for is not known.
+            self.run_on("commands", &Here::default());
+        }
         self.tell(&sentence(why));
     }
 
@@ -984,48 +1758,124 @@ impl View {
         self.show_keys(&window);
     }
 
-    fn on_chosen(&self, index: i32, plain: bool) {
-        let Some(id) = self.id_at(index as usize) else {
-            return;
-        };
-        let aim = self.clipboard.aim(self.platform.target());
-        self.close();
-        self.send(Job::Paste { id, plain, aim });
+    fn on_chosen(self: &Rc<Self>, index: i32, plain: bool) {
+        self.paste(&self.row_at(index), plain);
     }
 
-    // The row goes at once, so that the next Delete is for the clip that took its place.
     fn on_removed(&self, index: i32) {
-        let at = index as usize;
-        let (Some(window), Some(id)) = (self.window(), self.id_at(at)) else {
+        self.delete(&self.row_at(index));
+    }
+
+    fn row_at(&self, index: i32) -> Here {
+        let index = usize::try_from(index).ok().filter(|_| !self.is_too_soon());
+        let rows = self.rows.borrow();
+        let row = index.and_then(|at| rows.get(at).cloned());
+        Here {
+            clips: row.into_iter().collect(),
+            ..Here::default()
+        }
+    }
+
+    pub(crate) fn paste(self: &Rc<Self>, here: &Here, plain: bool) {
+        let Some(row) = here.clips.first() else {
             return;
         };
+        if !self.is_open() {
+            self.platform.remember_target();
+        }
+        let aim = self.clipboard.aim(self.platform.target());
+        self.close();
+        self.send(Job::Paste {
+            id: row.id,
+            plain,
+            aim,
+        });
+    }
+
+    pub(crate) fn delete(&self, here: &Here) {
+        let ids: Vec<ClipId> = here.clips.iter().map(|row| row.id).collect();
+        if !ids.is_empty() {
+            self.take_out(&ids);
+            self.send(Job::Delete(ids));
+            self.preview();
+        }
+    }
+
+    // The rows go at once, so that the next Delete is for the clip that took their place.
+    fn take_out(&self, ids: &[ClipId]) {
+        let Some(window) = self.window() else { return };
+        let mut at = selected(&window);
         let left = {
             let mut rows = self.rows.borrow_mut();
-            rows.remove(at);
+            for id in ids {
+                if let Some(row) = rows.iter().position(|row| row.id == *id) {
+                    rows.remove(row);
+                    self.model.borrow().remove(row);
+                    at = row;
+                }
+            }
             rows.len()
         };
-        self.model.borrow().remove(at);
         // A list that is under way still has the clip. The deletion asks for a new one.
         self.ticket.set(self.ticket.get() + 1);
+        self.saying.stop();
         window.set_selected(at.min(left.saturating_sub(1)) as i32);
         window.set_notice("".into());
         self.show_keys(&window);
-        self.send(Job::Delete(vec![id]));
-        self.preview();
     }
 
-    fn id_at(&self, index: usize) -> Option<ClipId> {
-        self.rows.borrow().get(index).map(|row| row.id)
+    /// Another history can follow, in which the numbers of these clips belong to others.
+    fn forget_clips(&self) {
+        let going = self.going.borrow().as_ref().map(|going| going.to);
+        if going.unwrap_or(self.shown()) == Screen::Commands {
+            // The command list or the question can be about such a clip. Nothing is chosen on the way.
+            self.going.replace(Some(self.one_back()));
+            self.later(|view| view.arrive());
+        }
+        self.ticket.set(self.ticket.get() + 1);
+        self.rows.take();
+        self.model.borrow().set_vec(Vec::new());
+        self.previewed.take();
+        self.waiting.take();
+        self.clicked.set(false);
+        // No key waits for the next rows, which can take minutes, and they start at the top.
+        self.search.set(Search::Failed);
+        self.saying.stop();
+        if let Some(window) = self.window() {
+            window.set_selected(0);
+            window.set_preview(PreviewData::default());
+            window.set_count("".into());
+            window.set_loading(true);
+        }
     }
 
-    // The worker outlives the window, and at the very end nobody waits for an answer.
-    fn send(&self, job: Job) {
+    /// To the thread of the history. A change that failed has to be told by the job itself. With a
+    /// `Job::Reopen` the clips leave the window until the next history is there.
+    pub fn send(&self, job: Job) {
+        if worker::reopens(&job) {
+            self.forget_clips();
+        }
+        // The worker outlives the window, and at the very end nobody waits for an answer.
         let _ = self.jobs.send(job);
+    }
+}
+
+impl Going {
+    fn to(to: Screen, at: &str) -> Going {
+        Going {
+            to,
+            at: at.to_string(),
+            page: None,
+        }
     }
 }
 
 fn language(settings: &Settings) -> Arc<Lang> {
     Arc::new(Lang::new(&settings.language, &ui_languages()))
+}
+
+fn settling_time() -> Duration {
+    SETTLING.max(double_click_time())
 }
 
 /// What the window shows of the settings whatever is in it.
@@ -1035,8 +1885,24 @@ fn dress(window: &MainWindow, settings: &Settings) {
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
+    let pause = settling_time().as_millis();
+    let describe = window.global::<Describe>();
+    describe.set_pause(pause.try_into().unwrap_or(i64::MAX));
     window.set_settings(cues::key_hint("settings", "", &settings.keys));
     window.set_row_keys(cues::row_keys(&settings.keys));
+}
+
+/// How many clips there are, with those that a search has found in front, and whether there are more.
+fn count(lang: &Lang, found: Option<(u64, bool)>, clips: u64) -> String {
+    let all = lang.number(clips);
+    match found {
+        _ if clips == 0 => String::new(),
+        None => all,
+        Some((found, more)) => {
+            let more = if more { "+" } else { "" };
+            format!("{}{more} / {all}", lang.number(found))
+        }
+    }
 }
 
 fn selected(window: &MainWindow) -> usize {
@@ -1226,7 +2092,7 @@ mod tests {
         let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
         view.open();
         let waits = || {
-            view.run("paste");
+            view.run("paste", false);
             !view.waiting.borrow().is_empty()
         };
         let fail = |ticket| {
@@ -1239,6 +2105,13 @@ mod tests {
         fail(view.ticket.get());
         assert!(view.waiting.borrow().is_empty());
         assert!(!waits());
+        // The command list comes all the same.
+        view.search.set(Search::UnderWay);
+        assert!(view.run("commands", false));
+        assert_eq!(view.shown(), Screen::Clips);
+        fail(view.ticket.get());
+        assert_eq!(view.shown(), Screen::Commands);
+        assert!(!view.window().unwrap().get_notice().is_empty());
     }
 
     #[test]
@@ -1249,11 +2122,70 @@ mod tests {
         let platform = Box::new(Fake::default());
         let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
         view.open();
-        view.on_rows(view.ticket.get(), Vec::new(), false);
+        view.on_rows(view.ticket.get(), Vec::new(), false, 0);
         let rows = Rc::downgrade(&view.model.borrow());
         assert!(rows.upgrade().is_some());
         view.close();
         assert!(rows.upgrade().is_none());
+    }
+
+    /// Notes what was typed while it was there.
+    #[derive(Default)]
+    struct Typed(RefCell<Vec<String>>);
+
+    impl Page for Typed {
+        fn head(&self, _: &Lang) -> Head {
+            Head::Search(String::new())
+        }
+
+        fn show(self: Rc<Self>, _: &Rc<View>, _: &MainWindow, _: &str) {}
+
+        fn leave(&self, _: &Rc<View>, _: &MainWindow) {}
+
+        fn keys(&self, _: &View, _: &MainWindow) -> Vec<KeyHint> {
+            Vec::new()
+        }
+
+        fn typed(&self, _: &Rc<View>, _: &MainWindow, text: &str) {
+            self.0.borrow_mut().push(text.into());
+        }
+    }
+
+    #[test]
+    fn a_search_that_a_screen_starts_is_for_the_clips() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.open();
+        view.on_rows(view.ticket.get(), Vec::new(), false, 0);
+        let page = Rc::new(Typed::default());
+        view.go_with(Screen::Text, page.clone());
+        view.arrive();
+        view.search_clips("word");
+        view.arrive();
+        assert_eq!(*page.0.borrow(), [""; 0]);
+        assert_eq!(view.window().unwrap().get_query(), "word");
+        // So the rows start at the top, and their number is told.
+        assert!(view.search.get() == Search::UnderWay);
+    }
+
+    // As a command from the command list does it, which runs once the clips are back.
+    #[test]
+    fn a_search_that_starts_from_the_clips_is_made() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.open();
+        let before = view.ticket.get();
+        view.on_rows(before, Vec::new(), false, 0);
+        view.search_clips("word");
+        assert_eq!(view.window().unwrap().get_query(), "word");
+        assert!(view.ticket.get() > before);
+        assert!(view.search.get() == Search::UnderWay);
     }
 
     #[test]
@@ -1262,6 +2194,15 @@ mod tests {
         for command in [Command::Pause, Command::Resume] {
             assert!(obey(command, &gate, drop).is_err());
         }
+    }
+
+    #[test]
+    fn a_search_tells_how_many_it_found_of_all() {
+        let lang = Lang::new("en", &[]);
+        assert_eq!(count(&lang, None, 0), "");
+        assert_eq!(count(&lang, None, 14_000), "14,000");
+        assert_eq!(count(&lang, Some((12, false)), 140), "12 / 140");
+        assert_eq!(count(&lang, Some((1000, true)), 14_000), "1,000+ / 14,000");
     }
 
     #[test]

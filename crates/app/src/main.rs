@@ -9,7 +9,7 @@ use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
 use hoardling_core::{Error, Opened};
-use hoardling_sys::autostart;
+use hoardling_sys::{autostart, notice};
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 fn main() -> ExitCode {
     // A child that reads images must do nothing else first.
     hoardling::reader::run_if_child();
+    log::watch_panics();
 
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     // For the uninstaller, so it is not in the help.
@@ -170,6 +171,7 @@ fn start(
     }
     view.install();
     view.watch_the_session();
+    view.watch_the_front();
     // What stands in for settings that cannot be read is not what the person wants.
     if !paused {
         // It can wait for a server that does not answer.
@@ -181,7 +183,9 @@ fn start(
             view.tell(&format!("The start at login could not be checked: {e}."));
         }
     }
-    if !hidden || view.is_paused() {
+    if hidden {
+        view.start_hidden(notice::show);
+    } else {
         view.open();
     }
     Ok(view.gate())

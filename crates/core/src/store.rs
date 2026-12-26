@@ -238,6 +238,12 @@ impl Error {
             _ => false,
         }
     }
+
+    /// Whether another program is writing to the file. Unlike the rest of `may_pass` that never
+    /// lasts for long.
+    pub fn is_locked(&self) -> bool {
+        matches!(self, Error::Db(e) if is_locked(e))
+    }
 }
 
 impl fmt::Display for Error {
@@ -376,6 +382,7 @@ pub struct Store {
     // The last delete that `end_undo` gave up.
     pub(crate) undo_ended: i64,
     pub(crate) picked: Option<Picked>,
+    pub(crate) cleared: bool,
 }
 
 pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey";
@@ -1397,6 +1404,7 @@ impl Store {
             stop_at,
             undo_ended: i64::MIN,
             picked: None,
+            cleared: false,
         };
         Ok(Opened {
             store,

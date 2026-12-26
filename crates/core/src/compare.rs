@@ -26,7 +26,7 @@ pub struct Counts {
     pub bytes: usize,
 }
 
-/// Line diff. Line endings are ignored, so CRLF and LF texts compare equal.
+/// Line diff. Line endings are ignored, so CRLF, LF and CR texts compare equal.
 /// After about a second the search stops and the rest is reported as a
 /// coarser, still valid diff, and the flag is true.
 pub fn compare(old: &str, new: &str) -> (Vec<Line>, bool) {
@@ -34,8 +34,8 @@ pub fn compare(old: &str, new: &str) -> (Vec<Line>, bool) {
 }
 
 fn compare_within(old: &str, new: &str, limit: Duration) -> (Vec<Line>, bool) {
-    let old: Vec<&str> = old.lines().collect();
-    let new: Vec<&str> = new.lines().collect();
+    let old: Vec<&str> = lines_of(old).collect();
+    let new: Vec<&str> = lines_of(new).collect();
     let deadline = Instant::now().checked_add(limit);
     let ops = capture_diff_slices_deadline(Algorithm::Myers, &old, &new, deadline);
     // The diff does not say whether it gave up, only the clock does.
@@ -61,9 +61,23 @@ pub fn counts(text: &str) -> Counts {
     Counts {
         chars: text.graphemes(true).count(),
         words: text.unicode_words().count(),
-        lines: text.lines().count(),
+        lines: lines_of(text).count(),
         bytes: text.len(),
     }
+}
+
+/// Like `str::lines`, but a lone "\r" ends a line as well, as it does on the screen.
+pub fn lines_of(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (line, end) = rest.split_at(rest.find(['\r', '\n']).unwrap_or(rest.len()));
+        let after = end.strip_prefix("\r\n");
+        rest = after.or_else(|| end.get(1..)).unwrap_or_default();
+        Some(line)
+    })
 }
 
 #[cfg(test)]
@@ -116,6 +130,14 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_return_ends_a_line() {
+        let out = compare("a\rb\r\nc\r", "a\nx\nc").0;
+        assert_eq!(lines(&out, Change::Same), ["a", "c"]);
+        assert_eq!(lines(&out, Change::Removed), ["b"]);
+        assert_eq!(lines(&out, Change::Added), ["x"]);
+    }
+
+    #[test]
     fn large_inputs_finish_quickly() {
         let old: String = (0..20_000).map(|i| format!("old line {i}\n")).collect();
         let new: String = (0..20_000)
@@ -148,6 +170,22 @@ mod tests {
             c.bytes,
             "cafe\u{301} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\nhello world\n".len()
         );
+    }
+
+    #[test]
+    fn every_kind_of_line_end_is_counted() {
+        for (text, lines) in [
+            ("one", &["one"][..]),
+            ("one\n", &["one"]),
+            ("one\r\ntwo", &["one", "two"]),
+            ("one\rtwo\r\nthree", &["one", "two", "three"]),
+            ("one\r", &["one"]),
+            ("one\r\r\ntwo", &["one", "", "two"]),
+            ("\n\n", &["", ""]),
+        ] {
+            assert_eq!(lines_of(text).collect::<Vec<_>>(), lines);
+            assert_eq!(counts(text).lines, lines.len(), "{text:?}");
+        }
     }
 
     #[test]
