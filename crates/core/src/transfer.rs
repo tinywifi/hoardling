@@ -841,6 +841,7 @@ fn forget_copies(history: &Path) {
 mod tests {
     use super::*;
     use crate::{CleanUp, Format, Origin, Query};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
     fn incoming(text: String, at: i64) -> Incoming {
@@ -1172,6 +1173,7 @@ mod tests {
         assert!(!files(dir.path()).iter().any(|name| name.contains("kept")));
     }
 
+    // They wait for the copy: a thread with the old file open shares the new one's log, a SIGBUS.
     #[test]
     fn a_restore_loses_nothing_to_those_who_open_the_history_meanwhile() {
         let dir = tempfile::tempdir().unwrap();
@@ -1183,46 +1185,32 @@ mod tests {
             )
             .unwrap();
         }
-        let to = dir.path().join("backup.db");
-        let is_told_to_wait = |e: &Error| match e {
-            Error::StillOpen | Error::Lock(LockError::InUse) => true,
-            Error::Db(e) => store::is_locked(e),
-            _ => false,
-        };
-        let mut restored = 0;
-        for round in 0..200 {
+        let (to, copy) = (dir.path().join("backup.db"), with_ending(&path, READY));
+        for _ in 0..50 {
+            let has_ended = AtomicBool::new(false);
             let done = thread::scope(|s| {
-                let others = [0, 1].map(|n| {
-                    let (path, is_told_to_wait) = (&path, &is_told_to_wait);
-                    s.spawn(move || {
-                        for _ in 0..3 {
-                            thread::sleep(Duration::from_micros((round * 37 + n * 613) % 4000));
-                            match Store::open(path) {
-                                Ok(opened) => assert_eq!(list(&opened.store).len(), 1),
-                                Err(e) => assert!(is_told_to_wait(&e), "{e:?}"),
+                for _ in 0..2 {
+                    s.spawn(|| {
+                        while !copy.exists() && !has_ended.load(Ordering::SeqCst) {
+                            thread::yield_now();
+                        }
+                        match Store::open(&path) {
+                            Ok(opened) => assert_eq!(list(&opened.store), ["past"]),
+                            Err(e) => {
+                                assert!(matches!(e, Error::Lock(LockError::InUse)), "{e:?}");
                             }
                         }
-                    })
-                });
-                let done = restore(&to, None, &path);
-                for other in others {
-                    other.join().unwrap();
+                    });
                 }
+                let done = restore(&to, None, &path);
+                has_ended.store(true, Ordering::SeqCst);
                 done
             });
-            let now = list(&open(&path));
-            match done {
-                Ok(kept) => {
-                    restored += 1;
-                    assert_eq!(now, ["past"]);
-                    let kept = kept.unwrap();
-                    assert_eq!(list(&open(&kept)).len(), 1);
-                    Store::delete_set_aside(&kept).unwrap();
-                }
-                Err(e) => assert!(is_told_to_wait(&e), "{e:?}"),
-            }
+            let kept = done.unwrap().unwrap();
+            assert_eq!(list(&open(&path)), ["past"]);
+            assert_eq!(list(&open(&kept)).len(), 1);
+            Store::delete_set_aside(&kept).unwrap();
         }
-        assert!(restored > 0);
         assert_eq!(files(dir.path()), ["backup.db", "clips.db"]);
     }
 
