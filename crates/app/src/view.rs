@@ -30,7 +30,7 @@ use crate::{
     Clips, Describe, Frame, KeyHint, MainWindow, PickRow, Place, PreviewData, PreviewFile,
     PreviewKind, Screen, Theme,
 };
-use hoardling_core::{ClipId, Group, Kind, Row, Store};
+use hoardling_core::{ClipId, Format, Group, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, double_click_time, front, session_end,
@@ -450,6 +450,16 @@ impl View {
     /// back what somebody else has changed since.
     pub fn settings(&self) -> Settings {
         self.loaded.borrow().settings.clone()
+    }
+
+    /// A copy of the settings with what the app knows of the file that they came from.
+    pub(crate) fn loaded(&self) -> Loaded {
+        self.loaded.borrow().clone()
+    }
+
+    /// The settings could not be read whole, and nobody has said to go on without them.
+    pub(crate) fn is_without_settings(&self) -> bool {
+        self.loaded.borrow().pause_recording
     }
 
     pub fn lang(&self) -> Arc<Lang> {
@@ -2221,6 +2231,20 @@ impl View {
             plain,
             aim,
         });
+    }
+
+    /// Pastes a text of our own making, which is no clip.
+    pub(crate) fn paste_text(self: &Rc<Self>, text: String) {
+        if !self.is_open() {
+            self.platform.remember_target();
+        }
+        let aim = self.clipboard.aim(self.platform.target());
+        self.close();
+        let formats = vec![Format {
+            name: "text/plain".into(),
+            data: text.into_bytes(),
+        }];
+        self.clipboard.paste(formats, aim);
     }
 
     pub(crate) fn delete(&self, here: &Here) {
