@@ -129,6 +129,16 @@ impl Tidy {
         self.purge_at.get_or_insert(now + self.undo);
     }
 
+    /// Nothing brings them back, so they leave the file at once. What was under way comes after that.
+    pub fn clips_removed(&mut self, now: Instant) {
+        match self.under_way.take().map(|work| work.chore) {
+            Some(Chore::Purge) => self.purge_at = Some(now),
+            Some(Chore::Expire) => self.expire_at = Some(now),
+            Some(Chore::Compact) | None => {}
+        }
+        self.begin(Chore::Compact, now);
+    }
+
     pub fn clip_added(&mut self, now: Instant) {
         self.apply_limits(now + self.idle);
     }
@@ -392,6 +402,30 @@ mod tests {
         step(&mut tidy, start + last, Done);
         step(&mut tidy, start + last, Done);
         assert_eq!(next(&tidy, start), None);
+    }
+
+    #[test]
+    fn clips_that_no_undo_brings_back_leave_the_file_at_once() {
+        let (mut tidy, start) = tidy(false);
+        tidy.clips_removed(start);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, Duration::ZERO)));
+        step(&mut tidy, start, Done);
+
+        // In the middle of a clean-up that would wait for an hour with this part of it.
+        step(&mut tidy, start + IDLE, More);
+        tidy.clips_removed(start + IDLE);
+        for chore in [Chore::Compact, Chore::Expire] {
+            assert_eq!(next(&tidy, start), Some((chore, IDLE)));
+            step(&mut tidy, start + IDLE, Done);
+        }
+        tidy.clips_deleted(start + HOUR);
+        let purge_at = HOUR + UNDO;
+        step(&mut tidy, start + purge_at, More);
+        tidy.clips_removed(start + purge_at);
+        for chore in [Chore::Compact, Chore::Purge, Chore::Compact] {
+            assert_eq!(next(&tidy, start), Some((chore, purge_at)));
+            step(&mut tidy, start + purge_at, Done);
+        }
     }
 
     #[test]
