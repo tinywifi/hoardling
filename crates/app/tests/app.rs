@@ -15,7 +15,7 @@ use hoardling::view;
 use hoardling::worker::Job;
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::fake::Fake;
-use hoardling_sys::{Blocked, Event, Platform};
+use hoardling_sys::{Blocked, Error, Event, Platform};
 use i_slint_backend_testing::ElementHandle;
 use slint::language::ColorScheme;
 use slint::platform::{Key, WindowEvent};
@@ -821,12 +821,30 @@ fn a_start_with_the_computer_opens_no_window_even_if_nothing_is_recorded() {
     fs::write(dir.path().join("settings.toml"), "theme = [").unwrap();
     let loaded = Settings::load(dir.path());
     let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
-    app.view.start_hidden();
+    app.view.start_hidden(|text| {
+        assert_eq!(text, "Nothing is recorded. The Hoardling icon says why.");
+        Ok(())
+    });
     assert!(app.view.is_paused() && !app.view.is_open());
 
     app.view.on_event(Event::TrayOpen);
     let notice = app.window().get_notice();
     assert!(notice.starts_with("About the settings: "), "{notice}");
+}
+
+#[test]
+fn a_start_with_the_computer_opens_the_window_only_if_nothing_else_tells_of_the_trouble() {
+    let refused = |_: &str| Err(Error::Os("no notice".into()));
+    let app = App::new();
+    app.view.start_hidden(refused);
+    assert!(!app.view.is_open());
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("settings.toml"), "theme = [").unwrap();
+    let loaded = Settings::load(dir.path());
+    let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
+    app.view.start_hidden(refused);
+    assert!(app.view.is_open());
 }
 
 #[test]
