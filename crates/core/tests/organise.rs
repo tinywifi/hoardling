@@ -632,6 +632,31 @@ fn an_edit_over_the_size_limit_changes_nothing() {
 }
 
 #[test]
+fn an_edited_picture_replaces_every_format() {
+    let mut store = Store::in_memory().unwrap();
+    let mut old = text("");
+    old.formats = vec![format("image/png", "old"), format("text/html", "<img>")];
+    let Added::New(id) = store.add(&old).unwrap() else {
+        panic!("not new")
+    };
+    let mut other = text("");
+    other.formats = vec![format("image/png", "other")];
+    let Added::New(twin) = store.add(&other).unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(store.set_image(id, b"new").unwrap(), id);
+    assert_eq!(store.formats(id).unwrap(), [format("image/png", "new")]);
+    store.set_max_clip_bytes(5);
+    assert!(matches!(
+        store.set_image(id, b"far too large"),
+        Err(Error::TooLarge)
+    ));
+    assert_eq!(store.formats(id).unwrap(), [format("image/png", "new")]);
+    assert_eq!(store.set_image(id, b"other").unwrap(), twin);
+    assert!(matches!(store.set_image(id, b"x"), Err(Error::Missing)));
+}
+
+#[test]
 fn text_from_before_an_edit_is_not_in_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
