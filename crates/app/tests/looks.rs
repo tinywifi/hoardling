@@ -5,7 +5,7 @@ mod desk;
 use desk::{App, HOTKEY, settle};
 use hoardling::settings::{Look, Settings};
 use hoardling::shape::{self, Side};
-use hoardling::{ClipRow, Clips, KeyHint, KeysGoTo, Place, Theme};
+use hoardling::{ClipRow, Clips, KeyHint, KeysGoTo, Place, PreviewKind, Theme};
 use hoardling_core::Store;
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
@@ -713,4 +713,26 @@ fn the_preview_is_as_wide_as_the_setting_says() {
         window.window().size().width - 380
     };
     assert_eq!([60, 80, 20].map(beside), [400, 533, 240]);
+}
+
+#[test]
+fn text_in_a_fixed_width_font_is_still_called_text() {
+    let app = open(Look::Sheet, &["one", "a = 1;"]);
+    app.view.change_settings(Settings {
+        fixed_width: true,
+        ..app.view.settings()
+    });
+    let window = app.window();
+    for (index, name) in [(0, "Code"), (1, "Text")] {
+        app.select(index);
+        let shown = app.lines()[index as usize].clone();
+        app.until("the preview", |app| {
+            app.window().get_preview().text == shown.as_str()
+        });
+        assert_eq!(window.get_preview().kind, PreviewKind::Code);
+        for word in ["Code", "Text"] {
+            let count = ElementHandle::find_by_accessible_label(&window, word).count();
+            assert_eq!(count > 0, word == name, "{word} for {shown}");
+        }
+    }
 }

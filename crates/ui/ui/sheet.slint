@@ -629,7 +629,7 @@ export component SheetPage inherits Rectangle {
                         font-weight: 600;
                         color: Sheet.ink;
                         text: Clips.preview.kind == PreviewKind.image ? Clips.rows[Clips.selected].line
-                            : Clips.preview.kind == PreviewKind.code ? @tr("Code")
+                            : Clips.preview.kind == PreviewKind.code && Clips.rows[Clips.selected].kind == PreviewKind.code ? @tr("Code")
                             : Clips.preview.kind == PreviewKind.files ? @tr("{} files", Clips.preview.files.length)
                             : Clips.preview.kind == PreviewKind.colour ? @tr("Colour")
                             : !page.host.is-empty ? @tr("Web address") : @tr("Text");
