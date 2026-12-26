@@ -1,7 +1,7 @@
 //! Pasting, copying and typing the clips that the person has picked.
 
 use super::{Command, Here};
-use crate::clipboard::{Aim, Line, Order, What};
+use crate::clipboard::{Aim, Line, Order, What, is_late};
 use crate::help;
 use crate::palette::Applies;
 use crate::paste_run::{TypingQuestion, file_paths, questions, typing_question};
@@ -285,9 +285,14 @@ fn begin(view: &Rc<View>, here: &Here, what: What, then: Then) {
             }
             match found {
                 Ok((names, typing)) if names.is_empty() && typing.is_none() => begun.go_on(view),
-                Ok((names, typing)) => view.open_for(begun.aim.clone(), move |view, aim| {
-                    ask(view, Begun { aim, ..begun }, &names, typing);
-                }),
+                Ok((names, typing)) => {
+                    // By now the person may be typing something else, and a question would take it.
+                    if begun.is_wanted(view, is_late(begun.aim.at).then_some("late")) {
+                        view.open_for(begun.aim.clone(), move |view, aim| {
+                            ask(view, Begun { aim, ..begun }, &names, typing);
+                        });
+                    }
+                }
                 Err(e) => view.tell(&begun.order.not_done(&e.to_string())),
             }
         })

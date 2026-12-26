@@ -632,6 +632,21 @@ fn the_time_counts_from_enter_and_after_a_question_from_the_answer() {
 }
 
 #[test]
+fn a_question_does_not_come_late_over_something_else() {
+    let app = open(Settings::default(), &["{=ask:Name}"]);
+    template(&app);
+    let held = app.hold_history();
+    app.press(Key::Return);
+    app.type_text("abc");
+    thread::sleep(Duration::from_millis(2100));
+    drop(held);
+    app.says(TOO_LATE);
+    app.wait();
+    assert_eq!(app.view.shown(), Screen::Clips);
+    assert_eq!(app.window().get_query(), "abc");
+}
+
+#[test]
 fn a_question_for_a_command_without_our_window_opens_it() {
     let app = open(Settings::default(), &["{=ask:Name}"]);
     template(&app);
