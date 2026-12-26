@@ -7,7 +7,6 @@ use crate::help;
 use crate::history_view::{self as logic, Change, Say, State, Step};
 use crate::keymap::readable;
 use crate::notice_queue::{Cause, Kind, Notice};
-use crate::palette::Applies;
 use crate::screens::News;
 use crate::screens::commands::answer;
 use crate::settings::OpenOn;

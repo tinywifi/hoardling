@@ -38,7 +38,7 @@ use crate::{
     Clips, Describe, Frame, KeyHint, MainWindow, PickRow, Place, PreviewData, PreviewFile,
     PreviewKind, Screen, Theme,
 };
-use hoardling_core::{ClipId, Format, Group, GroupId, Kind, Row, Store};
+use hoardling_core::{ClipId, Group, GroupId, Kind, Row, Store};
 use hoardling_sys::autostart;
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
@@ -1152,8 +1152,7 @@ impl View {
         window.set_query("".into());
         window.set_status("".into());
         // It names the program that was in front.
-        let keys = &self.loaded.borrow().settings.keys;
-        let primary = cues::primary(None, keys, &self.lang());
+        let primary = cues::primary(None, &[], &self.settings(), &self.lang());
         window.global::<Clips>().set_primary(primary);
         forget_places(&window);
         self.groups.close(&window, &self.lang());
@@ -1446,7 +1445,7 @@ impl View {
         page.as_ref().map_or(Screen::Clips, |open| open.screen)
     }
 
-    fn page(&self) -> Option<Rc<dyn Page>> {
+    pub(crate) fn page(&self) -> Option<Rc<dyn Page>> {
         self.page.borrow().as_ref().map(|open| open.page.clone())
     }
 
