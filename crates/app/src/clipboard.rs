@@ -156,6 +156,7 @@ pub fn spawn(
         jobs,
         done,
         looked_at: 0,
+        incomplete: 0,
     };
     thread::Builder::new()
         .name("clipboard".into())
@@ -175,6 +176,9 @@ struct Turn<F> {
     /// The number of a change that has been looked at without getting a copy out of it, or that we
     /// made ourselves. An event can still come for it.
     looked_at: i64,
+    /// The number of a copy that could not be read, or not as a whole. If its program delivers it
+    /// later, that is a second chance.
+    incomplete: i64,
 }
 
 impl<F: Fn(Done)> Turn<F> {
@@ -210,6 +214,9 @@ impl<F: Fn(Done)> Turn<F> {
 
     /// `pauses` is `Shared::pauses` when the read was asked for.
     fn read(&mut self, pauses: u64, main_waits: bool) {
+        if self.is_only_delivered() {
+            return;
+        }
         let paused_since = || self.shared.pauses.load(Ordering::SeqCst) != pauses;
         if paused_since() {
             return;
@@ -254,6 +261,10 @@ impl<F: Fn(Done)> Turn<F> {
                 if number != 0 && mem::replace(&mut *handled, number) == number {
                     return;
                 }
+                // What is only for programs of the same maker often never comes.
+                if copied.missing.iter().any(|name| !name.starts_with("win:")) {
+                    self.incomplete = number;
+                }
                 let _ = self.jobs.send(Job::Capture(Box::new(copied), recording));
             }
             Ok(None) => {
@@ -264,14 +275,27 @@ impl<F: Fn(Done)> Turn<F> {
             }
             Err(e) => {
                 self.looked_at = number;
+                self.incomplete = number;
                 (self.done)(Done::NotRead(e));
             }
         }
     }
 
-    /// Saves a copy whose event has not come yet, before it is gone. Every new number is a new copy:
-    /// it did not rise when a program delivered what it had promised, with OLE or without, measured
-    /// on Windows builds 20348 and 26100 by a test in `windows_clipboard.rs`.
+    /// Whether the last change only was the delivery of a copy that is done with. Many programs on
+    /// Windows deliver when they are closed, and what a rule or a pause has kept out would be read
+    /// then, without the program and the title that it came from.
+    fn is_only_delivered(&self) -> bool {
+        let Some((before, now)) = self.clipboard.delivered() else {
+            return false;
+        };
+        let numbers = [before, now];
+        let handled = *lock(&self.shared.handled);
+        let is_done_with = |number| [handled, self.looked_at].contains(&number);
+        !numbers.contains(&self.incomplete) && numbers.into_iter().any(is_done_with)
+    }
+
+    /// Saves a copy whose event has not come yet, before it is gone. Another program that takes the
+    /// copy does not raise the number, even if it was only promised until then.
     fn read_what_nobody_has(&mut self, main_waits: bool) {
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
         let is_new = |number| {
@@ -352,18 +376,21 @@ mod tests {
         }]
     }
 
-    fn copy(fake: &Fake, text: &str, program: &str) {
-        let capture = Capture {
+    fn capture(text: &str) -> Capture {
+        Capture {
             formats: clip(text).to_vec(),
             source_app: None,
             at: 0,
             origin: Origin::default(),
-        };
+        }
+    }
+
+    fn copy(fake: &Fake, text: &str, program: &str) {
         let source = Source {
             program: Some(program.into()),
             ..Source::default()
         };
-        fake.copy(capture, vec![source]);
+        fake.copy(capture(text), vec![source]);
     }
 
     /// Leaves out what the program Vault copies.
@@ -577,6 +604,81 @@ mod tests {
         copy(&desk.fake, "one", "Mail");
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.saved().as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn a_delivery_is_no_new_copy() {
+        let desk = desk();
+        let deliver = || {
+            let reads = desk.fake.reads();
+            desk.fake.deliver();
+            for _ in 0..2 {
+                assert_eq!(desk.read(), None);
+            }
+            assert_eq!(desk.fake.reads(), reads);
+        };
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        deliver();
+        copy(&desk.fake, "secret", "Vault");
+        assert_eq!(desk.read(), None);
+        assert!(matches!(desk.next(), Done::LeftOut(_)));
+        deliver();
+        desk.requests.pause();
+        copy(&desk.fake, "secret", "Mail");
+        desk.requests.resume(desk.fake.number(), recording());
+        deliver();
+        assert!(desk.done.try_recv().is_err());
+
+        copy(&desk.fake, "two", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("two"));
+        // The event of the delivery is still on its way.
+        desk.fake.deliver();
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved(), None);
+    }
+
+    #[test]
+    fn a_delivery_before_the_first_read_is_saved_once() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Mail");
+        desk.fake.deliver();
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        assert_eq!(desk.read(), None);
+        copy(&desk.fake, "two", "Mail");
+        desk.fake.deliver();
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved().as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn a_delivery_is_the_second_chance_for_a_copy_that_could_not_be_read() {
+        let desk = desk();
+        desk.fake.refuse("read");
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(desk.read(), None);
+        assert!(matches!(desk.next(), Done::NotRead(_)));
+        desk.fake.refuse_nothing();
+        desk.fake.deliver();
+        assert_eq!(desk.read().as_deref(), Some("one"));
+
+        let html = |name: &str| Format {
+            name: name.into(),
+            data: b"<b>two</b>".to_vec(),
+        };
+        for (name, is_read_again) in [("text/html", true), ("win:Other", false)] {
+            let mut capture = capture("two");
+            capture.formats.push(html(name));
+            let source = Source {
+                program: Some("Mail".into()),
+                ..Source::default()
+            };
+            desk.fake.copy(capture, vec![source]);
+            desk.fake.lose(name);
+            assert_eq!(desk.read().as_deref(), Some("two"));
+            desk.fake.deliver();
+            assert_eq!(desk.read().is_some(), is_read_again, "{name}");
+        }
     }
 
     #[test]
