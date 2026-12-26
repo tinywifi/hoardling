@@ -516,9 +516,9 @@ impl View {
     /// Asks the system to tell which app is in front.
     pub fn watch_the_front(self: &Rc<Self>) {
         let view = Rc::downgrade(self);
-        let changed = move |_| {
+        let changed = move |app| {
             if let Some(view) = view.upgrade() {
-                (view.post)(Box::new(|view| view.on_front()));
+                (view.post)(Box::new(move |view| view.on_app_in_front(app)));
             }
         };
         match front::watch(Box::new(changed)) {

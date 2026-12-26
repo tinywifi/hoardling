@@ -238,3 +238,60 @@ fn a_hotkey_goes_with_its_clip() {
         held(app).contains(&"Ctrl+Alt+F9".to_string())
     });
 }
+
+fn in_front(app: &App, program: &str) {
+    app.view.on_app_in_front(hoardling_core::App {
+        program: Some(program.into()),
+        path: None,
+    });
+}
+
+#[test]
+fn hotkeys_are_off_while_a_listed_app_is_in_front() {
+    let app = App::with(
+        Store::in_memory().unwrap(),
+        Settings {
+            win_v: true,
+            hotkeys_off_in: vec!["mstsc.exe".into()],
+            ..with_commands(&[("pause", "Ctrl+Alt+F1")])
+        },
+    );
+    let all = held(&app);
+    assert_eq!(all.len(), 3);
+    in_front(&app, "notepad.exe");
+    assert_eq!(held(&app), all);
+
+    in_front(&app, "mstsc.exe");
+    assert_eq!(held(&app), [""; 0]);
+    // A change waits until that app is gone.
+    app.view.change_settings(Settings {
+        hotkey: "Ctrl+Alt+H".into(),
+        ..app.view.settings()
+    });
+    assert_eq!(held(&app), [""; 0]);
+    assert_eq!(broken(&app), [""; 0]);
+
+    in_front(&app, "notepad.exe");
+    assert_eq!(held(&app), ["Ctrl+Alt+H", "Win+V", "Ctrl+Alt+F1"]);
+    assert_eq!(said(&app), "");
+
+    // One that another program took meanwhile is told of.
+    in_front(&app, "mstsc.exe");
+    app.fake.refuse("set_hotkey");
+    in_front(&app, "notepad.exe");
+    assert_eq!(broken(&app), ["hotkey", "pause", "win-v"]);
+    assert!(said(&app).contains("Pause recording"));
+}
+
+#[test]
+fn an_app_that_is_taken_off_the_list_gives_the_hotkeys_back() {
+    let settings = Settings {
+        hotkeys_off_in: vec!["mstsc.exe".into()],
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    in_front(&app, "mstsc.exe");
+    assert_eq!(held(&app), [""; 0]);
+    app.view.change_settings(Settings::default());
+    assert_eq!(held(&app).len(), 1);
+}

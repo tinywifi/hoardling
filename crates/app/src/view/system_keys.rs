@@ -10,7 +10,7 @@ use crate::screens::News;
 use crate::settings::{CommandHotkey, Settings};
 use crate::startup::{WIN_V_GIVEN_BACK, win_v_failed};
 use crate::worker::Job;
-use hoardling_core::{GroupId, HotkeyTarget, Row, Store};
+use hoardling_core::{App, AppList, GroupId, HotkeyTarget, Row, Store};
 use hoardling_sys::{Error, Platform};
 use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
@@ -31,6 +31,9 @@ pub(super) struct SystemKeys {
     owners: RefCell<Vec<Owner>>,
     /// How often they were changed here. What was read before the last change is old.
     changes: Cell<u32>,
+    front: RefCell<App>,
+    /// The app in front gets the keys itself.
+    off: Cell<bool>,
     /// It has no place in the table, since Windows has to give it up first.
     win_v: RefCell<WinV>,
     /// What the person knows about those that do not work.
@@ -43,6 +46,8 @@ impl Default for SystemKeys {
             table: RefCell::new(Hotkeys::new(hotkeys::printed)),
             owners: RefCell::default(),
             changes: Cell::default(),
+            front: RefCell::default(),
+            off: Cell::default(),
             win_v: RefCell::default(),
             told: RefCell::default(),
         }
@@ -55,6 +60,8 @@ enum WinV {
     Off,
     /// It opens the window, or will once the person has signed in again.
     On,
+    /// The app in front gets it.
+    Lent,
     Failed(WhyNoHotkey),
 }
 
@@ -79,7 +86,34 @@ impl View {
                 Err(e) => self.tell(&win_v_failed(&e)),
             }
         }
+        self.lend_keys();
         self.look_after_keys();
+    }
+
+    /// This app is in front now.
+    pub fn on_app_in_front(self: &Rc<Self>, app: App) {
+        self.system_keys.front.replace(app);
+        if self.lend_keys() {
+            self.follow(News::Hotkeys);
+        }
+        self.on_front();
+    }
+
+    /// Gives the hotkeys up while an app is in front that gets them itself, and takes them back after it.
+    /// `false` when nothing changes.
+    fn lend_keys(&self) -> bool {
+        let list = AppList::new(&self.loaded.borrow().settings.hotkeys_off_in).0;
+        let off = list.has(&self.system_keys.front.borrow());
+        if self.system_keys.off.replace(off) == off {
+            return false;
+        }
+        let registry = Registry(&*self.platform);
+        let mut table = self.system_keys.table.borrow_mut();
+        let problems = table.app_in_front(&registry, off);
+        drop(table);
+        self.look_after_win_v();
+        self.tell_of_keys(self.report_keys(problems));
+        true
     }
 
     /// The program that had a hotkey may have ended since.
@@ -362,17 +396,27 @@ impl View {
 
     fn look_after_win_v(&self) {
         let wanted = self.loaded.borrow().settings.win_v;
+        let off = self.system_keys.off.get();
         // Not borrowed while the system is asked.
         let now = self.system_keys.win_v.take();
-        let next = match now {
-            _ if !wanted => WinV::Off,
-            WinV::On => WinV::On,
-            WinV::Off | WinV::Failed(_) => match self.take_win_v() {
-                Ok(()) => WinV::On,
-                Err(why) => WinV::Failed(why.into()),
-            },
+        let (next, done) = match now {
+            _ if !wanted => (WinV::Off, Ok(())),
+            WinV::On if off => (WinV::Lent, self.platform.clear_hotkey(WIN_V)),
+            now if off => (now, Ok(())),
+            WinV::On => (WinV::On, Ok(())),
+            WinV::Lent => (WinV::On, self.take_win_v_back()),
+            WinV::Off | WinV::Failed(_) => (WinV::On, self.take_win_v()),
         };
+        let next = done.map_or_else(|why| WinV::Failed(why.into()), |()| next);
         self.system_keys.win_v.replace(next);
+    }
+
+    /// Without a word about the next sign-in, which was told when it was taken first.
+    fn take_win_v_back(&self) -> Result<(), Error> {
+        if self.platform.take_win_v()? {
+            self.platform.set_hotkey(WIN_V, "Win+V")?;
+        }
+        Ok(())
     }
 
     /// Tells the status about these and all others that do not work.

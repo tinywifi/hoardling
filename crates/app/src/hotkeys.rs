@@ -641,11 +641,6 @@ pub fn wanted(
     window.into_iter().chain(commands).chain(stored).collect()
 }
 
-/// Whether the app in front has to be watched at all.
-pub fn watches(settings: &Settings) -> bool {
-    !settings.hotkeys_off_in.is_empty()
-}
-
 /// A key press in the recorder.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Press<'a> {
@@ -1579,11 +1574,6 @@ mod tests {
 
     #[test]
     fn hotkeys_stop_and_return_with_the_app_in_front() {
-        let mut settings = Settings::default();
-        assert!(!watches(&settings));
-        settings.hotkeys_off_in = vec!["mstsc.exe".into()];
-        assert!(watches(&settings));
-
         let (system, mut table) = (Fake::default(), Hotkeys::default());
         let all = list(&[(Target::Window, "Ctrl+F1"), (command("pause"), "Ctrl+F2")]);
         table.fill(&system, &all);
