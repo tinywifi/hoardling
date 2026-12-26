@@ -499,7 +499,9 @@ fn the_mark_comes_back_to_the_backup_that_was_asked_about() {
             Box::new(|_| {})
         }
     })));
-    let is_written = |name: &String| fs::metadata(folder.path().join(name)).unwrap().len() > 0;
+    // The file that a backup is written to first may be gone again.
+    let is_written =
+        |name: &String| fs::metadata(folder.path().join(name)).is_ok_and(|file| file.len() > 0);
     app.until("the files", |_| names(&folder).iter().all(is_written));
     app.wait();
     begin(&app, TransferAction::Restore);
