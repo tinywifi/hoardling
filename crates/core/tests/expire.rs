@@ -347,6 +347,20 @@ fn over_limit_matches_what_expire_removes() {
     assert!(seen.len() > 8, "{seen:?}");
 }
 
+// It is a year ahead at the start, and is set right between two steps.
+#[test]
+fn clips_that_only_a_wrong_clock_calls_too_old_stay_once_it_is_right() {
+    let mut store = Store::in_memory().unwrap();
+    for i in 0..300 {
+        add(&mut store, &format!("clip {i}"), 100 * DAY);
+    }
+    let limits = rule(None, Some(90));
+    assert!(store.expire(&limits, 466 * DAY).unwrap());
+    let left = store.recent(u32::MAX, None).unwrap().len();
+    assert!(left >= 200, "{left}");
+    assert_eq!(expire_all(&mut store, &limits, 101 * DAY), 0);
+}
+
 #[test]
 fn what_changes_between_two_steps_counts_at_once() {
     for elsewhere in [false, true] {

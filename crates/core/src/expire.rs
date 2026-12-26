@@ -125,13 +125,16 @@ impl Store {
             Some(picked)
                 if picked.limits == *limits
                     && picked.version == version
-                    && picked.changes == self.conn.total_changes() =>
+                    && picked.changes == self.conn.total_changes()
+                    // The clock was ahead, and has been set right.
+                    && picked.now <= now =>
             {
                 picked
             }
             // This can take a while in a long history, so it runs before the lock.
             _ => Picked {
                 limits: limits.clone(),
+                now,
                 version,
                 changes: self.conn.total_changes(),
                 over: self.over(limits, now)?,
@@ -224,6 +227,7 @@ type Doomed = (i64, i64);
 // nothing else has changed the history, the next step need not look for them again.
 pub(crate) struct Picked {
     limits: Limits,
+    now: i64,
     version: i64,
     changes: u64,
     over: Vec<Doomed>,
@@ -329,6 +333,7 @@ mod tests {
         };
         let picked = Picked {
             limits: limits.clone(),
+            now: 0,
             version: store.data_version().unwrap(),
             changes: store.conn.total_changes(),
             over: store.over(&limits, 0).unwrap(),
@@ -352,6 +357,7 @@ mod tests {
         fill(&mut store, 5);
         let picked = Picked {
             limits: Limits::default(),
+            now: 0,
             version: store.data_version().unwrap(),
             changes: store.conn.total_changes(),
             over: Vec::new(),
@@ -395,6 +401,7 @@ mod tests {
     fn pick(store: &mut Store, limits: &Limits, now: i64) {
         store.picked = Some(Picked {
             limits: limits.clone(),
+            now,
             version: store.data_version().unwrap(),
             changes: store.conn.total_changes(),
             over: store.over(limits, now).unwrap(),
