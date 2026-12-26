@@ -1,19 +1,20 @@
 //! The hotkeys that work in every app: what they should be, what does not work, and what they do.
 
-use super::{View, WIN_V, sentence};
+use super::{Call, View, WIN_V, sentence};
 use crate::Screen;
 use crate::commands::Here;
 use crate::health::{self, HotkeyFault, Unlogged, WhyNoHotkey};
-use crate::hotkeys::{self, Hotkeys, Problem, Refusal, System, Target};
+use crate::hotkeys::{self, Hotkeys, Problem, Refusal, Slot, System, Target};
 use crate::lang::Lang;
 use crate::screens::News;
-use crate::settings::Settings;
+use crate::settings::{CommandHotkey, Settings};
 use crate::startup::{WIN_V_GIVEN_BACK, win_v_failed};
 use crate::worker::Job;
-use hoardling_core::{HotkeyTarget, Row, Store};
+use hoardling_core::{GroupId, HotkeyTarget, Row, Store};
 use hoardling_sys::{Error, Platform};
-use std::cell::RefCell;
+use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
+use std::slice;
 
 /// A clip or a group that has a hotkey.
 #[derive(Clone, PartialEq)]
@@ -29,6 +30,8 @@ pub(super) struct SystemKeys {
     table: RefCell<Hotkeys>,
     /// As the history had them last. They stay while it is closed.
     owners: RefCell<Vec<Owner>>,
+    /// How often they were changed here. What was read before the last change is old.
+    changes: Cell<u32>,
     /// It has no place in the table, since Windows has to give it up first.
     win_v: RefCell<WinV>,
     /// What the person knows about those that do not work.
@@ -117,11 +120,13 @@ impl View {
         if self.no_history.get() {
             return;
         }
+        let changes = self.system_keys.changes.get();
         self.send(Job::Read(Box::new(move |store| {
             let found = store.map(owners);
             Box::new(move |view| {
+                let is_new = changes == view.system_keys.changes.get();
                 // A history that cannot be read is told of by the list.
-                if let Some(Ok(found)) = found {
+                if let Some(Ok(found)) = found.filter(|_| is_new) {
                     view.take_owners(found);
                 }
             })
@@ -141,6 +146,127 @@ impl View {
         for owner in self.system_keys.owners.borrow_mut().iter_mut() {
             owner.title.clear();
         }
+    }
+
+    /// The clips and groups that have a hotkey.
+    pub(crate) fn owners(&self) -> Vec<Owner> {
+        self.system_keys.owners.borrow().clone()
+    }
+
+    /// Nobody may hold on to it while something can change.
+    pub(crate) fn hotkeys(&self) -> Ref<'_, Hotkeys> {
+        self.system_keys.table.borrow()
+    }
+
+    /// Gives a row these keys, with `replace` also if others have them, and saves it. Those that lost
+    /// them are returned. After a refusal the row still has its old ones.
+    pub(crate) fn give_key(
+        self: &Rc<Self>,
+        slot: &Slot,
+        keys: &str,
+        replace: bool,
+    ) -> Result<Vec<Slot>, Refusal> {
+        let mut settings = self.settings();
+        let registry = Registry(&*self.platform);
+        let mut table = self.system_keys.table.borrow_mut();
+        let given = table.assign(&registry, &mut settings.keys, slot, keys, replace);
+        drop(table);
+        match given {
+            Ok(mut changed) => {
+                changed.push(slot.clone());
+                self.save_keys(settings, &changed);
+                changed.pop();
+                Ok(changed)
+            }
+            Err(why) => {
+                // The one that has them can have lost them all the same.
+                self.report_keys(Vec::new());
+                Err(why)
+            }
+        }
+    }
+
+    /// Takes the keys from a row and saves it. The system may not give them back.
+    pub(crate) fn take_key(self: &Rc<Self>, slot: &Slot) -> Option<Problem> {
+        let mut settings = self.settings();
+        let problem = match slot {
+            Slot::Hotkey(target) => {
+                let registry = Registry(&*self.platform);
+                let mut table = self.system_keys.table.borrow_mut();
+                table.remove(&registry, target)
+            }
+            Slot::Window(id) => {
+                // Only a new key can be refused.
+                let _ = settings.keys.bind(id, None);
+                None
+            }
+        };
+        self.save_keys(settings, slice::from_ref(slot));
+        if let Some(problem) = &problem {
+            self.report_keys(vec![problem.clone()]);
+        }
+        problem
+    }
+
+    /// Saves what the table has for these. The one that gets keys comes last, since the history gives none
+    /// to two.
+    fn save_keys(self: &Rc<Self>, mut settings: Settings, changed: &[Slot]) {
+        let mut stored = Vec::new();
+        for slot in changed {
+            let Slot::Hotkey(target) = slot else { continue };
+            let keys = self.hotkeys().keys(target).map(str::to_string);
+            match target {
+                Target::Window => settings.hotkey = keys.unwrap_or_default(),
+                Target::Command(id) => set_command(&mut settings.command_hotkeys, id, keys),
+                Target::Clip(id) => stored.push((HotkeyTarget::Clip(*id), keys)),
+                Target::Group(id) => stored.push((HotkeyTarget::Group(GroupId(*id)), keys)),
+            }
+        }
+        self.store_keys(stored);
+        if settings == self.settings() {
+            self.look_after_keys();
+        } else {
+            self.change_settings(settings);
+        }
+    }
+
+    fn store_keys(&self, changed: Vec<(HotkeyTarget, Option<String>)>) {
+        if changed.is_empty() {
+            return;
+        }
+        let mut owners = self.system_keys.owners.borrow_mut();
+        for (target, keys) in &changed {
+            let target = target_of(*target);
+            let at = owners.iter().position(|owner| owner.target == target);
+            match (at, keys) {
+                (Some(at), Some(keys)) => owners[at].keys = keys.clone(),
+                (Some(at), None) => drop(owners.remove(at)),
+                (None, Some(keys)) => owners.push(Owner {
+                    target,
+                    title: String::new(),
+                    keys: keys.clone(),
+                }),
+                (None, None) => {}
+            }
+        }
+        drop(owners);
+        let changes = &self.system_keys.changes;
+        changes.set(changes.get() + 1);
+        let work = Job::With(Box::new(move |store| {
+            let mut changed = changed.iter();
+            let saved = changed.try_for_each(|(to, keys)| store.set_hotkey(*to, keys.as_deref()));
+            Box::new(move |view| {
+                if let Err(e) = saved {
+                    let why = e.to_string();
+                    let said = view.lang().say("keys.not-saved", &[("why", &why)]);
+                    view.tell(&said);
+                }
+                view.follow(News::Hotkeys);
+            })
+        }));
+        // What the history says counts again.
+        let refused: Call = Box::new(|view| view.follow(News::Hotkeys));
+        self.send(Job::OrElse(Box::new(work), refused));
     }
 
     /// A hotkey of the table was pressed, in whatever app.
@@ -276,20 +402,37 @@ fn owners(store: &Store) -> Result<Vec<Owner>, hoardling_core::Error> {
     let groups = store.groups()?;
     let mut owners = Vec::new();
     for (keys, owner) in hotkeys {
-        let (target, title) = match owner {
-            HotkeyTarget::Clip(id) => (Target::Clip(id), store.row(id)?.map(|row| title(&row))),
+        let title = match owner {
+            HotkeyTarget::Clip(id) => store.row(id)?.map(|row| title(&row)),
             HotkeyTarget::Group(id) => {
                 let group = groups.iter().find(|group| group.id == id);
-                (Target::Group(id.0), group.map(|group| group.name.clone()))
+                group.map(|group| group.name.clone())
             }
         };
         owners.push(Owner {
-            target,
+            target: target_of(owner),
             title: title.unwrap_or_default(),
             keys,
         });
     }
     Ok(owners)
+}
+
+fn target_of(owner: HotkeyTarget) -> Target {
+    match owner {
+        HotkeyTarget::Clip(id) => Target::Clip(id),
+        HotkeyTarget::Group(id) => Target::Group(id.0),
+    }
+}
+
+/// It keeps its place, since of two with the same keys the first one gets them.
+fn set_command(hotkeys: &mut Vec<CommandHotkey>, id: &str, keys: Option<String>) {
+    let at = hotkeys.iter().position(|hotkey| hotkey.command == id);
+    hotkeys.retain(|hotkey| hotkey.command != id);
+    if let Some(keys) = keys {
+        let command = id.to_string();
+        hotkeys.insert(at.unwrap_or(hotkeys.len()), CommandHotkey { command, keys });
+    }
 }
 
 /// What a sentence calls a clip.

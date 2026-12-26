@@ -229,7 +229,13 @@ component Line inherits VerticalLayout {
 }
 
 export component KeysScreen inherits Rectangle {
-    public function open() { scope.focus(); }
+    public function open() {
+        scope.focus();
+        // The row that is marked from the start can lie far down.
+        root.opened = true;
+        later.running = true;
+    }
+    property <bool> opened;
 
     // For the footer of the frame.
     out property <bool> recording: !KeyList.recording.is-empty;
@@ -260,9 +266,10 @@ export component KeysScreen inherits Rectangle {
         running: false;
         triggered => {
             self.running = false;
-            if root.recording {
+            if root.recording || root.opened {
                 clips.ensure-row-visible(KeyList.current, ScrollBehavior.instant);
             }
+            root.opened = false;
         }
     }
 
@@ -342,6 +349,8 @@ export component KeysScreen inherits Rectangle {
             if !self.has-focus && root.recording {
                 KeyList.cancel();
             }
+            // The keys in the footer work only here.
+            KeyList.marked-changed();
         }
 
         clips := ListView {

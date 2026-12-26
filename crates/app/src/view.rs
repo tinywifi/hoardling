@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 use std::{io, mem};
 
 mod system_keys;
+pub(crate) use system_keys::Owner;
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -1453,9 +1454,13 @@ impl View {
             "back"
         };
         let clear = help::entry("clear");
+        // It works there whatever key the command has.
+        let escape = readable("Escape");
+        if hints.iter().any(|hint| hint.key == escape) {
+            return window.set_keys(ModelRc::new(VecModel::from(hints)));
+        }
         hints.push(KeyHint {
-            // It works there whatever key the command has.
-            key: readable("Escape").into(),
+            key: escape.into(),
             action: self.lang().say(&format!("screens.{does}"), &[]).into(),
             label: clear.map_or("", |entry| entry.label).into(),
             description: clear.map_or("", |entry| entry.text).into(),

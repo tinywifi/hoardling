@@ -1128,15 +1128,21 @@ fn no_key_of_the_window_runs_while_one_is_recorded() {
 
     let window = app.window();
     let list = window.global::<KeyList>();
-    list.set_recording("window/delete".into());
-    for code in ["Escape", "Tab", "Enter", "KeyA", "ControlLeft"] {
+    list.invoke_record("window/delete".into());
+    for code in ["Tab", "Enter", "KeyA", "ControlLeft"] {
         assert!(app.view.on_press(plain(code), false), "{code}");
         assert!(app.view.on_release(code), "{code}");
     }
     app.view.on_event(HOTKEY);
     assert!(app.view.is_open());
 
-    list.set_recording("".into());
+    // Esc ends it, and does nothing else however long it is held.
+    for repeat in [false, true, true] {
+        assert!(app.view.on_press(plain("Escape"), repeat));
+        assert_eq!(list.get_recording(), "");
+    }
+    assert!(app.view.on_release("Escape"));
+    assert!(!app.view.on_press(plain("Escape"), false));
     assert!(!app.view.on_release("Escape"));
     app.view.on_event(HOTKEY);
     assert!(!app.view.is_open());

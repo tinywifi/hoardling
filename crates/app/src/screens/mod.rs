@@ -98,7 +98,7 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
         Screen::Text => Rc::new(text::Text),
         Screen::Settings => Rc::new(settings::Settings),
         Screen::Rules => Rc::new(rules::Rules),
-        Screen::Keys => Rc::new(keys::Keys),
+        Screen::Keys => Rc::new(keys::Keys::default()),
         Screen::Scripts => Rc::new(scripts::Scripts),
         Screen::Editor => Rc::new(editor::Editor),
         Screen::Compare => Rc::new(compare::Compare),
