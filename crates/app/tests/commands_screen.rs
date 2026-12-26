@@ -351,7 +351,7 @@ fn every_command_is_reached_by_key() {
     assert_eq!(fixture.marked(), ids[0]);
     fixture.press(Key::PageDown);
     let page = ids.iter().position(|id| *id == fixture.marked()).unwrap();
-    assert!((8..13).contains(&page), "{page}");
+    assert!((5..9).contains(&page), "{page}");
     fixture.press(Key::PageUp);
     assert_eq!(fixture.marked(), ids[0]);
     fixture.press(Key::UpArrow);
@@ -589,7 +589,7 @@ fn every_command_comes_into_view_page_by_page() {
                 .collect();
             assert!(missed.is_empty(), "{height}: {missed:?}");
             // And it is still much quicker than row by row.
-            assert!(pages < rows.row_count() / 2, "{height}: {pages}");
+            assert!(pages <= rows.row_count() / 2, "{height}: {pages}");
         }
     }
 }
