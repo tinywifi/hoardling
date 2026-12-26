@@ -126,8 +126,10 @@ fn in_words(plan: &Plan, lang: &Lang) -> String {
     parts.extend(plan.changes.iter().map(|change| {
         let label = name(change.label, lang);
         let line = format!("{label}: {} \u{2192} {}", change.old, change.new);
-        let warning = change.warning.map(|warning| format!("\n{warning}"));
-        line + &warning.unwrap_or_default()
+        match change.warning {
+            Some(warning) => format!("{line}\n{warning}"),
+            None => line,
+        }
     }));
     if !plan.left_out.is_empty() {
         parts.push(lang.say("settings.not-taken", &[]));
