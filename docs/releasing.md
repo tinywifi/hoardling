@@ -1,10 +1,11 @@
 # Releasing Hoardling
 
-`.github/workflows/release.yml` builds these files and checks them on real
-machines. It makes no release, but in a public repository everybody who is
-signed in to GitHub can download the files of a run, before anybody has tried
-them. A file with a serious fault therefore needs a new version number, even if
-it was never released.
+`.github/workflows/release.yml` builds these files, checks them on real machines
+and puts them into a draft release. Only people who may change the repository see
+the draft, and the owner publishes it. But in a public repository everybody who is
+signed in to GitHub can download what the jobs of a run hand to each other, for a
+day, before anybody has tried it. A file with a serious fault therefore needs a new
+version number, even if it was never released.
 
 | File | What it is |
 | --- | --- |
@@ -18,41 +19,159 @@ it was never released.
 
 1. Set `version` in the workspace `Cargo.toml`, build once so `Cargo.lock`
    follows, and commit.
-2. Wait until `ci.yml` is green for exactly that commit, start `macos.yml` for it
-   by hand, and try the points marked "First" in
-   [manual-checks.md](manual-checks.md). The release workflow runs none of the
-   tests of the code.
-3. Tag that commit `v<version>` and push the tag. The workflow stops if the tag
-   and `Cargo.toml` disagree. It can also be started by hand from the Actions
-   page, without a tag, to try a build.
-4. Download the artifact called `Hoardling-<version>` within 14 days. It holds all
-   the files.
-5. Install it on a real desktop of each system and try the hotkey, the tray icon
+2. Open Actions, "checks", "Run workflow" and start it for `main`. Started by hand
+   it also runs on a Mac with an Intel processor. Wait until it is green for exactly
+   that commit: the release workflow runs none of the tests of the code.
+3. Open Actions, "release files", "Run workflow". This is a dry run: it makes no
+   release and keeps the files with the run for 14 days, at the bottom of its page
+   as `Hoardling-<version>`.
+4. Install these files on a real desktop of each system and try the points marked
+   "First" in [manual-checks.md](manual-checks.md), and the hotkey, the tray icon
    and pasting. The workflow cannot test those.
-6. Create a draft release on GitHub for the tag and upload the files and
-   `SHA256SUMS`. Its notes say how to open the app and how to remove it, as
-   [below](#what-people-see).
-7. Write and sign the update manifest as [updates.md](updates.md) says, and
-   upload it and its signature to the same draft. Give `windows-x86_64` and
-   `windows-aarch64` the same setup file.
-8. Publish the draft.
+5. Tag the same commit and push the tag. The workflow stops if the tag and
+   `Cargo.toml` disagree.
 
-Every normal release needs that manifest. Copies already installed read it from
-whatever GitHub calls the latest release, so a release without one breaks every
-update check from the moment it is published. That is why it stays a draft until
-the manifest and the signature are both there. A pre-release never becomes the
-latest one and gets no manifest.
+   ```
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+6. When the run is green, get the files from the draft and open them once more. They
+   are a new build, not the files of the dry run.
+
+   ```
+   gh release download v0.1.0 -R tinywifi/hoardling -D target/release-files
+   ```
+
+7. Write version and hashes into the manifests of the
+   [package managers](#package-managers). Look at the change and commit it, but do
+   not push it yet: the addresses in it work only after step 9.
+
+   ```
+   python3 packaging/managers.py 0.1.0 target/release-files
+   git diff
+   git commit -am "point the package managers to 0.1.0"
+   ```
+
+8. If `packaging/update.pub` exists, sign the update manifest that the script has
+   written, `target/release-files/hoardling-update.toml`, as
+   [updates.md](updates.md#signing-a-release) says, and upload it and its signature
+   to the draft.
+9. Open Releases, the draft, the pencil. Write what is new at the top, look at the
+   five files, and click "Publish release".
+10. Push the commit of step 7, and hand the new version to
+    [winget](#winget).
+
+For a version such as `1.2.0-rc.1`, tick "Set as a pre-release" in step 9 and leave
+out steps 7, 8 and 10. A pre-release never becomes the one GitHub calls the latest.
+
+If a job fails because of the machine and not of the code, "Re-run failed jobs"
+goes on from there. The last job refuses to work while there is already a draft or
+a release for the tag, so delete the draft before you run it again.
+
+Everybody can check that a file was built by this workflow, because GitHub signs
+that for every run in a public repository:
+
+```
+gh attestation verify Hoardling-0.1.0-setup.exe -R tinywifi/hoardling
+```
+
+## Package managers
+
+`packaging/managers.py` writes the version, the addresses and the hashes into the
+manifests, so nobody copies a hash by hand. It reads them from the files of the
+release and stops if a file is not the one in `SHA256SUMS`. Until the first
+release the manifests hold zeros in place of the hashes, and nothing can be
+installed with them.
+
+| Manager | Manifest | Who can install after the push |
+| --- | --- | --- |
+| Scoop | `bucket/hoardling.json` | Everybody who added this repository as a bucket |
+| Homebrew | `Casks/hoardling.rb` | Everybody who added this repository as a tap |
+| winget | `packaging/winget` | Everybody, but only once Microsoft has taken over the copy in its own repository |
+
+### winget
+
+The manifests have to get into
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs). The owner opens
+the pull request from their own account, because Microsoft asks that person to
+accept its [contributor licence agreement](https://cla.opensource.microsoft.com/microsoft/winget-pkgs).
+On Windows, after the release is published:
+
+```
+winget validate --manifest packaging\winget
+winget settings --enable LocalManifestFiles
+winget install --manifest packaging\winget
+winget install wingetcreate
+wingetcreate submit --prtitle "New package: tinywifi.Hoardling version 0.1.0" packaging\winget
+```
+
+The second line needs a terminal that runs as administrator. The last one asks for
+the login to GitHub, makes the fork and opens the pull request. For later versions
+the title is `Update: tinywifi.Hoardling to 0.2.0`. Without Windows the four files go
+into `manifests/t/tinywifi/Hoardling/0.1.0/` of a fork. A pull request holds one
+version of one program and nothing else.
+
+What happens then, following the
+[rules](https://github.com/microsoft/winget-pkgs/blob/master/doc/Policies.md) and the
+[checks](https://github.com/microsoft/winget-pkgs/blob/master/doc/Validation.md) of
+that repository, read on 26 December 2026:
+
+- A bot asks for the licence agreement in a comment. Answer it as it says.
+- Machines install Hoardling without a click, start it and scan it, and then a
+  person looks at the pull request. That can take days.
+- The rules ask for no signature on an installer like ours. They ask that the file
+  passes several virus scanners and that its address has no bad reputation with
+  SmartScreen. Programs without a signature are flagged by mistake more often.
+- If the label `Binary-Validation-Error` or `Validation-Defender-Error` appears, no
+  moderator can wave it through. Report the setup file as a false positive at
+  <https://www.microsoft.com/wdsi/filesubmission>, with the address of the pull
+  request, and write there when Microsoft has answered. A moderator then starts the
+  checks again.
+
+An installed Hoardling is closed by an update with winget and not started again. The
+manifest says so after each installation.
+
+### Scoop
+
+Hoardling is the portable copy there. Scoop keeps its folder `data` outside the
+folder of the version, in `persist\hoardling\data`, so the clips stay at an update
+and at `scoop uninstall`. Only `scoop uninstall -p` deletes them.
+
+Scoop does not update a program while it runs, and looks for that before it runs
+anything of the manifest. So people have to type `hoardling quit` first, which the
+manifest says after the installation. An uninstall closes Hoardling by itself, gives
+Win+V back to Windows and removes the start at login.
+
+`checkver` and `autoupdate` in the manifest are for Scoop's own tools, which can
+also write a new version into it.
+
+### Homebrew
+
+The cask can only live in this repository. The
+[rules](https://docs.brew.sh/Acceptable-Casks) of Homebrew's own collection ask that an
+app passes Gatekeeper, and Hoardling does not without a certificate from Apple.
+
+It has no `auto_updates`, because that word is for apps that install new versions by
+themselves, and `brew upgrade` would then pass Hoardling over. An upgrade quits
+Hoardling and opens it again. `brew uninstall --zap` also moves the clips to the Bin.
 
 ## Update key
 
-Before the first release, make the key pair as [updates.md](updates.md) says and
-commit the public half, the file `minisign.pub`, as `packaging/update.pub`. It is
-in the source and not in a setting of the repository, so that a change of it
-shows as a commit. The secret key never goes to GitHub.
+The key is what lets installed copies trust the news about a new version. To have
+that, make the key pair as [updates.md](updates.md) says before the first release and
+commit the public half, the file `minisign.pub`, as `packaging/update.pub`. It is in
+the source and not in a setting of the repository, so that a change of it shows as a
+commit. The secret key never goes to GitHub.
 
-Without that file the workflow stops. A build of your own still works, but it has
-no update check, and people who install it can never be told about a newer
-version.
+Without that file the workflow still makes a release, with a warning. Its programs
+do not look for new versions at all, and nobody who installed one can be told about
+them later by the program itself.
+
+With that file every normal release needs the signed manifest. Installed copies read
+it from whatever GitHub calls the latest release, so a release without one breaks
+every update check from the moment it is published. That is why it stays a draft
+until the manifest and the signature are both there.
 
 If an antivirus program flags a build, report it to the maker as a false
 positive. Microsoft takes reports at
@@ -76,11 +195,11 @@ soon as these secrets exist in the `release` environment:
 
 Do not store them as ordinary repository secrets. Anyone who can push a branch
 can change the workflow on it and read those. The Windows and macOS jobs belong
-to an environment called `release`, which the owner sets up once, before the
-first run:
+to an environment called `release`. The first run creates it without any
+protection, and as long as it holds no secrets that is enough. Protect it before
+you add one:
 
-1. In the repository, open Settings, Environments, and create `release`. If it
-   does not exist, the first run creates it without any protection.
+1. In the repository, open Settings, Environments, and open or create `release`.
 2. Under deployment branches and tags, choose "Selected branches and tags" and
    add the branch `main` and the tag `v*`.
 3. Turn on "Required reviewers" and add the owner. Each run then waits until the
@@ -110,7 +229,8 @@ again whether Hoardling may read its entry in the keychain. That was not tried.
 
 ## What people see
 
-Put this into the notes of every release, as far as it applies.
+[installing.md](installing.md) says this to the people who install Hoardling, and the
+draft links to it. Change both together.
 
 | System | Without a certificate | With one |
 | --- | --- | --- |
@@ -189,7 +309,7 @@ fits the computer, so nobody has to choose. Only the portable zips are separate.
 
 The workflow builds the ARM program on an x64 machine and then installs, updates
 and removes it on a `windows-11-arm` machine, which costs the same per minute as
-an x64 Windows one. The `Hoardling-<version>` artifact is not made if that fails.
+an x64 Windows one. If that fails, there is no draft.
 
 ## Imports
 
