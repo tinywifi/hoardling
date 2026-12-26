@@ -278,11 +278,14 @@ fn a_hotkey_pastes_nothing_because_of_an_older_enter() {
     };
     let field_of_a_screen = |app: &App| {
         app.go(Screen::Settings);
-        with_a_name(app);
+        let written = with_a_name(app);
         settle();
+        // A new page takes no Enter for a moment.
+        pause();
         app.press(Key::Tab);
         app.type_text("ok");
         app.strike("Enter", Key::Return);
+        assert_eq!(*written.borrow(), "ok");
         app.go(Screen::Clips);
         app.activate(false);
         app.until("the window is closed", |app| !app.view.is_open());
@@ -298,6 +301,7 @@ fn a_hotkey_pastes_nothing_because_of_an_older_enter() {
         app.wait();
         assert_eq!((app.view.is_open(), app.pastes()), (true, 0), "{at}");
         assert_eq!(app.lines(), ["one"]);
+        app.release(Key::Control);
     }
 }
 
@@ -1564,16 +1568,19 @@ fn the_window_knows_every_key_that_the_recorder_takes() {
             app.hold(Key::Shift);
         }
         // Slint says Control for Cmd on macOS.
-        app.hold(if cfg!(target_os = "macos") {
+        let ctrl = if cfg!(target_os = "macos") {
             Key::Meta
         } else {
             Key::Control
-        });
+        };
+        app.hold(ctrl);
         app.view.on_press(press, false);
         app.press(text);
         assert_eq!(app.lines(), [""; 0], "{chord}");
         app.wait();
         assert_eq!(app.pastes(), 0);
+        app.release(ctrl);
+        app.release(Key::Shift);
     }
 }
 
