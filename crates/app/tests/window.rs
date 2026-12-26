@@ -8,6 +8,7 @@ use std::time::Duration;
 use hoardling::cues::{hints, key_hint, row_keys, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
+use hoardling::settings::{EnterDoes, Settings};
 use hoardling::{
     ClipRow, KeyHint, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme,
 };
@@ -134,7 +135,7 @@ impl Fixture {
     }
 
     fn texts(&self) -> Vec<String> {
-        self.window.set_keys(hints(&self.window, &self.keys));
+        self.window.set_keys(self.hints());
         self.with_role(AccessibleRole::Text)
             .iter()
             .filter_map(|text| text.accessible_label())
@@ -146,9 +147,20 @@ impl Fixture {
         self.window.set_rows(ModelRc::new(VecModel::from(rows)));
     }
 
+    fn hints(&self) -> ModelRc<KeyHint> {
+        let keys = self.keys.clone();
+        hints(
+            &self.window,
+            &Settings {
+                keys,
+                ..Settings::default()
+            },
+        )
+    }
+
     /// What the footer offers.
     fn actions(&self) -> String {
-        let hints = hints(&self.window, &self.keys);
+        let hints = self.hints();
         let actions = hints.iter().map(|hint| hint.action);
         actions.collect::<Vec<_>>().join(", ")
     }
@@ -712,6 +724,45 @@ fn footer_follows_the_selected_clip() {
     fixture.set_rows(Vec::new());
     fixture.type_text("a");
     assert_eq!(fixture.actions(), "clear search");
+}
+
+#[test]
+fn footer_says_what_enter_does() {
+    let fixture = Fixture::new(Vec::new());
+    let actions = |change: fn(&mut Settings), kinds: &[PreviewKind]| {
+        let row = |kind: &PreviewKind| ClipRow {
+            marked: true,
+            ..of_kind(*kind)
+        };
+        fixture.set_rows(kinds.iter().map(row).collect());
+        let mut settings = Settings::default();
+        change(&mut settings);
+        let hints = hints(&fixture.window, &settings);
+        let actions = hints.iter().map(|hint| hint.action);
+        actions.collect::<Vec<_>>().join(", ")
+    };
+    use PreviewKind::{Image, Prose};
+    let plain: fn(&mut Settings) = |s| s.enter_does = EnterDoes::PastePlain;
+    let enter: fn(&mut Settings) = |s| s.enter_does = EnterDoes::PasteEnter;
+    let copy: fn(&mut Settings) = |s| s.enter_does = EnterDoes::CopyOnly;
+    let swapped: fn(&mut Settings) = |s| s.plain_by_default = true;
+    for (change, kinds, start) in [
+        (plain, &[Prose][..], "paste plain, keep"),
+        (enter, &[Prose], "paste, then Enter, paste plain, keep"),
+        (
+            enter,
+            &[Prose; 2],
+            "paste 2, then Enter, paste plain 2, keep 2",
+        ),
+        (copy, &[Image], "copy, keep"),
+        // Only one clip can be copied.
+        (copy, &[Image; 2], "keep 2"),
+        (swapped, &[Prose], "paste plain, paste formatted, keep"),
+        (swapped, &[Image], "paste, keep"),
+    ] {
+        let all = actions(change, kinds);
+        assert!(all.starts_with(start), "{all}");
+    }
 }
 
 #[test]

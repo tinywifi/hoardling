@@ -1457,7 +1457,7 @@ impl View {
 
     fn show_keys(&self, window: &MainWindow) {
         let Some(page) = self.page() else {
-            return window.set_keys(cues::hints(window, &self.loaded.borrow().settings.keys));
+            return window.set_keys(cues::hints(window, &self.loaded.borrow().settings));
         };
         let mut hints = page.keys(self, window);
         let does = if self.no_history.get() {

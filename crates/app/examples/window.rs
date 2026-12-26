@@ -9,6 +9,7 @@ use std::time::Duration;
 use hoardling::cues::{file_row, hints, is_code, key_hint, row_keys, set_age, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
+use hoardling::settings::Settings;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Span, Theme};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
@@ -230,7 +231,7 @@ impl Demo {
             preview.image = picture(wide.min(high).min(1.0));
         }
         window.set_preview(preview);
-        window.set_keys(hints(&window, &Keymap::default()));
+        window.set_keys(hints(&window, &Settings::default()));
     }
 }
 

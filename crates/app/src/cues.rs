@@ -1,14 +1,18 @@
 use crate::direction::is_rtl;
 use crate::help;
 use crate::keymap::{Keymap, readable};
+use crate::paste_run::{Form, form_of};
+use crate::settings::{EnterDoes, Settings};
 use crate::{ClipRow, KeyHint, MainWindow, PreviewKind, Span, WrappedCode, wrap};
+use hoardling_core::Kind;
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::ops::Range;
 use std::time::Duration;
 
 /// The keys that do something for the selected clips, the most important first. Ask again when the
 /// rows, the selection or the search changed.
-pub fn hints(window: &MainWindow, keys: &Keymap) -> ModelRc<KeyHint> {
+pub fn hints(window: &MainWindow, settings: &Settings) -> ModelRc<KeyHint> {
+    let keys = &settings.keys;
     let current = usize::try_from(window.get_selected()).ok();
     let rows = window.get_rows();
     let picked: Vec<ClipRow> = rows
@@ -25,16 +29,40 @@ pub fn hints(window: &MainWindow, keys: &Keymap) -> ModelRc<KeyHint> {
     });
     let files = all(|row| row.kind == PreviewKind::Files);
     let kept = all(|row| row.pinned);
-    let plain = if files { "paste paths" } else { "paste plain" };
+    let kind = match (text, files) {
+        (true, _) => Kind::Text,
+        (_, true) => Kind::Files,
+        _ => Kind::Other,
+    };
+    let pastes = |plain| match form_of(kind, plain, settings) {
+        Form::PlainText => "paste plain",
+        Form::Paths => "paste paths",
+        Form::AsCopied if plain && text => "paste formatted",
+        Form::AsCopied => "paste",
+    };
+    let enter = match settings.enter_does {
+        EnterDoes::Paste => pastes(false),
+        EnterDoes::PastePlain => pastes(true),
+        EnterDoes::PasteEnter => "paste, then Enter",
+        EnterDoes::CopyOnly => "copy",
+    };
     let keep = if kept { "stop keeping" } else { "keep" };
     let clear = if window.get_query().is_empty() {
         "close"
     } else {
         "clear search"
     };
+    let enter_applies = match settings.enter_does {
+        EnterDoes::CopyOnly => picked.len() == 1,
+        _ => !picked.is_empty(),
+    };
     let commands = [
-        ("paste", "paste", !picked.is_empty()),
-        ("paste-plain", plain, text || files),
+        ("paste", enter, enter_applies),
+        (
+            "paste-plain",
+            pastes(true),
+            (text || files) && pastes(true) != enter,
+        ),
         ("keep", keep, kept || all(|row| !row.pinned)),
         ("delete", "remove", !picked.is_empty()),
         ("clear", clear, true),
@@ -42,9 +70,18 @@ pub fn hints(window: &MainWindow, keys: &Keymap) -> ModelRc<KeyHint> {
     let shown = commands
         .into_iter()
         .filter(|(_, _, applies)| *applies)
-        .map(|(id, action, _)| match picked.len() {
-            count @ 2.. if id != "clear" => key_hint(id, &format!("{action} {count}"), keys),
-            _ => key_hint(id, action, keys),
+        .map(|(id, action, _)| {
+            let does = if id == "paste" {
+                settings.enter_does.name()
+            } else {
+                id
+            };
+            let mut action = action.to_string();
+            if picked.len() > 1 && id != "clear" {
+                let end = action.find(',').unwrap_or(action.len());
+                action.insert_str(end, &format!(" {}", picked.len()));
+            }
+            hint(id, does, &action, keys)
         })
         .filter(|hint| !hint.key.is_empty());
     ModelRc::new(shown.collect::<VecModel<_>>())
@@ -53,9 +90,15 @@ pub fn hints(window: &MainWindow, keys: &Keymap) -> ModelRc<KeyHint> {
 /// The words of a command and its key, if it has one that works. `settings` of the window takes one, with
 /// no action.
 pub fn key_hint(id: &str, action: &str, keys: &Keymap) -> KeyHint {
+    hint(id, id, action, keys)
+}
+
+/// The key of the command `id`, with the words of what it `does`.
+fn hint(id: &str, does: &str, action: &str, keys: &Keymap) -> KeyHint {
     let chord = keys.chord(id);
     let works = keys.command(chord) == Some(id);
-    let (label, description) = help::entry(id).map_or(("", ""), |entry| (entry.label, entry.text));
+    let entry = help::entry(does);
+    let (label, description) = entry.map_or(("", ""), |entry| (entry.label, entry.text));
     KeyHint {
         key: if works {
             readable(chord)
