@@ -20,7 +20,9 @@ use hoardling::screens::News;
 use hoardling::screens::groups::Groups as Page;
 use hoardling::settings::Settings;
 use hoardling::worker::Job;
-use hoardling::{Clips, Describe, Frame, GroupStep, Groups, MainWindow, PickRow, Screen, Theme};
+use hoardling::{
+    Clips, Describe, Frame, GroupStep, Groups, LookName, MainWindow, PickRow, Screen, Theme,
+};
 use hoardling_core::{Added, ClipId, GroupId, Store};
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
@@ -164,7 +166,8 @@ impl Fixture {
         seed(&mut store, &state.groups);
         let mut settings = Settings {
             language: language.into(),
-            ..Settings::default()
+            // The places and sizes here are those of this look.
+            ..desk::sheet()
         };
         for (command, key) in [
             ("rename-group", "F2"),
