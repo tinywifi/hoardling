@@ -2,7 +2,7 @@ import { Palette } from "std-widgets.slint";
 import { Theme, LookName } from "theme.slint";
 import { Clips, ClipRow, KeyHint, KeysGoTo, PreviewData, PreviewKind, Span, WrappedCode } from "clips.slint";
 import { SheetPage } from "sheet.slint";
-import { MenuPage } from "menu.slint";
+import { Menu, MenuPage } from "menu.slint";
 import { WorkbenchPage } from "workbench.slint";
 import { GlidePage } from "glide.slint";
 import { StillPage } from "still.slint";
@@ -30,6 +30,7 @@ import { UnlockScreen } from "unlock.slint";
 export { Palette, Theme, LookName, Clips, ClipRow, KeyHint, PreviewData, PreviewKind, Span, WrappedCode }
 export { FileColours } from "theme.slint";
 export { KeysGoTo, Place, PreviewFile } from "clips.slint";
+export { Menu } from "menu.slint";
 export { SlipLine } from "marks.slint";
 export { Keys } from "parts.slint";
 export { Describe, Help } from "describe.slint";
@@ -216,7 +217,7 @@ export component MainWindow inherits Window {
     // These are also in opening.rs.
     preferred-width: (Theme.look == LookName.sheet ? 832px : Theme.look == LookName.workbench ? 860px : Theme.look == LookName.glide ? 680px : Theme.look == LookName.still ? 492px : 380px) * Theme.scale;
     preferred-height: (Theme.look == LookName.sheet ? 520px : Theme.look == LookName.menu ? 460px : Theme.look == LookName.workbench ? 528px : Theme.look == LookName.glide ? 580px : Theme.look == LookName.still ? 426px : 368px) * Theme.scale;
-    min-width: (Theme.look == LookName.menu || Theme.look == LookName.inset ? 380px : Theme.look == LookName.workbench ? 640px : 480px) * Theme.scale;
+    min-width: (Theme.look == LookName.menu || Theme.look == LookName.inset ? 380px : Theme.look == LookName.workbench ? 640px : 480px) * Theme.scale + (Theme.look == LookName.menu ? Menu.panel-width : 0px);
     // The menu of an empty history is one sentence high.
     min-height: (Theme.look == LookName.menu && root.rows.length == 0 ? 120px : Theme.look == LookName.still ? 346px : Theme.look == LookName.inset ? 275px : 260px) * Theme.scale;
     no-frame: true;

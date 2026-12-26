@@ -69,11 +69,12 @@ impl Places {
         self.0.iter().map(line).collect()
     }
 
-    /// `caret` is only called if the setting asks for it, because another app has to answer.
+    /// `scale` is that of the text. `caret` is only called if the setting asks for it, because another app has to answer.
     /// `None` only without a monitor that has room for a window.
     pub fn open<U: Unit>(
         &self,
         look: LookName,
+        scale: f64,
         at: OpenAt,
         monitors: &[Monitor<U>],
         caret: impl FnOnce() -> Option<Rect<U>>,
@@ -95,12 +96,8 @@ impl Places {
             (OpenAt::Last, None) => Anchor::Last(last, point),
             _ => Anchor::Centre(point),
         };
-        fit(
-            look,
-            monitors,
-            anchor,
-            kept.map_or(normal(look), |kept| kept.size),
-        )
+        let wanted = kept.map_or(normal(look, scale), |kept| kept.size);
+        fit((look, scale), monitors, anchor, wanted)
     }
 
     /// Takes over where the window is now. True if there is something new to write. The place it
@@ -175,6 +172,7 @@ impl Places {
     pub fn reset<U: Unit>(
         &mut self,
         look: LookName,
+        scale: f64,
         monitors: &[Monitor<U>],
         now: Rect<U>,
     ) -> Option<Opened<U>> {
@@ -182,7 +180,8 @@ impl Places {
         self.0
             .retain(|kept| kept.look != look || kept.last.monitor != on.monitor);
         let middle = Point::new(now.x + now.width / 2.0, now.y + now.height / 2.0);
-        fit(look, monitors, Anchor::Centre(middle), normal(look))
+        let wanted = normal(look, scale);
+        fit((look, scale), monitors, Anchor::Centre(middle), wanted)
     }
 }
 
@@ -209,33 +208,58 @@ impl Kept {
     }
 }
 
-// These two are also in main.slint.
-fn normal(look: LookName) -> Size<Logical> {
-    match look {
-        LookName::Sheet => Size::new(720.0, 440.0),
-        LookName::Menu => Size::new(380.0, 460.0),
-        LookName::Workbench => Size::new(860.0, 528.0),
-        LookName::Glide => Size::new(680.0, 580.0),
-        LookName::Still => Size::new(492.0, 426.0),
-        LookName::Inset => Size::new(380.0, 368.0),
+/// The size of a look that the person has not resized. This and `least` are also in main.slint. `scale`
+/// is that of the text.
+pub(crate) fn normal(look: LookName, scale: f64) -> Size<Logical> {
+    let (width, height) = match look {
+        LookName::Sheet => (832.0, 520.0),
+        LookName::Menu => (380.0, 460.0),
+        LookName::Workbench => (860.0, 528.0),
+        LookName::Glide => (680.0, 580.0),
+        LookName::Still => (492.0, 426.0),
+        LookName::Inset => (380.0, 368.0),
+    };
+    Size::new(width * scale, height * scale)
+}
+
+fn least(look: LookName, scale: f64) -> Size<Logical> {
+    let (width, height) = match look {
+        LookName::Sheet | LookName::Glide => (480.0, 260.0),
+        LookName::Menu => (380.0, 260.0),
+        LookName::Workbench => (640.0, 260.0),
+        LookName::Still => (480.0, 346.0),
+        LookName::Inset => (380.0, 275.0),
+    };
+    Size::new(width * scale, height * scale)
+}
+
+/// The size after a change of the look. One that the person chose stays where the new look allows it.
+pub(crate) fn after_change(
+    old: LookName,
+    new: LookName,
+    scale: f64,
+    now: Size<Logical>,
+) -> Size<Logical> {
+    let least = least(new, scale);
+    let chosen = !alike(now, normal(old, scale));
+    if chosen && now.width >= least.width && now.height >= least.height {
+        now
+    } else {
+        normal(new, scale)
     }
 }
 
-fn least(look: LookName) -> Size<Logical> {
-    match look {
-        LookName::Sheet | LookName::Glide | LookName::Still => Size::new(480.0, 260.0),
-        LookName::Menu | LookName::Inset => Size::new(380.0, 260.0),
-        LookName::Workbench => Size::new(640.0, 260.0),
-    }
+pub(crate) fn alike(a: Size<Logical>, b: Size<Logical>) -> bool {
+    same(a.width, b.width) && same(a.height, b.height)
 }
 
 fn fit<U: Unit>(
-    look: LookName,
+    (look, scale): (LookName, f64),
     monitors: &[Monitor<U>],
     anchor: Anchor<'_, U>,
     wanted: Size<Logical>,
 ) -> Option<Opened<U>> {
-    let rect = open_at(monitors, anchor, wanted, least(look))?;
+    let rect = open_at(monitors, anchor, wanted, least(look, scale))?;
     let (on, size) = measure(monitors, rect)?;
     Some(Opened {
         look,
@@ -296,7 +320,14 @@ mod tests {
     fn open(places: &Places, at: OpenAt, pointer: (f64, f64)) -> Opened<Physical> {
         let caret = || Some(Rect::new(100.0, 200.0, 1.0, 20.0));
         places
-            .open(LookName::Sheet, at, &two_monitors(), caret, point(pointer))
+            .open(
+                LookName::Sheet,
+                1.0,
+                at,
+                &two_monitors(),
+                caret,
+                point(pointer),
+            )
             .unwrap()
     }
 
@@ -309,7 +340,7 @@ mod tests {
     #[test]
     fn opens_where_the_setting_says() {
         let mut places = Places::default();
-        let normal = |x, y| Rect::new(x, y, 720.0, 440.0);
+        let normal = |x, y| Rect::new(x, y, 832.0, 520.0);
         assert_eq!(
             open(&places, OpenAt::Caret, ON_MAIN).rect,
             normal(100.0, 220.0)
@@ -320,11 +351,11 @@ mod tests {
         );
         assert_eq!(
             open(&places, OpenAt::Centre, ON_MAIN).rect,
-            normal(600.0, 300.0)
+            normal(544.0, 260.0)
         );
         assert_eq!(
             open(&places, OpenAt::Last, ON_MAIN).rect,
-            normal(600.0, 300.0)
+            normal(544.0, 260.0)
         );
 
         put(&mut places, ON_MAIN, normal(50.0, 60.0));
@@ -334,7 +365,7 @@ mod tests {
         );
         assert_eq!(
             open(&places, OpenAt::Centre, ON_MAIN).rect,
-            normal(600.0, 300.0)
+            normal(544.0, 260.0)
         );
     }
 
@@ -343,23 +374,24 @@ mod tests {
         let opened = Places::default()
             .open(
                 LookName::Sheet,
+                1.0,
                 OpenAt::Caret,
                 &two_monitors(),
                 || None,
                 point(ON_MAIN),
             )
             .unwrap();
-        assert_eq!(opened.rect, Rect::new(500.0, 300.0, 720.0, 440.0));
+        assert_eq!(opened.rect, Rect::new(500.0, 300.0, 832.0, 520.0));
     }
 
     #[test]
     fn without_a_pointer_it_opens_in_the_middle_of_the_main_monitor() {
         for at in [OpenAt::Caret, OpenAt::Pointer, OpenAt::Centre, OpenAt::Last] {
             let opened =
-                Places::default().open(LookName::Sheet, at, &two_monitors(), || None, None);
+                Places::default().open(LookName::Sheet, 1.0, at, &two_monitors(), || None, None);
             assert_eq!(
                 opened.unwrap().rect,
-                Rect::new(600.0, 300.0, 720.0, 440.0),
+                Rect::new(544.0, 260.0, 832.0, 520.0),
                 "{at:?}"
             );
         }
@@ -369,7 +401,14 @@ mod tests {
     fn other_settings_do_not_ask_for_the_caret() {
         for at in [OpenAt::Pointer, OpenAt::Centre, OpenAt::Last] {
             let caret = || panic!("asked for {at:?}");
-            Places::default().open(LookName::Sheet, at, &two_monitors(), caret, point(ON_MAIN));
+            Places::default().open(
+                LookName::Sheet,
+                1.0,
+                at,
+                &two_monitors(),
+                caret,
+                point(ON_MAIN),
+            );
         }
     }
 
@@ -379,11 +418,11 @@ mod tests {
         let mut opened = open(&places, OpenAt::Centre, ON_MAIN);
         let rect = Rect::new(1.0, 2.0, 800.0, 500.0);
         assert_eq!(
-            places.open::<Physical>(LookName::Sheet, OpenAt::Last, &[], || None, None),
+            places.open::<Physical>(LookName::Sheet, 1.0, OpenAt::Last, &[], || None, None),
             None
         );
         assert!(!places.keep(&[], &mut opened, rect));
-        assert_eq!(places.reset(LookName::Sheet, &[], rect), None);
+        assert_eq!(places.reset(LookName::Sheet, 1.0, &[], rect), None);
     }
 
     #[test]
@@ -411,6 +450,7 @@ mod tests {
         monitors[0].scale = 1.5;
         let opened = places.open(
             LookName::Sheet,
+            1.0,
             OpenAt::Last,
             &monitors,
             || None,
@@ -425,7 +465,7 @@ mod tests {
             work: Rect::new(0.0, 25.0, 1440.0, 805.0),
             scale: 2.0,
         }];
-        let opened = places.open(LookName::Sheet, OpenAt::Last, &retina, || None, None);
+        let opened = places.open(LookName::Sheet, 1.0, OpenAt::Last, &retina, || None, None);
         assert_eq!(opened.unwrap().rect, Rect::new(100.0, 75.0, 800.0, 500.0));
     }
 
@@ -438,6 +478,7 @@ mod tests {
         small[0].work = Rect::new(0.0, 0.0, 1280.0, 680.0);
         let opened = places.open(
             LookName::Sheet,
+            1.0,
             OpenAt::Last,
             &small,
             || None,
@@ -454,12 +495,13 @@ mod tests {
         let main = [two_monitors().remove(0)];
         let opened = places.open(
             LookName::Sheet,
+            1.0,
             OpenAt::Last,
             &main,
             || None,
             point(ON_LEFT),
         );
-        assert_eq!(opened.unwrap().rect, Rect::new(600.0, 300.0, 720.0, 440.0));
+        assert_eq!(opened.unwrap().rect, Rect::new(544.0, 260.0, 832.0, 520.0));
         assert_eq!(open(&places, OpenAt::Last, ON_LEFT).rect, left);
     }
 
@@ -472,6 +514,7 @@ mod tests {
         let mut opened = places
             .open(
                 LookName::Sheet,
+                1.0,
                 OpenAt::Caret,
                 &two_monitors(),
                 caret,
@@ -507,12 +550,13 @@ mod tests {
             let mut places = Places::default();
             let opened = places.open(
                 LookName::Sheet,
+                1.0,
                 OpenAt::Centre,
                 before,
                 || None,
                 point(ON_MAIN),
             );
-            let moved = Rect::new(50.0, 60.0, 720.0, 440.0);
+            let moved = Rect::new(50.0, 60.0, 832.0, 520.0);
             assert!(places.keep(after, &mut opened.unwrap(), moved));
             assert_eq!(open(&places, OpenAt::Last, ON_MAIN).rect, moved);
         }
@@ -528,6 +572,7 @@ mod tests {
         let mut opened = places
             .open(
                 LookName::Sheet,
+                1.0,
                 OpenAt::Caret,
                 &two_monitors(),
                 caret,
@@ -556,7 +601,7 @@ mod tests {
         let mut places = Places::default();
         let main = Rect::new(50.0, 60.0, 900.0, 600.0);
         put(&mut places, ON_MAIN, main);
-        let now = Cell::new(Rect::<Physical>::new(0.0, 0.0, 720.0, 440.0));
+        let now = Cell::new(Rect::<Physical>::new(0.0, 0.0, 832.0, 520.0));
         open(&places, OpenAt::Last, ON_MAIN).put(
             |at| now.set(Rect::new(at.x, at.y, now.get().width, now.get().height)),
             |size| {
@@ -607,6 +652,7 @@ mod tests {
         let mut opened = places
             .open(
                 LookName::Sheet,
+                1.0,
                 OpenAt::Caret,
                 &two_monitors(),
                 caret,
@@ -625,10 +671,10 @@ mod tests {
     fn a_new_scaling_on_the_way_is_not_a_new_size() {
         let mut places = Places::default();
         let mut opened = open(&places, OpenAt::Pointer, ON_MAIN);
-        let on_left = Rect::new(-3000.0, 400.0, 1440.0, 880.0);
+        let on_left = Rect::new(-3000.0, 400.0, 1664.0, 1040.0);
         assert!(places.keep(&two_monitors(), &mut opened, on_left));
         assert_eq!(open(&places, OpenAt::Last, ON_LEFT).rect, on_left);
-        assert_eq!(places.0[0].size, Size::new(720.0, 440.0));
+        assert_eq!(places.0[0].size, Size::new(832.0, 520.0));
         assert_eq!(places.0.len(), 1);
     }
 
@@ -653,9 +699,9 @@ mod tests {
         put(&mut places, ON_LEFT, left);
 
         let mut opened = places
-            .reset(LookName::Sheet, &two_monitors(), left)
+            .reset(LookName::Sheet, 1.0, &two_monitors(), left)
             .unwrap();
-        let middle = Rect::new(-2640.0, 640.0, 1440.0, 880.0);
+        let middle = Rect::new(-3032.0, 380.0, 1664.0, 1040.0);
         assert_eq!(opened.rect, middle);
         assert!(!places.keep(&two_monitors(), &mut opened, middle));
         assert_eq!(open(&places, OpenAt::Last, ON_LEFT).rect, middle);
@@ -693,7 +739,7 @@ mod tests {
         let mut places = Places::default();
         let show = |places: &Places, look| {
             places
-                .open(look, OpenAt::Last, &monitors, || None, point(ON_MAIN))
+                .open(look, 1.0, OpenAt::Last, &monitors, || None, point(ON_MAIN))
                 .unwrap()
         };
         for (look, width, height) in [
@@ -708,9 +754,54 @@ mod tests {
         let mut places = Places::parse(&places.text());
         let menu = show(&places, LookName::Menu).rect;
         assert_eq!(menu.x, 380.);
-        places.reset(LookName::Menu, &monitors, menu).unwrap();
+        places.reset(LookName::Menu, 1.0, &monitors, menu).unwrap();
         assert_ne!(show(&places, LookName::Menu).rect.x, 380.);
         assert_eq!(show(&places, LookName::Workbench).rect.x, 860.);
-        assert_eq!(show(&places, LookName::Sheet).rect.width, 720.);
+        assert_eq!(show(&places, LookName::Sheet).rect.width, 832.);
+    }
+
+    #[test]
+    fn another_look_keeps_a_size_that_the_person_chose_if_it_can() {
+        use LookName::{Inset, Menu, Sheet, Still, Workbench};
+        let size = |width, height| Size::<Logical>::new(width, height);
+        for (old, new, scale, now, then) in [
+            (Sheet, Menu, 1.0, size(832.0, 520.0), size(380.0, 460.0)),
+            (Sheet, Menu, 1.0, size(700.0, 600.0), size(700.0, 600.0)),
+            // Too narrow, and too low.
+            (Menu, Workbench, 1.0, size(500.0, 460.0), size(860.0, 528.0)),
+            (Sheet, Still, 1.0, size(700.0, 300.0), size(492.0, 426.0)),
+            (Sheet, Inset, 2.0, size(1664.0, 1040.0), size(760.0, 736.0)),
+            (Sheet, Inset, 2.0, size(832.0, 520.0), size(760.0, 736.0)),
+            (Sheet, Inset, 2.0, size(832.0, 550.0), size(832.0, 550.0)),
+        ] {
+            let after = after_change(old, new, scale, now);
+            assert_eq!(after, then, "{old:?} to {new:?} from {now:?}");
+        }
+    }
+
+    #[test]
+    fn every_look_opens_with_its_own_size_and_grows_with_the_text() {
+        let area = Rect::<Physical>::new(0.0, 0.0, 3840.0, 2160.0);
+        let monitors = [Monitor {
+            name: "main".into(),
+            area,
+            work: area,
+            scale: 1.0,
+        }];
+        for (look, width, height) in [
+            (LookName::Sheet, 832.0, 520.0),
+            (LookName::Menu, 380.0, 460.0),
+            (LookName::Workbench, 860.0, 528.0),
+            (LookName::Glide, 680.0, 580.0),
+            (LookName::Still, 492.0, 426.0),
+            (LookName::Inset, 380.0, 368.0),
+        ] {
+            for scale in [1.0, 1.25, 2.0] {
+                let places = Places::default();
+                let opened = places.open(look, scale, OpenAt::Centre, &monitors, || None, None);
+                let rect = opened.unwrap().rect;
+                assert_eq!((rect.width, rect.height), (width * scale, height * scale));
+            }
+        }
     }
 }
