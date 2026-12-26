@@ -1355,7 +1355,11 @@ fn of_two_copies_both_stay_when_the_history_is_set_aside() {
     for old in [&sample().plain, &sample().encrypted] {
         let dir = tempfile::tempdir().unwrap();
         let path = encrypted(dir.path());
-        fs::write(dir.path().join("clips.db.old"), old).unwrap();
+        let mut file = fs::File::create(dir.path().join("clips.db.old")).unwrap();
+        file.write_all(old).unwrap();
+        // The same bytes from the same moment would count as a second name of the history.
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+        drop(file);
         let mut newer = sample().plain.clone();
         // The number of changes, so that the two differ.
         newer[27] ^= 1;
