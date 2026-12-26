@@ -9,7 +9,7 @@ cask "hoardling" do
 
   # No auto_updates: Hoardling never installs a new version by itself.
 
-  depends_on macos: :big_sur
+  depends_on :macos
 
   app "Hoardling.app"
 

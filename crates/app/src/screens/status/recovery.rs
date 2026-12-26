@@ -7,7 +7,7 @@ use crate::lang::Lang;
 use crate::notice_queue::Cause;
 use crate::screens::News;
 use crate::screens::commands::{answer, fitting};
-use crate::status_view::Act;
+use crate::status_view::{Act, is_update_copy};
 use crate::view::{Call, View};
 use crate::worker::Job;
 use crate::{PickRow, Screen};
@@ -119,10 +119,18 @@ pub(crate) fn at_start(view: &Rc<View>, old: PathBuf, began: SystemTime) {
 }
 
 fn tell_of(view: &View) {
-    view.tell(
-        Cause::NewHistory,
-        &view.lang().say("screens.old-history", &[]),
-    );
+    let old = view.held.borrow().old_history.clone();
+    let said = why_new(&view.lang(), &old.unwrap_or_default());
+    view.tell(Cause::NewHistory, &said);
+}
+
+/// Why there is a new history beside this old one.
+pub(crate) fn why_new(lang: &Lang, old: &Path) -> String {
+    let key = match is_update_copy(old) {
+        true => "screens.lost-history",
+        false => "screens.old-history",
+    };
+    lang.say(key, &[])
 }
 
 /// An empty history can be the wish of the person, who has deleted everything since.
@@ -180,12 +188,16 @@ fn ask_if_wanted(view: &Rc<View>, old: PathBuf) {
     let (hint, rows) = {
         let lang = view.lang();
         let copy = Act::Rescue.words(&lang);
+        let leave_text = match is_update_copy(&old) {
+            true => "leave-copy-text",
+            false => "leave-text",
+        };
         let rows = vec![
             answer("copy", &copy.label, &copy.text),
             answer(
                 "leave",
                 &say(&lang, "leave", &[]),
-                &say(&lang, "leave-text", &[]),
+                &say(&lang, leave_text, &[]),
             ),
         ];
         (say(&lang, "ask-empty", &[]), rows)
@@ -293,7 +305,8 @@ impl Went {
                 });
             }
             Went::Done(rescued, next) => {
-                let said = told(&view.lang(), &rescued);
+                let stuck = view.held.borrow().private_stuck;
+                let said = told(&view.lang(), &rescued, stuck);
                 {
                     let mut held = view.held.borrow_mut();
                     held.old_history = next;
@@ -306,7 +319,11 @@ impl Went {
             Went::Unreadable(old, next) => {
                 view.held.borrow_mut().old_history = next;
                 view.show_status();
-                tell(view, "unreadable", &[("file", &name(&old))]);
+                let key = match is_update_copy(&old) {
+                    true => "unreadable-copy",
+                    false => "unreadable",
+                };
+                tell(view, key, &[("file", &name(&old))]);
             }
             // What was copied stays, and the same button goes on with the rest.
             Went::Failed(why) => tell(view, "failed", &[("reason", &why)]),
@@ -314,12 +331,15 @@ impl Went {
     }
 }
 
-fn told(lang: &Lang, rescued: &Rescued) -> String {
+fn told(lang: &Lang, rescued: &Rescued, private_stuck: bool) -> String {
     let mut said = vec![lang.count("status.old.done", rescued.copied, &[])];
     if rescued.unreadable > 0 {
         said.push(lang.count("status.old.lost", rescued.unreadable, &[]));
     }
     said.push(say(lang, "not-along", &[]));
+    if private_stuck {
+        said.push(say(lang, "private", &[]));
+    }
     said.join(" ")
 }
 
@@ -338,7 +358,11 @@ pub(super) fn ask_to_delete(view: &Rc<View>) {
             0 => say(&lang, "delete", &[]),
             lost => lang.count("status.old.delete-lost", lost, &[]),
         };
-        let keep_text = say(&lang, "keep-text", &[("file", &file)]);
+        let key = match is_update_copy(&rescued.old) {
+            true => "keep-copy-text",
+            false => "keep-text",
+        };
+        let keep_text = say(&lang, key, &[("file", &file)]);
         let rows = vec![
             answer("keep", &say(&lang, "keep", &[]), &keep_text),
             answer("delete", &delete, &say(&lang, "delete-text", &[])),
@@ -396,8 +420,11 @@ pub(super) fn begin_anew(view: &Rc<View>) {
         let (is_open, readable_copy) = (store.is_some(), anew.readable_copy);
         let why = anew.why.unwrap_or_default();
         let call: Call = Box::new(move |view| {
+            // The history was gone, which stopped the recording for nobody.
+            let is_stopped;
             {
                 let mut held = view.held.borrow_mut();
+                is_stopped = held.closed && is_open && !held.paused;
                 held.closed = !is_open;
                 held.readable_copy = readable_copy.or(held.readable_copy.take());
                 // Opening the same file again can set it aside as well.
@@ -408,6 +435,9 @@ pub(super) fn begin_anew(view: &Rc<View>) {
             match copying {
                 Some(copying) if is_open => {
                     view.heard(Event::Saved);
+                    if is_stopped {
+                        view.pause(false);
+                    }
                     copying.go_on(view);
                 }
                 Some(copying) => {

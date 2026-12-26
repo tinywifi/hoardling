@@ -523,9 +523,8 @@ impl Transfer {
             match open_again(history) {
                 Ok(mut opened) => {
                     opened.store.set_max_clip_bytes(most);
-                    if new_after_damage(&opened).is_some() {
-                        lines.push(lang.say("screens.old-history", &[]));
-                    }
+                    let old = set_aside_now(&opened);
+                    lines.extend(old.map(|old| recovery::why_new(&lang, &old)));
                     (Some(opened), lines)
                 }
                 Err(e) => {
@@ -553,11 +552,10 @@ impl Transfer {
                 Err(e) => return (None, vec![not_open(&lang, &e)]),
             };
             opened.store.set_max_clip_bytes(most);
-            let lines = if new_after_damage(&opened).is_some() {
+            let lines = match set_aside_now(&opened) {
                 // The person did not mean an empty one.
-                vec![lang.say("screens.old-history", &[])]
-            } else {
-                work(&mut opened.store, goes_on, &lang)
+                Some(old) => vec![recovery::why_new(&lang, &old)],
+                None => work(&mut opened.store, goes_on, &lang),
             };
             (Some(opened), lines)
         });
@@ -591,7 +589,7 @@ impl Transfer {
             let began = SystemTime::now();
             let (opened, lines) = work(&history, &mut goes_on);
             let is_open = opened.is_some();
-            let old = opened.as_ref().and_then(new_after_damage);
+            let old = opened.as_ref().and_then(set_aside_now);
             let then: Call = Box::new(move |view| {
                 if let Some(old) = old {
                     recovery::at_start(view, old, began);
@@ -1106,8 +1104,9 @@ impl Backups {
     }
 }
 
-/// The history that opening it has just set aside. One from before says nothing about this one.
-fn new_after_damage(opened: &Opened) -> Option<PathBuf> {
+/// What the history was until just now, if it is a new one. An old one that waits for longer says nothing
+/// about this one.
+fn set_aside_now(opened: &Opened) -> Option<PathBuf> {
     opened.recovered_from.clone().filter(|_| opened.created)
 }
 

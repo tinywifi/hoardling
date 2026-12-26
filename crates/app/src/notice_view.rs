@@ -19,7 +19,7 @@ pub fn notice(cause: Cause, text: &str) -> Notice {
         | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved => Kind::Failure,
         CopyNotSaved | HistoryTrouble | NotDone | NotPasted | Hotkey(_) | WinVNotChanged
         | LoginNotChecked | SearchFailed | Backup => Kind::FailedOperation,
-        SearchCutShort | Reading => Kind::Standing,
+        SearchCutShort | Reading | ThemeFile => Kind::Standing,
         _ => Kind::News,
     };
     let action = match cause {
@@ -146,7 +146,9 @@ impl NoticeView {
                 "undo-delete" => lang.say("notices.undo", &[]),
                 "cancel" => lang.say("notices.cancel", &[]),
                 "dismiss" => lang.say("notices.dismiss", &[]),
-                id => help::entry(id).map_or(id, |entry| entry.label).to_string(),
+                id => help::entry(id)
+                    .map_or(id, |entry| lang.label(entry))
+                    .to_string(),
             };
             let actions = notice.actions.iter().flatten();
             let mut answers: Vec<KeyHint> = actions
@@ -159,7 +161,7 @@ impl NoticeView {
             Drawn {
                 cause: notice.cause,
                 question: notice.kind == Kind::Question,
-                sentence: notice.sentence.as_str().into(),
+                sentence: lang.english(&notice.sentence).as_ref().into(),
                 answers,
             }
         });

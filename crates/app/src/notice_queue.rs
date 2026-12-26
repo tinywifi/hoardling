@@ -72,6 +72,8 @@ pub enum Cause {
     CommandLine,
     /// A regular backup was not made. Ends with the next one that is.
     Backup,
+    /// The colour file cannot be used. Ends when it can, or is not chosen any more.
+    ThemeFile,
     Deleted,
     Update,
 }

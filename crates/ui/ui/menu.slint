@@ -440,7 +440,9 @@ component MenuList inherits Rectangle {
         }
         if TextTools.typed.is-empty: QuietLabel {
             x: 0; y: Theme.row - Theme.gap;
-            height: Theme.row;
+            width: parent.width;
+            height: max(Theme.row, self.preferred-height);
+            wrap: word-wrap;
             text: @tr("Copy text or a picture to see it here.");
         }
         if !TextTools.typed.is-empty: Shortcut {
