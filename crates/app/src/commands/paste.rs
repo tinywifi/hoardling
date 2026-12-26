@@ -117,6 +117,13 @@ pub(super) const COMMANDS: &[Command] = &[
     },
 ];
 
+/// Whether a command is for the clip that a search finds, so that its key waits for the rows.
+pub(crate) fn takes_found(id: &str) -> bool {
+    // The first has its clips, and what changes a clip is for the rows that the person sees.
+    let other = matches!(id, "paste-next" | "make-template");
+    !other && COMMANDS.iter().any(|command| command.id == id)
+}
+
 /// The clips in line, and what ends them.
 type InLine = (Arc<Mutex<Line>>, Arc<AtomicBool>);
 

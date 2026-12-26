@@ -1,6 +1,6 @@
 use crate::cli::Command;
 use crate::clipboard::{self, Aim, Chosen, Done, Order, Requests, is_late};
-use crate::commands::paste::{Pastes, copy_and_stay};
+use crate::commands::paste::{Pastes, copy_and_stay, takes_found};
 use crate::commands::{self, Here};
 use crate::cues;
 use crate::direction::is_rtl;
@@ -1540,7 +1540,7 @@ impl View {
     }
 
     fn run_in_list(&self, window: &MainWindow, id: &str) -> bool {
-        let pastes = matches!(id, "paste" | "paste-plain");
+        let pastes = takes_found(id);
         // They count from the row on top, and that is still an old one when `waiting` runs.
         let row = id.starts_with("paste-row:");
         let clicked = self.clicked.get();
@@ -1557,6 +1557,15 @@ impl View {
         // The window reports a move by key like a click.
         self.clicked.set(clicked);
         known
+    }
+
+    /// Does what waited for the rows as if its key was pressed at this time.
+    fn run_late(self: &Rc<Self>, window: &MainWindow, id: &str, at: Instant) {
+        if !self.run_in_window(window, id, at) {
+            self.in_window.replace(Some((id.into(), at)));
+            self.run_on(id, &self.marked());
+            self.in_window.take();
+        }
     }
 
     fn run_in_window(&self, window: &MainWindow, id: &str, at: Instant) -> bool {
@@ -1660,7 +1669,7 @@ impl View {
         });
     }
 
-    fn on_rows(&self, ticket: u64, mut rows: Vec<Row>, cut_short: bool, clips: u64) {
+    fn on_rows(self: &Rc<Self>, ticket: u64, mut rows: Vec<Row>, cut_short: bool, clips: u64) {
         let Some(window) = self.window().filter(|_| ticket == self.ticket.get()) else {
             return;
         };
@@ -1698,7 +1707,10 @@ impl View {
         self.show_keys(&window);
         self.preview();
         for (id, at) in self.waiting.take() {
-            self.run_in_window(&window, &id, at);
+            // One of them may have closed the window or opened a screen.
+            if self.is_open() && self.page().is_none() {
+                self.run_late(&window, &id, at);
+            }
         }
     }
 

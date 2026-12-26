@@ -673,6 +673,47 @@ fn a_key_that_waits_for_the_rows_is_for_the_app_that_was_in_front_then() {
     app.pastes(&["one"]);
 }
 
+/// Also the key that a person has given to a command.
+#[test]
+fn every_command_that_sends_a_clip_waits_for_the_one_that_is_searched() {
+    for id in ["paste-enter", "copy-only", "type-out", "paste-joined"] {
+        let app = open(
+            with(|s| s.keys.bind(id, Some("F6")).unwrap()),
+            &["alpha", "beta"],
+        );
+        let press_too_soon = || {
+            let held = app.hold_history();
+            app.type_text("alpha");
+            app.press(Key::F6);
+            // The window closes for the first one, so this has nothing to do any more.
+            app.press(Key::F6);
+            held
+        };
+        let held = press_too_soon();
+        thread::sleep(Duration::from_millis(2100));
+        drop(held);
+        app.until("a sentence", |app| {
+            app.window().get_notice().contains("it took too long")
+        });
+        app.pastes_nothing();
+        assert_eq!(app.fake.typed(), "", "{id}");
+        assert!(app.view.is_open());
+
+        app.view.close();
+        app.open_again(2);
+        drop(press_too_soon());
+        app.until(id, |app| {
+            !app.fake.typed().is_empty() || !app.fake.written().is_empty()
+        });
+        app.wait();
+        let written = app.fake.written();
+        let got = written.first().map(|format| format.data.clone());
+        let got = got.unwrap_or_else(|| app.fake.typed().into_bytes());
+        assert_eq!(String::from_utf8(got).unwrap(), "alpha", "{id}");
+        assert!(app.pasted().len() <= 1, "{id}");
+    }
+}
+
 #[test]
 fn a_move_that_waits_for_the_rows_is_no_click() {
     let app = open(with(|s| s.click_does = ClickDoes::Paste), &["one", "two"]);
