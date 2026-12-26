@@ -34,7 +34,12 @@ pub fn hints(
         ),
         ("keep", keep, kept || all(|row| !row.pinned)),
         ("delete", "delete", !picked.is_empty()),
-        ("preview", "preview", !picked.is_empty()),
+        (
+            "preview",
+            "preview",
+            // The other two have it in sight all the time.
+            !picked.is_empty() && !matches!(look, LookName::Sheet | LookName::Workbench),
+        ),
     ];
     let actions = actions.into_iter().filter(|(_, _, applies)| *applies);
     let actions = actions.map(|(id, does, _)| match picked.len() as u64 {
