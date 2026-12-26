@@ -12,9 +12,9 @@ use hoardling::lang::Lang;
 use hoardling::rules_view::{RuleProblem, compile};
 use hoardling::settings as stored;
 use hoardling::settings_view::{
-    Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, Widget, answer,
-    change_or_ask, counted, entry_problem, forget_counts, notice, only, own_separator, part_of,
-    place, search, section_of, sections, to_count,
+    Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, Unsaved, Widget,
+    answer, change_or_ask, counted, entry_problem, forget_counts, notice, only, own_separator,
+    part_of, place, search, section_of, sections, to_count,
 };
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, ElementQuery, ElementRoot, mock_elapsed_time,
@@ -405,6 +405,11 @@ fn keep_texts(old: &SettingLine, new: &mut SettingLine) {
 
 const HISTORY: &str = "/Users/mira/Library/Application Support/Hoardling/history.db";
 
+const UNSAVED: Unsaved = Unsaved {
+    clips: false,
+    others: true,
+};
+
 /// What the app keeps while the screen is open.
 struct Keeper {
     loaded: stored::Loaded,
@@ -419,7 +424,7 @@ struct Keeper {
     separator: String,
     problems: Vec<RuleProblem>,
     faults: Vec<Fault>,
-    unsaved: bool,
+    unsaved: Unsaved,
     /// How many clips a clean-up with these limits would delete.
     clips: fn(&stored::Settings) -> Option<u64>,
     /// What the worker still has to count, and whether it takes its time.
@@ -623,7 +628,7 @@ impl Fixture {
             questions: Vec::new(),
             separator: String::new(),
             faults: Vec::new(),
-            unsaved: false,
+            unsaved: Unsaved::default(),
             clips: |_| Some(0),
             to_count: Vec::new(),
             is_slow: false,
@@ -2222,9 +2227,10 @@ fn paused_recording_is_said_above_the_rows() {
     assert_eq!(fixture.calls(), ["open status"]);
 
     // The focus does not go with a notice.
-    fixture.keeper.borrow_mut().unsaved = true;
+    fixture.keeper.borrow_mut().unsaved = UNSAVED;
     fixture.show();
-    for (paused, unsaved) in [(false, true), (true, false), (false, false)] {
+    let saved = Unsaved::default();
+    for (paused, unsaved) in [(false, UNSAVED), (true, saved), (false, saved)] {
         fixture.frame.invoke_open();
         settle();
         if fixture.keeper.borrow().loaded.pause_recording {
@@ -2245,7 +2251,7 @@ fn paused_recording_is_said_above_the_rows() {
 
     // Without a word it leads nowhere and takes no focus.
     fixture.keeper.borrow_mut().loaded.pause_recording = false;
-    fixture.keeper.borrow_mut().unsaved = true;
+    fixture.keeper.borrow_mut().unsaved = UNSAVED;
     fixture.go_to("history");
     let bar = "The settings could not be saved, so the last changes are lost when Hoardling quits.";
     fixture.part(AccessibleRole::Text, bar);

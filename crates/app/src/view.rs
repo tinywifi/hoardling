@@ -16,7 +16,7 @@ use crate::recording::Recording;
 use crate::screens::commands::Choice;
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
-use crate::settings_view::stricter;
+use crate::settings_view::{Unsaved, keep_old_limits};
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
 use crate::worker::{self, Job, Reply, now_ms};
 use crate::{
@@ -202,6 +202,7 @@ pub struct View {
     /// Where the settings are saved.
     dir: PathBuf,
     loaded: RefCell<Loaded>,
+    unsaved: Cell<Unsaved>,
     lang: RefCell<Arc<Lang>>,
     gate: Arc<Gate>,
     jobs: Sender<Job>,
@@ -327,6 +328,7 @@ impl View {
                 ending: AtomicBool::default(),
             }),
             loaded: RefCell::new(loaded),
+            unsaved: Cell::default(),
             lang: RefCell::new(lang),
             jobs,
             clipboard,
@@ -409,32 +411,35 @@ impl View {
         self.loaded.borrow().settings.clone()
     }
 
+    /// What the last change left unsaved, for the notice on the settings screen.
+    pub fn unsaved(&self) -> Unsaved {
+        self.unsaved.get()
+    }
+
     pub fn lang(&self) -> Arc<Lang> {
         self.lang.borrow().clone()
     }
 
     /// The way in for every change that the person makes to the settings. It is saved, and
     /// everything that has read them at the start goes by the new ones from now on. `false` when they
-    /// could not be saved, which is told here. Then the old limits stay in force if the new ones
-    /// could delete clips that the old ones keep.
+    /// could not be saved, which is told here. Then the old limits stay in the place of stricter ones.
     pub fn change_settings(self: &Rc<Self>, mut settings: Settings) -> bool {
+        let mut unsaved = Unsaved::default();
         let (old, saved) = {
             let mut loaded = self.loaded.borrow_mut();
             let old = mem::replace(&mut loaded.settings, settings.clone());
-            (old, loaded.save(&self.dir))
-        };
-        if let Err(e) = &saved {
-            // The old limits are back at the next start, and deleted clips are not.
-            if stricter(&old, &settings) {
-                settings.max_clips = old.max_clips;
-                settings.max_age_days = old.max_age_days;
-                settings.max_history_mb = old.max_history_mb;
-                settings.kind_limits = old.kind_limits.clone();
-                self.loaded.borrow_mut().settings = settings.clone();
+            let saved = loaded.save(&self.dir);
+            if saved.is_err() {
+                unsaved = keep_old_limits(&old, &mut settings);
+                loaded.settings = settings.clone();
+                unsaved.others = !loaded.is_saved();
             }
-            self.tell(&sentence(&format!(
-                "The settings could not be saved, so the change is gone after the next start: {e}"
-            )));
+            (old, saved)
+        };
+        self.unsaved.set(unsaved);
+        if let Err(e) = &saved {
+            let said = unsaved.sentence(&self.lang()).unwrap_or_default();
+            self.tell(&format!("{said} {}", sentence(&e.to_string())));
         }
         if settings.language != old.language {
             self.lang.replace(language(&settings));

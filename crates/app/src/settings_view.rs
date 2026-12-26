@@ -157,8 +157,8 @@ pub struct State<'a> {
     pub paused: bool,
     /// `Loaded::never_send_is_cut`.
     pub never_send_is_cut: bool,
-    /// The settings could not be saved the last time.
-    pub unsaved: bool,
+    /// `View::unsaved()`.
+    pub unsaved: Unsaved,
     pub faults: &'a [Fault],
     /// The limits that wait for an answer.
     pub questions: &'a [Question],
@@ -196,6 +196,27 @@ struct Count {
     lost: Option<u64>,
     /// The history has changed since.
     is_old: bool,
+}
+
+/// What became of settings that could not be saved.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Unsaved {
+    /// The old limits stay in the place of stricter ones.
+    pub clips: bool,
+    /// Something counts now and is lost when Hoardling quits.
+    pub others: bool,
+}
+
+impl Unsaved {
+    pub fn sentence(self, lang: &Lang) -> Option<String> {
+        let stay = self.clips.then_some("settings.old-limits-stay");
+        let others = match stay {
+            Some(_) => "settings.others-unsaved",
+            None => "settings.unsaved",
+        };
+        let said = stay.into_iter().chain(self.others.then_some(others));
+        joined(said.map(|key| lang.say(key, &[])))
+    }
 }
 
 impl Question {
@@ -963,7 +984,7 @@ pub fn notice(state: State, lang: &Lang) -> Option<Notice> {
     } else {
         (None, String::new(), Leads::Nowhere)
     };
-    let unsaved = state.unsaved.then(|| say("settings.unsaved"));
+    let unsaved = state.unsaved.sentence(lang);
     joined(text.into_iter().chain(unsaved)).map(|text| Notice { text, word, leads })
 }
 
@@ -1216,6 +1237,22 @@ fn limits(settings: &Settings) -> Limits {
 pub(crate) fn stricter(old: &Settings, new: &Settings) -> bool {
     let (old, new) = (limits(old), limits(new));
     old.iter().zip(new).any(|(old, new)| new < *old)
+}
+
+/// For settings that could not be saved. The old limits are back at the next start, and what a stricter
+/// one has deleted is not, so the old ones stay.
+pub(crate) fn keep_old_limits(old: &Settings, settings: &mut Settings) -> Unsaved {
+    let unsaved = Unsaved {
+        clips: stricter(old, settings),
+        others: false,
+    };
+    if unsaved.clips {
+        settings.max_clips = old.max_clips;
+        settings.max_age_days = old.max_age_days;
+        settings.max_history_mb = old.max_history_mb;
+        settings.kind_limits = old.kind_limits.clone();
+    }
+    unsaved
 }
 
 /// Why an entry that was just added or changed cannot be used. `problems` are those of the changed
@@ -1776,11 +1813,24 @@ mod tests {
             paused: true,
             ..unread
         };
+        let others = Unsaved {
+            others: true,
+            ..Unsaved::default()
+        };
         let unsaved = State {
-            unsaved: true,
+            unsaved: others,
             ..plain
         };
         assert!(of(plain).is_none());
+        let kept = State {
+            unsaved: Unsaved {
+                clips: true,
+                ..Unsaved::default()
+            },
+            ..plain
+        };
+        let (text, _, _) = of(kept).unwrap();
+        assert_eq!(text, english().say("settings.old-limits-stay", &[]));
         let quiet = State {
             problems: &problems[..1],
             ..plain
@@ -1806,7 +1856,7 @@ mod tests {
         assert_eq!((word.as_str(), leads), ("", Leads::Nowhere));
         // It does not hide behind the other one.
         let both = State {
-            unsaved: true,
+            unsaved: others,
             ..rule
         };
         let (text, _, leads) = of(both).unwrap();
@@ -2219,6 +2269,48 @@ mod tests {
                 assert!(taken.is_none());
             }
         }
+    }
+
+    #[test]
+    fn what_could_not_be_saved_is_said_as_it_is() {
+        let old = Settings {
+            max_clips: Some(5000),
+            max_age_days: Some(50),
+            ..Settings::default()
+        };
+        let said = |new: &Settings, others, lang: &Lang| {
+            let mut kept = new.clone();
+            let unsaved = Unsaved {
+                others,
+                ..keep_old_limits(&old, &mut kept)
+            };
+            (kept, unsaved.sentence(lang).unwrap())
+        };
+        let mut clips = old.clone();
+        clips.max_clips = Some(5);
+        for (new, lang, want) in [
+            (
+                &clips,
+                english(),
+                "The settings could not be saved, so the old limits stay and no clips are deleted.",
+            ),
+            (
+                &clips,
+                german(),
+                "Die Einstellungen konnten nicht gespeichert werden. Deshalb bleiben die alten Grenzen, und es werden keine Clips gelöscht.",
+            ),
+        ] {
+            let (kept, sentence) = said(new, false, &lang);
+            assert!(kept == old);
+            assert_eq!(sentence, want);
+        }
+        clips.sync = true;
+        let (kept, sentence) = said(&clips, true, &english());
+        assert!(kept.sync && kept.max_clips == old.max_clips);
+        assert_eq!(
+            sentence,
+            "The settings could not be saved, so the old limits stay and no clips are deleted. The other changes are lost when Hoardling quits."
+        );
     }
 
     #[test]
