@@ -17,7 +17,7 @@ use crate::palette::{Applies, MOST_RECENT};
 use crate::preview::{Content, Preview};
 use crate::recording::Recording;
 use crate::screens::commands::Choice;
-use crate::screens::status::{Held, Status};
+use crate::screens::status::{Held, Status, recovery};
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
@@ -418,19 +418,19 @@ impl View {
     }
 
     /// What the start has met before there was a view: how open the data folder was, and
-    /// `Opened::recovered_from`.
+    /// `Opened::recovered_from`. `began` is when it went to the history.
     pub fn on_start(
         self: &Rc<Self>,
         folder: Option<OpenFolder>,
         old: Option<PathBuf>,
+        began: SystemTime,
     ) {
         if let Some(folder) = &folder {
             self.tell(&told(folder));
         }
         self.held.borrow_mut().folder = folder;
         if let Some(old) = old {
-            self.held.borrow_mut().old_history = Some(old);
-            self.tell(&self.lang().say("screens.old-history", &[]));
+            recovery::at_start(self, old, began);
         }
     }
 
@@ -1140,6 +1140,11 @@ impl View {
         self.tell_recording();
     }
 
+    /// Whether this screen is open and nobody is on the way to another one.
+    pub(crate) fn rests_on(&self, screen: Screen) -> bool {
+        self.is_open() && self.shown() == screen && self.going.borrow().is_none()
+    }
+
     /// Tells the open screen what has changed.
     pub fn follow(self: &Rc<Self>, news: News) {
         let Some(page) = self.page() else {
@@ -1426,7 +1431,8 @@ impl View {
     }
 
     pub(crate) fn is_history_gone(&self) -> bool {
-        self.held.borrow().closed
+        let held = self.held.borrow();
+        held.closed && !held.recovers
     }
 
     fn on_saved(self: &Rc<Self>) {

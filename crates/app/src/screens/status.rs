@@ -1,5 +1,7 @@
 //! Fills the status screen from what the app knows, and does what its buttons say.
 
+pub(crate) mod recovery;
+
 use super::{Head, News, Page};
 use crate::backup_plan;
 use crate::data_folder::HISTORY;
@@ -39,8 +41,13 @@ pub(crate) struct Held {
     pub old_history: Option<PathBuf>,
     pub damaged: bool,
     pub notices: Notices,
-    /// The history is closed for good.
+    /// The damage was found at this start, so an empty history is nobody's wish.
+    pub damaged_now: bool,
+    /// Clips are being copied out of a history that was set aside.
+    pub recovers: bool,
+    /// The history is closed for a moment, or for good.
     pub closed: bool,
+    pub rescued: Option<recovery::Rescued>,
 }
 
 /// What the drive and the system have answered since the screen was opened.
@@ -216,7 +223,10 @@ impl Status {
             return;
         }
         if view.held.borrow().closed {
-            self.found.borrow_mut().history = Some(Err(()));
+            // Otherwise it opens again in a moment and is counted then.
+            if view.is_history_gone() {
+                self.found.borrow_mut().history = Some(Err(()));
+            }
             return;
         }
         let history = view.dir.join(HISTORY);
@@ -306,7 +316,14 @@ impl Status {
                 view.record_anyway();
                 true
             }
-            Act::Rescue | Act::NewHistory => false,
+            Act::Rescue => {
+                recovery::get_back(view);
+                true
+            }
+            Act::NewHistory => {
+                recovery::begin_anew(view);
+                true
+            }
             Act::Resume => {
                 view.pause(false);
                 true
@@ -378,6 +395,8 @@ impl Page for Status {
         view.look_at_permission();
         self.look(view);
         self.fill_in(view, window);
+        // A question takes the place of this screen, so the screen has to be there first.
+        (view.post)(Box::new(recovery::ask_to_delete));
     }
 
     fn leave(&self, _: &Rc<View>, window: &MainWindow) {

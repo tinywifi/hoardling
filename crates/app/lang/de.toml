@@ -2146,6 +2146,36 @@ login-rights = "Um in Administratorfenster einzufügen, beenden Sie es und start
 declined = "Daher kann es nicht in Administratorfenster einfügen. Um das zu erlauben, beenden Sie es und starten Sie es neu."
 removable = "Beenden Sie Hoardling, bevor Sie ihn entfernen."
 
+[say.status.old]
+running = "Die Clips des alten Verlaufs werden in diesen kopiert. Sie können weiterarbeiten."
+not-along = "Seine Puffer und die Tastenkürzel seiner Gruppen kommen nicht mit."
+failed = "Nicht alle Clips des alten Verlaufs konnten kopiert werden: {reason}."
+unreadable = "Aus {file} war nichts zu lesen. Die Datei bleibt im Datenordner."
+not-begun = "Es wurde kein neuer Verlauf begonnen: {reason}."
+closed = "Der beschädigte Verlauf heißt jetzt {file}, aber es konnte kein neuer geöffnet werden: {reason}. Beenden Sie Hoardling und starten Sie es neu."
+ask-empty = "Dieser Verlauf ist leer. Möchten Sie die Clips des alten zurückhaben?"
+leave = "Weglassen"
+leave-text = "Die alte Datei bleibt im Datenordner, und Hoardling bietet sie nicht mehr an."
+ask-delete = "Brauchen Sie die alte Datei noch?"
+keep = "Alte Datei behalten"
+keep-text = "{file} bleibt im Datenordner, bis Sie die Datei dort löschen."
+delete = "Alte Datei löschen"
+delete-text = "Sie enthält alle Clips, auch die von Ihnen gelöschten. Sie lassen sich nicht zurückholen."
+deleted = "Die alte Datei ist gelöscht."
+not-deleted = "{file} im Datenordner konnte nicht gelöscht werden: {reason}."
+
+[say.status.old.done]
+one = "{count} Clip des alten Verlaufs ist jetzt in diesem."
+other = "{count} Clips des alten Verlaufs sind jetzt in diesem."
+
+[say.status.old.lost]
+one = "{count} Clip war nicht vollständig zu lesen."
+other = "{count} Clips waren nicht vollständig zu lesen."
+
+[say.status.old.delete-lost]
+one = "Alte Datei löschen, samt {count} nicht vollständig kopierten Clip"
+other = "Alte Datei löschen, samt {count} nicht vollständig kopierten Clips"
+
 [say.status.fact]
 recording = "Aufzeichnung"
 history = "Verlauf"

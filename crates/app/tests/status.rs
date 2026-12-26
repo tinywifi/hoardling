@@ -3,19 +3,22 @@
 mod desk;
 
 use desk::*;
-use hoardling::health::OpenFolder;
+use hoardling::health::{NotSaved, OpenFolder, Problem};
 use hoardling::settings::{Loaded, PatternRule, Settings};
 use hoardling::startup::LoginEntry;
 use hoardling::worker::Job;
-use hoardling::{Condition, Frame, Screen};
-use hoardling_core::Store;
+use hoardling::{Commands, Condition, Frame, Screen};
+use hoardling_core::{Rescue, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model};
 use std::fs;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
+use tempfile::TempDir;
 
 const WELL: &str = "Everything works.";
 
@@ -105,6 +108,33 @@ impl App {
             window.window().dispatch_event(event);
         }
         mock_elapsed_time(Duration::from_millis(5));
+    }
+
+    /// What the history in use answers.
+    fn history<T: Send + 'static>(&self, ask: fn(&Store) -> T) -> T {
+        let (answer, answers) = mpsc::channel();
+        self.view.send(Job::With(Box::new(move |store| {
+            let _ = answer.send(ask(store));
+            Box::new(|_| {})
+        })));
+        answers.recv_timeout(PATIENCE).unwrap()
+    }
+
+    /// The labels of the question that is asked, once there is one.
+    fn question(&self) -> Vec<String> {
+        self.arrived(Screen::Commands);
+        let window = self.window();
+        let rows = window.global::<Commands>().get_rows();
+        rows.iter().map(|row| row.label.into()).collect()
+    }
+
+    /// Picks this row of the question.
+    fn choose(&self, index: usize) {
+        for _ in 0..index {
+            self.press(Key::DownArrow);
+        }
+        pause();
+        self.press(Key::Return);
     }
 }
 
@@ -439,7 +469,8 @@ fn a_login_entry_that_could_not_be_written_is_said_with_the_reason() {
 #[test]
 fn a_data_folder_that_was_open_stays_said() {
     let app = app(Settings::default());
-    app.view.on_start(Some(OpenFolder::WasOpen), None);
+    app.view
+        .on_start(Some(OpenFolder::WasOpen), None, SystemTime::now());
     assert!(!app.view.is_open());
     app.see();
     assert_eq!(app.points(), ["folder-was-open"]);
@@ -515,4 +546,268 @@ fn the_footer_names_the_button_in_focus() {
     let keys = app.footer();
     assert_eq!(keys[0], ("Enter".into(), "Copy the facts".into()));
     assert_eq!((&keys[1], keys[2].1.as_str()), (&next, "back"));
+}
+
+// The history that was set aside.
+
+struct Old {
+    dir: TempDir,
+    path: PathBuf,
+    /// Before the damage was found.
+    began: SystemTime,
+}
+
+impl Old {
+    fn new() -> Old {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hoardling.db");
+        let began = SystemTime::now();
+        Old { dir, path, began }
+    }
+
+    fn add(&self, texts: &[&str]) {
+        let mut store = Store::open(&self.path).unwrap().store;
+        for text in texts {
+            store.add(&capture(text)).unwrap();
+        }
+    }
+
+    /// Sets it aside as `Store::open` does with a damaged one, and gives its new name.
+    fn set_aside_at(&self, ms: u128) -> PathBuf {
+        let kept = Store::set_aside(&self.path).unwrap();
+        let old = self.dir.path().join(format!("hoardling.db.damaged-{ms}"));
+        fs::rename(kept, &old).unwrap();
+        let store = Store::open(&self.path).unwrap().store;
+        drop(Rescue::open(&old, &store).unwrap());
+        old
+    }
+
+    fn now(&self) -> u128 {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        now.unwrap().as_millis()
+    }
+
+    /// The start of the app on this folder.
+    fn start(self) -> App {
+        let loaded = Settings::load(self.dir.path());
+        let opened = Store::open(&self.path).unwrap();
+        let app = App::in_dir(self.dir, Fake::default(), opened.store, loaded);
+        app.view.on_start(None, opened.recovered_from, self.began);
+        app
+    }
+}
+
+fn sql(path: &Path, statement: &str) {
+    let other = rusqlite::Connection::open(path).unwrap();
+    other.execute_batch(statement).unwrap();
+}
+
+#[test]
+fn a_damaged_history_gives_its_clips_back_and_goes_only_after_a_yes() {
+    let old = Old::new();
+    old.add(&["one", "two"]);
+    let file = old.set_aside_at(old.now());
+    let app = old.start();
+    assert!(!app.view.is_open());
+    app.see();
+    assert!(app.notice().is_empty() || app.notice().contains("can get your clips back"));
+    assert_eq!(app.points(), ["damaged-history"]);
+    app.click("Get my clips back");
+    assert_eq!(app.question(), ["Keep the old file", "Delete the old file"]);
+    let told = "2 clips of the old history are in this one now. Its copy buffers";
+    assert!(app.notice().starts_with(told), "{}", app.notice());
+    assert!(file.exists());
+
+    app.choose(1);
+    app.arrived(Screen::Status);
+    app.until("the answer", |app| {
+        app.notice() == "The old file is deleted."
+    });
+    assert!(!file.exists());
+    app.until("the end of it", |app| app.headline() == WELL);
+    assert!(app.fact("history").starts_with("2 clips"));
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    app.until("the clips", |app| app.lines() == ["two", "one"]);
+}
+
+#[test]
+fn the_first_answer_and_no_answer_keep_the_old_file() {
+    for answer in [Key::Return, Key::Escape] {
+        let old = Old::new();
+        old.add(&["one"]);
+        let file = old.set_aside_at(old.now());
+        let app = old.start();
+        app.see();
+        app.click("Get my clips back");
+        app.question();
+        app.press(answer);
+        app.arrived(Screen::Status);
+        app.wait();
+        // Nor is it asked again and again.
+        assert_eq!(app.view.shown(), Screen::Status);
+        assert!(file.exists());
+        assert_eq!(app.headline(), WELL);
+    }
+}
+
+#[test]
+fn a_file_with_clips_that_were_not_copied_is_offered_only_with_their_number() {
+    let old = Old::new();
+    old.add(&["one", "two", "three"]);
+    // The format of one clip is gone.
+    sql(&old.path, "DELETE FROM formats WHERE clip_id = 2");
+    let _file = old.set_aside_at(old.now());
+    let app = old.start();
+    app.see();
+    app.click("Get my clips back");
+    let rows = app.question();
+    assert_eq!(
+        rows[1],
+        "Delete the old file with 1 clip that was not copied whole"
+    );
+    assert!(
+        app.notice().contains("1 clip could not be read whole."),
+        "{}",
+        app.notice()
+    );
+}
+
+#[test]
+fn an_empty_history_gets_the_old_clips_only_after_a_question() {
+    let old = Old::new();
+    old.add(&["one"]);
+    // It was found at an earlier start.
+    let file = old.set_aside_at(1_700_000_000_000);
+    let app = old.start();
+    app.see();
+    app.click("Get my clips back");
+    assert_eq!(app.question(), ["Get my clips back", "Leave them out"]);
+    app.choose(1);
+    app.arrived(Screen::Status);
+    app.until("the end of it", |app| app.headline() == WELL);
+    assert!(app.fact("history").starts_with("0 clips"));
+    assert!(file.exists());
+    // Nor does the next start name it.
+    assert_eq!(app.history(|store| store.recovered_from().unwrap()), None);
+}
+
+#[test]
+fn the_question_leads_to_the_copy_too() {
+    let old = Old::new();
+    old.add(&["one"]);
+    old.set_aside_at(1_700_000_000_000);
+    let app = old.start();
+    app.see();
+    app.click("Get my clips back");
+    app.question();
+    app.choose(0);
+    app.until("the copy", |app| {
+        app.view.shown() == Screen::Commands && app.notice().starts_with("1 clip of the old")
+    });
+}
+
+#[test]
+fn a_copy_that_was_cut_short_goes_on_at_the_next_start_without_a_window() {
+    let old = Old::new();
+    let texts: Vec<String> = (0..300).map(|n| n.to_string()).collect();
+    old.add(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+    let kept = Store::set_aside(&old.path).unwrap();
+    {
+        let mut store = Store::open(&old.path).unwrap().store;
+        let mut rescue = Rescue::open(&kept, &store).unwrap();
+        while rescue.copied == 0 {
+            assert!(rescue.step(&mut store).unwrap());
+        }
+    }
+    let app = old.start();
+    app.until("the rest", |app| {
+        app.history(|store| store.clips().unwrap()) == 300
+    });
+    assert!(!app.view.is_open());
+    // The question waits for the screen that it belongs to.
+    app.view.go(Screen::Status, "");
+    assert_eq!(app.question().len(), 2);
+    assert!(kept.exists());
+}
+
+#[test]
+fn a_file_that_holds_no_history_is_not_offered_again() {
+    let old = Old::new();
+    old.add(&["one"]);
+    let file = old.set_aside_at(old.now());
+    fs::write(&file, "nothing of ours").unwrap();
+    let app = old.start();
+    app.see();
+    app.click("Get my clips back");
+    app.until("the answer", |app| {
+        app.notice()
+            .starts_with("Nothing could be read from hoardling.db.damaged-")
+    });
+    app.until("the end of it", |app| app.headline() == WELL);
+    assert!(file.exists());
+}
+
+#[test]
+fn a_damaged_history_in_use_makes_room_for_a_new_one_with_its_clips() {
+    let old = Old::new();
+    old.add(&["one", "two"]);
+    // As the store notes it when it meets the damage.
+    sql(
+        &old.path,
+        "INSERT INTO meta (key, value) VALUES ('damaged', 1)",
+    );
+    let dir = old.dir.path().to_path_buf();
+    let app = old.start();
+    app.see();
+    app.until("the news", |app| app.points() == ["damaged-in-use"]);
+    app.click("Begin a new history");
+    // A copy from meanwhile waits for the new one.
+    app.copy("three");
+    let rows = app.question();
+    assert_eq!(rows, ["Keep the old file", "Delete the old file"]);
+    let kept = |dir: &Path| {
+        let files = fs::read_dir(dir).unwrap().flatten();
+        let names = files.map(|file| file.file_name().into_string().unwrap());
+        names
+            .filter(|name| name.contains(".kept-") && !name.contains("db-"))
+            .count()
+    };
+    assert!(kept(&dir) >= 1);
+    app.press(Key::Return);
+    app.arrived(Screen::Status);
+    app.until("the end of it", |app| app.headline() == WELL);
+    app.until("the number", |app| {
+        app.fact("history").starts_with("3 clips")
+    });
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    app.until("all of them", |app| app.lines() == ["three", "two", "one"]);
+}
+
+#[test]
+fn a_history_that_cannot_be_set_aside_stays_in_use() {
+    let old = Old::new();
+    old.add(&["one"]);
+    sql(
+        &old.path,
+        "INSERT INTO meta (key, value) VALUES ('damaged', 1)",
+    );
+    // Another Hoardling is at work on it.
+    let lock = old.dir.path().join("hoardling.db.lock");
+    let lock = hoardling_core::lock::hold_lock(fs::File::create(lock).unwrap()).unwrap();
+    let app = old.start();
+    app.see();
+    app.until("the news", |app| app.points() == ["damaged-in-use"]);
+    app.click("Begin a new history");
+    app.until("the answer", |app| {
+        app.notice().starts_with("No new history was begun: ")
+    });
+    drop(lock);
+    app.copy("two");
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    app.until("both", |app| app.lines() == ["two", "one"]);
+    let saving = app.view.health.borrow().status().saving.clone();
+    assert_ne!(saving, Some(Problem::NotSaved(NotSaved::Other)));
 }

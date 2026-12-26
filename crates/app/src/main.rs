@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 fn main() -> ExitCode {
     // A child that reads images must do nothing else first.
@@ -85,12 +85,13 @@ fn run(folder: PathBuf, server: Server, hidden: bool, open_folder: Option<OpenFo
     let started = slint::spawn_local(async move {
         // Nobody waits in front of the screen for one that starts with the computer.
         let patience = Duration::from_secs(if hidden { 30 } else { 5 });
+        let began = SystemTime::now();
         let notice = open_folder.as_ref().map(told);
         open_history(
             folder.join(HISTORY),
             Instant::now() + patience,
             move |opened| {
-                let started = start(&folder, hidden, opened, open_folder);
+                let started = start(&folder, hidden, opened, open_folder, began);
                 // It may exist only this once.
                 follow(
                     started.map_err(|why| together(Some(&why), notice.as_ref())),
@@ -153,6 +154,7 @@ fn start(
     hidden: bool,
     opened: Result<Opened, Error>,
     open_folder: Option<OpenFolder>,
+    began: SystemTime,
 ) -> Result<Arc<Gate>, String> {
     let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
     let loaded = Settings::load(dir);
@@ -163,7 +165,7 @@ fn start(
     .map_err(|e| format!("Hoardling cannot follow the clipboard: {e}"))?;
     let view = View::new(dir, opened.store, loaded, platform, view::post)
         .map_err(|e| format!("Hoardling cannot start: {e}"))?;
-    view.on_start(open_folder, opened.recovered_from);
+    view.on_start(open_folder, opened.recovered_from, began);
     view.install();
     view.watch_the_session();
     // What stands in for settings that cannot be read is not what the person wants.
