@@ -2190,8 +2190,10 @@ mod tests {
 
     /// A key file for the history that looks sound, though nothing opens with it.
     fn give_key(s: &Setup) {
-        let sum = &blake3::hash(b"x").to_hex()[..16];
-        let key = format!("hoardling-key 1\npassword x {sum}\n");
+        let zeros = [16, 24, 32, 16].map(|bytes| "00".repeat(bytes)).join(" ");
+        let line = format!("65536 3 1 {zeros}");
+        let sum = &blake3::hash(line.as_bytes()).to_hex()[..16];
+        let key = format!("hoardling-key 1\ncheck x\npassword {line} {sum}\n");
         fs::write(key_file(&s.data.path().join(HISTORY)), key).unwrap();
     }
 
