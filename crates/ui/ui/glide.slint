@@ -400,11 +400,27 @@ export component FullPreview inherits Rectangle {
         y: 0;
         height: 44px * Theme.scale;
         background: Theme.list;
-        Label {
-            x: 21px * Theme.scale;
+        if Clips.preview.kind == PreviewKind.code: Symbol {
+            x: 20px * Theme.scale;
+            kind: "code";
+            stroke: Theme.quiet;
+        }
+        HorizontalLayout {
+            x: (Clips.preview.kind == PreviewKind.code ? 52px : 21px) * Theme.scale;
             width: position.x - self.x - Theme.gap;
-            font-size: 15px * Theme.scale;
-            text: Clips.preview.source + "    " + Clips.preview.detail;
+            spacing: 20px * Theme.scale;
+            alignment: start;
+            Label {
+                min-width: 0px;
+                font-size: 15px * Theme.scale;
+                font-weight: 600;
+                text: Clips.preview.source;
+            }
+            QuietLabel {
+                min-width: 0px;
+                font-size: Theme.body;
+                text: Clips.preview.detail;
+            }
         }
         position := QuietLabel {
             x: parent.width - self.width - 90px * Theme.scale;
