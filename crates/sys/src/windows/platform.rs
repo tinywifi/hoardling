@@ -6,6 +6,7 @@ use crate::type_text::{Typed, type_text};
 use crate::{Blocked, Chosen, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
 use hoardling_core::{App, Format, Source, Wanted};
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -104,6 +105,10 @@ impl Platform for Windows {
 
     fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
         self.shell.set_tray_visible(on)
+    }
+
+    fn app_data(&self) -> [Option<PathBuf>; 2] {
+        ["APPDATA", "LOCALAPPDATA"].map(|name| std::env::var_os(name).map(PathBuf::from))
     }
 
     fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error> {

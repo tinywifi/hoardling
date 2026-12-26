@@ -110,19 +110,9 @@ impl From<rusqlite::Error> for DittoError {
 }
 
 /// Databases found where Ditto keeps them by default. A portable Ditto, or one
-/// told to use another folder, has to be picked by hand.
-pub fn usual_places() -> Vec<PathBuf> {
-    #[cfg(windows)]
-    {
-        let folder = |name| std::env::var_os(name).map(PathBuf::from);
-        places_in(folder("APPDATA"), folder("LOCALAPPDATA"))
-    }
-    #[cfg(not(windows))]
-    Vec::new()
-}
-
-#[cfg(any(windows, test))]
-fn places_in(roaming: Option<PathBuf>, local: Option<PathBuf>) -> Vec<PathBuf> {
+/// told to use another folder, has to be picked by hand. The folders are `%APPDATA%` and
+/// `%LOCALAPPDATA%`. They come from the caller, so that no test finds the history of a real person.
+pub fn usual_places([roaming, local]: [Option<PathBuf>; 2]) -> Vec<PathBuf> {
     let installed = roaming.map(|folder| folder.join("Ditto").join("Ditto.db"));
     // The Store build has a package folder whose full name isn't fixed.
     let in_package: PathBuf = ["LocalCache", "Local", "Ditto_WindowsApp", "Ditto.db"]
@@ -872,8 +862,8 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let roaming = base.path().join("Roaming");
         let local = base.path().join("Local");
-        assert!(places_in(Some(roaming.clone()), Some(local.clone())).is_empty());
-        assert!(places_in(None, None).is_empty());
+        assert!(usual_places([Some(roaming.clone()), Some(local.clone())]).is_empty());
+        assert!(usual_places([None, None]).is_empty());
 
         let installed = roaming.join("Ditto");
         let store = local.join("Packages/1234.Ditto_x/LocalCache/Local/Ditto_WindowsApp");
@@ -883,7 +873,7 @@ mod tests {
             fs::write(folder.join("Ditto.db"), "").unwrap();
         }
         assert_eq!(
-            places_in(Some(roaming), Some(local)),
+            usual_places([Some(roaming), Some(local)]),
             [installed.join("Ditto.db"), store.join("Ditto.db")]
         );
     }

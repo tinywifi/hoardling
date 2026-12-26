@@ -255,7 +255,8 @@ impl Transfer {
     // Import
 
     fn import_ditto(self: &Rc<Self>, view: &Rc<View>) {
-        let place = || usual_places().into_iter().next();
+        let folders = view.platform.app_data();
+        let place = move || usual_places(folders).into_iter().next();
         self.aside(view, place, |page, view, place| match place {
             Some(path) => page.look_at(view, path, true),
             None => page.choose(view, None, |page, view, path| {
