@@ -3,12 +3,14 @@
 mod desk;
 
 use desk::{App, HOTKEY, settle};
-use hoardling::settings::{PatternRule, Settings};
+use hoardling::settings::{PatternRule, Settings, TextChain};
 use hoardling::{Rules, Screen, TextTools};
 use hoardling_core::Store;
+use hoardling_sys::fake::Fake;
 use i_slint_backend_testing::mock_elapsed_time;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, SharedString};
+use std::path::Path;
 use std::time::Duration;
 
 /// Longer than any pause after a change.
@@ -281,4 +283,34 @@ fn an_inserted_identifier_is_pasted() {
     tool(&app, "insert-guid");
     app.until("the paste", |app| app.fake.calls().contains(&"paste"));
     assert_eq!(app.fake.written()[0].data.len(), 36);
+}
+
+#[test]
+fn go_on_on_the_rules_records_again_without_the_settings_that_were_not_read() {
+    let mut loaded = Settings::load(Path::new("no such folder"));
+    loaded.pause_recording = true;
+    let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
+    app.view.on_event(HOTKEY);
+    assert!(app.view.is_paused());
+    open(&app, Screen::Rules);
+    app.window().global::<Rules>().invoke_went_on();
+    app.until("recording again", |app| !app.view.is_paused());
+}
+
+#[test]
+fn removing_an_own_tool_is_saved() {
+    let settings = Settings {
+        text_chain: vec![TextChain {
+            name: "Mine".into(),
+            steps: vec!["upper".into()],
+        }],
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.on_event(HOTKEY);
+    open(&app, Screen::Text);
+    let window = app.window();
+    let tools = window.global::<TextTools>();
+    tools.invoke_removed("text-chain:Mine".into());
+    assert_eq!(app.view.settings().text_chain, []);
 }
