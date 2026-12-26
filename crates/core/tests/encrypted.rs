@@ -1287,6 +1287,31 @@ fn a_store_that_is_closed_while_another_hoardling_changes_it_does_not_call_it_da
     assert!(matches!(said, Some(Error::NotEncrypted)), "{said:?}");
 }
 
+#[test]
+fn an_older_history_is_not_forgotten_with_a_newer_one_that_is_encrypted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let key = key(&path);
+    // Each new history has the same key as the one before.
+    let set_aside = || {
+        let kept = Store::set_aside(&path).unwrap();
+        let key_file = format!("{}.key", kept.display());
+        fs::copy(key_file, dir.path().join("clips.db.key")).unwrap();
+        kept
+    };
+    let first = set_aside();
+    let store = Store::open_with(&path, &key).unwrap().store;
+    drop(Rescue::open(&first, &store).unwrap());
+    drop(store);
+    let second = set_aside();
+    let store = Store::open_with(&path, &key).unwrap().store;
+    drop(Rescue::open(&second, &store).unwrap());
+    store.forget_recovered().unwrap();
+    drop(store);
+    let opened = Store::open_with(&path, &key).unwrap();
+    assert_eq!(opened.recovered_from, Some(first));
+}
+
 // The limit does what a quota does: SQLite only says "disk I/O error" for it.
 #[cfg(unix)]
 #[test]
