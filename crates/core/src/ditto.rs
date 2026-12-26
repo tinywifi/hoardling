@@ -809,6 +809,39 @@ mod tests {
         assert_eq!(left_after(25 * 60), all);
     }
 
+    #[test]
+    fn a_new_copy_clears_the_abandoned_ones_away() {
+        let mut options = File::options();
+        #[cfg(unix)]
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_BACKUP_SEMANTICS, without which Windows opens no folder.
+            options.write(true).custom_flags(0x0200_0000);
+        }
+        let abandoned: Vec<TempDir> = private_places()
+            .unwrap()
+            .into_iter()
+            .map(|place| {
+                let mut builder = tempfile::Builder::new();
+                let folder = builder
+                    .prefix(FOLDER_PREFIXES[0])
+                    .tempdir_in(place)
+                    .unwrap();
+                File::create(folder.path().join(IN_USE)).unwrap();
+                let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+                let opened = options.open(folder.path()).unwrap();
+                opened.set_modified(an_hour_ago).unwrap();
+                folder
+            })
+            .collect();
+        PrivateFolder::new().unwrap();
+        for folder in abandoned {
+            assert!(!folder.path().exists());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_with_the_name_of_a_copy_leads_nowhere() {
