@@ -560,6 +560,8 @@ export component GlideFooter inherits Rectangle {
                     changed accessible-label => { }
                     min-width: 0px;
                     wrap: word-wrap;
+                    // More of them would push the first one out of the footer.
+                    max-lines: 2;
                     font-weight: Clips.question ? 600 : 400;
                     text: Clips.notice;
                     accessible-live-region: polite;
