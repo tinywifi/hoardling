@@ -701,8 +701,11 @@ impl Fixture {
     }
 
     fn resize(&self, width: f32, height: f32) {
-        let size = LogicalSize::new(width, height);
-        send(&self.frame, WindowEvent::Resized { size });
+        // Dispatching Resized alone leaves the test adapter's pointer coordinates at the old size.
+        self.frame
+            .window()
+            .set_size(LogicalSize::new(width, height));
+        wait(1);
     }
 
     fn press(&self, key: impl Into<SharedString>) {
@@ -1623,6 +1626,10 @@ fn a_limit_that_deletes_clips_waits_for_a_yes() {
         }),
         ("a click into the search field", |f| f.click(200.0, 24.0)),
         ("a click on another setting", |f| {
+            // At minimum height the previous field is above the visible part of the list.
+            if !f.has(AccessibleRole::Spinbox, "Other clips, days") {
+                f.scroll(f.page().height);
+            }
             f.click_on(AccessibleRole::Spinbox, "Other clips, days");
         }),
         ("a click on a section", |f| {

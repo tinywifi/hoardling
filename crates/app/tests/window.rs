@@ -408,13 +408,15 @@ fn marked_neighbours_make_one_area() {
         })
         .collect();
     areas.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // The fifth starts a section with 16 pixels of its own.
+    let theme = fixture.window.global::<Theme>();
+    let h = theme.get_row();
+    let section = 2.0 * theme.get_gap();
     let expected = [
-        (29.0, 56.0),
-        (56.0, 84.0),
-        (84.0, 111.0),
-        (141.0, 167.0),
-        (185.0, 211.0),
+        (h + 1.0, 2.0 * h),
+        (2.0 * h, 3.0 * h),
+        (3.0 * h, 4.0 * h - 1.0),
+        (5.0 * h + 1.0, 6.0 * h - 1.0),
+        (6.0 * h + section + 1.0, 7.0 * h + section - 1.0),
     ];
     assert_eq!(areas, expected);
 }
@@ -831,7 +833,7 @@ fn numbers_show_while_control_is_held() {
     assert_eq!(numbers.len(), 9);
     for (n, y) in numbers.iter().enumerate() {
         let row = fixture.top_of(&format!("clip {}, 3 minutes ago", n + 1));
-        assert!((row..row + 28.0).contains(y));
+        assert!((row..row + fixture.window.global::<Theme>().get_row()).contains(y));
     }
     assert_eq!(ages(), shown - 9);
     assert_eq!(fixture.texts(), spoken, "a screen reader hears nothing");
@@ -886,7 +888,7 @@ fn a_number_pastes_the_clip_in_that_row() {
     let on_screen = |height: f32| {
         let whole = |row: &ElementHandle| {
             let top = row.absolute_position().y;
-            top > 48.0 && top + 28.0 < height - 32.0
+            top > 48.0 && top + row.size().height < height - 32.0
         };
         let rows = fixture.built_rows().into_iter().filter(whole);
         let mut rows: Vec<usize> = rows.map(|r| r.accessible_item_index().unwrap()).collect();
@@ -895,7 +897,8 @@ fn a_number_pastes_the_clip_in_that_row() {
     };
     let check = |height: f32, step: &str| {
         let rows = on_screen(height);
-        assert!(rows.len() > 3, "{step}");
+        // At minimum height, the kept heading and its three clips fill the list.
+        assert!(rows.len() >= 3, "{step}");
         fixture.key_down(Key::Control);
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(300));
         assert_eq!(fixture.numbers().len(), rows.len().min(9), "{step}");
@@ -975,7 +978,7 @@ fn the_first_number_stands_at_the_first_whole_row() {
     let numbers = fixture.numbers().into_iter();
     let highest = numbers.min_by(f32::total_cmp).unwrap();
     assert!(
-        (first..first + 28.0).contains(&highest),
+        (first..first + fixture.window.global::<Theme>().get_row()).contains(&highest),
         "{highest}, not {first}"
     );
 }
@@ -1239,9 +1242,10 @@ fn a_dragged_mark_stays_where_it_was_gripped() {
     assert!((mark.absolute_position().y - from.y - 100.0).abs() < 1.0);
 
     let list = fixture.with_role(AccessibleRole::List)[0].size().height;
-    let hidden = 1000.0 * 28.0 + 16.0 - list;
+    let row = fixture.window.global::<Theme>().get_row();
+    let hidden = 1000.0 * row + 16.0 - list;
     let track = list - 16.0 - mark.size().height;
-    let expected = (100.0 / track * hidden / 28.0) as usize;
+    let expected = (100.0 / track * hidden / row) as usize;
     let first = fixture.built_rows()[0].accessible_item_index().unwrap();
     assert!(first.abs_diff(expected) < 5, "{first}, not {expected}");
 }
@@ -1318,10 +1322,11 @@ fn keys_scroll_the_preview() {
         fixture.press_with(Key::Alt, Key::UpArrow);
         assert_eq!(fixture.top_of(label), top);
         fixture.press_with(Key::Alt, Key::DownArrow);
-        assert_eq!(fixture.top_of(label), top - 56.0);
+        let scrolled = top - 2.0 * fixture.window.global::<Theme>().get_row();
+        assert_eq!(fixture.top_of(label), scrolled);
         fixture.press_with(Key::Alt, Key::PageDown);
         fixture.press_with(Key::Alt, Key::PageUp);
-        assert_eq!(fixture.top_of(label), top - 56.0);
+        assert_eq!(fixture.top_of(label), scrolled);
         fixture.press_with(Key::Alt, Key::PageUp);
         assert_eq!(fixture.top_of(label), top);
     }

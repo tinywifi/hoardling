@@ -355,22 +355,26 @@ fn a_match_shows_in_every_row() {
         theme.set_wanted(scheme);
         let (plain, marked) = (theme.get_found(), theme.get_found_on_marked());
         let expected = [plain, plain, marked, marked, theme.get_found_on_accent()];
+        let height = theme.get_row() as usize;
         let pixels = screen.draw();
         for (row, colour) in expected.into_iter().enumerate() {
-            let top = 57 + row * 28;
-            let band = &pixels[top * 720..(top + 28) * 720];
+            let top = 57 + row * height;
+            let band = &pixels[top * 720..(top + height) * 720];
             let count = band.iter().filter(|p| **p == pixel(colour)).count();
             assert!(count > 40, "{count} pixels in row {row}, {scheme:?}");
         }
     }
 }
 
-// Quiet text has less than 4.5 to 1 on a mark.
+// A folder with a match uses the regular text ink.
 #[test]
 fn a_folder_with_a_match_is_not_quiet() {
     let _alone = ALONE.lock();
     let (screen, window) = open();
     window.show().unwrap();
+    let theme = window.global::<Theme>();
+    theme.set_wanted(ColorScheme::Light);
+    let top = 49 + theme.get_row() as usize + 4;
     let darkest = |matches: &[std::ops::Range<usize>]| {
         let file = PreviewFile {
             folder: "/home/hill/lilli".into(),
@@ -384,11 +388,16 @@ fn a_folder_with_a_match_is_not_quiet() {
         });
         let pixels = screen.draw();
         let preview = pixels.iter().enumerate();
-        let preview = preview.filter(|(at, _)| at % 720 > 300 && (88..110).contains(&(at / 720)));
+        let preview = preview.filter(|(at, _)| {
+            at % 720 > 300 && (top..top + theme.get_row() as usize).contains(&(at / 720))
+        });
         preview.map(|(_, pixel)| pixel.r).min().unwrap()
     };
     let (quiet, text) = (darkest(&[]), darkest(&[6..10, 11..16]));
-    assert!(quiet > 90 && text < 60, "{quiet}, then {text}");
+    assert_eq!(
+        (quiet, text),
+        (theme.get_quiet().red(), theme.get_text().red())
+    );
 }
 
 #[test]
