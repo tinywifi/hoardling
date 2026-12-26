@@ -205,10 +205,13 @@ impl View {
     /// Downloads the newer version for the person, who opens it. `false` when there is nothing to do.
     #[cfg(any(windows, target_os = "macos"))]
     pub fn download_update(&self) -> bool {
+        let Some(newer) = self.newer() else {
+            return false;
+        };
         match hoardling_sys::open::downloads() {
             Ok(dir) => self.save_update(update::System, dir),
             Err(e) => {
-                self.tell(&sentence(&e.to_string()));
+                self.tell_not_downloaded(&newer, &e.to_string());
                 true
             }
         }
@@ -241,15 +244,19 @@ impl View {
 
     fn on_saved(&self, newer: &Update, saved: Result<(), UpdateError>) {
         self.system.downloading.set(false);
-        let lang = self.lang();
-        let version = ("version", newer.version.as_str());
-        self.tell(&match saved {
-            Ok(()) => lang.say("system.downloaded", &[version, ("file", newer.file())]),
-            Err(e) => {
-                let reason = sentence(&e.to_string());
-                lang.say("system.not-downloaded", &[version, ("reason", &reason)])
+        match saved {
+            Ok(()) => {
+                let values = [("version", &*newer.version), ("file", newer.file())];
+                self.tell(&self.lang().say("system.downloaded", &values));
             }
-        });
+            Err(e) => self.tell_not_downloaded(newer, &e.to_string()),
+        }
+    }
+
+    fn tell_not_downloaded(&self, newer: &Update, why: &str) {
+        let reason = sentence(why);
+        let values = [("version", &*newer.version), ("reason", &*reason)];
+        self.tell(&self.lang().say("system.not-downloaded", &values));
     }
 }
 
