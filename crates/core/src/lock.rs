@@ -818,15 +818,20 @@ pub(crate) fn readable_copy(db: &Path) -> Result<Option<PathBuf>, LockError> {
 }
 
 // Gives the complete copies names of their own, as `Store::set_aside` does, so that nothing deletes
-// them. For when the history at this place is not the one that they were made from.
+// them, and `plain_copy` names the readable ones. For when the history at this place is not the one
+// that they were made from.
 fn keep_copies(db: &Path, but: Option<&Path>) -> Result<(), LockError> {
     let (old, new) = (beside(db, ".old"), beside(db, ".new"));
     let old = Some(old).filter(|old| is_ordinary(old) && is_history(old).unwrap_or(true));
     let copies = old.into_iter().chain(is_complete(&new)?.then_some(new));
     for copy in copies.filter(|copy| Some(&**copy) != but) {
         let kept = free_name(db, "kept");
+        if is_plain(&copy)? {
+            fs::rename(copy, beside(&kept, ".readable"))?;
+            continue;
+        }
         let key = beside(db, ".key");
-        if is_encrypted(&copy)? && key.exists() {
+        if key.exists() {
             copy_file(&key, &beside(&kept, ".key"))?;
         }
         fs::rename(copy, kept)?;

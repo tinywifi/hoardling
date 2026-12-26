@@ -1418,6 +1418,34 @@ fn of_two_copies_both_stay_when_the_history_is_set_aside() {
     }
 }
 
+// One that nobody names would stay for ever, and anybody could read it.
+#[test]
+fn each_readable_copy_is_named_beside_a_new_encrypted_history() {
+    // The program ended while it overwrote this one.
+    let mut half = sample().plain.clone();
+    let middle = half.len() / 2;
+    half[16..middle].fill(0);
+    let plain = &sample().plain;
+    for copies in [&[(".old", plain), (".new", plain)][..], &[(".old", &half)]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        fs::write(dir.path().join("clips.db.key"), &other_key().0).unwrap();
+        for (ending, bytes) in copies {
+            fs::write(dir.path().join(format!("clips.db{ending}")), bytes).unwrap();
+        }
+        let key = lock::unlock_with_login(&path, &other_key().1).unwrap();
+        drop(Store::start_anew(&path, &key).unwrap());
+        // One after the other, as the person deletes them.
+        for _ in copies {
+            let copy = Store::open_with(&path, &key).unwrap().plain_copy.unwrap();
+            Store::delete_set_aside(&copy).unwrap();
+        }
+        let left = files_in(dir.path());
+        let readable = left.iter().find(|(_, file)| file.starts_with(b"SQLite"));
+        assert_eq!(readable.map(|(name, _)| name), None);
+    }
+}
+
 #[test]
 fn a_readable_copy_is_set_aside_with_a_damaged_history() {
     let dir = tempfile::tempdir().unwrap();
