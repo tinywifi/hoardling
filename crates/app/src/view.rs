@@ -1430,6 +1430,7 @@ impl View {
         };
         let clear = help::entry("clear");
         hints.push(KeyHint {
+            id: "clear".into(),
             // It works there whatever key the command has.
             key: readable("Escape").into(),
             action: self.lang().say(&format!("screens.{does}"), &[]).into(),

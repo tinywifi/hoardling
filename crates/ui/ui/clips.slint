@@ -2,6 +2,7 @@ import { Theme, LookName } from "theme.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 import { Label, QuietLabel } from "parts.slint";
 import { TextTools } from "text.slint";
+import { SlipLine } from "marks.slint";
 
 export enum PreviewKind { nothing, prose, code, colour, image, files }
 
@@ -40,7 +41,36 @@ export struct ClipRow {
     // One of several selected clips.
     marked: bool,
     thumbnail: image,
+    // What the clip has after `line`: its next line, how many files there are besides the ones shown, the
+    // RGB of a colour, or that it ends in a line break.
+    second: string,
+    // The names after the one in `line`, at most four.
+    files: [string],
+    // Of a web address, and empty for every other clip.
+    host: string,
+    // "1" for the clip that was picked first. Empty while fewer than two are picked.
+    order: string,
+    // In `source`.
+    source-matches: [Span],
+    // When it was copied, by the clock of the system.
+    time: string,
+    // Its first lines as a small picture. Only the look that draws paper slips gets them.
+    slips: [SlipLine],
 }
+
+// A part of the history that a person can open: everything, the kept clips, a kind of clips or a group.
+export struct Place {
+    // "all", "kept", "text", "code", "link", "image", "files", or the number of a group.
+    id: string,
+    label: string,
+    // Empty for a kind, and for every place during a search.
+    number: string,
+    depth: int,
+    group: bool,
+}
+
+// What the arrow keys move in.
+export enum KeysGoTo { clips, places, preview, actions }
 
 export struct PreviewFile {
     name: string,
@@ -53,6 +83,8 @@ export struct PreviewData {
     kind: PreviewKind,
     source: string,
     detail: string,
+    // "Match 3 of 8".
+    position: string,
     text: string,
     // In `text`.
     matches: [Span],
@@ -72,6 +104,8 @@ export struct WrappedCode {
 }
 
 export struct KeyHint {
+    // Of the command, for `Clips.command`.
+    id: string,
     key: string,
     action: string,
     // The words of the command, to be shown on hover.
@@ -101,6 +135,38 @@ export global Clips {
     // What the footer shows while there is no notice, the most important first. Without room for all
     // of them, the last ones are left out.
     in-out property <[KeyHint]> keys;
+    // What Enter does now, with the program that gets the clip. `keys` has the other commands.
+    in-out property <KeyHint> primary: { id: "paste", action: @tr("Paste") };
+    // The selected clips in the order they were picked, and empty while fewer than two are.
+    in-out property <[ClipRow]> picked;
+    // How many clips there are, and how many of them are kept. Empty during a search.
+    in-out property <string> total;
+    in-out property <string> kept;
+    // The last kept clip of the first page, when there are more of them than it shows.
+    in-out property <string> more-kept-at;
+    in-out property <[Place]> places;
+    // The one whose clips are shown, and the one that the arrow keys are at.
+    in-out property <string> place: "all";
+    in-out property <string> place-marked;
+    callback visit(id: string);
+    in-out property <KeysGoTo> keys-go-to;
+    // In `keys`, while the arrow keys move in the actions.
+    in-out property <int> action: -1;
+    // A right click on a row, for what Tab opens too.
+    callback open-actions(index: int);
+    // The buttons of the notice. The first one of a question is Cancel, and nothing else works until it
+    // is answered.
+    in-out property <[KeyHint]> answers;
+    in-out property <int> answer: -1;
+    in-out property <bool> question;
+    callback answered(index: int);
+    // The large preview is open, in the looks that have none beside the list.
+    in-out property <bool> previewing;
+    // It stands beside the menu, so the rows stay in sight.
+    in-out property <bool> preview-beside;
+    in-out property <bool> pointer-down;
+    // Rows keep their places while a hand is on them.
+    out property <bool> held: root.control-held || root.pointer-down;
     // The words and the key of the button for the settings. cues::key_hint makes them.
     in-out property <KeyHint> settings: { label: @tr("Settings") };
     // What the first nine rows on screen show in the place of their age while Control or Cmd is held,
@@ -172,6 +238,23 @@ export global Clips {
         root.scroll-pages += pages;
         root.scroll-lines += lines;
         root.scrolls += 1;
+    }
+
+    // What the open large preview does with a command before the window gets it.
+    public function handle(command: string) -> bool {
+        if command == "preview" || (root.previewing && command == "clear") {
+            root.previewing = !root.previewing && root.rows.length > 0;
+            return true;
+        }
+        if !root.previewing || root.preview-beside {
+            return false;
+        }
+        if command == "page-up" || command == "page-down" {
+            root.scroll-by(command == "page-up" ? -1 : 1, 0);
+            return true;
+        }
+        // The rows with the digits are out of sight.
+        return command.starts-with("paste-row:");
     }
 
     public pure function label-of(clip: ClipRow) -> string {

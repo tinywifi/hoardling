@@ -57,6 +57,7 @@ pub fn key_hint(id: &str, action: &str, keys: &Keymap) -> KeyHint {
     let works = keys.command(chord) == Some(id);
     let (label, description) = help::entry(id).map_or(("", ""), |entry| (entry.label, entry.text));
     KeyHint {
+        id: id.into(),
         key: if works {
             readable(chord)
         } else {
