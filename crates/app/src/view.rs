@@ -958,13 +958,6 @@ impl View {
     /// is what the screen opens at, or empty.
     pub fn go(self: &Rc<Self>, to: Screen, at: &str) {
         self.way_back.take();
-        let to = if to == Screen::Settings
-            && matches!(at, "look" | "theme" | "accent" | "paper-slips")
-        {
-            Screen::Look
-        } else {
-            to
-        };
         self.set_out(Going::to(to, at));
     }
 

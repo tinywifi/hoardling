@@ -144,7 +144,7 @@ fn a_mouse_can_finish_without_a_shortcut() {
 #[test]
 fn look_writes_immediately_and_escape_restores_the_accent() {
     let app = App::new();
-    app.view.go(Screen::Settings, "look");
+    app.view.go(Screen::Look, "");
     let w = app.window();
     let start = w.global::<Start>();
     start.invoke_choose_look(4);
