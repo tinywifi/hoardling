@@ -11,7 +11,9 @@ export global Sheet {
     in property <bool> slips;
 
     public pure function split(width: length) -> length {
-        return min(332px, width * 0.5, max(264px, round((width + 188px) / 3 / 1px) * 1px));
+        let drawn = min(332px, width * 0.5, max(264px, round((width + 188px) / 3 / 1px) * 1px));
+        let wanted = round(drawn * (100 - Clips.preview-percent) / 40 / 1px) * 1px;
+        return min(width - 240px, max(min(264px, drawn), wanted));
     }
 
     pure function linear(channel: float) -> float {
@@ -68,7 +70,7 @@ component SheetRow inherits Rectangle {
     property <length> slot: 24px * Theme.scale;
     property <length> left: Theme.double-gap + 4px;
     property <length> line-height: selected ? Theme.row / 2 : self.height;
-    property <length> top: (self.height - self.line-height) / 2 - (selected ? Theme.row / 4 : 0px);
+    property <length> top: (self.height - self.line-height) / 2 - (selected ? Theme.row / 4 + Clips.more-lines / 2 : 0px);
 
     if data.pinned: Rectangle {
         x: Theme.gap * 1.5;
@@ -171,15 +173,20 @@ component SheetRow inherits Rectangle {
         font-size: title.font-size;
         font-family: title.font-family;
         spans: root.data.matches;
-        cut: title.preferred-width > title.width;
+        cut: Clips.lines < 2 && title.preferred-width > title.width;
+        wrap: title.wrap;
+        vertical-alignment: Clips.lines > 1 ? top : center;
+        clip: Clips.lines > 1;
         ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : root.data.pinned ? Theme.found-on-marked : Theme.found;
     }
     title := Label {
         x: root.left + root.slot + 6px;
         y: root.top;
         width: max(0px, more.x - self.x - (root.data.more.is-empty ? 0px : Theme.gap));
-        height: root.line-height;
+        height: root.line-height + (root.selected ? Clips.more-lines : 0px);
         text: root.data.line;
+        wrap: Clips.wrap;
+        max-lines: Clips.lines;
         color: root.ink;
         font-size: root.code ? Theme.code * Theme.scale : Theme.body;
         font-family: root.code ? Theme.code-font : "";

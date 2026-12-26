@@ -23,7 +23,7 @@ export component ListView inherits Flickable {
     out property <length> visible-width: self.width;
     out property <length> visible-height: self.height;
     // How high a row is, and how much higher the selected one.
-    in property <length> step: Theme.row;
+    in property <length> step: Theme.row + Clips.more-lines;
     in property <length> extra;
     // The rows of a page that stay in sight on the next one.
     in property <int> overlap: 1;

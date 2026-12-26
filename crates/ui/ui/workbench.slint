@@ -160,12 +160,16 @@ component Entry inherits Rectangle {
     if root.data.matches.length > 0: Found {
         x: line.x;
         width: line.width;
+        height: Clips.lines > 1 ? line.preferred-height : parent.height;
         text: line.text;
         spans: root.data.matches;
         font-family: line.font-family;
         font-size: line.font-size;
         font-weight: line.font-weight;
-        cut: line.preferred-width > line.width;
+        wrap: line.wrap;
+        vertical-alignment: Clips.lines > 1 ? top : center;
+        clip: Clips.lines > 1;
+        cut: Clips.lines < 2 && line.preferred-width > line.width;
         ink: Theme.match;
         hit-ink: Theme.on-match;
         z: 1;
@@ -179,6 +183,8 @@ component Entry inherits Rectangle {
         font-family: root.code ? Theme.code-font : "";
         font-size: root.code ? Theme.code * Theme.scale : Theme.body;
         font-weight: root.lit ? 600 : 400;
+        wrap: Clips.wrap;
+        max-lines: Clips.lines;
         color: root.ink;
     }
     if !root.data.more.is-empty: QuietLabel {
@@ -205,7 +211,7 @@ component Entry inherits Rectangle {
 
 component BenchList inherits Rectangle {
     clips := ClipRows {
-        step: Workbench.pitch;
+        step: Workbench.pitch + Clips.more-lines;
 
         for clip[index] in Clips.rows: slot := Slot {
             place: index;
@@ -492,7 +498,8 @@ export component WorkbenchPage inherits Rectangle {
         text: Clips.places[1].label;
     }
     out property <length> left: wide ? min(root.width * 0.23, (kept.preferred-width > 48px * Theme.scale ? 190px : 164px) + (Theme.scale - 1) * 8px) : 0px;
-    out property <length> right: min(max((root.width - left) / 2, root.width - left - 320px), 336px + (Theme.scale - 1) * 112px);
+    property <length> drawn: min(max((root.width - left) / 2, root.width - left - 320px), 336px + (Theme.scale - 1) * 112px);
+    out property <length> right: min(max(240px, drawn * Clips.preview-percent / 60), max(drawn, root.width - left - 280px));
     property <length> middle: root.width - left - right;
     property <length> footer: unit + Theme.rail;
     property <bool> short: root.height < 9 * unit + Theme.rail && Clips.notice.is-empty;

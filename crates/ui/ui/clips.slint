@@ -314,6 +314,14 @@ export global Clips {
         root.clicked-id = "";
     }
 
+    // How many lines of a clip a row shows, and how much higher that makes it than one line does.
+    in property <int> lines: 1;
+    private property <length> letters: Theme.look == LookName.glide ? 17px * Theme.scale : Theme.look == LookName.still ? 15px * Theme.scale : Theme.body + 1px * Theme.scale;
+    out property <length> more-lines: max(0, root.lines - 1) * ceil(1.35 * root.letters / 1px) * 1px;
+    out property <TextWrap> wrap: root.lines > 1 ? TextWrap.word-wrap : TextWrap.no-wrap;
+    // What the settings say of the preview, in percent. The looks are drawn for 60.
+    in property <int> preview-percent: 60;
+
     in-out property <int> page;
     in-out property <int> reveals;
     in-out property <int> scrolls;
@@ -437,6 +445,8 @@ export component Found inherits Rectangle {
     in property <float> line-height-factor: 1;
     in property <TextWrap> wrap: no-wrap;
     in property <TextHorizontalAlignment> horizontal-alignment;
+    // `top` for a text that can have more lines than its label shows. The height is that of the label then.
+    in property <TextVerticalAlignment> vertical-alignment: center;
     in property <color> ink;
     // When the mark changes the ink too, paint the letters through its bounds.
     in property <color> hit-ink: transparent;
@@ -487,7 +497,7 @@ export component Found inherits Rectangle {
         line-height-factor: root.line-height-factor;
         wrap: root.wrap;
         horizontal-alignment: root.horizontal-alignment;
-        vertical-alignment: center;
+        vertical-alignment: root.vertical-alignment;
         color: transparent;
         enabled: false;
         single-line: false;
@@ -622,7 +632,7 @@ export component Found inherits Rectangle {
                         font-weight: root.font-weight;
                         line-height-factor: root.line-height-factor;
                         horizontal-alignment: root.horizontal-alignment;
-                        vertical-alignment: center;
+                        vertical-alignment: root.vertical-alignment;
                         wrap: root.wrap;
                         overflow: root.cut ? elide : clip;
                         color: root.hit-ink;

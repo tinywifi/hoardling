@@ -496,6 +496,9 @@ impl View {
         }
         if let Some(window) = &*self.window.borrow() {
             let look = window.global::<Theme>().get_look();
+            if settings.preview_width != old.preview_width {
+                close_preview_beside(window);
+            }
             if settings.look != old.look {
                 shape::fold(window);
                 window.global::<Clips>().invoke_forget();
@@ -813,10 +816,8 @@ impl View {
     /// Puts the window back in the middle at its normal size, now or when it opens the next time.
     pub(crate) fn reset_place(&self) {
         let window = self.window();
-        if let Some(window) = &window
-            && window.global::<Clips>().get_preview_beside()
-        {
-            shape::run(window, "preview");
+        if let Some(window) = &window {
+            close_preview_beside(window);
         }
         let settings = &self.loaded.borrow().settings;
         let look = themes::look_name(settings.look);
@@ -2064,7 +2065,7 @@ impl View {
         self.ticket.set(ticket);
         let window = self.window.borrow();
         let clips = window.as_ref().map(|window| window.global::<Clips>());
-        let shows = Shows::of(self.loaded.borrow().settings.look);
+        let shows = Shows::of(&self.loaded.borrow().settings);
         let page = clips.as_ref().map_or(0, |clips| clips.get_page());
         let page = usize::try_from(page).unwrap_or(0);
         let places = clips.as_ref().map(|clips| clips.get_places().row_count());
@@ -2076,7 +2077,7 @@ impl View {
             place,
             page: if page == 0 { shows.page } else { page },
             kept_first: shows.kept_first,
-            heads: shows.next_line || self.shows_slips(),
+            heads: shows.next_line || shows.lines > 1 || self.shows_slips(),
             groups: input.is_empty() || places.is_none_or(|count| count == 0),
         };
         self.send(Job::List { wanted, ticket });
@@ -2089,7 +2090,7 @@ impl View {
     fn style(&self) -> Style {
         Style {
             lang: self.lang(),
-            shows: Shows::of(self.loaded.borrow().settings.look),
+            shows: Shows::of(&self.loaded.borrow().settings),
             slips: self.shows_slips(),
             pictures: self.pictures.clone(),
         }
@@ -2456,9 +2457,17 @@ fn dress(window: &MainWindow, settings: &Settings, lang: &Lang) {
     let staying = settings
         .stay_open
         .then(|| cues::translated("stay-open", "", &settings.keys, lang));
-    window
-        .global::<Clips>()
-        .set_staying(staying.unwrap_or_default());
+    let clips = window.global::<Clips>();
+    clips.set_staying(staying.unwrap_or_default());
+    clips.set_lines(settings.row_height as i32);
+    clips.set_preview_percent(settings.preview_width as i32);
+}
+
+/// The window is about to get another shape.
+fn close_preview_beside(window: &MainWindow) {
+    if window.global::<Clips>().get_preview_beside() {
+        shape::run(window, "preview");
+    }
 }
 
 /// Such as "12 of 140" for a search, or "1,000+ of 14,000" when there are more than it shows.

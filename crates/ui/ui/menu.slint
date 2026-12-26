@@ -11,7 +11,9 @@ export global Menu {
     out property <length> edge: 16px * Theme.scale;
     out property <length> column: 3 * edge;
     out property <length> band: 132px * Theme.scale;
-    out property <length> panel-width: Clips.previewing && Clips.preview-beside ? 400px * Theme.scale : 0px;
+    // Of the preview beside the menu.
+    out property <length> panel: max(240px, round(400 * Clips.preview-percent / 60) * 1px) * Theme.scale;
+    out property <length> panel-width: Clips.previewing && Clips.preview-beside ? panel : 0px;
     out property <length> left: panel-left ? panel-width : 0px;
 }
 
@@ -233,7 +235,7 @@ component Entry inherits Rectangle {
         x: root.start;
         y: root.selected ? 10px * Theme.scale : 0px;
         width: max(0px, (root.selected ? parent.width - Menu.edge : more.x - Theme.gap) - self.x);
-        height: root.selected ? (root.picture ? 22px : root.stacked ? 40px : 61px) * Theme.scale : parent.height;
+        height: root.selected ? (root.picture ? 22px * Theme.scale : (root.stacked ? 40px : 61px) * Theme.scale + Clips.more-lines) : parent.height;
         clip: true;
         property <[Span]> hits: root.joined ? [] : data.matches;
         if excerpt.hits.length > 0: Found {
@@ -244,7 +246,8 @@ component Entry inherits Rectangle {
             font-size: line.font-size;
             font-family: line.font-family;
             wrap: line.wrap;
-            cut: !root.selected && line.preferred-width > line.width;
+            vertical-alignment: line.wrap == TextWrap.no-wrap ? center : top;
+            cut: line.wrap == TextWrap.no-wrap && line.preferred-width > line.width;
             ink: Theme.hc || (root.selected && Theme.file.active) ? root.ink.with-alpha(0.35)
                 : root.selected ? Theme.found-on-accent : data.marked || data.pinned ? Theme.found-on-marked : Theme.found;
         }
@@ -269,14 +272,14 @@ component Entry inherits Rectangle {
             y: root.selected ? (data.host.is-empty ? 0px : Theme.row / 2) : (parent.height - self.height) / 2;
             width: parent.width;
             height: self.preferred-height;
-            max-lines: root.selected && !root.picture ? (root.stacked || !data.host.is-empty ? 2 : 3) : 1;
+            max-lines: root.selected && !root.picture ? (root.stacked || !data.host.is-empty ? 1 : 2) + Clips.lines : Clips.lines;
             text: !root.selected ? data.line : root.joined ? "" : data.files.length > 0
                 ? data.line + "\n" + data.files[0] + (data.files.length > 1 ? "\n" + data.files[1] : "") + (data.second.is-empty ? "" : "   " + data.second)
                 : root.picture || data.second.is-empty ? data.line : data.line + "\n" + data.second;
             color: root.ink;
             font-family: root.code ? Theme.code-font : "";
             font-size: root.code ? Theme.code * Theme.scale : root.selected ? Theme.body + Theme.scale * 1px : Theme.body;
-            wrap: root.selected && !root.picture ? word-wrap : no-wrap;
+            wrap: root.selected && !root.picture ? word-wrap : Clips.wrap;
             accessible-role: none;
         }
     }

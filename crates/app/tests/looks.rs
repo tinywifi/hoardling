@@ -572,12 +572,13 @@ fn every_look_fits_at_every_size_and_scale() {
         })
         .collect();
     for (look, first, least) in SIZES {
-        for scale in [1.0, 1.25, 2.0] {
+        for (scale, lines) in [(1.0, 1), (1.25, 1), (2.0, 1), (1.0, 3), (1.25, 3)] {
             for (size, is_first) in [(first, true), (least, false)] {
-                let what = format!("{look:?} at {size:?} times {scale}");
+                let what = format!("{look:?} at {size:?} times {scale}, {lines} lines");
                 let app = open(look, &["one"]);
                 let window = app.window();
                 window.global::<Theme>().set_scale(scale);
+                window.global::<Clips>().set_lines(lines);
                 window.set_rows(ModelRc::new(VecModel::from(rows.clone())));
                 app.resize_to(size.map(|side| side * scale));
                 let (width, height) = (size[0] * scale, size[1] * scale);
@@ -610,7 +611,8 @@ fn every_look_fits_at_every_size_and_scale() {
                     if is_first && selected == 0 {
                         // The kept clips, and some of the others.
                         assert_eq!(clips.get_first_row(), 0, "{what}");
-                        assert!(whole >= 5, "{what}: {whole} rows");
+                        let expected = if lines == 1 { 5 } else { 3 };
+                        assert!(whole >= expected, "{what}: {whole} rows");
                     }
                 }
                 let field = ElementQuery::from_root(&window)
@@ -623,4 +625,92 @@ fn every_look_fits_at_every_size_and_scale() {
             }
         }
     }
+}
+
+#[test]
+fn rows_grow_with_their_lines_in_every_look() {
+    for look in Look::ALL {
+        let app = open(look, &["one\ntwo\nthree\nfour", "other"]);
+        let with = |row_height| {
+            app.view.change_settings(Settings {
+                row_height,
+                ..app.view.settings()
+            });
+            let lines = row_height.min(4) as usize;
+            app.until("the lines", |app| {
+                app.lines().len() == 2 && app.lines()[1].lines().count() == lines
+            });
+            settle();
+            app.rows()
+        };
+        let heights = |rows: &[ElementHandle]| -> Vec<f32> {
+            rows.iter().map(|row| row.size().height).collect()
+        };
+        // One line is drawn like the start of the text, with all of it in one line.
+        let low = {
+            app.rows();
+            settle();
+            heights(&app.rows())
+        };
+        let high = heights(&with(3));
+        let more = app.window().global::<Clips>().get_more_lines();
+        assert!(more >= 30.0, "{look:?}: {more}");
+        for (low, high) in low.iter().zip(&high) {
+            assert_eq!(high - low, more, "{look:?}: {low} and {high}");
+        }
+
+        // The most that the settings allow. Such a row can be higher than the window.
+        with(10);
+        let list = app.list();
+        let (top, end) = (list.absolute_position().y, list.size().height);
+        let end = top + end;
+        let index = Some(app.window().get_selected() as usize);
+        let rows = app.rows();
+        let row = rows.iter().find(|row| row.accessible_item_index() == index);
+        let row = row.unwrap_or_else(|| panic!("{look:?}: nothing is selected"));
+        let at = row.absolute_position().y;
+        let seen = (at + row.size().height).min(end) - at.max(top);
+        assert!(seen > 100.0, "{look:?}: {seen}");
+    }
+}
+
+#[test]
+fn the_preview_is_as_wide_as_the_setting_says() {
+    let wide = |app: &App, preview_width| {
+        app.view.change_settings(Settings {
+            preview_width,
+            ..app.view.settings()
+        });
+        settle();
+        app.window().get_preview_width()
+    };
+    for (look, first, least) in SIZES {
+        if WITH_LARGE_PREVIEW.contains(&look) {
+            continue;
+        }
+        let app = open(look, &["a = 1;"]);
+        for size in [first, least] {
+            app.resize_to(size);
+            let widths = [20, 60, 80].map(|percent| wide(&app, percent));
+            assert!(widths[0] >= 200.0, "{look:?} at {size:?}: {widths:?}");
+            assert!(widths[0] < widths[1], "{look:?} at {size:?}: {widths:?}");
+            assert!(widths[1] <= widths[2], "{look:?} at {size:?}: {widths:?}");
+            assert!(app.list().size().width >= 200.0, "{look:?} at {size:?}");
+        }
+    }
+
+    let app = open(Look::Menu, &["one"]);
+    app.resize_to([380.0, 460.0]);
+    let beside = |percent| {
+        wide(&app, percent);
+        let window = app.window();
+        let clips = window.global::<Clips>();
+        assert!(!clips.get_preview_beside(), "it closed with the change");
+        assert_eq!(window.window().size().width, 380);
+        clips.set_previewing(true);
+        shape::unfold(&window, Side::Right);
+        settle();
+        window.window().size().width - 380
+    };
+    assert_eq!([60, 80, 20].map(beside), [400, 533, 240]);
 }

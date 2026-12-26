@@ -8,8 +8,6 @@ use slint::{
     ComponentHandle, LogicalSize, Model, ModelExt, ModelRc, PhysicalPosition, PhysicalSize,
 };
 
-/// The preview beside the menu, as wide as menu.slint draws it.
-const PANEL: f32 = 400.0;
 /// The menu of an empty history.
 const ONE_SENTENCE: f64 = 120.0;
 
@@ -151,14 +149,14 @@ fn set(window: &MainWindow, size: Size<Logical>) {
 }
 
 fn panel(window: &MainWindow) -> u32 {
-    let scale = window.global::<Theme>().get_scale();
-    (PANEL * scale * window.window().scale_factor()).round() as u32
+    let width = window.global::<Menu>().get_panel();
+    (width * window.window().scale_factor()).round() as u32
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 fn side_of(window: &MainWindow) -> Option<Side> {
     let (at, size) = (window.window().position(), window.window().size());
-    let width = f64::from(PANEL * window.global::<Theme>().get_scale());
+    let width = f64::from(window.global::<Menu>().get_panel());
     #[cfg(windows)]
     let (monitors, unit) = (hoardling_sys::windows::place::monitors(), 1.0);
     #[cfg(target_os = "macos")]
