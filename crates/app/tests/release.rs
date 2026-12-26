@@ -838,3 +838,94 @@ fn what_every_look_costs() {
         println!("{look:<10} {new:>10} {opening:>8} {step:>9} {letter:>11} {shown:>6} {hidden:>7}");
     }
 }
+
+#[test]
+#[ignore = "run alone in release mode to measure first-start samples"]
+fn first_start_pictures() {
+    use hoardling::{Start, settings::Theme as Mode};
+    let _alone = ALONE.lock();
+    let screen = Screen(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
+    slint::platform::set_platform(Box::new(Screen(screen.0.clone()))).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (post, calls) = std::sync::mpsc::channel::<Call>();
+    let mut loaded = Settings::load(dir.path());
+    loaded.settings.hotkey.clear();
+    let v = View::new(
+        dir.path(),
+        Store::in_memory().unwrap(),
+        loaded,
+        Box::new(Fake::default()),
+        move |call| drop(post.send(call)),
+    )
+    .unwrap();
+    v.first_start();
+    v.open();
+    let w = v.window().unwrap();
+    let s = w.global::<Start>();
+    let draw = |name: &str| {
+        let pixels = screen.draw();
+        if let Some(folder) = std::env::var_os("HOARDLING_PICTURES") {
+            let file =
+                std::fs::File::create(Path::new(&folder).join(format!("{name}.png"))).unwrap();
+            let size = screen.0.size();
+            let mut encoder = png::Encoder::new(file, size.width, size.height);
+            encoder.set_color(png::ColorType::Rgb);
+            let data: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&data)
+                .unwrap();
+        }
+    };
+    let wait = || {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while s.get_front().size().width == 0 || s.get_right().size().width == 0 {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(13));
+            let now = Instant::now();
+            update_timers_and_animations();
+            eprintln!("sample turn {:?}", now.elapsed());
+        }
+    };
+    let used = || IN_USE.load(Ordering::Relaxed);
+    for (mode, name) in [(1, "light"), (2, "dark")] {
+        s.invoke_choose_mode(mode);
+        draw(&format!("keys-{name}"));
+        let before = used();
+        s.invoke_no_shortcut();
+        wait();
+        draw(&format!("chooser-{name}"));
+        let open = used();
+        s.invoke_back();
+        drop(screen.draw());
+        assert_eq!(s.get_front().size().width, 0);
+        eprintln!("heap bytes before {before}, open {open}, back {}", used());
+    }
+    s.invoke_no_shortcut();
+    s.invoke_start();
+    let turn = || {
+        for _ in 0..8 {
+            update_timers_and_animations();
+            while let Ok(call) = calls.recv_timeout(Duration::from_millis(4)) {
+                call(&v)
+            }
+        }
+    };
+    turn();
+    v.go(hoardling::Screen::Look, "");
+    turn();
+    screen.0.set_size(PhysicalSize::new(760, 660));
+    s.invoke_choose_look(4);
+    for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        s.invoke_choose_mode(if mode == Mode::Light { 1 } else { 2 });
+        wait();
+        draw(&format!("look-{name}"));
+    }
+    v.close();
+    assert_eq!(s.get_front().size().width, 0);
+    assert_eq!(s.get_left().size().width, 0);
+    assert_eq!(s.get_right().size().width, 0);
+    turn();
+    eprintln!("heap after close {}", used());
+}
