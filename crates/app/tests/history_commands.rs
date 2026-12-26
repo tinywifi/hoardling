@@ -83,8 +83,11 @@ fn by_list(app: &App, name: &str) {
         app.view.shown() == Screen::Commands
     });
     pause();
+    // It runs a turn later, and what it asks can need an answer of the history first.
+    let title = |app: &App| app.window().global::<hoardling::Commands>().get_name();
+    let list = title(app);
     app.press(Key::Return);
-    settle();
+    app.until("the question", |app| title(app) != list);
 }
 
 /// Past the pause after a change of screens.
@@ -353,9 +356,9 @@ fn a_clip_without_an_original_says_so() {
 #[test]
 fn a_clip_that_is_gone_when_its_question_is_answered_is_said_to_be_gone() {
     let app = open(Settings::default(), &["one", "two"]);
+    let gone = app.view.marked();
     run(&app, "set-title");
     asked(&app);
-    let gone = app.view.marked();
     app.type_text("x");
     assert!(app.view.run_on("delete", &gone));
     pause();
