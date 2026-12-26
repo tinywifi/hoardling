@@ -416,4 +416,21 @@ mod tests {
         while store.remove_over_limits(&by_age, now).unwrap() {}
         assert!(store.row(ClipId(1)).unwrap().is_some());
     }
+
+    // As when two uses fall into one millisecond.
+    #[test]
+    fn a_clip_that_has_moved_with_its_old_time_after_it_was_picked_stays() {
+        let mut store = store_with(2);
+        let only_one = Limits {
+            max_clips: Some(1),
+            ..Limits::default()
+        };
+        pick(&mut store, &only_one, 0);
+        assert_eq!(store.picked.as_ref().unwrap().over[0].0, 1);
+        fill(&mut store, 1);
+        while store.remove_over_limits(&only_one, 0).unwrap() {}
+        let left = store.recent(10, None).unwrap();
+        let left: Vec<_> = left.iter().map(|row| (row.id.0, row.used_at)).collect();
+        assert_eq!(left, [(1, 1)]);
+    }
 }
