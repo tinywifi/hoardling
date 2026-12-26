@@ -997,14 +997,15 @@ fn the_encryption_can_be_ended_without_the_key_file() {
     }
 }
 
-// What the other program says that can write no file larger than this.
+// What the other program says that can write no file larger than this. Not with `sh`: that counts in
+// blocks of 512 bytes on Linux and of 1024 on macOS, and `bash` in kilobytes on both.
+//
+// It can leave its log beside a history that is larger than this. On macOS SQLite cannot copy the log
+// back then, because the system refuses to set the length of the file, although that stays the same.
 #[cfg(unix)]
 fn with_a_limit(task: &str, path: &Path, kilobytes: u32) -> String {
-    let limited = format!(
-        "trap '' XFSZ; ulimit -f {}; exec \"$0\" \"$@\"",
-        kilobytes * 2
-    );
-    let run = Command::new("sh")
+    let limited = format!("trap '' XFSZ; ulimit -f {kilobytes}; exec \"$0\" \"$@\"");
+    let run = Command::new("bash")
         .args(["-c", &limited])
         .arg(std::env::current_exe().unwrap())
         .args(["--exact", "what_the_other_program_does", "--nocapture"])
@@ -1026,9 +1027,10 @@ fn an_unfinished_copy_gives_its_room_back_when_the_key_file_is_lost() {
     let path = encrypted(dir.path());
     let said = with_a_limit("lose the key and decrypt", &path, 256);
     assert!(said.contains("DriveFull, open: 400"), "{said}");
-    assert_eq!(names(dir.path()), ["clips.db"]);
+    assert!(!dir.path().join("clips.db.new").exists());
     fs::write(dir.path().join("clips.db.key"), &sample().key_file).unwrap();
     assert_eq!(open(&path).recent(1000, None).unwrap().len() as i64, CLIPS);
+    assert_eq!(names(dir.path()), ["clips.db", "clips.db.key"]);
 }
 
 fn holds(dir: &Path, wanted: &[u8]) -> bool {
@@ -1708,7 +1710,8 @@ fn a_limit_on_the_size_of_a_file_is_told_as_a_full_drive() {
         let before = files_in(dir.path());
         let said = with_a_limit(task, &path, kilobytes);
         assert!(said.contains("DriveFull"), "{task} {readable}: {said}");
-        let left = names(dir.path());
+        let mut left = names(dir.path());
+        left.retain(|name| name != "clips.db-wal");
         if !anew {
             assert!(left.iter().eq(before.keys()), "{task} {readable}: {left:?}");
         }
