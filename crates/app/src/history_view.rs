@@ -557,7 +557,7 @@ impl Change {
             }
             Change::Undo => store.undo_delete()?.map(|n| n as u64),
             Change::Forget { .. } => {
-                store.end_undo()?;
+                store.forget_deleted()?;
                 None
             }
             Change::Keep { ids, on } => {
@@ -1141,6 +1141,16 @@ mod tests {
         store.delete(&ids).unwrap();
         Change::Forget { count: 1 }.apply(&mut store).unwrap();
         assert_eq!(store.undo_delete().unwrap(), None);
+    }
+
+    #[test]
+    fn forgetting_deletes_the_copy_from_before_an_update_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("clips.db")).unwrap().store;
+        let copy = dir.path().join("clips.db.before-update-1798000000000");
+        std::fs::write(&copy, "still has the deleted clips").unwrap();
+        Change::Forget { count: 1 }.apply(&mut store).unwrap();
+        assert!(!copy.exists());
     }
 
     #[test]
