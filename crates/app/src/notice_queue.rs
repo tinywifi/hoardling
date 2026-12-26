@@ -67,9 +67,10 @@ impl Kind {
             Kind::Question => 0,
             Kind::Failure => 1,
             Kind::FailedOperation => 2,
-            Kind::Pause => 3,
-            Kind::Undo { .. } => 4,
-            Kind::Update | Kind::News | Kind::Standing => 5,
+            Kind::Update | Kind::News => 3,
+            Kind::Pause => 4,
+            Kind::Undo { .. } => 5,
+            Kind::Standing => 6,
         }
     }
 }
@@ -313,6 +314,10 @@ mod tests {
         notice(Cause::Deleted, Kind::Undo { until: at(until) }, "Deleted.")
     }
 
+    fn failure() -> Notice {
+        notice(Cause::BrokenRule, Kind::Failure, "A rule is broken.")
+    }
+
     fn question() -> Notice {
         notice(Cause::Question("delete"), Kind::Question, "Delete?")
     }
@@ -350,14 +355,13 @@ mod tests {
     fn kinds_come_in_their_order_and_the_oldest_first_within_one() {
         let update = notice(Cause::Update, Kind::Update, "Version 1.1 is ready");
         let failed = notice(Cause::NotPasted, Kind::FailedOperation, "Not pasted.");
-        let failure = notice(Cause::BrokenRule, Kind::Failure, "A rule is broken.");
         let mut queue = queue([
             news(Cause::WinV),
             update,
             undo(600),
             paused(),
             failed,
-            failure,
+            failure(),
             question(),
         ]);
         assert_eq!(
@@ -366,10 +370,10 @@ mod tests {
                 Cause::Question("delete"),
                 Cause::BrokenRule,
                 Cause::NotPasted,
-                Cause::Paused,
-                Cause::Deleted,
                 Cause::WinV,
                 Cause::Update,
+                Cause::Paused,
+                Cause::Deleted,
             ]
         );
     }
@@ -411,36 +415,36 @@ mod tests {
             queue.step(at(0));
         }
         use Cause::{Deleted, Paused, WinV};
-        assert_eq!(seen, [Paused, Deleted, WinV, Paused]);
+        assert_eq!(seen, [WinV, Paused, Deleted, WinV]);
     }
 
     #[test]
     fn a_more_urgent_newcomer_ends_the_stepping_and_the_state_comes_back() {
-        let mut queue = queue([paused(), news(Cause::WinV)]);
+        let mut queue = queue([news(Cause::WinV), paused()]);
         queue.step(at(0));
-        assert_eq!(shown(&mut queue, 0), Some(Cause::WinV));
+        assert_eq!(shown(&mut queue, 0), Some(Cause::Paused));
         let failed = notice(Cause::NotPasted, Kind::FailedOperation, "Not pasted.");
         queue.put(failed, at(0));
         assert_eq!(shown(&mut queue, 0), Some(Cause::NotPasted));
-        assert_eq!(shown(&mut queue, 6), Some(Cause::Paused));
+        assert_eq!(shown(&mut queue, 6), Some(Cause::WinV));
     }
 
     #[test]
     fn a_repeat_that_says_nothing_new_leaves_the_stepping_alone() {
-        let mut queue = queue([paused(), news(Cause::WinV)]);
+        let mut queue = queue([failure(), news(Cause::WinV)]);
         queue.step(at(0));
-        queue.put(paused(), at(1));
+        queue.put(failure(), at(1));
         assert_eq!(shown(&mut queue, 1), Some(Cause::WinV));
     }
 
     #[test]
     fn hiding_the_window_returns_to_the_first() {
-        let mut queue = queue([paused(), news(Cause::WinV)]);
+        let mut queue = queue([failure(), news(Cause::WinV)]);
         queue.step(at(0));
         assert_eq!(shown(&mut queue, 0), Some(Cause::WinV));
         queue.set_visible(false, at(1));
         queue.set_visible(true, at(2));
-        assert_eq!(shown(&mut queue, 2), Some(Cause::Paused));
+        assert_eq!(shown(&mut queue, 2), Some(Cause::BrokenRule));
     }
 
     #[test]
@@ -497,14 +501,9 @@ mod tests {
     #[test]
     fn nothing_runs_in_a_hidden_window() {
         let mut queue = queue([news(Cause::WinV), undo(600)]);
-        queue.end(Cause::Deleted, at(0));
-        queue.put(undo(600), at(0));
+        assert_eq!(queue.wait(at(0)), Some(secs(6)));
         queue.set_visible(false, at(0));
         assert_eq!(queue.wait(at(0)), None);
-        queue.set_visible(true, at(100));
-        assert_eq!(shown(&mut queue, 100), Some(Cause::Deleted));
-        queue.end(Cause::Deleted, at(100));
-        assert_eq!(queue.wait(at(100)), Some(secs(6)));
     }
 
     #[test]
@@ -535,6 +534,14 @@ mod tests {
         assert_eq!(shown(&mut queue, 9999), Some(Cause::SearchCutShort));
         queue.end(Cause::SearchCutShort, at(9999));
         assert_eq!(shown(&mut queue, 9999), None);
+    }
+
+    #[test]
+    fn news_comes_before_a_pause_an_undo_and_a_standing_notice() {
+        let cut = notice(Cause::SearchCutShort, Kind::Standing, "Not everything.");
+        let mut queue = queue([cut, undo(600), paused(), news(Cause::WinV)]);
+        assert_eq!(shown(&mut queue, 0), Some(Cause::WinV));
+        assert_eq!(shown(&mut queue, 6), Some(Cause::Paused));
     }
 
     #[test]
