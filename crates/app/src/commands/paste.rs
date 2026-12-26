@@ -389,7 +389,8 @@ fn send(view: &Rc<View>, mut order: Order, aim: Aim) {
         let allowed = view.pastes.allowed.borrow();
         allowed.must_ask(target, administrator, elevated)
     };
-    if must_ask && !matches!(order.what, What::Copy) {
+    // If it is late by now, `hand_over` says so.
+    if must_ask && !matches!(order.what, What::Copy) && !is_late(aim.at) {
         return ask_for_administrator(view, order, aim);
     }
     order.own_keys = !(elevated && administrator);
