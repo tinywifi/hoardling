@@ -214,6 +214,18 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   printed on the keyboard, or refused with a reason.
 - [ ] Try to record a key that Hoardling already uses. **Expected:** it is shown
   as taken and its action does not run.
+- [ ] In the recorder press Alt+F4 and the hotkey that opens the window, then hold
+  Escape. **Expected:** the window stays open each time, and Escape closes only
+  the recorder.
+- [ ] On a German keyboard record a hotkey with Y, one with Ö, and a key for the
+  window with Z. **Expected:** the list, the footer and the command list name them
+  as they are printed, and each works.
+- [ ] Take over Win+V, put a remote desktop on the list of programs that get the
+  hotkeys themselves, and press Win+V and another hotkey in it. **Expected:** they
+  reach that program. In front of any other one they are Hoardling's again.
+- [ ] Give a hotkey to a clip, a group and “Pause recording”, let the computer
+  sleep and wake it. **Expected:** all of them still work, and the list of the keys
+  shows none in red.
 
 ## The rest: reading and looks
 
@@ -343,6 +355,14 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   works.
 - [ ] Set a hotkey, including one the system already uses. **Expected:** the one
   in use is refused with a reason.
+- [ ] In the recorder press Command+Q and the hotkey that opens the window, then
+  hold Escape. **Expected:** Hoardling keeps running with its window open, and
+  Escape closes only the recorder.
+- [ ] On a German keyboard record a hotkey with Y, one with Ö, and a key for the
+  window with Z. **Expected:** they are named as they are printed, and each works.
+- [ ] Put a program on the list of those that get the hotkeys themselves, and
+  press a hotkey in it. **Expected:** that program gets it. In front of any other
+  one it is Hoardling's again, also after the Mac was asleep.
 - [ ] Start VoiceOver and move through the list and the settings. **Expected:**
   clips, descriptions and notices are read.
 - [ ] Turn on increase contrast and larger text. **Expected:** readable, nothing
