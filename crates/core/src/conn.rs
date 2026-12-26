@@ -56,6 +56,13 @@ impl Conn {
         Ok(conn)
     }
 
+    /// For a history that was set aside. SQLite puts the log of a history into it when it closes it,
+    /// unless the history was opened only for reading.
+    pub(crate) fn to_read(path: &Path, key: Option<DbKey>) -> Result<Conn, Error> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+        Conn::open(Some(path), key, flags, None, |_, _| Ok(()))
+    }
+
     fn connect(&self) -> Result<Connection, Error> {
         let mut conn = match &self.path {
             Some(path) => Connection::open_with_flags(path, self.flags)?,

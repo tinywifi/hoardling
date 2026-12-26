@@ -91,16 +91,63 @@ Three more files lie beside the history `hoardling.db`:
 
 Scheduled backups go into a folder you choose. Hoardling does not change who can open that
 folder, but on a drive of your own computer only you can open the backup files in it. There
-are three exceptions:
+are four exceptions:
 
 - On a drive that cannot keep files private, everyone can open them.
 - While Hoardling runs as administrator, they have the permissions of their folder.
 - On Windows, backups on a network drive have the permissions of their folder. Your account
   can have another identity on that computer, and a file that only lets in the one from here
   could not be opened by you either.
+- On a Mac, a backup takes over the access list (`chmod +a`) of its folder if that list is meant
+  for new files too, and the accounts in the list may then be able to open it.
 
 To restore a backup from an NTFS drive on another computer, make your account there its owner
 and give it full control first.
+
+A backup is first written into the data folder as `backup-copy` and copied from there, so that
+somebody who can change files in the backup folder never gets what is in it. The drive with the
+data folder therefore needs free space for one more copy of the history. If there is too little,
+no backup is made, the older ones stay, and Hoardling tells you. `backup-copy` is deleted as soon
+as the backup is done, or at the next start if Hoardling was ended in between. The backup folder can
+then hold an unfinished backup that ends in `.db.tmp`, which can be your whole history. It is deleted
+at the next start too, unless you switched backups off or chose another folder before that. Then
+delete it yourself.
+
+Beside a backup of an encrypted history lies its key file, named like the backup with `.key` at
+the end. To restore it you need both files and the password from that time, so always move them
+together. Hoardling deletes a backup and its key file together. If you move or delete only the
+backup, its key file stays where it is.
+
+If you turn encryption off, also if you turn it on again later, Hoardling can no longer look into the
+encrypted backups from before. It does not count them and never deletes them, so delete them yourself
+when you no longer need them. While encryption is off, they are all the backups with a key file. If you
+turned it on again, look into the key files with a text editor, without changing them: beside a backup
+from before, the line that begins with `check` is not the same as in `hoardling.db.key`.
+
+If others can write to the folder, they can put files there that are named like your backups.
+Hoardling keeps a list of the backups it made, in the file `backup-id` in the data folder. It
+neither counts nor deletes a file that is not on this list, that is a link or that belongs to
+another account, and tells you that there is one.
+
+A backup stays on the list until Hoardling itself deletes it. So you can use two sticks in turn, or
+go back to a folder you had before: the number of backups to keep holds for each folder by itself,
+and Hoardling deletes the older ones there with the next backup it makes there. A backup that you
+move away counts again when you put it back.
+
+If you want your old backups in another folder, move them there, do not copy them. Once Hoardling has
+deleted one of two copies, the other is no longer on its list and stays until you delete it.
+
+If you use one data folder on two computers in turn, such as a portable copy, each computer counts
+and deletes only the backups it made. The same folder with another path counts as another computer
+too, for example when a stick gets another drive letter. Backups from the old path then stay until
+you delete them or the path is the old one again.
+
+When you restore, you can choose any file in the folder that is named like a backup, on the list
+or not. Links and files of another account are left out. But a drive with FAT, such as many USB
+sticks, keeps no owners, and on a network drive Hoardling cannot be sure of them. Somebody who can
+write there can add a history of their own, and Hoardling may even propose it, as the newest one or
+as the one from before clips were lost. So choose a backup there only if you know its date and its
+number of clips.
 
 ## Files you export
 

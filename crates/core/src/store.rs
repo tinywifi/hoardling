@@ -47,9 +47,9 @@ const LARGE_CLIP_BYTES: i64 = 1024 * 1024;
 // How long a step that goes clip by clip holds the write lock before it stops.
 pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
 // Whichever commit takes the log past its limit copies it into the database, and
-// waits for the drive. `copy_log` does that in a quiet moment, so for `add` the
-// limit only keeps the log from growing without end: 16 MB. It is lower during a
-// step in the background.
+// waits for the drive. `copy_log` does that on another connection, so for `add`
+// the limit only keeps the log from growing without end: 16 MB. It is lower
+// during a step in the background.
 const LOG_PAGES: u32 = 4096;
 const LOG_PAGES_IN_STEPS: u32 = 256;
 const LOCK_POLL: Duration = Duration::from_millis(2);
@@ -403,6 +403,11 @@ impl Store {
     /// until a `Rescue` from it has come to its end, its files are deleted, or
     /// [`Store::forget_recovered`] was called. So go on with the `Rescue` then.
     ///
+    /// Only the last one is named. It knows itself of an older one that was not
+    /// copied to the end, and that one is named after it. If the last one cannot
+    /// be read or its files are gone, there can be older `<name>.damaged-<ms>` and
+    /// `<name>.kept-<ms>` files with clips in them that nobody names.
+    ///
     /// While a store is open, this process must never read or copy the file by
     /// any other way than the store, not even to back it up. On macOS and Linux
     /// that drops the locks on it when it closes the file. Another program can
@@ -585,9 +590,19 @@ impl Store {
 
     /// Ends what [`Store::open`] says in `recovered_from`, for when the person
     /// does not want the rest of that history, or [`Rescue`](crate::Rescue)
-    /// cannot open it. Its files stay.
+    /// cannot open it. Its files stay. If it was itself waiting for the rest of an
+    /// older one, the next start names that one, unless this one cannot be read.
     pub fn forget_recovered(&self) -> Result<(), Error> {
-        self.write(|tx| Ok(set_recovered(tx, None)?))
+        let next = || {
+            let name = self.conn.run(|conn| Ok(recovered(conn)?)).ok()??;
+            let kept = self.conn.path()?.with_file_name(name);
+            let is_encrypted = lock::is_encrypted(&kept).ok()?;
+            let key = self.key().filter(|_| is_encrypted).map(DbKey::copy);
+            let old = Conn::to_read(&kept, key).ok()?;
+            old.run(|old| Ok(recovered(old)?)).ok()?
+        };
+        let next = next();
+        self.write(|tx| Ok(set_recovered(tx, next.as_deref().map(Path::new))?))
     }
 
     /// Renames the history at `path`, together with its log and its key file, so
@@ -621,6 +636,10 @@ impl Store {
         }
         // The key goes last, because the history is only known by it.
         for ending in ["-journal", "-shm", "-wal", "", ".key"] {
+            #[cfg(unix)]
+            if ending.is_empty() {
+                free_space(kept);
+            }
             match std::fs::remove_file(with_ending(kept, ending)) {
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 removed => removed?,
@@ -995,9 +1014,12 @@ impl Store {
     }
 
     /// Copies the log, in which SQLite writes every change first, into the history.
-    /// Call this about one second after the last `add` or other change. The drive
-    /// can take 0.2 s for 4 MB of it, and nobody waits for that then. An `add` only
-    /// does it once the log has 16 MB.
+    /// The drive can take half a second for 12 MB of it, and everything else that
+    /// this store is asked for waits so long. So open the history a second time in
+    /// a thread of its own and call this there: another store can read and write
+    /// meanwhile, and only its `compact` can say `Locked`. Do it about one second
+    /// after the last change, and before `compact`, which is then faster. An `add`
+    /// only copies the log itself once it has 16 MB.
     ///
     /// Nothing is lost if this is never called, also not in a crash. But a power
     /// cut can take what is only in the log, because no change waits for the drive.
@@ -1600,7 +1622,9 @@ pub(crate) fn add_formats(
 // Zeroing the pages of a large one takes as long as saving it, half a second for
 // 60 MiB, and so does giving them back at once. They stay as they are until
 // `compact` gives them back. If something else uses one of them before that, less
-// than a page of the large clip can stay behind the end of what is there now.
+// than a page of the large clip can stay behind the end of what is there now. The
+// same goes for a page of the table that becomes free with it, on which the text
+// of small clips can be that were stored beside it.
 pub(crate) fn delete_content(conn: &Connection, of: &str, id: i64) -> rusqlite::Result<usize> {
     let bytes: i64 = conn
         .prepare_cached(&format!(
@@ -1720,7 +1744,7 @@ pub(crate) fn set_recovered(conn: &Connection, kept: Option<&Path>) -> rusqlite:
     }
 }
 
-fn set_meta(conn: &Connection, key: &str, value: impl ToSql) -> rusqlite::Result<()> {
+pub(crate) fn set_meta(conn: &Connection, key: &str, value: impl ToSql) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
         params![key, value],
@@ -1863,6 +1887,19 @@ fn has_content(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|file| file.len() > 0)
 }
 
+// `is_plain` can still hold a history open that is about to be deleted, and it
+// would take up its space until the program ends. A file with a second name is
+// also the copy that somebody has made with it, so that one stays as it is.
+#[cfg(unix)]
+fn free_space(path: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    if std::fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.nlink() == 1)
+        && let Ok(file) = std::fs::File::options().write(true).open(path)
+    {
+        let _ = file.set_len(0);
+    }
+}
+
 fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
     let kept = free_name(path, why);
     if move_history(path, &kept, &ENDINGS)? == 0 {
@@ -1890,14 +1927,15 @@ fn is_history(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Aside {
     ms: u128,
     damaged: bool,
     path: PathBuf,
 }
 
-// Of the histories that were at `path`, the one that was set aside last.
+// Of the histories that were at `path`, the one that was set aside last. One with
+// a time that is still to come is from a clock that was wrong, and it counts only
+// if there is no other.
 fn last_aside(path: &Path) -> Option<Aside> {
     let history = path.file_name()?.to_str()?;
     let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
@@ -1910,7 +1948,8 @@ fn last_aside(path: &Path) -> Option<Aside> {
             path: path.clone(),
         })
     });
-    aside.max()
+    let now = now_ms() as u128;
+    aside.max_by_key(|aside| (aside.ms <= now, aside.ms, aside.damaged))
 }
 
 // What belongs to a history has to stay when the history itself is missing or
@@ -1939,7 +1978,8 @@ fn keep_leftovers(path: &Path, last: Option<&Aside>) -> std::io::Result<()> {
 }
 
 // Whether a crash can have left this file behind while the history was renamed.
-// One that was written later belongs to a history that something else removed.
+// One that was written later belongs to a history that something else removed,
+// unless the clock was set back in between. It gets a name of its own then.
 fn belongs_to(last: &Aside, path: &Path, ending: &str) -> bool {
     let written = std::fs::metadata(with_ending(path, ending)).and_then(|file| file.modified());
     let before = |at: SystemTime| {

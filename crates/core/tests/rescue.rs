@@ -374,6 +374,24 @@ fn a_value_of_the_wrong_kind_is_left_out_and_the_clip_comes_back() {
 }
 
 #[test]
+fn a_clip_whose_place_or_time_of_deletion_is_damaged_comes_back() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    for (i, name) in ["a", "b", "c"].iter().enumerate() {
+        add(&mut store, &text(name, i as i64));
+    }
+    drop(store);
+    sql(
+        &old,
+        "UPDATE clips SET deleted_at = 'then' WHERE id = 2;
+         UPDATE clips SET seq = 'last' WHERE id = 3;",
+    );
+    let mut store = open(&new);
+    assert_eq!(rescue_all(&old, &mut store), (3, 0));
+    assert_eq!(previews(&store), ["b", "a", "c"]);
+}
+
+#[test]
 fn starting_again_copies_only_the_rest() {
     let (_dir, old, new) = two_histories();
     let mut store = open(&old);
@@ -395,6 +413,92 @@ fn starting_again_copies_only_the_rest() {
     let mut store = open(&new);
     assert_eq!(rescue_all(&old, &mut store), (500, 0));
     assert_eq!(clips(&store), before);
+}
+
+// Copies at least the first clips of a history and stops before the last ones.
+fn begin_to_rescue(old: &Path, store: &mut Store, clips: u64) {
+    let mut rescue = Rescue::open(old, store).unwrap();
+    while rescue.copied < clips {
+        assert!(rescue.step(store).unwrap());
+    }
+}
+
+#[test]
+fn going_on_with_a_copy_leaves_what_a_person_has_changed_since() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    let ids: Vec<ClipId> = (0..500)
+        .map(|i| add(&mut store, &text(&format!("clip {i}"), i)))
+        .collect();
+    let group = store.add_group(None, "work").unwrap();
+    let last = ids[499];
+    store.set_group(&[last], Some(group)).unwrap();
+    store.set_keep(&[last], true).unwrap();
+    store.set_pin(&[last], Some(Pin::Top)).unwrap();
+    store.set_title(last, Some("a title")).unwrap();
+    store.set_expires_at(&ids[494..499], Some(1000)).unwrap();
+    drop(store);
+    // This one is not copied whole, and is not to be counted twice.
+    sql(&old, "UPDATE clips SET title = x'ff' WHERE id = 494");
+
+    let mut store = open(&new);
+    begin_to_rescue(&old, &mut store, 10);
+    let rows = store.recent(6, None).unwrap();
+    let [last, sooner, later, never, gone, _] = [0, 1, 2, 3, 4, 5].map(|i| rows[i].id);
+    store.set_group(&[last], None).unwrap();
+    store.set_keep(&[last], false).unwrap();
+    store.set_pin(&[last], None).unwrap();
+    store.set_title(last, None).unwrap();
+    store.set_expires_at(&[sooner], Some(900)).unwrap();
+    store.set_expires_at(&[later], Some(5000)).unwrap();
+    store.set_expires_at(&[never], None).unwrap();
+    store.delete_now(&[gone]).unwrap();
+    drop(store);
+
+    let mut store = open(&new);
+    assert_eq!(rescue_all(&old, &mut store), (499, 1));
+    let row = store.row(last).unwrap().unwrap();
+    assert!(row.group.is_none() && !row.keep && row.pin.is_none() && row.title.is_none());
+    let time = |id| store.details(id).unwrap().unwrap().expires_at;
+    let times = [sooner, later, never].map(time);
+    assert_eq!(times, [Some(900), Some(5000), None]);
+    let there = previews(&store);
+    assert_eq!(there.len(), 499);
+    assert!(!there.contains(&"clip 495".into()));
+}
+
+#[test]
+fn going_on_with_a_copy_counts_a_clip_that_was_hidden_before() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    for i in 0..500 {
+        add(&mut store, &text(&format!("clip {i}"), i));
+    }
+    drop(store);
+    sql(&old, "UPDATE clips SET deleted_at = 1 WHERE id = 500");
+    let mut store = open(&new);
+    begin_to_rescue(&old, &mut store, 1);
+    sql(&old, "UPDATE clips SET deleted_at = NULL WHERE id = 500");
+    assert_eq!(rescue_all(&old, &mut store), (499, 1));
+    // The whole copy begins again after its end, and then finds that one.
+    assert_eq!(rescue_all(&old, &mut store), (500, 0));
+}
+
+#[test]
+fn how_far_a_copy_has_come_counts_only_for_its_own_history() {
+    let (dir, old, new) = two_histories();
+    let other = dir.path().join("other.db");
+    for (path, name) in [(&old, "old"), (&other, "other")] {
+        let mut store = open(path);
+        for i in 0..500 {
+            add(&mut store, &text(&format!("{name} {i}"), i));
+        }
+    }
+    let mut store = open(&new);
+    begin_to_rescue(&old, &mut store, 1);
+    assert_eq!(rescue_all(&other, &mut store), (500, 0));
+    assert_eq!(rescue_all(&old, &mut store), (500, 0));
+    assert_eq!(previews(&store).len(), 1000);
 }
 
 #[test]
@@ -441,22 +545,55 @@ fn a_person_can_do_without_the_rest() {
     assert!(kept.exists());
 }
 
+#[test]
+fn the_rest_of_an_older_history_is_not_forgotten_with_a_newer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    add(&mut open(&path), &text("only in the first", 1));
+    let first = Store::set_aside(&path).unwrap();
+    drop(Rescue::open(&first, &open(&path)).unwrap());
+    let second = Store::set_aside(&path).unwrap();
+    let store = open(&path);
+    drop(Rescue::open(&second, &store).unwrap());
+    store.forget_recovered().unwrap();
+    drop(store);
+    assert_eq!(Store::open(&path).unwrap().recovered_from, Some(first));
+}
+
 // Its room on the disk would only be free after the program has ended.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_deleted_history_is_not_held_open() {
+fn a_deleted_history_takes_up_no_space() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
+    drop(open(&path));
+    // The next start of the program finds the history there.
     drop(open(&path));
     let kept = Store::set_aside(&path).unwrap();
     rescue_all(&kept, &mut open(&path));
     Store::delete_set_aside(&kept).unwrap();
     let name = kept.to_str().unwrap();
-    let held = fs::read_dir("/proc/self/fd").unwrap().filter(|file| {
-        fs::read_link(file.as_ref().unwrap().path())
-            .is_ok_and(|to| to.to_string_lossy().starts_with(name))
+    let held = fs::read_dir("/proc/self/fd").unwrap().filter_map(|file| {
+        let file = file.unwrap().path();
+        let to = fs::read_link(&file).ok()?;
+        let is_it = to.to_string_lossy().starts_with(name);
+        is_it.then(|| fs::metadata(&file).unwrap().len())
     });
-    assert_eq!(held.count(), 0);
+    assert_eq!(held.sum::<u64>(), 0, "bytes that stay on the disk");
+}
+
+// Some programs make their backups that way.
+#[test]
+fn a_copy_that_shares_its_file_with_a_deleted_history_stays_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    add(&mut open(&path), &text("still there", 1));
+    let kept = Store::set_aside(&path).unwrap();
+    let backup = dir.path().join("backup.db");
+    fs::hard_link(&kept, &backup).unwrap();
+    Store::delete_set_aside(&kept).unwrap();
+    assert!(!kept.exists());
+    assert_eq!(previews(&open(&backup)), ["still there"]);
 }
 
 #[test]
@@ -811,6 +948,17 @@ fn an_encrypted_history_can_be_deleted_in_two_tries() {
     fs::remove_dir(file("-shm")).unwrap();
     Store::delete_set_aside(&file("")).unwrap();
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn the_key_of_a_history_goes_after_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("clips.db.kept-1");
+    fs::write(&kept, [7; 100]).unwrap();
+    // This key cannot be deleted like a file.
+    fs::create_dir(dir.path().join("clips.db.kept-1.key")).unwrap();
+    assert!(Store::delete_set_aside(&kept).is_err());
+    assert!(!kept.exists());
 }
 
 #[test]

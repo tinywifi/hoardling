@@ -14,6 +14,9 @@ use toml_edit::{Array, InlineTable, Value};
 pub struct State {
     /// Hoardling runs as administrator.
     pub elevated: bool,
+    /// What `volume::lends_rights()` says. An administrator on a Windows that never asks is always
+    /// elevated and lends nothing, so what is only held back for this works there.
+    pub lends_rights: bool,
     pub macos: bool,
 }
 
@@ -334,9 +337,14 @@ fn held(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
         "outside-programs" | "programs" | "outside-editor" if state.elevated => {
             Some("note.admin-programs")
         }
-        "scheduled-backup" if state.elevated => Some("note.admin-backup"),
+        "scheduled-backup" if state.lends_rights => Some("note.admin-backup"),
         "scripts" if state.elevated => Some("note.admin-scripts"),
         "app-keystrokes" if state.elevated => Some("note.admin-keys"),
+        "sync" | "peer-send" | "peer-receive" | "sync-every-copy" | "never-send-apps"
+            if state.lends_rights =>
+        {
+            Some("note.admin-sync")
+        }
         "outside-programs" | "programs" if !settings.scripts => Some("note.scripts-off"),
         "programs" if !settings.outside_programs => Some("note.programs-off"),
         "peer-send" | "peer-receive" | "sync-every-copy" | "never-send-apps" if !settings.sync => {
@@ -844,9 +852,13 @@ mod tests {
             ..Settings::default()
         };
         let normal = State::default();
-        let admin = State {
+        let never_asks = State {
             elevated: true,
             ..normal
+        };
+        let admin = State {
+            lends_rights: true,
+            ..never_asks
         };
         let mac = State {
             macos: true,
@@ -874,6 +886,17 @@ mod tests {
             assert_eq!(held(&on, normal, id), None, "{id}");
             assert!(held(&on, admin, id).unwrap().contains("administrator"));
         }
+        let sync = Settings {
+            sync: true,
+            ..Settings::default()
+        };
+        for id in ["sync", "peer-send", "peer-receive", "never-send-apps"] {
+            assert_eq!(held(&sync, normal, id), None, "{id}");
+            assert!(held(&sync, admin, id).unwrap().contains("administrator"));
+            assert_eq!(held(&sync, never_asks, id), None, "{id}");
+        }
+        assert_eq!(held(&on, never_asks, "scheduled-backup"), None);
+        assert!(held(&on, never_asks, "command-line").is_some());
         let scripts_only = Settings {
             scripts: true,
             ..Settings::default()
