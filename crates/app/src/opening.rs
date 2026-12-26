@@ -210,7 +210,7 @@ impl Kept {
 
 /// The size of a look that the person has not resized. This and `least` are also in main.slint.
 /// `scale` is that of the text.
-pub(crate) fn normal(look: LookName, scale: f64) -> Size<Logical> {
+pub fn normal(look: LookName, scale: f64) -> Size<Logical> {
     let (width, height) = match look {
         LookName::Sheet => (832.0, 520.0),
         LookName::Menu => (380.0, 460.0),
