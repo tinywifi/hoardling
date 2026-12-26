@@ -244,7 +244,7 @@ fn too_large_a_copy_is_told() {
     });
     worker.send(copy(&[("text/plain", &vec![b'a'; (1 << 20) + 1])]));
     match worker.next() {
-        Reply::Problem(text) => assert!(text.contains("1 MB"), "{text}"),
+        Reply::Problem(_, text) => assert!(text.contains("1 MB"), "{text}"),
         _ => panic!("nothing was said"),
     }
     assert!(worker.list("").is_empty());
@@ -484,10 +484,10 @@ fn copies_wait_while_the_history_is_closed() {
     worker.send(paste(ClipId(1), false));
     assert!(matches!(worker.next(), Reply::NotPasted(..)));
     worker.send(Job::With(Box::new(|_| panic!("there is no history"))));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")));
     let second = Job::Reopen(Box::new(|| panic!("there is one at work")));
     worker.send(Job::OrElse(Box::new(second), nothing()));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")));
     assert!(matches!(worker.next(), Reply::Then(_)));
     drop(go_on);
     assert!(matches!(worker.next(), Reply::Then(_)));
@@ -511,7 +511,7 @@ fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
     drop(go_on);
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.ends_with("wait for it: 1")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.ends_with("wait for it: 1")));
 
     // From here on the window says that nothing is recorded.
     worker.send(copy(&[("text/plain", b"a password")]));
@@ -519,7 +519,7 @@ fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
     worker.send(Job::Reopen(Box::new(|| (None, nothing()))));
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.ends_with("wait for it: 1")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.ends_with("wait for it: 1")));
     worker.send(Job::Reopen(Box::new(|| {
         (Store::in_memory().ok(), nothing())
     })));
@@ -534,7 +534,7 @@ fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
 fn work_that_breaks_off_does_not_take_the_worker_with_it() {
     let worker = Worker::new(&Settings::default());
     worker.send(Job::Reopen(Box::new(|| panic!("on purpose"))));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("broke off")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("broke off")));
     assert!(matches!(worker.next(), Reply::Changed));
     worker.send(copy(&[("text/plain", b"lost")]));
     assert!(matches!(worker.next(), Reply::NoHistory));

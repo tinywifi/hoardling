@@ -418,39 +418,42 @@ component SheetNotice inherits Rectangle {
     accessible-label: Clips.notice;
     accessible-live-region: polite;
 
-    Flickable {
-        x: root.pad; y: root.pad;
-        width: parent.width - self.x * 2;
-        height: max(0px, parent.height - root.buttons - self.y * 2);
-        content-height: message.preferred-height;
-        message := Label {
-            x: 0; y: 0;
-            width: parent.width;
-            text: Clips.notice;
-            wrap: word-wrap;
-            font-weight: Clips.question ? 600 : 400;
+    TouchArea {
+        changed has-hover => { Clips.notice-pointed = self.has-hover; }
+        Flickable {
+            x: root.pad; y: root.pad;
+            width: parent.width - self.x * 2;
+            height: max(0px, parent.height - root.buttons - self.y * 2);
+            content-height: message.preferred-height;
+            message := Label {
+                x: 0; y: 0;
+                width: parent.width;
+                text: Clips.notice;
+                wrap: word-wrap;
+                font-weight: Clips.question ? 600 : 400;
+            }
         }
-    }
-    HorizontalLayout {
-        x: root.pad;
-        y: parent.height - root.buttons;
-        width: self.preferred-width;
-        height: root.buttons;
-        spacing: root.stacked ? 0px : root.pad;
-        for answer[i] in Clips.answers: Rectangle {
-            width: root.stacked ? 0px : button.width;
-            button := SheetAction {
-                x: 0;
-                y: root.stacked ? i * 38px * Theme.scale : 0px;
-                hint: !Clips.question || Clips.answer <= 0 ? answer : {
-                    key: self.main ? @tr("Enter") : i == 0 ? @tr("Esc") : "",
-                    action: answer.action, label: answer.label, description: answer.description,
-                };
-                answer: i;
-                focused: i == Clips.answer;
-                ink: Theme.text;
-                main: Clips.question && i == max(0, Clips.answer);
-                limit: root.width - 2 * root.pad;
+        HorizontalLayout {
+            x: root.pad;
+            y: parent.height - root.buttons;
+            width: self.preferred-width;
+            height: root.buttons;
+            spacing: root.stacked ? 0px : root.pad;
+            for answer[i] in Clips.answers: Rectangle {
+                width: root.stacked ? 0px : button.width;
+                button := SheetAction {
+                    x: 0;
+                    y: root.stacked ? i * 38px * Theme.scale : 0px;
+                    hint: !Clips.question || Clips.answer <= 0 ? answer : {
+                        key: self.main ? @tr("Enter") : i == 0 ? @tr("Esc") : "",
+                        action: answer.action, label: answer.label, description: answer.description,
+                    };
+                    answer: i;
+                    focused: i == Clips.answer;
+                    ink: Theme.text;
+                    main: Clips.question && i == max(0, Clips.answer);
+                    limit: root.width - 2 * root.pad;
+                }
             }
         }
     }

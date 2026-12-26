@@ -2,6 +2,7 @@ use crate::clipboard::Aim;
 use crate::health::NotSaved;
 use crate::listing::{Head, Listing, Rest, Sought, Wanted, list};
 use crate::log;
+use crate::notice_queue::Cause;
 use crate::preview::{Picture, Preview};
 use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
@@ -120,7 +121,9 @@ pub enum Reply {
     Then(Call),
     /// Something else to say, mostly that it went wrong. One plain sentence without anything out of
     /// a clip, like the other two. It can name a rule, so it never goes into the log.
-    Problem(String),
+    Problem(Cause, String),
+    /// A copy is saved again, after some were not.
+    SavedAgain,
     /// The same, for copies that are lost.
     NotSaved(NotSaved, String),
     /// A copy is lost, because the history is closed and nothing is at work on it.
@@ -171,6 +174,7 @@ fn spawn_with(
         expired_until: i64::MIN,
         unsaved: VecDeque::new(),
         not_kept: 0,
+        lost: false,
         try_at: None,
         rest: None,
         pictures: Vec::new(),
@@ -214,6 +218,8 @@ struct Worker<F> {
     unsaved: VecDeque<Unsaved>,
     /// How many there was no room for while the history was closed.
     not_kept: usize,
+    /// A copy was not saved since the last one that was.
+    lost: bool,
     try_at: Option<Instant>,
     /// What the newest list came without.
     rest: Option<Rest>,
@@ -289,7 +295,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 continue;
             }
             if let Err(why) = self.work(job) {
-                (self.reply)(Reply::Problem(why));
+                (self.reply)(Reply::Problem(Cause::HistoryTrouble, why));
                 if let Some(call) = or_else {
                     (self.reply)(Reply::Then(call));
                 }
@@ -367,7 +373,7 @@ impl<F: Fn(Reply)> Worker<F> {
             // Only without `panic = "abort"`, as in the tests.
             Err(_) => {
                 let why = "The work on the history broke off, so the history is closed until Hoardling starts again";
-                (self.reply)(Reply::Problem(why.into()));
+                (self.reply)(Reply::Problem(Cause::HistoryClosed, why.into()));
             }
         }
         (self.reply)(Reply::Changed);
@@ -378,9 +384,10 @@ impl<F: Fn(Reply)> Worker<F> {
         match (&self.store, self.unsaved.len()) {
             (Some(_), _) => self.save(),
             (None, 0) => {}
-            (None, n) => (self.reply)(Reply::Problem(format!(
-                "The history is not open. Copies that wait for it: {n}"
-            ))),
+            (None, n) => (self.reply)(Reply::Problem(
+                Cause::HistoryClosed,
+                format!("The history is not open. Copies that wait for it: {n}"),
+            )),
         }
         let not_kept = mem::take(&mut self.not_kept);
         if not_kept > 0 {
@@ -389,6 +396,7 @@ impl<F: Fn(Reply)> Worker<F> {
             );
             // At the end nobody hears the reply.
             log::note("history", &lost);
+            self.lost = true;
             (self.reply)(Reply::NotSaved(NotSaved::Other, lost));
         }
     }
@@ -444,7 +452,7 @@ impl<F: Fn(Reply)> Worker<F> {
             }
             Job::Read(work) => {
                 if self.store.is_none() {
-                    (self.reply)(Reply::Problem(not_done()));
+                    (self.reply)(Reply::Problem(Cause::HistoryTrouble, not_done()));
                 }
                 (self.reply)(Reply::Then(work(self.store.as_ref())));
                 Ok(())
@@ -478,7 +486,7 @@ impl<F: Fn(Reply)> Worker<F> {
         let preview = match store.formats(id) {
             Ok(formats) => Preview::of(formats, room, waits),
             Err(e) => {
-                (self.reply)(Reply::Problem(e.to_string()));
+                (self.reply)(Reply::Problem(Cause::HistoryTrouble, e.to_string()));
                 return true;
             }
         };
@@ -536,13 +544,14 @@ impl<F: Fn(Reply)> Worker<F> {
 
     fn say(&self, sentences: impl IntoIterator<Item = String>) {
         for sentence in sentences {
-            (self.reply)(Reply::Problem(sentence));
+            (self.reply)(Reply::Problem(Cause::CopyLeftOut, sentence));
         }
     }
 
     fn capture(&mut self, clip: Capture, remarks: Vec<String>) {
         let keeps = self.at_work.as_ref().is_some_and(|w| w.keeps_copies);
         if self.store.is_none() && !keeps {
+            self.lost = true;
             return (self.reply)(Reply::NoHistory);
         }
         let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
@@ -553,7 +562,8 @@ impl<F: Fn(Reply)> Worker<F> {
                 return;
             }
             let problem = "The last copy was not saved: another program locks the history, and too much is waiting for it";
-            return (self.reply)(Reply::Problem(problem.into()));
+            self.lost = true;
+            return (self.reply)(Reply::Problem(Cause::NotSaved, problem.into()));
         }
         self.unsaved.push_back(Unsaved {
             clip,
@@ -578,16 +588,25 @@ impl<F: Fn(Reply)> Worker<F> {
             self.tidy.clip_added(Instant::now());
             (self.reply)(match added {
                 Ok(Added::New(_) | Added::Moved(_)) => {
+                    if mem::take(&mut self.lost) {
+                        (self.reply)(Reply::SavedAgain);
+                    }
                     for remark in next.remarks {
-                        (self.reply)(Reply::Problem(remark));
+                        (self.reply)(Reply::Problem(Cause::CopyLeftOut, remark));
                     }
                     Reply::Changed
                 }
-                Ok(Added::TooLarge) => Reply::Problem(format!(
-                    "The last copy was larger than {} MB, so it was not saved.",
-                    self.settings.max_clip_mb
-                )),
-                Err(e) => Reply::Problem(format!("The last copy was not saved: {e}")),
+                Ok(Added::TooLarge) => Reply::Problem(
+                    Cause::CopyNotSaved,
+                    format!(
+                        "The last copy was larger than {} MB, so it was not saved.",
+                        self.settings.max_clip_mb
+                    ),
+                ),
+                Err(e) => {
+                    self.lost = true;
+                    Reply::Problem(Cause::NotSaved, format!("The last copy was not saved: {e}"))
+                }
             });
         }
     }
@@ -687,14 +706,14 @@ impl<F: Fn(Reply)> Worker<F> {
                 if step == CleanUp::Damaged && !self.told_of_damage {
                     self.told_of_damage = true;
                     let problem = "The file of the history is damaged, so deleted text can stay in it and searches can miss clips.";
-                    (self.reply)(Reply::Problem(problem.into()));
+                    (self.reply)(Reply::Problem(Cause::HistoryDamaged, problem.into()));
                 }
             }
             Err(e) if e.may_pass() => self.tidy.try_later(Instant::now()),
             Err(e) => {
                 self.tidy.give_up();
                 let problem = format!("The history could not be cleaned up: {e}");
-                (self.reply)(Reply::Problem(problem));
+                (self.reply)(Reply::Problem(Cause::HistoryTrouble, problem));
             }
         }
     }
@@ -813,7 +832,7 @@ mod tests {
         let start = Instant::now();
         jobs.send(copy("one")).unwrap();
         match replies.recv_timeout(Duration::from_secs(20)) {
-            Ok(Reply::Problem(why)) => {
+            Ok(Reply::Problem(_, why)) => {
                 assert!(why.starts_with("The last copy was not saved: "), "{why}");
             }
             _ => panic!("nothing was said"),
@@ -844,7 +863,7 @@ mod tests {
         thread::sleep(2 * TRY_AGAIN);
         other.execute_batch("COMMIT").unwrap();
         let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(matches!(next(), Reply::Problem(why) if why.contains("without its formatting")));
+        assert!(matches!(next(), Reply::Problem(_, why) if why.contains("without its formatting")));
         assert!(matches!(next(), Reply::Changed));
 
         // An error that stays is told at once, and not after a minute.
@@ -852,7 +871,7 @@ mod tests {
         other.execute_batch(damage).unwrap();
         jobs.send(copy("two")).unwrap();
         let problem = || match next() {
-            Reply::Problem(why) => why,
+            Reply::Problem(_, why) => why,
             _ => panic!("no problem"),
         };
         // The clean-up of the start waited for the lock too, and may meet the damage first.
@@ -883,8 +902,9 @@ mod tests {
                 .unwrap();
         }
         let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(matches!(next(), Reply::Problem(why) if why.contains("too much is waiting")));
+        assert!(matches!(next(), Reply::Problem(_, why) if why.contains("too much is waiting")));
         other.execute_batch("COMMIT").unwrap();
+        assert!(matches!(next(), Reply::SavedAgain));
         for _ in 0..2 {
             assert!(matches!(next(), Reply::Changed));
         }

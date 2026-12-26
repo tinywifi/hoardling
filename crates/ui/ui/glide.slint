@@ -539,23 +539,26 @@ export component GlideFooter inherits Rectangle {
     Rectangle {
         x: root.inset;
         width: action.x - self.x - Theme.gap;
-        if !Clips.notice.is-empty: HorizontalLayout {
-            spacing: Theme.gap;
-            alignment: start;
-            Label {
-                min-width: 0px;
-                wrap: word-wrap;
-                font-weight: Clips.question ? 600 : 400;
-                text: Clips.notice;
-                accessible-live-region: polite;
-            }
-            // Cancel already occupies the primary button.
-            for n in max(0, Clips.answers.length - (Clips.question ? 1 : 0)): Hint {
-                property <int> index: n + (Clips.question ? 1 : 0);
-                strong: true;
-                focused: Clips.answer == self.index;
-                hint: Clips.answers[self.index];
-                clicked => { Clips.answered(self.index); }
+        if !Clips.notice.is-empty: TouchArea {
+            changed has-hover => { Clips.notice-pointed = self.has-hover; }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                alignment: start;
+                Label {
+                    min-width: 0px;
+                    wrap: word-wrap;
+                    font-weight: Clips.question ? 600 : 400;
+                    text: Clips.notice;
+                    accessible-live-region: polite;
+                }
+                // Cancel already occupies the primary button.
+                for n in max(0, Clips.answers.length - (Clips.question ? 1 : 0)): Hint {
+                    property <int> index: n + (Clips.question ? 1 : 0);
+                    strong: true;
+                    focused: Clips.answer == self.index;
+                    hint: Clips.answers[self.index];
+                    clicked => { Clips.answered(self.index); }
+                }
             }
         }
         if Clips.notice.is-empty && !root.empty: hints := HorizontalLayout {

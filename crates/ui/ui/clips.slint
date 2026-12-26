@@ -161,6 +161,12 @@ export global Clips {
     in-out property <int> answer: -1;
     in-out property <bool> question;
     callback answered(index: int);
+    // Each look sets it while the pointer is on its notice.
+    in-out property <bool> notice-pointed;
+    // Somebody reads the notice or is about to use it, so its time stands still.
+    out property <bool> reading: root.held || root.notice-pointed || root.answer >= 0;
+    callback reading-changed();
+    changed reading => { root.reading-changed(); }
     changed question => { root.answer = root.question ? 0 : -1; }
     // The large preview was asked for, in the looks that have none beside the list.
     in-out property <bool> previewing;

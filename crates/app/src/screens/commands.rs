@@ -3,6 +3,7 @@ use crate::commands::{self, Here};
 use crate::direction::is_rtl;
 use crate::help::{self, Cost};
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::palette::{self, Applies, Palette};
 use crate::view::View;
 use crate::{Hit, KeyHint, MainWindow, PickRow, Screen, cues};
@@ -211,7 +212,7 @@ impl Choice {
     fn chosen(self: &Rc<Self>, view: &Rc<View>, id: &str, typed: &str) {
         match (self.then)(view, id, typed) {
             Ok(()) => view.done_with(self),
-            Err(why) => view.tell(&why),
+            Err(why) => view.tell(Cause::CommandRefused, &why),
         }
     }
 }

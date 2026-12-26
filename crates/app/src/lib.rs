@@ -24,6 +24,7 @@ pub mod lang;
 pub mod listing;
 pub mod log;
 pub mod notice_queue;
+mod notice_view;
 pub mod notices;
 pub mod opening;
 pub mod palette;

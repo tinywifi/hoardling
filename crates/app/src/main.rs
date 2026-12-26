@@ -5,6 +5,7 @@ use hoardling::cli_output;
 use hoardling::data_folder::HISTORY;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
+use hoardling::notice_queue::Cause;
 use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
@@ -126,7 +127,8 @@ fn follow(started: Result<Arc<Gate>, String>, server: Server) {
     };
     if let Err(e) = listening {
         view::post(Box::new(move |view| {
-            view.tell(&format!("The command line cannot reach Hoardling: {e}."));
+            let why = format!("The command line cannot reach Hoardling: {e}.");
+            view.tell(Cause::CommandLine, &why);
         }));
     }
 }
@@ -161,13 +163,14 @@ fn start(
     let view = View::new(dir, opened.store, loaded, platform, view::post)
         .map_err(|e| format!("Hoardling cannot start: {e}"))?;
     if let Some(notice) = notice {
-        view.tell(notice);
+        view.tell(Cause::Started, notice);
     }
     if let Some(old) = opened.recovered_from {
-        view.tell(&format!(
+        let new = format!(
             "The history was damaged, so this is a new one. The damaged file is now {}.",
             old.display()
-        ));
+        );
+        view.tell(Cause::NewHistory, &new);
     }
     view.install();
     view.watch_the_session();
@@ -180,7 +183,8 @@ fn start(
             view::post(Box::new(|view| view.on_login_entry(found)));
         });
         if let Err(e) = asked {
-            view.tell(&format!("The start at login could not be checked: {e}."));
+            let why = format!("The start at login could not be checked: {e}.");
+            view.tell(Cause::LoginNotChecked, &why);
         }
     }
     if hidden {

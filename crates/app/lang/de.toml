@@ -51,6 +51,18 @@ group-delete-ask = "Die Gruppe „{group}“ löschen?"
 group-delete-all = "Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen."
 group-deleted = "„{group}“ gelöscht. Rückgängig holt sie zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
 
+[say.notices]
+paused = "Die Aufzeichnung ist angehalten."
+resume = "Aufzeichnung fortsetzen"
+status = "Status anzeigen"
+settings = "Einstellungen"
+undo = "Rückgängig"
+cancel = "Abbrechen"
+
+[say.notices.more]
+one = "{count} weiterer Hinweis"
+other = "{count} weitere Hinweise"
+
 [say.group-title-move-clips]
 one = "{count} Clip in eine Gruppe verschieben"
 other = "{count} Clips in eine Gruppe verschieben"

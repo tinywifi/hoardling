@@ -557,35 +557,38 @@ export component InsetBody inherits Rectangle {
         height: min(parent.height - 2 * root.pad, max(2, ceil(message.preferred-height / Theme.row) + 1) * Theme.row);
         y: !root.full && history.selection-bottom > parent.height - 2 * root.pad - self.height ? root.pad : parent.height - root.pad - self.height;
         background: Theme.list;
-        TouchArea { }
-        Rectangle { height: Theme.stroke; y: 0; background: Theme.line; }
-        Flickable {
-            y: 0;
-            height: parent.height - Theme.row;
-            content-height: max(self.height, message.preferred-height);
-            message := Label {
-                x: notice.edge;
-                width: notice.width - 2 * self.x;
-                text: Clips.notice;
-                wrap: word-wrap;
-                accessible-live-region: polite;
+        TouchArea {
+            changed has-hover => { Clips.notice-pointed = self.has-hover; }
+            TouchArea { }
+            Rectangle { height: Theme.stroke; y: 0; background: Theme.line; }
+            Flickable {
+                y: 0;
+                height: parent.height - Theme.row;
+                content-height: max(self.height, message.preferred-height);
+                message := Label {
+                    x: notice.edge;
+                    width: notice.width - 2 * self.x;
+                    text: Clips.notice;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
             }
-        }
-        HorizontalLayout {
-            x: notice.edge - 4px * Theme.scale;
-            y: parent.height - Theme.row;
-            height: Theme.row;
-            width: parent.width - 2 * self.x;
-            spacing: Theme.double-gap;
-            alignment: start;
-            for option[i] in Clips.answers: Action {
-                width: self.natural;
-                key: option.key;
-                label: option.action;
-                strong: !Clips.question;
-                current: Clips.answer == i;
-                ink: Clips.question && i > 0 ? Theme.danger : Theme.text;
-                invoked => { Clips.answered(i); }
+            HorizontalLayout {
+                x: notice.edge - 4px * Theme.scale;
+                y: parent.height - Theme.row;
+                height: Theme.row;
+                width: parent.width - 2 * self.x;
+                spacing: Theme.double-gap;
+                alignment: start;
+                for option[i] in Clips.answers: Action {
+                    width: self.natural;
+                    key: option.key;
+                    label: option.action;
+                    strong: !Clips.question;
+                    current: Clips.answer == i;
+                    ink: Clips.question && i > 0 ? Theme.danger : Theme.text;
+                    invoked => { Clips.answered(i); }
+                }
             }
         }
     }
