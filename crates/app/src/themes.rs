@@ -358,6 +358,73 @@ impl Theme {
     }
 }
 
+// The anonymous Slint struct has its fields in alphabetical order: edge, fine, ink, swap.
+fn resolve_dye(fill: Color, dark: bool, grounds: [Color; 5]) -> (Color, Color, Color, bool) {
+    let rgb = |c: Color| [c.red(), c.green(), c.blue()].map(f64::from);
+    let y = |c| luminance(rgb(c)) + 0.05;
+    let ratio = |a: f64, b: f64| a.max(b) / a.min(b);
+    let ink = |v: f64| {
+        if v * v >= 0.05 * 1.05 {
+            Color::from_rgb_u8(0, 0, 0)
+        } else {
+            Color::from_rgb_u8(255, 255, 255)
+        }
+    };
+    let setup = if dark {
+        [0x20262e, 0x161c24]
+    } else {
+        [0xffffff, 0xedf2f7]
+    };
+    let mut limiting = if dark { 0. } else { 1.05 };
+    let mut edge = fill;
+    let value = y(fill);
+    for ground in grounds
+        .into_iter()
+        .chain(setup.map(|c| Color::from(solid(c))))
+    {
+        let back = y(ground);
+        limiting = if dark {
+            back.max(limiting)
+        } else {
+            back.min(limiting)
+        };
+        if ratio(value, back) < STATE_CONTRAST {
+            edge = ink(back);
+        }
+    }
+    let mut fine = fill;
+    if ratio(value, limiting) < TEXT_CONTRAST {
+        // At fixed HSL hue and saturation each channel's distance from lightness
+        // scales with min(L, 1-L). Work in byte units until rounding.
+        let [r, g, b] = rgb(fill);
+        let light = (r.min(g).min(b) + r.max(g).max(b)) / 2.;
+        let span = |l: f64| l.min(255. - l);
+        let slope = rgb(fill).map(|v| {
+            if span(light) == 0. {
+                0.
+            } else {
+                (v - light) / span(light)
+            }
+        });
+        fine = ink(limiting);
+        let mut good = f64::from(fine.red());
+        let mut bad = light;
+        for _ in 0..12 {
+            let mid = (good + bad) / 2.;
+            let [r, g, b] = slope.map(|s| (mid + s * span(mid)).round_ties_even() as u8);
+            let candidate = Color::from_rgb_u8(r, g, b);
+            if ratio(y(candidate), limiting) >= TEXT_CONTRAST {
+                good = mid;
+                fine = candidate;
+            } else {
+                bad = mid;
+            }
+        }
+    }
+    let swap = ratio(value, y(Color::from_rgb_u8(255, 211, 105))) < STATE_CONTRAST;
+    (edge, fine, ink(value), swap)
+}
+
 pub fn apply(window: &MainWindow, settings: &Settings) {
     let t = window.global::<crate::Theme>();
     t.set_look(match settings.look {
@@ -369,6 +436,16 @@ pub fn apply(window: &MainWindow, settings: &Settings) {
         Look::Inset => LookName::Inset,
     });
     let system = hoardling_sys::contrast::read();
+    t.on_resolve_dye(|fill, dark, sheet, list, hover, marked, key| {
+        resolve_dye(fill, dark, [sheet, list, hover, marked, key])
+    });
+    t.set_dye(
+        settings
+            .accent
+            .rgb(system.accent)
+            .map(|[r, g, b]| Color::from_rgb_u8(r, g, b))
+            .unwrap_or_default(),
+    );
     t.set_scale(system.text_scale);
     t.set_hc(system.high);
     t.set_file(FileColours::default());

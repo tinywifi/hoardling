@@ -96,7 +96,7 @@ component Field inherits Described {
         width: parent.width + 2 * Theme.gap;
         border-radius: Theme.radius;
         border-width: 2px;
-        border-color: Theme.accent;
+        border-color: Theme.dyed ? Theme.focus : Theme.accent;
     }
 
     if !root.focused: Rectangle {
@@ -198,7 +198,7 @@ component Toggle inherits Described {
         border-radius: Theme.radius;
         // The line says it as well, for whoever cannot tell the colours apart.
         border-width: root.focused ? 2px : root.on ? 1px : 0;
-        border-color: root.focused ? Theme.accent : Theme.quiet;
+        border-color: root.focused ? Theme.focus : Theme.quiet;
         background: root.on ? Theme.marked : root.pointed ? Theme.hover : transparent;
     }
 

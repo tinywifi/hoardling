@@ -397,7 +397,7 @@ component Scrolled inherits Described {
         height: parent.height + 4px;
         border-radius: Theme.radius;
         border-width: scope.has-focus ? 2px : 0;
-        border-color: Theme.accent;
+        border-color: Theme.dyed ? Theme.focus : Theme.accent;
     }
 
     ScrollMark {

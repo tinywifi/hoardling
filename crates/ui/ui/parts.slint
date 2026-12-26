@@ -387,8 +387,8 @@ export component Switch inherits Part {
             Rectangle {
                 height: Theme.row * 0.64;
                 border-radius: self.height / 2;
-                border-width: 1px;
-                border-color: root.on && Theme.outline && !root.locked ? Theme.on-accent : root.ink;
+                border-width: root.on && Theme.dyed && Theme.outline && !root.locked ? 2px : 1px;
+                border-color: root.on && Theme.outline && !root.locked ? Theme.outline-ink : root.ink;
                 background: root.on ? root.ink : transparent;
 
                 Rectangle {
@@ -408,8 +408,8 @@ export component Selection inherits Rectangle {
     in property <color> ground: transparent;
     border-radius: Theme.row-radius;
     background: chosen ? Theme.selected : ground;
-    border-width: chosen && Theme.outline ? Theme.stroke : 0;
-    border-color: Theme.on-selected;
+    border-width: chosen && !Theme.bookmark && Theme.outline ? (Theme.dyed ? 2px : Theme.stroke) : 0;
+    border-color: Theme.outline-ink;
 
     if chosen && Theme.bookmark: Rectangle {
         x: 0;
@@ -1607,8 +1607,8 @@ export component Button inherits Part {
                         width: parent.width - 2 * self.inset;
                         height: parent.height - 2 * self.inset;
                         border-radius: max(0px, Theme.field-radius - self.inset);
-                        border-width: Theme.outline ? Theme.stroke : 0;
-                        border-color: Theme.on-accent;
+                        border-width: Theme.outline ? (Theme.dyed ? 2px : Theme.stroke) : 0;
+                        border-color: Theme.outline-ink;
                         background: Theme.hc ? Theme.accent : Theme.accent.mix(root.pressed-into, face.pressed ? 0.76 : face.has-hover ? 0.88 : 1);
                     }
                 }

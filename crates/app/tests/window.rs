@@ -1969,6 +1969,103 @@ fn the_shared_parts_keep_their_contrast_in_every_look() {
 }
 
 #[test]
+fn accents_keep_text_and_edges_visible_on_all_the_grounds() {
+    use hoardling::settings::{Look, Settings};
+    let fixture = Fixture::new(clips(1));
+    let t = fixture.window.global::<Theme>();
+    let rgb = Color::from_rgb_u8;
+    for look in Look::ALL {
+        hoardling::themes::apply(
+            &fixture.window,
+            &Settings {
+                look,
+                ..Settings::default()
+            },
+        );
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            t.set_wanted(scheme);
+            t.set_dye(Color::default());
+            let pairs = match look {
+                Look::Sheet => [(0x00569f, 0x00569f), (0x8ed0ff, 0x8ed0ff)],
+                Look::Menu => [(0x96134f, 0x96134f), (0xa01a57, 0xf7acc9)],
+                Look::Workbench => [(0x48698a, 0x285a8b), (0x3f6080, 0xffd369)],
+                Look::Glide => [(0x1756a7, 0x1756a7), (0xaed2ff, 0xaed2ff)],
+                Look::Still => [(0x64399d, 0x64399d), (0xe2d3ff, 0xe2d3ff)],
+                Look::Inset => [(0x30332f, 0x30332f), (0xdee2da, 0xdee2da)],
+            };
+            let (fill, fine) = pairs[usize::from(scheme == ColorScheme::Dark)];
+            assert_eq!(t.get_accent().as_argb_encoded() & 0xffffff, fill);
+            assert_eq!(t.get_focus().as_argb_encoded() & 0xffffff, fine);
+            let extra = if scheme == ColorScheme::Dark {
+                [rgb(32, 38, 46), rgb(22, 28, 36), rgb(54, 67, 83)]
+            } else {
+                [rgb(255, 255, 255), rgb(237, 242, 247), rgb(241, 245, 249)]
+            };
+            let grounds = [
+                t.get_sheet(),
+                t.get_list(),
+                t.get_hover(),
+                t.get_marked(),
+                extra[0],
+                extra[1],
+                if look == Look::Sheet {
+                    extra[2]
+                } else {
+                    extra[1]
+                },
+            ];
+            let danger = t.get_danger();
+            let found = t.get_found();
+            let check = |fill| {
+                t.set_dye(fill);
+                assert_eq!(t.get_accent(), fill);
+                if look == Look::Workbench {
+                    let strip = if t.get_swap_enter() {
+                        rgb(20, 32, 43)
+                    } else {
+                        rgb(255, 211, 105)
+                    };
+                    assert!(contrast(strip, fill) >= 3.);
+                }
+                assert_eq!(t.get_danger(), danger);
+                assert_eq!(t.get_found(), found);
+                assert!(contrast(t.get_on_accent(), fill) >= 4.5);
+                for ground in grounds {
+                    assert!(
+                        contrast(t.get_focus(), ground) >= 4.5,
+                        "{look:?} {scheme:?} {fill:?} {ground:?}"
+                    );
+                    assert!(contrast(t.get_outline_ink(), ground) >= 3.);
+                }
+            };
+            for r in (0..=255).step_by(30) {
+                for g in (0..=255).step_by(30) {
+                    for b in (0..=255).step_by(30) {
+                        check(rgb(r, g, b));
+                    }
+                }
+            }
+            for &(_, value) in hoardling::settings::Accent::DYES {
+                let [_, r, g, b] = value.to_be_bytes();
+                check(rgb(r, g, b));
+            }
+            for fill in [
+                danger,
+                rgb(255, 255, 255),
+                rgb(255, 255, 0),
+                rgb(119, 119, 119),
+                rgb(128, 128, 128),
+            ] {
+                check(fill);
+            }
+            t.set_hc(true);
+            assert_eq!(t.get_accent(), t.get_highlight());
+            t.set_hc(false);
+        }
+    }
+}
+
+#[test]
 fn version_one_files_keep_their_colours_over_each_look() {
     use hoardling::settings::{Look, Settings};
     use hoardling::themes::{Base, built_in};
@@ -1978,10 +2075,13 @@ fn version_one_files_keep_their_colours_over_each_look() {
         for name in ["night", "pale"] {
             let settings = Settings {
                 look,
+                accent: hoardling::settings::Accent::System,
                 theme_file: Some(format!("tests/themes/{name}.toml")),
                 ..Settings::default()
             };
             hoardling::themes::apply(&fixture.window, &settings);
+            t.set_dye(Color::from_rgb_u8(255, 255, 0));
+            assert_ne!(t.get_accent(), t.get_dye());
             let row = t.get_row();
             assert_eq!(t.get_selected(), t.get_accent());
             assert!(!t.get_bookmark());

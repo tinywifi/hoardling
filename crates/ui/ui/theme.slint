@@ -20,6 +20,14 @@ struct LookStyle {
 export global Theme {
     in property <LookName> look: LookName.sheet;
     in property <FileColours> file;
+    // Slint caches this binding across rows and paints, including system light/dark changes.
+    in property <color> dye;
+    pure callback resolve-dye(color, bool, color, color, color, color, color) -> { edge: color, fine: color, ink: color, swap: bool };
+    out property <bool> dyed: !custom && !hc && dye != transparent;
+    property <{ edge: color, fine: color, ink: color, swap: bool }> resolved:
+        resolve-dye(dye, dark, sheet, list, hover, marked,
+            look == LookName.sheet ? (dark ? #364353 : #f1f5f9) : sheet);
+    out property <bool> swap-enter: dyed && resolved.swap;
     in property <bool> hc;
     in property <float> scale: 1;
     in property <color> window-ground: #000;
@@ -111,21 +119,22 @@ export global Theme {
     out property <color> line: hc ? window-ink : custom ? file.line : style.line;
     out property <color> hover: hc ? window-ground : custom ? file.hover : style.hover;
     out property <color> marked: hc ? window-ground : custom ? file.marked : style.marked;
-    out property <color> accent: hc ? highlight : custom ? file.accent : style.accent;
-    out property <color> on-accent: hc ? highlight-ink : custom ? file.on-accent : style.on-accent;
+    out property <color> accent: hc ? highlight : custom ? file.accent : dyed ? dye : style.accent;
+    out property <color> on-accent: hc ? highlight-ink : custom ? file.on-accent : dyed ? resolved.ink : style.on-accent;
     out property <color> match: hc ? window-ink : custom ? file.found : style.match;
     out property <color> danger: hc ? window-ink : custom ? file.danger : style.danger;
     out property <color> native-danger: style.danger;
     out property <color> control-line: custom ? file.control-line : line;
     out property <color> mark: custom ? file.mark : control-line;
-    out property <color> focus: hc ? ring : custom ? file.focus
+    out property <color> focus: hc ? ring : custom ? file.focus : dyed ? resolved.fine
         : style.fine == transparent ? accent : style.fine;
-    out property <bool> bookmark: !custom && !hc && (look == LookName.sheet || look == LookName.glide || look == LookName.still);
-    out property <bool> outline: !custom && !hc && dark && (menu || workbench);
+    out property <bool> bookmark: !custom && !hc && (look == LookName.sheet || (!dyed && (look == LookName.glide || look == LookName.still)));
+    out property <bool> outline: dyed ? resolved.edge != accent : !custom && !hc && dark && (menu || workbench);
+    out property <color> outline-ink: dyed ? resolved.edge : outline ? on-accent : accent;
     out property <color> selected: !bookmark ? accent : style.tint == transparent ? sheet : style.tint;
     out property <color> on-selected: !bookmark ? on-accent : style.tint-ink == transparent ? text : style.tint-ink;
     out property <color> on-match: hc ? window-ground : custom || style.match-ink == transparent ? text : style.match-ink;
-    out property <color> caret: bookmark ? accent : text;
+    out property <color> caret: bookmark ? focus : text;
     out property <color> digit: menu ? focus : text;
     out property <color> knot: menu ? digit : text;
 
