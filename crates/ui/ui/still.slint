@@ -1,14 +1,362 @@
 import { Theme } from "theme.slint";
-import { Clips } from "clips.slint";
-import { ClipList } from "sheet.slint";
+import { Label, QuietLabel, Selection } from "parts.slint";
+import { ListView, ScrollMark } from "list.slint";
+import { ClipRow, Clips, Found, KeyHint, Preview, PreviewKind, Span } from "clips.slint";
+import { Knot } from "marks.slint";
+import { TextTools } from "text.slint";
 
-export component StillPage inherits ClipList {
-    extra: 2 * Theme.row;
+// Inputs to move to Clips when the arrangements are joined.
+export global Still {
+    in-out property <bool> enlarged;
+    in property <int> picked;
+    pure callback pick-number(string) -> string;
+    in property <[Span]> source-matches;
+    in property <string> second;
+    in property <int> kept;
+    in property <bool> kept-only;
+    in property <KeyHint> clear;
+    in property <KeyHint> close;
+    out property <length> step: 33px * Theme.scale;
+    out property <length> open: (Clips.rows[Clips.selected].kind == PreviewKind.image ? 212px : 80px) * Theme.scale;
+    out property <color> ink: Theme.bookmark ? Theme.focus : Theme.on-selected;
+    out property <color> quiet: Theme.bookmark ? Theme.quiet : Theme.on-selected;
+}
+
+component Action inherits TouchArea {
+    in property <KeyHint> hint;
+    in property <bool> primary;
+    callback run();
+    accessible-role: button;
+    accessible-label: hint.action;
+    accessible-description: hint.key;
+    accessible-action-default => { root.run(); }
+    clicked => { root.run(); }
+    in property <length> room: 10000px;
+    width: min(root.room, key.width + words.preferred-width + 8px * Theme.scale);
+    key := Rectangle {
+        x: 0;
+        width: label.preferred-width + 12px * Theme.scale;
+        height: 22px * Theme.scale;
+        border-radius: 5px * Theme.scale;
+        background: root.primary ? (Theme.bookmark ? Theme.accent : Theme.on-selected) : transparent;
+        label := QuietLabel {
+            accessible-role: none;
+            text: root.hint.key;
+            font-weight: 600;
+            color: root.primary ? (Theme.bookmark ? Theme.on-accent : Theme.selected) : Still.quiet;
+        }
+    }
+    words := QuietLabel {
+        accessible-role: none;
+        x: key.width + 8px * Theme.scale;
+        width: max(0px, parent.width - self.x);
+        text: root.hint.action;
+        font-weight: root.primary ? 600 : 400;
+        color: root.primary ? Still.ink : Still.quiet;
+    }
+    if self.has-hover: Rectangle {
+        x: words.x;
+        y: (parent.height + Theme.small) / 2;
+        width: words.width;
+        height: Theme.stroke;
+        background: words.color;
+    }
+}
+
+component Symbol inherits Rectangle {
+    in property <ClipRow> data;
+    in property <color> ink;
+    in property <string> number;
+    width: 20px * Theme.scale;
+    height: self.width;
+    if !number.is-empty: Label {
+        accessible-role: none;
+        text: root.number;
+        color: root.ink;
+        font-size: 16px * Theme.scale;
+        font-weight: 600;
+    }
+    if number.is-empty && data.kind == PreviewKind.image: Image {
+        accessible-role: none;
+        source: root.data.thumbnail;
+        width: 32px * Theme.scale;
+        height: parent.height;
+        image-fit: cover;
+    }
+    if number.is-empty && data.kind == PreviewKind.colour: Rectangle {
+        width: 18px * Theme.scale;
+        height: self.width;
+        border-radius: 5px * Theme.scale;
+        border-width: Theme.stroke;
+        border-color: root.ink;
+        background: root.data.colour;
+    }
+    if number.is-empty && data.kind != PreviewKind.colour && data.kind != PreviewKind.image: Path {
+        viewbox-width: 20;
+        viewbox-height: 20;
+        stroke: root.ink;
+        stroke-width: 1.55px * Theme.scale;
+        stroke-line-cap: round;
+        commands: root.data.kind == PreviewKind.code ? "M6 6L2 10L6 14M14 6L18 10L14 14M12 3L8 17"
+            : root.data.kind == PreviewKind.files ? "M7 2.5H13L17 6.5V14H7ZM13 3V7H16M4 6V17H13"
+            : root.data.line.starts-with("https://") || root.data.line.starts-with("http://") ? "M8 6H5.5A4 4 0 0 0 5.5 14H8M12 6H14.5A4 4 0 0 1 14.5 14H12M6 10H14"
+            : "M3 5H17M3 10H14M3 15H10";
+    }
+}
+
+component Entry inherits Rectangle {
+    in property <ClipRow> data;
+    in property <int> index;
+    in property <bool> selected;
+    in property <string> number;
+    property <bool> picture: selected && data.kind == PreviewKind.image;
+    property <bool> code: data.kind == PreviewKind.code;
+    property <float> s: Theme.scale;
+    property <color> quiet: selected ? Still.quiet : Theme.quiet;
+    property <string> source: data.source + (data.source.is-empty || data.age.is-empty ? "" : ", ") + data.age + data.age-unit;
+    changed data => { }
+    Selection {
+        chosen: root.selected;
+        ground: root.data.marked ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+    }
+    if !picture || !number.is-empty: Symbol {
+        x: 10px * root.s;
+        y: root.selected ? 8px * root.s : (parent.height - self.height) / 2;
+        data: root.data;
+        ink: root.selected ? Still.ink : !root.number.is-empty ? Theme.focus : Theme.quiet;
+        number: root.number;
+    }
+    if picture: Image {
+        x: (root.number.is-empty ? 14px : 44px) * root.s;
+        y: 12px * root.s;
+        width: max(0px, line.x - self.x - 16px * root.s);
+        height: 160px * root.s;
+        source: root.data.thumbnail;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    if data.matches.length > 0: Found {
+        x: line.x;
+        y: line.y;
+        width: line.width;
+        height: line.height;
+        spans: root.data.matches;
+        text: line.text;
+        font-family: line.font-family;
+        font-size: line.font-size;
+        cut: line.preferred-width > line.width;
+        ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : Theme.found;
+    }
+    line := Label {
+        x: root.picture ? min(286px * root.s, parent.width * 0.6) : 44px * root.s;
+        y: root.selected ? (root.picture ? 12px : 7px) * root.s : 0px;
+        width: max(0px, more.x - self.x - 6px * root.s);
+        height: root.selected ? (root.picture || !Still.second.is-empty || Still.picked > 1 ? 20px : 39px) * root.s : parent.height;
+        accessible-role: none;
+        text: root.data.line;
+        color: root.selected ? Theme.on-selected : Theme.text;
+        font-family: root.code ? Theme.code-font : "";
+        font-size: root.code ? Theme.small : root.selected ? 15px * root.s : Theme.body;
+        font-weight: root.selected && !root.code ? 600 : 400;
+        wrap: root.selected && self.height > 20px * root.s ? word-wrap : no-wrap;
+    }
+    more := QuietLabel {
+        x: (root.selected ? parent.width - 14px * root.s : min(app.x - 8px * root.s, parent.width - 132px * root.s)) - self.width - (root.data.pinned ? 26px * root.s : 0px);
+        y: line.y;
+        height: line.height;
+        text: root.data.more.is-empty ? "" : "+" + root.data.more;
+        color: root.quiet;
+        accessible-role: none;
+    }
+    if data.pinned: Knot {
+        x: more.x + more.width + 6px * root.s;
+        y: line.y + (line.height - self.height) / 2;
+        ink: root.quiet;
+        accessible-role: none;
+    }
+    app := QuietLabel {
+        visible: !root.selected;
+        x: age.x - self.width - 10px * root.s;
+        width: min(110px * root.s, self.preferred-width);
+        text: root.data.source;
+        accessible-role: none;
+    }
+    age := QuietLabel {
+        visible: !root.selected;
+        x: parent.width - self.width - 12px * root.s;
+        text: root.data.age + root.data.age-unit;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        property <KeyboardModifiers> held;
+        pointer-event(event) => { self.held = event.modifiers; }
+        clicked => { Clips.click(root.index, self.held); }
+    }
+    if selected: Rectangle {
+        if root.picture || !Still.second.is-empty || Still.picked > 1: Label {
+            x: line.x;
+            y: line.y + line.height;
+            height: 19px * root.s;
+            width: line.width;
+            accessible-role: none;
+            text: Still.picked > 1 ? @tr("{} clips, in the order you picked them", Still.picked)
+                : root.picture ? root.data.size : Still.second;
+            color: root.quiet;
+            font-size: root.code || root.picture ? Theme.small : Theme.body;
+            font-family: root.code ? Theme.code-font : "";
+        }
+        if Still.picked <= 1: Rectangle {
+            x: line.x;
+            y: root.picture ? 68px * root.s : paste.y;
+            width: max(0px, (root.picture ? parent.width : paste.x) - self.x - 8px * root.s);
+            height: paste.height;
+            if Still.source-matches.length > 0: Found {
+                spans: Still.source-matches;
+                text: root.source;
+                font-size: Theme.small;
+                ink: Theme.bookmark ? Theme.found : Theme.found-on-accent;
+            }
+            QuietLabel {
+                width: parent.width;
+                text: root.source;
+                color: root.quiet;
+                accessible-role: none;
+            }
+        }
+        if Still.picked > 1: Action {
+            x: line.x;
+            y: paste.y;
+            height: paste.height;
+            visible: self.x + self.width < paste.x;
+            hint: Still.clear;
+            run => { Clips.command("clear"); }
+        }
+        paste := Action {
+            x: parent.width - self.width - 14px * root.s;
+            y: parent.height - 36px * root.s;
+            height: 34px * root.s;
+            primary: true;
+            room: parent.width - 28px * root.s;
+            hint: Clips.keys[0];
+            run => { Clips.chosen(root.index, false); }
+        }
+    }
+}
+
+component History inherits Rectangle {
+    property <length> extra: Still.open - Still.step;
+    property <int> last-index: Clips.rows.length - 1;
+    property <int> current: root.last-index - Clips.selected;
+    property <int> capacity: max(1, floor((root.height - root.extra) / Still.step));
+    // How many rows the list has built so far, and the same once they have their place.
+    property <int> built;
+    property <int> placed;
+    changed built => {
+        root.placed = root.built;
+        Clips.asked += 1;
+    }
+
+    property <int> reveals: Clips.reveals;
+    property <int> page: root.capacity;
+    changed page => { Clips.page = root.page; }
+    changed reveals => { root.show-selection(); }
     init => {
-        Clips.preview-width = 0phx;
-        Clips.preview-height = 0phx;
-        Clips.wants-preview = false;
-        Clips.search-left = Theme.edge;
+        Clips.page = root.page;
+        root.show-selection();
+    }
+
+    function show-selection() {
+        // The rows beside it stay in view too, so that the selection keeps clear of both edges.
+        clips.ensure-row-visible(max(root.current - 1, 0), ScrollBehavior.instant);
+        clips.ensure-row-visible(min(root.current + 1, Clips.rows.length - 1), ScrollBehavior.instant);
+        // An expanded row can leave too little room for its neighbours.
+        if root.extra > 0px {
+            clips.ensure-row-visible(root.current, ScrollBehavior.instant);
+        }
+        Clips.asked += 1;
+    }
+
+    function note-edges(first: int, last: int) {
+        if first >= 0 {
+            Clips.last-row = root.last-index - first;
+        }
+        if last >= 0 {
+            Clips.first-row = root.last-index - last;
+        }
+    }
+
+    clips := ListView {
+        height: min(Clips.rows.length, root.capacity) * Still.step + root.extra;
+        y: parent.height - self.height;
+        accessible-role: list;
+        accessible-label: @tr("Clips");
+        accessible-item-count: Clips.rows.length;
+        flicked => { Clips.follow = false; }
+
+        for slot[index] in Clips.rows.length: row := VerticalLayout {
+            property <int> position: root.last-index - index;
+            property <ClipRow> item: Clips.rows[self.position];
+            // Counted from the upper edge of the list, where a new row is until the list has placed it.
+            property <length> top: self.y + clips.content-y;
+            property <length> end: self.top + self.height;
+            property <int> serial;
+            property <bool> placed: root.placed >= self.serial;
+            // The rows at both edges know whether they are cut there. A pixel does not count.
+            property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
+            property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == Clips.rows.length - 1) ? (self.top + entry.y + entry.height < clips.height + 1px ? index : index - 1) : -1;
+            width: clips.width;
+            init => {
+                root.built += 1;
+                self.serial = root.built;
+            }
+            changed first => { root.note-edges(self.first, self.last); }
+            changed last => { root.note-edges(self.first, self.last); }
+            // One that gives its place up later than the next one takes it leaves the old number.
+            property <int> asked: Clips.asked;
+            changed asked => { root.note-edges(self.first, self.last); }
+
+            entry := Entry {
+                data: row.item;
+                index: row.position;
+                height: self.selected ? Still.open : Still.step;
+                selected: row.position == Clips.selected;
+                number: Clips.control-held && Clips.numbered && row.position >= Clips.first-row
+                    && row.position <= Clips.last-row ? Clips.row-keys[row.position - Clips.first-row]
+                    : row.item.marked ? Still.pick-number(row.item.id) : "";
+                accessible-role: list-item;
+                accessible-label: Clips.label-of(row.item);
+                accessible-item-index: row.position;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.selected || row.item.marked;
+                accessible-action-default => {
+                    Clips.pick(row.position, { shift: false });
+                    Clips.chosen(row.position, false);
+                }
+            }
+        }
+    }
+    ScrollMark {
+        x: parent.width - Theme.rail + 8px * Theme.scale;
+        width: Theme.rail;
+        height: clips.height;
+        inset: 2px;
+        view: clips.height;
+        content: clips.content-height;
+        offset <=> clips.content-y;
+        dragged => { Clips.follow = false; }
+    }
+}
+
+export component StillPage inherits Rectangle {
+    init => {
+        Clips.search-left = 52px * Theme.scale;
         Clips.search-right = Theme.gap;
+        Clips.wants-preview = false;
+    }
+    History {
+        x: 8px * Theme.scale;
+        width: parent.width - 2 * self.x;
+        y: 0;
+        height: parent.height - self.x;
     }
 }
