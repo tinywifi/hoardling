@@ -1056,7 +1056,7 @@ fn a_history_that_is_opened_again_shows_its_preview_again() {
     let path = dir.path().join("history.db");
     let mut store = Store::open(&path).unwrap().store;
     store.add(&capture("the clip")).unwrap();
-    let app = App::with(store, Settings::default());
+    let app = App::with(store, sheet());
     app.view.open();
     app.until("the preview", |app| app.previewed() == "the clip");
     drop(reopen(&app, Store::open(&path).unwrap().store));

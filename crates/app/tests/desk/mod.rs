@@ -143,7 +143,7 @@ impl App {
         for text in texts {
             store.add(&capture(text)).unwrap();
         }
-        let app = App::with(store, Settings::default());
+        let app = App::with(store, sheet());
         app.view.on_event(HOTKEY);
         app.until("the rows", |app| app.lines().len() == texts.len());
         app
