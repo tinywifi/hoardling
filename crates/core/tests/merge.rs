@@ -1,6 +1,6 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Format, GroupId, HotkeyTarget, Incoming, Origin, Pin, Skipped,
-    Store, lock, merge,
+    Added, Capture, ClipId, Error, Format, GroupId, HotkeyTarget, Incoming, Origin, Pin, Query,
+    Skipped, Store, lock, merge,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -197,23 +197,62 @@ fn original_file_is_unchanged() {
 }
 
 #[test]
-fn a_history_of_the_first_layout_is_read() {
+fn a_history_of_an_older_layout_is_read() {
+    let first = include_str!("fixtures/layout-1.sql");
+    let second = concat!(
+        include_str!("fixtures/layout-1.sql"),
+        include_str!("fixtures/layout-2.sql")
+    );
+    for (layout, listed, sql) in [(1, "", first), (2, "WHERE deleted_at IS NULL", second)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(sql).unwrap();
+        let number = |conn: &Connection, sql: &str| -> i64 {
+            conn.query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+        let clips = number(&old, &format!("SELECT count(*) FROM clips {listed}"));
+        drop(old);
+        let mut store = ours(dir.path());
+        assert_eq!(merge_all(&mut store, &path), (clips as u64, 0));
+        let version = number(&Connection::open(&path).unwrap(), "PRAGMA user_version");
+        assert_eq!(version, layout);
+    }
+}
+
+#[test]
+fn apps_are_found_by_their_names_after_a_merge() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("old.db");
-    let old = Connection::open(&path).unwrap();
-    old.execute_batch(include_str!("fixtures/layout-1.sql"))
+    let path = theirs(dir.path());
+    let mut their_store = open(&path);
+    for (app, name) in [
+        ("org.a", "Letters"),
+        ("org.b", "Pictures"),
+        ("org.c", "Notes"),
+    ] {
+        let mut copy = clip(&[("text/plain", app.as_bytes())], 500);
+        copy.source_app = Some(app.into());
+        their_store.add(&copy).unwrap();
+        their_store.set_app_name(app, name).unwrap();
+    }
+    their_store
+        .set_app_name("org.c", &"n".repeat(70_000))
         .unwrap();
-    let clips: i64 = old
-        .query_row("SELECT count(*) FROM clips", [], |r| r.get(0))
-        .unwrap();
-    drop(old);
+    drop(their_store);
+
     let mut store = ours(dir.path());
-    assert_eq!(merge_all(&mut store, &path), (clips as u64, 0));
-    let version: i64 = Connection::open(&path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 1);
+    // What this computer calls it stays.
+    store.set_app_name("org.b", "Photos").unwrap();
+    merge_all(&mut store, &path);
+    let find = |input: &str| -> Vec<String> {
+        let rows = store.search(&Query::parse(input, 0, 0).unwrap(), 10);
+        rows.unwrap().into_iter().map(|r| r.preview).collect()
+    };
+    assert_eq!(find("app:letters"), ["org.a"]);
+    assert_eq!(find("app:photos"), ["org.b"]);
+    assert!(find("app:pictures").is_empty());
+    assert!(find("app:nnn").is_empty());
+    assert_eq!(find("app:org."), ["org.c", "org.b", "org.a"]);
 }
 
 #[test]
@@ -227,7 +266,7 @@ fn newer_schema_is_refused() {
     };
     let newer = change("PRAGMA user_version = 99");
     assert!(matches!(newer, Error::NewerSchema { found: 99, .. }));
-    let altered = change("PRAGMA user_version = 2; CREATE TABLE notes (body TEXT)");
+    let altered = change("PRAGMA user_version = 3; CREATE TABLE notes (body TEXT)");
     assert!(matches!(altered, Error::NotOurs));
 }
 

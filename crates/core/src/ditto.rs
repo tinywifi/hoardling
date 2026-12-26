@@ -547,6 +547,7 @@ impl DittoDb {
                 group,
                 keep: row.get(3)?,
                 title: (!title.is_empty()).then(|| title.to_string()),
+                app_name: None,
             };
             if !each(Ok(incoming)) {
                 return Ok(());

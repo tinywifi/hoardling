@@ -834,6 +834,7 @@ mod tests {
             group: Vec::new(),
             keep: false,
             title: Some("secret title".into()),
+            app_name: None,
         }
     }
 

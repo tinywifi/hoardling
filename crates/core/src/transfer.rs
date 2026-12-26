@@ -231,6 +231,7 @@ impl Store {
             group: path,
             keep: row.keep || row.pin.is_some() || row.hotkey.is_some(),
             title: row.title,
+            app_name: None,
         }))
     }
 
@@ -356,6 +357,11 @@ impl Intake<'_> {
         let (conn, c) = (self.conn, &clip.capture);
         let title = clip.title.as_deref().map(str::trim);
         let title = title.filter(|title| !title.is_empty());
+        if let (Some(app), Some(name)) = (&c.source_app, &clip.app_name) {
+            // What this computer calls it stays.
+            conn.prepare_cached("INSERT OR IGNORE INTO apps (id, name) VALUES (?1, ?2)")?
+                .execute([app, name])?;
+        }
         let seq = NO_PLACE_YET + self.taken() as i64;
         let hash = c.hash();
         let found: Option<(i64, i64, i64, bool, bool, Option<i64>)> = conn
@@ -819,6 +825,7 @@ mod tests {
             group: vec!["from a file".into()],
             keep: false,
             title: None,
+            app_name: None,
         }
     }
 

@@ -146,6 +146,7 @@ impl Finished {
                     group: Vec::new(),
                     keep: false,
                     title: Some(TITLE.into()),
+                    app_name: None,
                 },
             },
             Err(OcrError::NoLanguage) => Outcome::Failed(NO_LANGUAGE.into()),

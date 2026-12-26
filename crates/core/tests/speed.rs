@@ -285,6 +285,7 @@ fn transfer_speed() {
                     group: vec![format!("group {}", i % 7)],
                     keep: i % 5 == 0,
                     title: None,
+                    app_name: None,
                 }))
             });
             Ok::<(), ()>(())

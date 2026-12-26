@@ -4,6 +4,7 @@
 use crate::archive::{MAX_FORMATS, MAX_GROUP_LEVELS, MAX_NAME_BYTES};
 use crate::buffers::SLOTS;
 use crate::ditto::{PrivateFolder, TOO_DEEP, TOO_LARGE, private_copy};
+use crate::rescue::names_of_apps;
 use crate::transfer::vet;
 use crate::{Capture, ClipId, Error, Incoming, Origin, Skipped, Store, lock};
 use rusqlite::{Connection, OpenFlags};
@@ -85,6 +86,8 @@ impl HoardlingDb {
     ) -> Result<(), Error> {
         let conn = &self.store.conn;
         let groups = self.store.group_names()?;
+        // They only help to find clips, so it goes on without them.
+        let app_names = names_of_apps(conn).unwrap_or_default();
         let ids: Vec<i64> = conn
             .prepare("SELECT id FROM clips WHERE deleted_at IS NULL ORDER BY seq")?
             .query_map([], |r| r.get(0))?
@@ -116,7 +119,12 @@ impl HoardlingDb {
                     Ok(Some(clip)) if clip.group.iter().any(|name| too_long(name.len())) => {
                         Err(TOO_LARGE)
                     }
-                    Ok(Some(clip)) => Ok(clip),
+                    Ok(Some(mut clip)) => {
+                        let app = clip.capture.source_app.as_ref();
+                        let name = app.and_then(|app| app_names.get(app));
+                        clip.app_name = name.filter(|name| !too_long(name.len())).cloned();
+                        Ok(clip)
+                    }
                     Err(why) => Err(why),
                 },
             };
@@ -152,6 +160,7 @@ impl HoardlingDb {
                 group: Vec::new(),
                 keep: true,
                 title: None,
+                app_name: None,
             });
             if !each(next.map_err(|why| Skipped {
                 what: format!("copy buffer {slot}"),

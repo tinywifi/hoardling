@@ -582,7 +582,7 @@ fn columns_of_clips(conn: &Connection) -> rusqlite::Result<Vec<Column>> {
         .collect()
 }
 
-fn names_of_apps(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+pub(crate) fn names_of_apps(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
     conn.prepare("SELECT id, name FROM apps")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()

@@ -37,6 +37,7 @@ fn incoming(s: &str, at: i64) -> Incoming {
         group: Vec::new(),
         keep: false,
         title: None,
+        app_name: None,
     }
 }
 
@@ -797,6 +798,39 @@ fn restore_keeps_the_old_file() {
     assert_ne!(second, kept);
     assert_eq!(previews(&open(&path)), ["in the log", "present"]);
     Store::delete_set_aside(&second).unwrap();
+}
+
+#[test]
+fn apps_are_found_by_their_names_after_a_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    fs::remove_file(&to).unwrap();
+    let mut store = open(&path);
+    settle(&mut store);
+    store.set_app_name("editor", "Letters").unwrap();
+    store.backup(&to).unwrap();
+    drop(store);
+    restore(&to, None, &path).unwrap();
+    assert_eq!(find(&open(&path), "app:letters"), ["present"]);
+
+    // A backup from before there were such names.
+    let old = dir.path().join("old.db");
+    let side = Connection::open(&old).unwrap();
+    side.execute_batch(concat!(
+        include_str!("fixtures/layout-1.sql"),
+        include_str!("fixtures/layout-2.sql")
+    ))
+    .unwrap();
+    side.execute_batch("UPDATE clips SET source_app = 'editor'")
+        .unwrap();
+    drop(side);
+    let clips = check_backup(&old, None).unwrap();
+    restore(&old, None, &path).unwrap();
+    let mut store = open(&path);
+    assert_eq!(previews(&store).len() as u64, clips);
+    assert!(find(&store, "app:letters").is_empty());
+    store.set_app_name("editor", "Letters").unwrap();
+    assert_eq!(find(&store, "app:letters"), previews(&store));
 }
 
 #[test]

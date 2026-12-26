@@ -41,6 +41,7 @@ impl From<Entry> for Incoming {
             group: e.group,
             keep: e.keep,
             title: e.title,
+            app_name: None,
         }
     }
 }
