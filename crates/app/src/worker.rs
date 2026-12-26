@@ -870,7 +870,7 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 }
 
-fn max_clip_bytes(settings: &Settings) -> u64 {
+pub(crate) fn max_clip_bytes(settings: &Settings) -> u64 {
     u64::from(settings.max_clip_mb) << 20
 }
 

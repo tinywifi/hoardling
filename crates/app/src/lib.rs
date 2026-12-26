@@ -1,4 +1,5 @@
 pub mod backup_plan;
+pub mod backups;
 pub mod buffers;
 pub mod cli;
 pub mod cli_output;
@@ -44,6 +45,7 @@ pub mod themes;
 mod tidy;
 pub mod timers;
 pub mod transfer_view;
+pub mod transfer_work;
 pub mod unlock_view;
 pub mod update;
 pub mod view;

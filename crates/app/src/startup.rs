@@ -98,6 +98,14 @@ pub fn first_or_sent(
     (first, notice)
 }
 
+/// What to say when a history could not be read and a new one has its place.
+pub fn damaged(old: &Path) -> String {
+    format!(
+        "The history was damaged, so this is a new one. The damaged file is now {}.",
+        old.display()
+    )
+}
+
 /// Opens the history for `then`. As long as that fails in a way that may pass, it tries again until
 /// this time: after signing in, a backup or a virus scanner can have the file for itself.
 pub fn open_history(

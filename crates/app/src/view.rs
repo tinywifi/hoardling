@@ -1,3 +1,4 @@
+use crate::backups::{self, Backups};
 use crate::cli::Command;
 use crate::clipboard::{self, Done, Requests, is_late};
 use crate::commands::{self, Here};
@@ -258,6 +259,8 @@ pub struct View {
     notice: RefCell<String>,
     /// What the status screen shows.
     pub health: RefCell<Health>,
+    /// The backups that are made without anybody asking.
+    pub backups: Backups,
     /// The hotkeys that are not there, for example because another program has them.
     missing_keys: RefCell<Vec<u32>>,
     /// What the person knows about them.
@@ -366,6 +369,7 @@ impl View {
             saying: Timer::default(),
             notice: RefCell::default(),
             health: RefCell::default(),
+            backups: Backups::default(),
             missing_keys: RefCell::default(),
             told_of_keys: RefCell::default(),
             paused: Cell::default(),
@@ -462,7 +466,11 @@ impl View {
             self.previewed.take();
             self.preview();
         }
+        let follows_backups = settings.scheduled_backup != old.scheduled_backup;
         self.send(Job::Settings(Box::new(settings)));
+        if follows_backups {
+            backups::look(self);
+        }
         self.follow(News::Settings);
         saved.is_ok()
     }
@@ -547,8 +555,9 @@ impl View {
 
     /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker did
     /// not see the time go by in which clips had to leave.
-    pub fn on_woke(&self) {
+    pub fn on_woke(self: &Rc<Self>) {
         self.send(Job::Purge);
+        backups::look(self);
         let lost = self.platform.register_again();
         let mut missing = self.missing_keys.borrow_mut();
         for (id, _) in lost {
@@ -1067,6 +1076,13 @@ impl View {
     /// Drops the pages that were left and have no work any more. A page calls it when its work ends.
     pub fn let_go(&self) {
         self.kept.borrow_mut().retain(|open| open.page.stays());
+    }
+
+    /// Another history is there now, and what the other pages know is about the one before.
+    pub(crate) fn forget_pages(&self, but: &impl Page) {
+        let is_it = |open: &Open| std::ptr::addr_eq(Rc::as_ptr(&open.page), but);
+        self.kept.borrow_mut().retain(is_it);
+        self.way_back.take();
     }
 
     pub fn shown(&self) -> Screen {

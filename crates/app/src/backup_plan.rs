@@ -24,7 +24,7 @@ const ID_LENGTH: usize = 16;
 /// Ends the line of a backup that was not read whole yet.
 const UNREAD: &str = " unread";
 /// In the data folder: the history on its way into a backup.
-const COPY_FILE: &str = "backup-copy";
+pub(crate) const COPY_FILE: &str = "backup-copy";
 const DAY: u64 = 24 * 60 * 60;
 const FIRST_PAUSE: Duration = Duration::from_secs(60);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60 * 60);
@@ -748,6 +748,17 @@ impl Backup {
     fn made(&self) -> Option<SystemTime> {
         UNIX_EPOCH.checked_add(Duration::from_secs(self.seconds))
     }
+}
+
+/// When a backup with this file name was made, whichever copy of the app made it.
+pub fn made_at(name: &str) -> Option<SystemTime> {
+    let name = name
+        .strip_prefix("hoardling-backup-")?
+        .strip_suffix(".db")?;
+    let (rest, seconds) = name.rsplit_once('-')?;
+    let (_, number) = rest.rsplit_once('-')?;
+    number.parse::<u64>().ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(seconds.parse().ok()?))
 }
 
 fn is_named_like_one(name: &str, prefix: &str) -> bool {

@@ -105,7 +105,7 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
         Screen::Qr => Rc::new(qr::Qr),
         Screen::Status => Rc::new(status::Status),
         Screen::Sync => Rc::new(sync::Sync),
-        Screen::Transfer => Rc::new(transfer::Transfer),
+        Screen::Transfer => Rc::new(transfer::Transfer::default()),
         Screen::Unlock => Rc::new(unlock::Unlock),
     })
 }

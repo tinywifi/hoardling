@@ -481,6 +481,9 @@ other-computers-warning = "Opening or pasting one connects to that computer, whi
 stopping = "Stopping. Your history will stay as it was."
 cancelled = "The import was cancelled. Your history is as it was."
 again = "To bring in the lists of files on other computers, import the same file again with that choice turned on."
+limits = "Your limits count for these clips too. What goes beyond them is deleted soon after, and that can be clips you have now. To keep everything, cancel and raise the limits in the settings first."
+drive-full = "All of it is in, but now the drive is full. Make room at once: until then nothing you copy can be saved, and the history may not open at the next start."
+not-open = "The history could not be opened again: {why}. Quit Hoardling and start it again."
 
 [say.transfer.why]
 too-large = "too large: {count}"
@@ -512,6 +515,12 @@ encrypted = "This file looks encrypted, so it cannot be read. Export the clips o
 ditto-encrypted = "This Ditto database is encrypted. Turn off its encryption in Ditto, then import it again."
 ditto-version = "This Ditto database is from a version that Hoardling does not know. Update Ditto and Hoardling, then try again."
 unexpected = "It did not work. Try again, or choose another file or folder."
+own-history = "This file belongs to the history you have open. Choose another one."
+still-open = "Another Hoardling has the history open. Close it and try again."
+not-closed = "This is a copy of a history that was in use, and its newest clips are in a second file beside it. Add its clips with “Import a Hoardling file” instead."
+not-encrypted = "This backup is not encrypted, but your history is. Turn off encryption to restore it."
+not-a-backup = "This file is not a Hoardling history, so it cannot be restored. Choose a backup, or a history that was kept."
+deleted-text = "What you deleted could not be cleaned out of the history yet, so no backup was made. Try again in a few minutes."
 
 [say.transfer.export]
 hoard = "The file does not keep pins, hotkeys, expiry times or “Wipe after one paste”."
@@ -585,6 +594,10 @@ other = "Exported {count} clips."
 [say.transfer.export.left-out]
 one = "{count} clip could not be written in this form and was left out."
 other = "{count} clips could not be written in this form and were left out."
+
+[say.transfer.export.temporary]
+one = "{count} clip was left out because it expires or is wiped after one paste."
+other = "{count} clips were left out because they expire or are wiped after one paste."
 
 [say.transfer.age.minutes]
 one = "{count} minute ago"
@@ -1222,6 +1235,27 @@ last-short = "Last: {age}"
 hint-newest = "newest that opens"
 hint-newest-with-clips = "newest with clips"
 hint-before-loss = "from before the history shrank"
+reading = "Reading the file…"
+exporting = "Writing the export."
+ending = "Stopping…"
+export-cancelled = "The export was cancelled. No file was written."
+backup-cancelled = "The backup was cancelled. No file was written."
+backup-damaged = "The file of your history is damaged, so text you deleted can still be in this backup."
+back-up = "Back up"
+encrypted = "encrypted, this version cannot open it"
+restored-only = "The history was restored."
+kept = "The history you had is kept as {file}."
+keep-yes = "Keep fewer"
+keep-unknown = "With only {keep} backups to keep, older ones can be removed after the next backup. How many could not be found out."
+not-chosen = "No file could be chosen: {why}."
+
+[say.transfer.screen.undo-ends]
+one = "You deleted {count} clip or group a short while ago. It must not be in the backup, so it is removed for good first and undo cannot bring it back."
+other = "You deleted {count} clips or groups a short while ago. They must not be in the backup, so they are removed for good first and undo cannot bring them back."
+
+[say.transfer.screen.keep-fewer]
+one = "After the next backup, {count} older backup will be removed for good."
+other = "After the next backup, {count} older backups will be removed for good."
 
 # The screen of the rules, with their test.
 [say.rules-screen]

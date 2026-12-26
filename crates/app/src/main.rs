@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use hoardling::backups;
 use hoardling::cli::{self, Command};
 use hoardling::cli_output;
 use hoardling::data_folder::HISTORY;
@@ -163,14 +164,12 @@ fn start(
         view.tell(notice);
     }
     if let Some(old) = opened.recovered_from {
-        view.tell(&format!(
-            "The history was damaged, so this is a new one. The damaged file is now {}.",
-            old.display()
-        ));
+        view.tell(&startup::damaged(&old));
     }
     view.install();
     view.watch_the_session();
     view.watch_the_front();
+    backups::look(&view);
     // What stands in for settings that cannot be read is not what the person wants.
     if !paused {
         // It can wait for a server that does not answer.
