@@ -64,8 +64,9 @@ const FILL_WAIT: Duration = Duration::from_millis(50);
 const REFUSED_WAIT: Duration = Duration::from_millis(100);
 const POLL_SECONDS: f64 = 0.25;
 const POLL_TOLERANCE_SECONDS: f64 = 0.1;
-/// How many polls after a copy still look if it is marked private by now.
-const LOOKS_FOR_A_MARK: u8 = 2;
+/// How many polls after a copy still look if it is marked private by now. A program that marks it
+/// as late as 700 ms after we have read it is still heard.
+const LOOKS_FOR_A_MARK: u8 = 4;
 
 /// Change count after our own last write, so the poll can skip it.
 static OWN_COUNT: AtomicIsize = AtomicIsize::new(-1);
