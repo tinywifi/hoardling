@@ -1455,6 +1455,9 @@ fn a_number_that_comes_later_is_read_before_it_is_answered() {
     fixture.is_slow.set(true);
     fixture.tab_to("max-clips", "");
     fixture.enter("5");
+    // Most numbers are there before anybody can read this.
+    assert!(!fixture.has(AccessibleRole::Text, UNCOUNTED));
+    wait(100);
     fixture.part(AccessibleRole::Text, UNCOUNTED);
     fixture.press(Key::Tab);
     fixture.press(Key::RightArrow);
@@ -1483,6 +1486,7 @@ fn a_number_that_comes_later_is_read_before_it_is_answered() {
     fixture.arrive();
     fixture.settle();
     fixture.enter("3");
+    wait(100);
     fixture.press(Key::Tab);
     assert_eq!(fixture.kind(), SettingKind::Answer);
     fixture.arrive();
@@ -1498,6 +1502,7 @@ fn a_number_that_finds_nobody_any_more_deletes_nothing() {
         fixture.is_slow.set(true);
         fixture.tab_to("max-clips", "");
         fixture.enter(typed);
+        wait(100);
         fixture.part(AccessibleRole::Text, UNCOUNTED);
         fixture.leave();
         assert_eq!(fixture.settings().max_clips, Some(60));

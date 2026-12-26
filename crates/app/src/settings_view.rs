@@ -162,6 +162,8 @@ pub struct State<'a> {
     pub faults: &'a [Fault],
     /// The limits that wait for an answer.
     pub questions: &'a [Question],
+    /// The number for a new one is there in a moment. It can be 0, and then there is nothing to ask.
+    pub counting: bool,
     /// The last text of the person's own between clips, from `own_separator`.
     pub separator: &'a str,
 }
@@ -831,7 +833,7 @@ fn asked(
     Number {
         value: question.value,
         unit: unit(of, question.value, lang),
-        asks: Some(Asks {
+        asks: (lost.is_some() || !state.counting).then(|| Asks {
             question: match lost {
                 Some(lost) => lang.count(known, lost, &[]),
                 None => lang.say(unknown, &[]),

@@ -34,6 +34,10 @@ use std::{fs, mem};
 /// A search that finds nearly everything takes a fifth of a second, so it waits for the next key.
 const PAUSE: Duration = Duration::from_millis(100);
 
+/// Nobody notices that a question comes so much later. One that comes and goes at once would move the
+/// rows for nothing, and then the next Enter does not count for a while.
+const COUNTS: Duration = Duration::from_millis(100);
+
 /// What is still there when the screen comes again.
 #[derive(Default)]
 pub struct Lasting {
@@ -43,6 +47,8 @@ pub struct Lasting {
     questions: RefCell<Vec<Question>>,
     /// The numbers for them are on their way.
     counting: Cell<bool>,
+    /// Runs as long as a new question waits for its number before it is shown.
+    waits: Timer,
     /// The person has heard of the limits that came with the settings file.
     told: Cell<bool>,
     /// What the look at the login entry said last.
@@ -96,6 +102,7 @@ fn look_up(store: Option<&Store>, with: ToCount) -> (stored::Settings, Option<u6
 fn counted(view: &Rc<View>, found: Vec<(stored::Settings, Option<u64>)>) {
     let lasting = &view.settings_screen;
     lasting.counting.set(false);
+    lasting.waits.stop();
     for (with, lost) in found {
         let (settings, lang) = (view.settings(), view.lang());
         let mut questions = lasting.questions.borrow_mut();
@@ -157,6 +164,7 @@ impl Settings {
             unsaved: view.unsaved(),
             faults: &faults,
             questions: &questions,
+            counting: lasting.waits.running(),
             separator: &separator,
         };
         at(&loaded.settings, state)
@@ -275,7 +283,18 @@ impl Settings {
                 }
                 view.change_settings(changed);
             }
-            Ok(None) => count(view),
+            Ok(None) => {
+                let lasting = &view.settings_screen;
+                if !lasting.counting.get() {
+                    let view = Rc::downgrade(view);
+                    lasting.waits.start(TimerMode::SingleShot, COUNTS, move || {
+                        if let Some(view) = view.upgrade() {
+                            refresh(&view);
+                        }
+                    });
+                }
+                count(view);
+            }
             Err(why) => {
                 window
                     .global::<crate::Settings>()
