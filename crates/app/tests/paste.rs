@@ -212,11 +212,8 @@ fn the_key_for_plain_text_and_the_number_of_a_row_paste_whatever_enter_does() {
     app.pastes(&["two"]);
     assert_eq!(app.fake.written().len(), 1);
     app.open_again(2);
-    app.hold(if cfg!(target_os = "macos") {
-        Key::Meta
-    } else {
-        Key::Control
-    });
+    // On macOS Slint says Control for Cmd.
+    app.hold(Key::Control);
     app.press('2');
     app.pastes(&["two", "one"]);
 }
