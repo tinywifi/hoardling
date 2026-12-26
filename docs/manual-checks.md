@@ -3,11 +3,9 @@
 These are the checks that only a person at a real desktop can make. Make them
 before each release, with the release build.
 
-They take more than half an hour for each system. Nobody has timed them. I expect
-about two hours each for Windows and macOS, and half an hour for sync. The plan
-asked for half an hour, so each system starts with "First": the checks where a
-fault would lose or leak something. If time is short, do those and the sync
-checks, and write down what was left out.
+They take more than half an hour for each system. Each system starts with "First":
+the checks where a fault would lose or leak something. If time is short, do those
+and the sync checks, and write down what was left out.
 
 A feature that the build does not have yet cannot be checked. Write that beside
 the box.
