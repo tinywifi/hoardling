@@ -1792,6 +1792,11 @@ impl View {
         self.draw_notice();
     }
 
+    pub(crate) fn bring_notice(&self, cause: Cause) {
+        self.notices.bring(cause);
+        self.draw_notice();
+    }
+
     /// `tell` for a paste that did not work, which the person has to know now, also without our window.
     pub(crate) fn tell_at_once(&self, text: &str) {
         if !self.is_open() {

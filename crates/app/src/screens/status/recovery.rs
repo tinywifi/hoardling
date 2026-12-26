@@ -400,7 +400,7 @@ pub(super) fn begin_anew(view: &Rc<View>) {
     };
     tell(view, "running", &[]);
     let path = view.dir.join(HISTORY);
-    view.send(Job::Reopen(Box::new(move || {
+    let work = Job::Reopen(Box::new(move || {
         let anew = Anew::make(&path);
         let (store, next) = match anew.opened {
             Some(opened) => (Some(opened.store), opened.recovered_from),
@@ -448,7 +448,12 @@ pub(super) fn begin_anew(view: &Rc<View>) {
             }
         });
         (store, call)
-    })));
+    }));
+    // A refusal answers a click, so it goes before the notice of the damage.
+    view.send(Job::OrElse(
+        Box::new(work),
+        Box::new(|view| view.bring_notice(Cause::HistoryTrouble)),
+    ));
 }
 
 impl Anew {
