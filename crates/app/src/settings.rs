@@ -434,6 +434,7 @@ parts! {
         preview_width: u32 = 60,
         fixed_width: bool = false,
         look: Look = Look::Menu,
+        paper_slips: bool = false,
         accent: Accent = Accent::Default,
         theme: Theme = Theme::System,
         /// `None` stands for the built-in colours.
@@ -612,6 +613,17 @@ impl Loaded {
 }
 
 impl Settings {
+    /// Only a missing file starts setup. In particular a broken link or unreadable file is not new.
+    pub fn for_start(dir: &Path) -> (Loaded, bool) {
+        let missing = matches!(dir.join(FILE).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        let mut loaded = Self::load(dir);
+        let first = missing && loaded.problem.is_none();
+        if first {
+            loaded.settings.hotkey.clear();
+        }
+        (loaded, first)
+    }
+
     pub fn load(dir: &Path) -> Loaded {
         let doc = match fs::read_to_string(dir.join(FILE)) {
             Ok(text) => text

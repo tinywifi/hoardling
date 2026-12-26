@@ -44,7 +44,7 @@ export global Theme {
 
     // Unknown follows the system. Setting it on Palette instead would cut that off for good.
     in property <ColorScheme> wanted: ColorScheme.unknown;
-    property <bool> dark: custom ? file.dark : (root.wanted == ColorScheme.unknown ? Palette.color-scheme : root.wanted) == ColorScheme.dark;
+    out property <bool> dark: custom ? file.dark : (root.wanted == ColorScheme.unknown ? Palette.color-scheme : root.wanted) == ColorScheme.dark;
 
     property <LookStyle> style:
         look == LookName.sheet ? {
@@ -122,6 +122,7 @@ export global Theme {
     out property <color> line: hc ? window-ink : custom ? file.line : style.line;
     out property <color> hover: hc ? window-ground : custom ? file.hover : style.hover;
     out property <color> marked: hc ? window-ground : custom ? file.marked : style.marked;
+    out property <color> original: style.accent;
     out property <color> accent: hc ? highlight : custom ? file.accent : dyed ? dye : style.accent;
     out property <color> on-accent: hc ? highlight-ink : custom ? file.on-accent : dyed ? resolved.ink : style.on-accent;
     out property <color> match: hc ? window-ink : custom ? file.found : style.match;
