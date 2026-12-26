@@ -2502,3 +2502,15 @@ fn a_slow_store_is_asked_only_once() {
     assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
     assert_eq!(fixture.screen().get_asked(), asked + 1);
 }
+
+#[test]
+fn the_menu_look_has_room_for_the_answers() {
+    let fixture = Fixture::new();
+    fixture.frame.global::<Theme>().set_look(LookName::Menu);
+    fixture.resize(380.0, 460.0);
+    fixture.go_to(8);
+    fixture.press(Key::Delete);
+    fixture.button("Keep the clips");
+    fixture.button("Delete the clips too");
+    fixture.button("Back");
+}
