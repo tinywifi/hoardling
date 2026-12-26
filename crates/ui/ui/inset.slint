@@ -682,3 +682,99 @@ export component InsetPage inherits Rectangle {
         }
     }
 }
+
+component Tool inherits Described {
+    in property <string> kind;
+    names-itself: true;
+    accessible-role: button;
+    accessible-label: root.help.label;
+    accessible-description: root.help.description;
+    accessible-action-default => { root.clicked(); }
+    background: root.pointed ? Theme.hover : transparent;
+    if root.kind == "places": Knot {
+        width: 16px * Theme.scale;
+        accessible-role: none;
+    }
+    if root.kind != "places": Symbol {
+        width: 17px * Theme.scale;
+        kind: root.kind;
+        stroke: root.kind == "search" ? Theme.quiet : Theme.text;
+    }
+}
+
+// The window keeps its one TextInput above the space from field-x to field-end.
+export component InsetBar inherits Rectangle {
+    in property <KeyHint> action: Clips.keys[0];
+    in property <bool> primary: Clips.rows.length > 0;
+    in property <bool> question;
+    in property <bool> composing;
+    in property <string> query: TextTools.typed;
+    in property <string> count: root.query.is-empty ? "" : Clips.count;
+    in property <string> hint: @tr("Search clips");
+    in property <string> short-hint: @tr("Search");
+    callback invoked();
+    property <length> unit: 1px * Theme.scale;
+    property <length> room: main.x - 4 * unit;
+    property <length> target: room < 174 * unit ? 28 * unit : 32 * unit;
+    property <bool> tools: !question && room >= field-x + 2 * target + (query.is-empty ? 4 : 36) * unit + total.width;
+    property <length> tools-x: min(max(128 * unit, field-x + 42 * unit + total.width), room - 2 * target);
+    out property <length> field-x: 38 * unit;
+    out property <length> field-end: (tools ? tools-x : room) - total.width;
+    out property <length> extra: max(0, ceil((main.needed - 40 * unit) / Theme.row)) * Theme.row;
+    background: Theme.list;
+
+    if !root.question: Tool {
+        x: 6 * root.unit;
+        width: 32 * root.unit;
+        kind: "search";
+        help: { label: @tr("Actions") };
+        clicked => { Clips.command("commands"); }
+    }
+    if root.query.is-empty && !root.composing: Rectangle {
+        x: root.field-x + 3 * root.unit;
+        width: max(0px, root.field-end - self.x);
+        long-hint := QuietLabel {
+            x: 0;
+            text: root.hint;
+            font-size: Theme.body;
+            visible: self.preferred-width <= parent.width;
+        }
+        QuietLabel {
+            x: 0;
+            text: root.short-hint;
+            font-size: Theme.body;
+            visible: self.preferred-width <= parent.width && parent.width < long-hint.preferred-width;
+        }
+    }
+    total := QuietLabel {
+        x: root.field-end;
+        width: root.count.is-empty ? 0px : min(self.preferred-width + 10 * root.unit, max(0px, root.room - root.field-x - 40 * root.unit));
+        text: root.count;
+        horizontal-alignment: right;
+    }
+    if root.tools: Tool {
+        x: root.tools-x;
+        width: root.target;
+        kind: "places";
+        help: { label: @tr("Places") };
+        clicked => { Clips.command("open-group"); }
+    }
+    if root.tools: Tool {
+        x: root.tools-x + root.target;
+        width: root.target;
+        kind: "settings";
+        help: { label: Clips.settings.label, description: Clips.settings.description + " " + Clips.settings.key };
+        clicked => { Clips.command("settings"); }
+    }
+    main := Action {
+        x: parent.width - self.width - 8 * root.unit;
+        // Leave room for input and wrap the long joined action before its destination.
+        width: min(self.natural, parent.width - (self.natural > parent.width - 92 * root.unit ? 200 : 72) * root.unit);
+        label: root.action.action;
+        key: root.action.key;
+        primary: root.primary;
+        size: Theme.body;
+        ink: root.primary ? (Theme.hc ? Theme.accent : Theme.focus) : Theme.quiet;
+        invoked => { root.invoked(); }
+    }
+}
