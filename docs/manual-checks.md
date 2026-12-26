@@ -122,15 +122,16 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Copy a very large range in the spreadsheet, pause recording at once, copy a
   password and end the pause. **Expected:** the password is not in the list, and
   the next copy is.
-- [ ] Find out on Windows 10 and on Windows 11 whether the number of the clipboard rises when a
-  program delivers what it has only promised. Quit Hoardling and turn off the clipboard history of
-  Windows, since both would fetch the copy at once. In PowerShell run
-  `Add-Type -Name C -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();'`.
-  Copy a few cells in Excel, run `[W.C]::GetClipboardSequenceNumber()`, paste into Notepad and run
-  it again. **Expected:** the same number twice. Write down both numbers and the version of Windows.
-  If the number has risen, do the next check as well.
 - [ ] Pause recording, copy a few cells with a secret word in Excel, end the pause, paste them into
   Notepad, and then paste any clip from Hoardling. **Expected:** the secret word is not in the list.
+- [ ] Pause recording, copy a few cells with a secret word in Excel, end the pause and close Excel.
+  Do the same with a text and a picture in Word. Then do it in Firefox without a pause, with a page
+  whose window title is left out. **Expected:** the secret word is not in the list, and Hoardling
+  does not say a second time that a copy was left out.
+- [ ] Copy a few cells in Excel, delete the clip in Hoardling and close Excel. Do the same in Word.
+  **Expected:** the clip does not come back.
+- [ ] Copy five different cells one after the other in Excel and close it right after the last one.
+  Do the same with five words in Word. **Expected:** every copy is in the list once.
 - [ ] Press the paste key with an administrator window in front, with elevated
   mode off. **Expected:** the clip is on the clipboard and Hoardling says to press
   Ctrl+V.

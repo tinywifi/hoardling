@@ -1527,8 +1527,8 @@ impl View {
             return true;
         }
         let known = window.invoke_run(id.into());
-        // The window reports a move by key like a click.
-        self.clicked.set(clicked);
+        // The window reports a move by key like a click. A new search has forgotten the click.
+        self.clicked.set(clicked && self.clicked.get());
         known
     }
 
@@ -1634,12 +1634,13 @@ impl View {
 
         let old = selected(&window);
         let searched = self.search.replace(Search::Done) != Search::Done;
-        let index = if searched {
-            0
-        } else {
-            let kept = self.rows.borrow().get(old).map(|row| row.id);
-            let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
-            found.unwrap_or(old.min(rows.len().saturating_sub(1)))
+        let kept = self.rows.borrow().get(old).map(|row| row.id);
+        let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
+        let clicked = self.clicked.get();
+        let index = match found {
+            Some(index) if !searched || clicked => index,
+            _ if searched => 0,
+            _ => old.min(rows.len().saturating_sub(1)),
         };
         let more = cut_short || rows.len() == MOST_ROWS as usize;
         self.show_count(&window, rows.len() as u64, more, clips, searched);
@@ -1663,11 +1664,14 @@ impl View {
         self.show_keys(&window);
         self.preview();
         for id in self.waiting.take() {
-            if id != "commands" {
+            if id == "commands" {
+                if self.is_open() {
+                    // Not by `run`, which does nothing right after a change of screens: `>` is typed.
+                    self.run_on(&id, &self.marked());
+                }
+            } else if !clicked {
+                // The person has clicked since otherwise, so the key is not about that row.
                 self.run(&id, false);
-            } else if self.is_open() {
-                // Not by `run`, which does nothing right after a change of screens: `>` is typed.
-                self.run_on(&id, &self.marked());
             }
         }
     }
