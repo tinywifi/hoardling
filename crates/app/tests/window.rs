@@ -1222,7 +1222,13 @@ fn the_selection_keeps_clear_of_both_edges() {
             .find(|row| row.accessible_item_selected() == Some(true));
         let row = row.unwrap_or_else(|| panic!("{index} is not built"));
         let at = row.absolute_position().y;
-        assert!(at >= top + 8.0, "{index} at {at}, the list at {top}");
+        // Sheet keeps the gap above the viewport so even a partial row clears search.
+        let field = ElementHandle::find_by_element_id(&fixture.window, "SheetSearch::field")
+            .next()
+            .unwrap();
+        assert!(at >= field.absolute_position().y + field.size().height + 4.0);
+        let inset = if index == 0 { 0.0 } else { 8.0 };
+        assert!(at >= top + inset, "{index} at {at}, the list at {top}");
         let end = at + row.size().height;
         assert!(
             end <= bottom - 8.0,
@@ -1358,10 +1364,19 @@ fn a_scrolled_list_stays_until_the_person_goes_on() {
 }
 
 #[test]
+fn sheet_keeps_the_scrolling_rows_clear_of_the_search_field() {
+    let fixture = Fixture::new(clips(100));
+    fixture.scroll(100.0, 200.0, -105.0);
+    let field = ElementHandle::find_by_element_id(&fixture.window, "SheetSearch::field")
+        .next()
+        .unwrap();
+    assert!(fixture.list().0 > field.absolute_position().y + field.size().height);
+}
+
+#[test]
 fn the_scroll_marks_can_be_dragged() {
     let fixture = Fixture::new(clips(1000));
-    // The open row lies over the mark.
-    fixture.window.set_selected(6);
+    fixture.window.set_selected(0);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     fixture.window.set_preview(PreviewData {
         kind: PreviewKind::Prose,
@@ -1405,13 +1420,15 @@ fn the_scroll_marks_can_be_dragged() {
 #[test]
 fn a_dragged_mark_stays_where_it_was_gripped() {
     let fixture = Fixture::new(clips(1000));
-    // The open row lies over the mark.
-    fixture.window.set_selected(6);
+    fixture.window.set_selected(0);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     let mut found = ElementHandle::find_by_element_id(&fixture.window, "ScrollMark::mark");
     let mark = found.next().unwrap();
     let from = mark.absolute_position();
     let middle = LogicalPosition::new(from.x + 1.0, from.y + mark.size().height / 2.0);
+    let open = &fixture.built_rows()[0];
+    let top = open.absolute_position().y;
+    assert!((top..top + open.size().height).contains(&middle.y));
     let to = LogicalPosition::new(middle.x, middle.y + 100.0);
     mark.mock_drag(to, PointerEventButton::Left);
     assert!((mark.absolute_position().y - from.y - 100.0).abs() < 1.0);
@@ -1581,6 +1598,34 @@ fn row_with(line: &str, part: &str) -> ClipRow {
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1.5
+}
+
+#[test]
+fn high_contrast_underlines_matches_in_every_list() {
+    let fixture = Fixture::new(clips(2));
+    let theme = fixture.window.global::<Theme>();
+    fixture.window.set_selected(0);
+    for look in hoardling::settings::Look::ALL {
+        hoardling::themes::apply(
+            &fixture.window,
+            &hoardling::settings::Settings {
+                look,
+                ..Default::default()
+            },
+        );
+        theme.set_hc(true);
+        let mut rows = clips(2);
+        for row in &mut rows {
+            row.matches = spans(&row.line, &[0..2, 3..4]);
+        }
+        fixture.set_rows(rows);
+        let marks: Vec<_> =
+            ElementHandle::find_by_element_id(&fixture.window, "Found::mark").collect();
+        assert!(!marks.is_empty(), "{look:?}");
+        for mark in marks {
+            assert_eq!(mark.size().height, 2.0, "{look:?}");
+        }
+    }
 }
 
 #[test]
@@ -2121,12 +2166,18 @@ fn the_shared_parts_keep_their_contrast_in_every_look() {
                 for ground in [t.get_sheet(), t.get_list(), t.get_hover()] {
                     passes(t.get_danger(), ground, 4.5);
                 }
-                for ground in [t.get_found(), t.get_found_on_marked(), t.get_refused()] {
-                    passes(t.get_text(), ground, 4.5);
+                passes(t.get_text(), t.get_refused(), 4.5);
+                if high {
+                    passes(t.get_found(), t.get_sheet(), 4.5);
+                    passes(t.get_found_on_marked(), t.get_marked(), 4.5);
+                    passes(t.get_found_on_accent(), t.get_selected(), 4.5);
+                } else {
+                    passes(t.get_text(), t.get_found(), 4.5);
+                    passes(t.get_text(), t.get_found_on_marked(), 4.5);
+                    passes(t.get_on_accent(), t.get_found_on_accent(), 4.5);
                 }
                 passes(t.get_on_match(), t.get_match(), 4.5);
                 passes(t.get_on_accent(), t.get_accent(), 4.5);
-                passes(t.get_on_accent(), t.get_found_on_accent(), 4.5);
                 passes(t.get_on_selected(), t.get_selected(), 4.5);
                 passes(t.get_mark(), t.get_sheet(), 3.0);
                 passes(
@@ -2279,6 +2330,7 @@ fn version_one_files_keep_their_colours_over_each_look() {
             assert_ne!(t.get_accent(), t.get_dye());
             let row = t.get_row();
             assert_eq!(t.get_selected(), t.get_accent());
+            assert!(contrast(t.get_found_on_accent(), t.get_selected()) >= 4.5);
             assert!(!t.get_bookmark());
             if name == "night" {
                 assert_eq!(t.get_sheet(), Color::from_rgb_u8(16, 24, 32));

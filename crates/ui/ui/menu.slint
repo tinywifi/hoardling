@@ -245,8 +245,8 @@ component Entry inherits Rectangle {
             font-family: line.font-family;
             wrap: line.wrap;
             cut: !root.selected && line.preferred-width > line.width;
-            ink: Theme.hc || (root.selected && Theme.file.active) ? root.ink.with-alpha(0.35)
-                : root.selected ? Theme.found-on-accent : data.marked || data.pinned ? Theme.found-on-marked : Theme.found;
+            on-accent: root.selected;
+            ink: root.selected ? Theme.found-on-accent : data.marked || data.pinned ? Theme.found-on-marked : Theme.found;
         }
         if root.joined: Rectangle {
             for i in min(3, Clips.picked.length): Label {
@@ -300,6 +300,7 @@ component Entry inherits Rectangle {
             text: detail.text;
             font-size: Theme.small;
             cut: detail.preferred-width > detail.width;
+            on-accent: true;
             ink: Theme.found-on-accent;
         }
         detail := QuietLabel {

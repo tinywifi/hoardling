@@ -153,6 +153,7 @@ component Entry inherits Rectangle {
         font-size: line.font-size;
         wrap: line.wrap;
         cut: line.preferred-width > line.width;
+        on-accent: root.selected;
         ink: Theme.match;
         hit-ink: Theme.on-match;
         z: 1;
@@ -224,6 +225,7 @@ component Entry inherits Rectangle {
                 spans: root.data.source-matches;
                 text: root.source;
                 font-size: Theme.small;
+                on-accent: true;
                 ink: Theme.match;
                 hit-ink: Theme.on-match;
                 z: 1;
@@ -363,6 +365,7 @@ component LargePreview inherits Rectangle {
             spans: Clips.rows[Clips.selected].source-matches;
             text: detail.text;
             font-size: Theme.small;
+            on-accent: true;
             ink: Theme.match;
             hit-ink: Theme.on-match;
             z: 1;
