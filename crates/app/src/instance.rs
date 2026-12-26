@@ -73,9 +73,8 @@ pub fn claim(dir: &Path) -> io::Result<(Claim, PathBuf, Option<String>)> {
     }
 }
 
-/// The Hoardling that already runs with this data folder. For `quit`, which has to arrive also
-/// if `claim` refuses the folder, so this makes nothing and changes nothing. One that is only
-/// just starting may be missed.
+/// The Hoardling that already runs with this data folder. Unlike `claim` it makes nothing, changes
+/// nothing and refuses no folder. One that is only just starting may be missed.
 pub fn running(dir: &Path) -> io::Result<Option<Client>> {
     // Written as `claim` does it.
     let dir = data_folder::resolve(dir).or_else(|_| std::path::absolute(dir))?;
