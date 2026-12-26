@@ -18,7 +18,7 @@ use slint::{ComponentHandle, LogicalPosition, Model};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tempfile::TempDir;
 
 const WELL: &str = "Everything works.";
@@ -554,7 +554,7 @@ fn a_history_that_is_gone_marks_the_icon_and_is_not_recorded_into() {
     let app = app(Settings::default());
     let (tell, told) = mpsc::channel();
     app.view.send(Job::Reopen(Box::new(move || {
-        (None, Box::new(move |_| drop(tell.send(()))))
+        (None, Box::new(move |_| _ = tell.send(())))
     })));
     // A copy from before that waits for the next history.
     app.until("the end of the work", |_| told.try_recv().is_ok());
@@ -892,4 +892,84 @@ fn a_new_history_that_may_not_begin_yet_is_said_and_can_be_tried_again() {
     app.press(Key::Escape);
     app.arrived(Screen::Clips);
     app.until("the other one", |app| app.lines() == ["one"]);
+}
+
+#[test]
+fn a_new_history_after_one_that_was_gone_records_again() {
+    let old = Old::new();
+    old.add(&["one"]);
+    sql(
+        &old.path,
+        "INSERT INTO meta (key, value) VALUES ('damaged', 1)",
+    );
+    let app = old.start();
+    app.see();
+    app.until("the news", |app| app.points() == ["damaged-in-use"]);
+    // As after work on the history that could not open it again.
+    app.view
+        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+    app.copy("lost");
+    app.until("the history is gone", |app| app.view.is_paused());
+    app.click("Begin a new history");
+    app.question();
+    app.until("the end of the pause", |app| !app.view.is_paused());
+    app.copy("two");
+    app.until("the copy", |app| {
+        app.history(|store| store.clips().unwrap()) == 2
+    });
+}
+
+#[test]
+fn a_private_clip_that_stayed_is_named_when_the_clips_come_back() {
+    let old = Old::new();
+    old.add(&["one"]);
+    sql(
+        &old.path,
+        "INSERT INTO meta (key, value) VALUES ('damaged', 1)",
+    );
+    let path = old.path.clone();
+    let app = old.start();
+    app.see();
+    app.until("the news", |app| app.points() == ["damaged-in-use"]);
+    let at = Instant::now();
+    app.copy("secret");
+    app.until("the copy", |app| {
+        app.history(|store| store.clips().unwrap()) == 2
+    });
+    sql(
+        &path,
+        "CREATE TRIGGER refuse BEFORE DELETE ON clips
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    );
+    let vault = Box::new(source("notepad.exe"));
+    app.view.send(Job::MarkedPrivate(vault, at, None));
+    app.until("the news", |app| app.notice().contains("marked as private"));
+    app.click("Begin a new history");
+    app.question();
+    assert!(
+        app.notice().contains("may be among them"),
+        "{}",
+        app.notice()
+    );
+}
+
+#[test]
+fn a_lost_history_is_not_called_damaged() {
+    let old = Old::new();
+    old.add(&["one"]);
+    let kept = Store::set_aside(&old.path).unwrap();
+    let copy = old
+        .dir
+        .path()
+        .join("hoardling.db.before-update-1700000000000");
+    fs::rename(kept, &copy).unwrap();
+    let app = old.start();
+    app.see();
+    assert_eq!(app.points(), ["lost-history"]);
+    app.click("Get my clips back");
+    app.question();
+    app.choose(0);
+    app.until("the copy", |app| {
+        app.notice().starts_with("1 clip of the old")
+    });
 }

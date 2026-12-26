@@ -1,0 +1,25 @@
+name: Something does not work
+description: Tell what went wrong
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everybody can read this. Do not attach the data folder, because it holds your history.
+        If the fault could let somebody get at the clips of others, use "Report a vulnerability" on the Security page instead.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What did you do, what did you expect, and what happened?
+    validations:
+      required: true
+  - type: textarea
+    id: facts
+    attributes:
+      label: The facts
+      description: Open Hoardling, type `>status` in the search field, press Enter and choose "Copy the facts". They hold nothing from your clips.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: The log
+      description: '"Open the folder with the log" on the same page leads to `log.txt`. Drag only this file here.'

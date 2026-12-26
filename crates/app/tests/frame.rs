@@ -1225,7 +1225,7 @@ fn a_page_of_a_later_version_does_not_open() {
         app.view.go(screen, "");
         app.view.go_and_back(screen, "", "");
         settle();
-        let frame = app.window().global::<Frame>().get_screen();
+        let frame = app.window().global::<Frame>().get_shown();
         assert_eq!(frame, Screen::Settings, "{screen:?}");
     }
 }
