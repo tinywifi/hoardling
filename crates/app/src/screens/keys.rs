@@ -663,6 +663,7 @@ impl Page for Keys {
             let does = format!("keys.key.{does}");
             let action = SharedString::from(lang.say(&does, &[]));
             KeyHint {
+                id: SharedString::new(),
                 key: readable(key).into(),
                 action: action.clone(),
                 label: action,

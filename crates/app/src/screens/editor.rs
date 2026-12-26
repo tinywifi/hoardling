@@ -601,6 +601,7 @@ impl Page for EditorPage {
         let (lang, editor) = (view.lang(), window.global::<Editor>());
         let words = editor.get_words();
         let hint = |key: &str, action: &str, help: Help| KeyHint {
+            id: SharedString::new(),
             key: readable(key).into(),
             action: lang.say(&format!("editor.key.{action}"), &[]).into(),
             label: help.label,

@@ -251,6 +251,7 @@ impl Page for RulesPage {
     fn keys(&self, view: &View, window: &MainWindow) -> Vec<KeyHint> {
         let lang = view.lang();
         let hint = |key: &str, does: &str| KeyHint {
+            id: SharedString::new(),
             key: readable(key).into(),
             action: lang.say(&format!("rules-screen.key.{does}"), &[]).into(),
             ..KeyHint::default()

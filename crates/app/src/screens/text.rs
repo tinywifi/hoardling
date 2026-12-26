@@ -157,6 +157,7 @@ impl Page for TextPage {
         let lang = view.lang();
         let screen = window.global::<TextTools>();
         let hint = |key: &str, does: &str| KeyHint {
+            id: SharedString::new(),
             key: readable(key).into(),
             action: lang.say(&format!("text-tools.key.{does}"), &[]).into(),
             ..KeyHint::default()

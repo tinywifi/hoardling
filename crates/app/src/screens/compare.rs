@@ -86,6 +86,7 @@ impl Page for ComparePage {
             return Vec::new();
         }
         let hint = |key: &str, action: &str, help: Help| KeyHint {
+            id: SharedString::new(),
             key: readable(key).into(),
             action: lang.say(&format!("compare.key.{action}"), &[]).into(),
             label: help.label,

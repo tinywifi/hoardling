@@ -421,6 +421,7 @@ impl Page for Status {
 
     fn keys(&self, view: &View, window: &MainWindow) -> Vec<KeyHint> {
         let hint = |key: &str, does: &str, text: &str| KeyHint {
+            id: SharedString::new(),
             key: readable(key).into(),
             action: does.into(),
             label: does.into(),
