@@ -20,7 +20,7 @@ use hoardling::settings_view::{Section, State, Widget, sections};
 use hoardling::startup::LoginEntry;
 use hoardling::worker::Job;
 use hoardling::{
-    Commands, Describe, Frame, MainWindow, Screen, SettingKind, SettingRow, Settings,
+    Clips, Commands, Describe, Frame, MainWindow, Screen, SettingKind, SettingRow, Settings,
     SettingsSection, Theme,
 };
 use hoardling_core::Store;
@@ -1976,7 +1976,7 @@ fn a_search_keeps_its_rows_and_the_focus() {
 
     // The search ends elsewhere, and the row in focus goes away with it.
     fixture.frame().set_query("".into());
-    fixture.frame().invoke_search("".into());
+    fixture.frame().global::<Clips>().invoke_search("".into());
     wait(100);
     fixture.settle();
     assert_eq!(fixture.kind(), SettingKind::Sections);

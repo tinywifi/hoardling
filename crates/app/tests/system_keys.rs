@@ -3,12 +3,13 @@
 mod desk;
 
 use desk::{App, HOTKEY, capture};
-use hoardling::Screen;
 use hoardling::settings::{CommandHotkey, Settings};
 use hoardling::view::Call;
 use hoardling::worker::Job;
+use hoardling::{Clips, Screen};
 use hoardling_core::{Added, ClipId, GroupId, HotkeyTarget, Store};
 use hoardling_sys::Event;
+use slint::ComponentHandle;
 use std::collections::BTreeMap;
 
 fn command(id: &str, keys: &str) -> CommandHotkey {
@@ -189,7 +190,7 @@ fn the_hotkey_of_a_group_opens_the_window_on_it() {
 
     // Also when the list is open already.
     app.window().invoke_write_query("".into());
-    app.window().invoke_search("".into());
+    app.window().global::<Clips>().invoke_search("".into());
     app.until("all clips", |app| app.lines().len() == 3);
     press(&app, "Ctrl+Alt+F2");
     app.until("its clips again", |app| app.lines() == ["an invoice"]);

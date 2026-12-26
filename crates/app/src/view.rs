@@ -2221,12 +2221,9 @@ impl View {
 
     /// Does a command of the table for these clips. `false` when it does not apply.
     pub fn run_on(self: &Rc<Self>, id: &str, here: &Here) -> bool {
-        match id {
-            "close" => {
-                self.close();
-                return true;
-            }
-            _ => {}
+        if id == "close" {
+            self.close();
+            return true;
         }
         let Some(command) = commands::find(id) else {
             return false;
