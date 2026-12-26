@@ -1311,6 +1311,8 @@ skipped = "The last copy was left out, as you asked."
 skip-ended = "The minute is over, so copies are recorded again."
 skip-paused = "Nothing is recorded during a pause, so there is no copy to leave out."
 skip-tray = "Hoardling: the next copy is left out"
+hide-on = "The text of the clips is hidden now."
+hide-off = "The text of the clips is shown again."
 
 [say.privacy.wipe-on]
 one = "The clip goes from the history for good once Hoardling has pasted it."

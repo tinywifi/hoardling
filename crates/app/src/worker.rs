@@ -1,7 +1,7 @@
 use crate::clipboard::Aim;
 use crate::health::NotSaved;
 use crate::log;
-use crate::preview::Preview;
+use crate::preview::{Preview, hidden_line};
 use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
@@ -571,7 +571,11 @@ impl<F: Fn(Reply)> Worker<F> {
             }
         };
         let made = preview.is_some();
-        if let Some(preview) = preview {
+        if let Some(mut preview) = preview {
+            if self.settings.hide_text {
+                let row = store.row(id).ok().flatten();
+                preview = row.map_or_else(Preview::default, |row| preview.hidden(&row));
+            }
             (self.reply)(Reply::Preview(id, preview));
         }
         made
@@ -798,7 +802,12 @@ impl<F: Fn(Reply)> Worker<F> {
         let now = now_ms();
         let query = Query::parse(input, now, hoardling_sys::utc_offset_minutes(now));
         let query = query.map_err(|e| e.to_string())?;
-        let found = store.search_report(&query, limit).map_err(text)?;
+        let mut found = store.search_report(&query, limit).map_err(text)?;
+        if self.settings.hide_text {
+            for row in &mut found.rows {
+                row.preview = hidden_line(row);
+            }
+        }
         Ok((found, store.clips().map_err(text)?))
     }
 

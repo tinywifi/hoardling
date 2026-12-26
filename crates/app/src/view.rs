@@ -439,6 +439,11 @@ impl View {
             let old = mem::replace(&mut loaded.settings, settings.clone());
             (old, loaded.save(&self.dir))
         };
+        let hides = settings.hide_text && !old.hide_text;
+        if hides && let Some(window) = self.window() {
+            // The sentence there can name a rule.
+            window.set_notice(self.standing_notice());
+        }
         if let Err(e) = &saved {
             self.tell(&sentence(&format!(
                 "The settings could not be saved, so the change is gone after the next start: {e}"
@@ -463,6 +468,11 @@ impl View {
         if let Some(window) = &*self.window.borrow() {
             dress(window, &settings);
         }
+        // Before the window asks for anything again, since it decides how much of a clip is shown.
+        self.send(Job::Settings(Box::new(settings.clone())));
+        if hides {
+            self.forget_clips();
+        }
         if let Some(window) = self.window() {
             self.show_keys(&window);
             self.previewed.take();
@@ -472,8 +482,10 @@ impl View {
             self.timers.borrow_mut().drop_clearing();
             self.set_timer();
         }
-        self.send(Job::Settings(Box::new(settings)));
         self.follow(News::Settings);
+        if settings.hide_text != old.hide_text && self.page().is_none() {
+            self.refresh();
+        }
         saved.is_ok()
     }
 

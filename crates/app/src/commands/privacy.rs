@@ -1,6 +1,6 @@
-//! What keeps a copy out of the history or takes it from there again.
+//! What keeps a copy out of the history, takes it from there again or hides it.
 
-use super::{Command, Here};
+use super::{Command, Here, always};
 use crate::palette::Applies;
 use crate::view::{Call, View};
 use crate::worker::Job;
@@ -18,7 +18,26 @@ pub(super) const COMMANDS: &[Command] = &[
         applies: while_recording,
         run: |view, _| view.skip_next(),
     },
+    Command {
+        id: "hide-text",
+        applies: always,
+        run: |view, _| switch_hiding(view),
+    },
 ];
+
+fn switch_hiding(view: &Rc<View>) {
+    let mut settings = view.settings();
+    settings.hide_text = !settings.hide_text;
+    let key = if settings.hide_text {
+        "privacy.hide-on"
+    } else {
+        "privacy.hide-off"
+    };
+    // It tells by itself when it could not be saved.
+    if view.change_settings(settings) {
+        view.tell(&view.lang().say(key, &[]));
+    }
+}
 
 fn while_recording(view: &View, _: &Here) -> Applies {
     if view.is_paused() {

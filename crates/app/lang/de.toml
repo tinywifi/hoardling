@@ -1957,6 +1957,8 @@ skipped = "Die letzte Kopie wurde ausgelassen, wie Sie es wollten."
 skip-ended = "Die Minute ist um. Kopien werden wieder aufgezeichnet."
 skip-paused = "In der Pause wird nichts aufgezeichnet, also gibt es keine Kopie zum Auslassen."
 skip-tray = "Hoardling: Die nächste Kopie wird ausgelassen"
+hide-on = "Der Text der Clips ist jetzt verborgen."
+hide-off = "Der Text der Clips ist wieder zu sehen."
 
 [say.privacy.wipe-on]
 one = "Der Clip wird endgültig aus dem Verlauf gelöscht, sobald Hoardling ihn eingefügt hat."

@@ -3,10 +3,13 @@
 mod desk;
 
 use desk::{App, HOTKEY, PATIENCE, capture, source};
+use hoardling::Screen;
 use hoardling::settings::Settings;
 use hoardling::worker::Job;
 use hoardling_core::{ClipId, HotkeyTarget, Pin, Store};
 use hoardling_sys::{Blocked, Event};
+use i_slint_backend_testing::ElementQuery;
+use slint::SharedString;
 use slint::platform::Key;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -455,4 +458,80 @@ fn without_the_setting_the_history_stays() {
     let (app, _dir, path) = app_on_file(&["one"], Settings::default());
     app.view.finish();
     assert_eq!(stored(&path), ["one"]);
+}
+
+fn hidden() -> Settings {
+    Settings {
+        hide_text: true,
+        ..Settings::default()
+    }
+}
+
+/// Every word that a screen reader can get from the window.
+fn spoken(app: &App) -> String {
+    let all = ElementQuery::from_root(&app.window()).match_predicate(|_| true);
+    let mut words: Vec<SharedString> = Vec::new();
+    for element in all.find_all() {
+        words.extend(element.accessible_label());
+        words.extend(element.accessible_description());
+        words.extend(element.accessible_value());
+        words.extend(element.accessible_placeholder_text());
+    }
+    words.join("\n")
+}
+
+fn previewed(app: &App) -> String {
+    app.window().get_preview().text.into()
+}
+
+#[test]
+fn hidden_text_reaches_no_screen_reader() {
+    let clips = ["correct horse battery", "tulip fields"];
+    let (app, ..) = app_on_file(&clips, hidden());
+    let id = first_id(&app);
+    ask(&app, move |store| {
+        store.set_title(id, Some("Garden")).unwrap();
+    });
+    app.view.close();
+    show(&app);
+    let is_hidden = |app: &App| {
+        app.until("the hidden rows", |app| app.lines() == ["Garden", "corr…"]);
+        for (row, shown) in [(0, "Garden"), (1, "corr…")] {
+            app.select(row);
+            app.until("the preview", |app| previewed(app) == shown);
+            let spoken = spoken(app);
+            assert!(spoken.contains(shown));
+            assert!(!spoken.contains("horse") && !spoken.contains("tulip"));
+        }
+    };
+    is_hidden(&app);
+
+    let said = run(&app, "hide-text");
+    assert_eq!(said, "The text of the clips is shown again.");
+    app.until("the rows", |app| app.lines() == ["tulip fields", clips[0]]);
+    app.until("the preview", |app| previewed(app) == clips[0]);
+    let all = spoken(&app);
+    assert!(all.contains(clips[0]) && all.contains(clips[1]));
+
+    // The old text does not wait for the new rows.
+    assert!(app.view.run("hide-text", false));
+    assert!(app.lines().is_empty() && previewed(&app).is_empty());
+    assert_eq!(notice(&app), "The text of the clips is hidden now.");
+    is_hidden(&app);
+}
+
+#[test]
+fn text_is_hidden_when_the_settings_screen_is_left() {
+    let (app, ..) = app_on_file(&["correct horse battery"], Settings::default());
+    app.window()
+        .set_notice("A copy was left out by the rule \"secret\".".into());
+    app.view.change_settings(hidden());
+    assert_eq!(notice(&app), "");
+    app.view.change_settings(Settings::default());
+    app.view.go(Screen::Settings, "");
+    app.until("the settings", |app| app.view.shown() == Screen::Settings);
+    app.view.change_settings(hidden());
+    assert!(app.lines().is_empty());
+    app.view.go(Screen::Clips, "");
+    app.until("the hidden row", |app| app.lines() == ["corr…"]);
 }
