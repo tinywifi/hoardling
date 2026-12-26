@@ -406,6 +406,7 @@ export component Switch inherits Part {
 export component Selection inherits Rectangle {
     in property <bool> chosen;
     in property <color> ground: transparent;
+    in property <length> stripe-height: self.height * 0.65;
     border-radius: Theme.row-radius;
     background: chosen ? Theme.selected : ground;
     border-width: chosen && !Theme.bookmark && Theme.outline ? (Theme.dyed ? 2px : Theme.stroke) : 0;
@@ -414,7 +415,7 @@ export component Selection inherits Rectangle {
     if chosen && Theme.bookmark: Rectangle {
         x: 0;
         width: 3px;
-        height: parent.height * 0.65;
+        height: root.stripe-height;
         background: Theme.focus;
     }
 }
