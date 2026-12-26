@@ -669,7 +669,10 @@ impl View {
             self.previewed.take();
             self.preview();
             // Another look or language has other rows, and other names for the places.
-            window.global::<Clips>().set_places(ModelRc::default());
+            let clips = window.global::<Clips>();
+            clips.set_places(ModelRc::default());
+            // The old look went away with all it showed. The window is still open, for the new one.
+            clips.set_away(false);
             if self.page().is_none() {
                 self.refresh();
             }
