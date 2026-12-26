@@ -43,7 +43,8 @@ pub trait System {
 
     /// The window that was remembered last.
     fn target(&self) -> Option<Self::Window>;
-    /// First reads a change of the clipboard that nobody has read yet. The write would lose it.
+    /// First waits as `keep_clip` says, and reads a change of the clipboard that nobody has read yet.
+    /// The write would lose it.
     fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error>;
     /// Whether the clipboard still holds what `write_clipboard` put there last. In doubt it says no.
     fn holds_own_copy(&self) -> bool;
@@ -60,6 +61,9 @@ pub trait System {
     fn wait_for_modifiers_up(&self, limit: Duration) -> bool;
     /// Copies that the person makes meanwhile are saved.
     fn pause(&self, time: Duration);
+    /// Returns at once. Whatever is written or typed next waits until this time is over, unless the
+    /// clip is gone before.
+    fn keep_clip(&self, time: Duration);
 }
 
 /// Where a paste goes and how, as it was when the person gave the command.
@@ -178,8 +182,8 @@ pub enum Why {
     Partly(Error),
 }
 
-/// Returns when the program has had time to take the clip, so that the next paste cannot replace
-/// it too early.
+/// Returns right after the last key. The next paste waits if the program still needs time to take the
+/// clip.
 pub fn paste<S: System>(
     clip: &[Format],
     then: Then,
@@ -205,10 +209,12 @@ fn paste_unless<S: System>(
         Err(Why::Replaced) => return Outcome::Replaced,
         Err(why) => return Outcome::OnlyCopied(why),
     }
-    system.pause(target.delay.max(TAKING));
+    let taking = target.delay.max(TAKING);
     if then == Then::default() {
+        system.keep_clip(taking);
         return Outcome::Pasted;
     }
+    system.pause(taking);
     let window = is_ready(target, system);
     match window.and_then(|window| press(&then.keys(), window, system)) {
         Ok(()) => Outcome::Pasted,
@@ -1264,6 +1270,7 @@ mod desktop_tests {
         Check,
         Front,
         Wait(Duration),
+        Keep(Duration),
         Press(Vec<Keystroke>),
     }
 
@@ -1376,12 +1383,13 @@ mod desktop_tests {
 
         fn pause(&self, time: Duration) {
             self.did(Did::Wait(time));
-            if time >= TAKING && self.is_taking.replace(false) {
-                self.pasted
-                    .borrow_mut()
-                    .push(self.clipboard.borrow().clone());
-            }
+            self.stays(time);
             self.time_goes_by();
+        }
+
+        fn keep_clip(&self, time: Duration) {
+            self.did(Did::Keep(time));
+            self.stays(time);
         }
     }
 
@@ -1396,6 +1404,15 @@ mod desktop_tests {
 
         fn did(&self, did: Did) {
             self.did.borrow_mut().push(did);
+        }
+
+        /// The clip is still there after this time.
+        fn stays(&self, time: Duration) {
+            if time >= TAKING && self.is_taking.replace(false) {
+                self.pasted
+                    .borrow_mut()
+                    .push(self.clipboard.borrow().clone());
+            }
         }
 
         fn time_goes_by(&self) {
@@ -1558,7 +1575,7 @@ mod desktop_tests {
                 Did::Wait(LONG_WAIT),
                 Did::Check,
                 Did::Press(keys(&[USUAL_KEYS])),
-                Did::Wait(LONG_WAIT),
+                Did::Keep(LONG_WAIT),
             ]
         );
     }
@@ -1939,7 +1956,7 @@ mod desktop_tests {
         }
     }
 
-    // The program takes each clip late, so this also shows that a press waits for the one before.
+    // The program takes each clip late, so this also shows that each clip is kept for it.
     #[test]
     fn queue_pastes_in_order_and_own_format() {
         let mut line = Line::new();
@@ -2023,7 +2040,7 @@ mod desktop_tests {
                 Did::LetGo(MODIFIERS_HELD),
                 Did::Check,
                 Did::Press(keys(&[USUAL_KEYS])),
-                Did::Wait(LONG_WAIT),
+                Did::Keep(LONG_WAIT),
             ]
         );
         // The person goes to another window while letting go of the hotkey, or during the delay.

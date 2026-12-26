@@ -227,6 +227,7 @@ pub fn spawn(
         done,
         looked_at: Cell::default(),
         text: RefCell::default(),
+        taken: Cell::default(),
     };
     thread::Builder::new()
         .name("clipboard".into())
@@ -249,6 +250,8 @@ struct Turn<F> {
     /// What a template puts in for the clipboard while that holds our own copy. `None` when there is
     /// too much of it.
     text: RefCell<Option<String>>,
+    /// When the program that got the last paste has had its time to take it.
+    taken: Cell<Option<Instant>>,
 }
 
 impl<F: Fn(Done)> Turn<F> {

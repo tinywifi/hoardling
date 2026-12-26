@@ -847,7 +847,7 @@ fn nothing_is_said_about_a_paste_that_ends_with_hoardling() {
 #[test]
 fn a_paste_under_way_changes_no_order_in_the_next_history() {
     let app = open(with(|s| s.paste_delay = 700), &["one", "two"]);
-    app.run("paste", &["one"]);
+    app.run("paste-enter", &["one"]);
     app.until("the keys", |app| !app.fake.sent().is_empty());
     app.view.send(Job::Reopen(Box::new(|| {
         let mut store = Store::in_memory().unwrap();

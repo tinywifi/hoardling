@@ -250,7 +250,9 @@ impl<F: Fn(Done)> Desk<'_, F> {
             Ok(formats)
         };
         let turn = line.queue.next(read, target, self);
-        line.last = Instant::now();
+        // The next press waits for that, which does not make it late.
+        let now = Instant::now();
+        line.last = self.turn.taken.get().map_or(now, |taken| taken.max(now));
         let mut said = String::new();
         if passed_over.get() > 0 {
             let count = self.order.lang.number(passed_over.get());
@@ -542,6 +544,15 @@ impl<F: Fn(Done)> Desk<'_, F> {
         done
     }
 
+    /// Waits until the program has had its time to take the clip before, if that is still there.
+    fn let_take(&self) {
+        if let Some(taken) = self.turn.taken.take()
+            && self.holds_own_copy()
+        {
+            self.pause(taken.saturating_duration_since(Instant::now()));
+        }
+    }
+
     fn remark(&self, text: String) {
         (self.turn.done)(Done::Remark(text));
     }
@@ -586,6 +597,7 @@ impl<F: Fn(Done)> System for Desk<'_, F> {
     }
 
     fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error> {
+        self.let_take();
         self.turn.read_what_nobody_has(false);
         // The person may have gone on or copied something else since, also between two tries.
         let is_wanted = || {
@@ -622,6 +634,7 @@ impl<F: Fn(Done)> System for Desk<'_, F> {
     }
 
     fn type_text(&self, window: &Target, text: &str, delay: Duration) -> Result<Typed, Error> {
+        self.let_take();
         let mut looked = Instant::now();
         // Esc and another window end it without our help.
         let mut stop = || {
@@ -649,6 +662,10 @@ impl<F: Fn(Done)> System for Desk<'_, F> {
             thread::sleep(left.min(LOOK));
             self.turn.read_what_nobody_has(false);
         }
+    }
+
+    fn keep_clip(&self, time: Duration) {
+        self.turn.taken.set(Some(Instant::now() + time));
     }
 }
 
@@ -939,6 +956,18 @@ mod tests {
     }
 
     #[test]
+    fn what_follows_a_paste_lets_the_program_take_the_clip_first() {
+        for what in [PASTE, What::Copy, What::Type { agreed: true }] {
+            let thread = Thread::new(vec![text("one"), text("two")]);
+            let start = Instant::now();
+            thread.carry_out(order(PASTE, &[1]));
+            thread.carry_out(order(what, &[2]));
+            assert!(start.elapsed() >= Duration::from_millis(100));
+            assert_eq!(thread.sent()[0], pasted("one"));
+        }
+    }
+
+    #[test]
     fn a_paste_under_way_ends_with_hoardling() {
         let the_end = |thread: &Thread| {
             thread.requests.stop(false);
@@ -958,7 +987,15 @@ mod tests {
 
     #[test]
     fn a_clip_does_not_count_as_used_in_the_history_that_came_after_it() {
-        let thread = between_two_clips();
+        let thread = Thread::new(vec![text("one")]);
+        let what = What::Paste {
+            plain: false,
+            enter: true,
+        };
+        let mut order = order(what, &[1]);
+        order.settings.paste_delay = 400;
+        thread.begin(order);
+        thread.until(|fake| !fake.sent().is_empty());
         thread.requests.forget();
         thread.said();
         // The history has done its work once it lets go of the other end.
