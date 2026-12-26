@@ -678,7 +678,7 @@ export component WorkbenchPage inherits Rectangle {
         body := Rectangle {
             visible: !root.empty && self.height > Theme.row;
             x: Theme.rail - Theme.gap;
-            y: 2.5 * root.unit + self.x;
+            y: 2.5 * root.unit + (Workbench.preview-focus ? 0px : self.x);
             width: parent.width - 2 * self.x;
             height: max(0px, parent.height - root.tools - self.y - self.x);
             border-radius: Theme.row-radius;
@@ -687,7 +687,7 @@ export component WorkbenchPage inherits Rectangle {
             order := ListView {
                 visible: root.several;
                 x: Theme.gap;
-                y: Workbench.preview-focus ? Theme.gap : 0px;
+                y: Workbench.preview-focus ? body.x : 0px;
                 width: parent.width - 2 * self.x;
                 height: parent.height - 2 * self.y;
                 accessible-role: list;
@@ -720,7 +720,7 @@ export component WorkbenchPage inherits Rectangle {
             preview-pane := Preview {
                 visible: !root.several;
                 x: Theme.gap;
-                y: Workbench.preview-focus ? Theme.gap : 0px;
+                y: Workbench.preview-focus ? body.x : 0px;
                 width: parent.width - self.x - Theme.gap;
                 height: parent.height - 2 * self.y;
                 body-only: true;
