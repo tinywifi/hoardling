@@ -13,7 +13,7 @@ export global Sheet {
     public pure function split(width: length) -> length {
         let drawn = min(332px, width * 0.5, max(264px, round((width + 188px) / 3 / 1px) * 1px));
         let wanted = round(drawn * (100 - Clips.preview-percent) / 40 / 1px) * 1px;
-        return min(width - 240px, max(min(264px, drawn), wanted));
+        return min(max(width - 240px, drawn), max(min(264px, drawn), wanted));
     }
 
     pure function linear(channel: float) -> float {

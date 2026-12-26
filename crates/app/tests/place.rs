@@ -135,6 +135,7 @@ fn place_is_kept_per_monitor() {
 
 #[test]
 fn a_place_on_a_monitor_that_is_gone_is_not_used() {
+    i_slint_backend_testing::init_no_event_loop();
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join(FILE), "20 10 900 600 left\n").unwrap();
     let fake = fake();
@@ -213,8 +214,8 @@ fn a_size_that_the_app_chose_is_not_kept() {
     app.view.on_event(HOTKEY);
     app.until("no rows", |app| !app.window().get_loading());
     assert_eq!(size_of(&app.window()), (380, 120), "an empty history");
-    drag(&app, 770.0, 290.0, 380.0, 120.0);
-    assert_eq!(written(&app), "menu 770 290 380 460 main\n");
+    drag(&app, 700.0, 200.0, 380.0, 120.0);
+    assert_eq!(written(&app), "menu 700 200 380 460 main\n");
 }
 
 #[test]
@@ -305,6 +306,7 @@ fn go_to(app: &App, other: u32) {
     window
         .window()
         .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    app.view.on_front();
     app.wait();
 }
 
@@ -370,9 +372,15 @@ fn target_follows_the_app_used_last() {
     assert!(![first, second].contains(&app.fake.target()));
 
     app.view.change_settings(sheet());
+    app.view.on_focus(true);
+    let window = app.window();
+    window
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    settle();
     go_to(&app, 4);
     assert!(!app.view.is_open());
-    assert_eq!(app.fake.calls().last(), Some(&"give_way"), "nobody watches");
+    assert_eq!(app.fake.calls().last(), Some(&"give_way"));
 }
 
 #[test]
@@ -397,7 +405,10 @@ fn stay_open_is_shown_in_every_look() {
 
 #[test]
 fn on_top_counts_for_the_open_window_and_leaves_the_keyboard_alone() {
-    let app = with_two_clips(sheet());
+    let app = with_two_clips(Settings {
+        on_top: false,
+        ..sheet()
+    });
     assert_eq!(app.fake.is_on_top(), Some(false));
     app.view.change_settings(Settings {
         on_top: true,
