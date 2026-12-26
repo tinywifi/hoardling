@@ -17,8 +17,7 @@ use std::path::{Path, PathBuf};
 const KEPT_MS: u128 = 7 * 86_400_000;
 const WHY: &str = "before-update";
 // The name of a complete copy until the layout is changed. After a crash it counts like
-// any other, because the history can have been damaged in the update. The next try
-// makes a new one in its place and needs no room for both.
+// any other, because the history can have been damaged in the update.
 const WHY_WAITING: &str = "before-unfinished-update";
 // The name of one that is not complete.
 const UNFINISHED: &str = ".before-update-new";
@@ -41,12 +40,25 @@ pub(crate) fn copy(conn: &Connection, history: &Path) -> io::Result<Copied> {
         files: 0,
     };
     let _ = remove(&copy.path);
-    for earlier in deletable(conn).unwrap_or_default() {
-        if aside_name(&earlier.path).is_some_and(|(_, why, _)| why == WHY_WAITING) {
-            let _ = remove(&earlier.path);
-        }
+    // From updates that were cut short. The first of those can have damaged the
+    // history, and nobody knows it yet. Then only the first copy is whole.
+    let mut waiting = deletable(conn).unwrap_or_default();
+    waiting.retain(|copy| aside_name(&copy.path).is_some_and(|(_, why, _)| why == WHY_WAITING));
+    waiting.sort_by_key(|copy| copy.made.unwrap_or(u128::MAX));
+    let mut waiting = waiting.into_iter();
+    let first = waiting.next();
+    for later in waiting {
+        let _ = remove(&later.path);
     }
-    let copied = copy_files(history, &copy.path).and_then(|files| {
+    let mut files = copy_files(history, &copy.path);
+    if let Some(first) = first
+        && files.as_ref().is_err_and(is_full)
+    {
+        let _ = remove(&copy.path);
+        let _ = remove(&first.path);
+        files = copy_files(history, &copy.path);
+    }
+    let copied = files.and_then(|files| {
         copy.files = files;
         copy.rename(free_name(history, WHY_WAITING))
     });
@@ -75,6 +87,11 @@ impl Copied {
         }
         Ok(())
     }
+}
+
+fn is_full(e: &io::Error) -> bool {
+    use io::ErrorKind::{QuotaExceeded, StorageFull};
+    matches!(e.kind(), StorageFull | QuotaExceeded)
 }
 
 fn copy_files(history: &Path, copy: &Path) -> io::Result<usize> {

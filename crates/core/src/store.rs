@@ -1970,8 +1970,6 @@ mod tests {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::thread;
 
-    const EARLIER: &str = ".before-unfinished-update-0000000000005";
-
     #[test]
     fn the_copy_gets_its_name_when_the_layout_is_changed() {
         let dir = tempfile::tempdir().unwrap();
@@ -1990,8 +1988,6 @@ mod tests {
             "INSERT INTO seen SELECT look()",
         ];
         migrate(&conn, &changes[..1], None).unwrap();
-        // From a try that a crash has ended. There may be no room for both.
-        std::fs::write(with_ending(&path, EARLIER), "").unwrap();
         let (_, copy) = migrate(&conn, &changes, None).unwrap();
         assert!(copy.unwrap().exists());
         let seen: String = conn
@@ -2000,7 +1996,6 @@ mod tests {
         // The other is the journal, which this history has in place of a log.
         assert_eq!(seen.matches("before-").count(), 1, "{seen}");
         assert!(seen.contains("before-unfinished-update-"), "{seen}");
-        assert!(!seen.contains(EARLIER), "{seen}");
     }
 
     #[test]
@@ -2010,11 +2005,14 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         let changes = ["CREATE TABLE meta (key, value)", "CREATE TABLE more (x)"];
         migrate(&conn, &changes[..1], None).unwrap();
-        let only_good_one = with_ending(&path, EARLIER);
-        std::fs::write(&only_good_one, "").unwrap();
+        let [only_good_one, of_this_one] = [5, 7].map(|made| {
+            let copy = with_ending(&path, &format!(".before-unfinished-update-{made:013}"));
+            std::fs::write(&copy, "").unwrap();
+            copy
+        });
         std::fs::write(with_ending(&path, ".damaged-6"), "").unwrap();
         migrate(&conn, &changes, None).unwrap();
-        assert!(only_good_one.exists());
+        assert!(only_good_one.exists() && of_this_one.exists());
     }
 
     // As a virus scanner does.

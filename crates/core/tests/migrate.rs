@@ -176,12 +176,42 @@ fn an_unfinished_copy_is_replaced() {
             .join(format!("clips.db.before-update-new{ending}"));
         fs::write(left, "half of it").unwrap();
     }
-    // It is complete, but from an update that has not ended.
-    let earlier = format!("clips.db.before-unfinished-update-{}", now());
-    fs::write(dir.path().join(earlier), "all of it").unwrap();
     let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
     assert_eq!(version(&copy), 1);
     assert_eq!(beside(&path).len(), 1);
+}
+
+// The first of them can have damaged the history, and that is in the later copies too.
+#[test]
+fn of_several_updates_that_were_cut_short_the_first_copy_stays() {
+    let (dir, path) = old_history();
+    let place = |made: u128, ending: &str| {
+        let name = format!("clips.db.before-unfinished-update-{made}{ending}");
+        fs::write(dir.path().join(&name), "clips").unwrap();
+        name
+    };
+    // The history itself never got this name.
+    place(now() - 3 * DAY, ".key");
+    let first = place(now() - 2 * DAY, "");
+    place(now() - DAY, "");
+    let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
+    let copy = copy.file_name().unwrap().to_str().unwrap();
+    assert_eq!(names(&path), [first.as_str(), copy]);
+
+    // The history is not damaged.
+    start_and_check(&path);
+    assert_eq!(names(&path), [copy]);
+}
+
+// As when the drive cannot read the history any more.
+#[test]
+fn a_waiting_copy_goes_for_nothing_but_room() {
+    let (dir, path) = old_history();
+    let waiting = format!("clips.db.before-unfinished-update-{}", now());
+    fs::write(dir.path().join(&waiting), "clips").unwrap();
+    fs::create_dir(dir.path().join("clips.db.before-update-new")).unwrap();
+    assert!(matches!(Store::open(&path), Err(Error::NotCopied(_))));
+    assert_eq!(names(&path), [waiting]);
 }
 
 #[test]
