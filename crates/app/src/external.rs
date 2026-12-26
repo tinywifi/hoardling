@@ -11,6 +11,7 @@
 //! - There is no process left to watch, and the file did not change for
 //!   `IDLE_LIMIT`.
 
+use crate::instance::elevated;
 use crate::lang::Lang;
 use hoardling_core::{Kind, is_png};
 use hoardling_sys::volume::make_private;
@@ -55,6 +56,8 @@ pub enum Status {
 pub enum Error {
     /// Only text and PNG images can be edited, and only within the size limit.
     Unsupported,
+    /// An editor with administrator rights would lend them to whatever it opens.
+    Elevated,
     Folder(io::Error),
     Start(io::Error),
     /// The person saved something else than UTF-8. Their file stays here.
@@ -73,6 +76,7 @@ impl Error {
         use io::ErrorKind::{InvalidInput, QuotaExceeded, StorageFull, Unsupported};
         let (key, path) = match self {
             Error::Unsupported => ("external.unsupported", None),
+            Error::Elevated => ("external.elevated", None),
             Error::Folder(e) => match e.kind() {
                 StorageFull | QuotaExceeded => ("external.full", None),
                 Unsupported => ("external.not-private", None),
@@ -97,6 +101,7 @@ impl fmt::Display for Error {
             Error::Unsupported => {
                 f.write_str("only text and images within the size limit can be edited")
             }
+            Error::Elevated => f.write_str("an administrator copy starts no editor"),
             Error::Folder(e) => write!(f, "cannot make a private file for editing: {e}"),
             Error::Start(e) => write!(f, "cannot start the editor: {e}"),
             Error::NotUtf8(_) => f.write_str("the text saved in the editor is not UTF-8"),
@@ -146,7 +151,8 @@ pub struct Session {
 }
 
 /// Writes the clip to a private file below `dir` and starts `program`, or the
-/// system's default for the file type. A clip or a save over `max_bytes` is refused.
+/// system's default for the file type. A clip or a save over `max_bytes` is refused, and so is
+/// everything in a copy with administrator rights.
 ///
 /// On Windows, call it on the window's thread, since the default may be started
 /// through COM. There `dir` should also be outside AppData: Windows moves new files
@@ -159,6 +165,20 @@ pub fn open(
     program: Option<&Path>,
     max_bytes: u64,
 ) -> Result<Session, Error> {
+    open_as(elevated(), dir, bytes, kind, program, max_bytes)
+}
+
+fn open_as(
+    elevated: bool,
+    dir: &Path,
+    bytes: &[u8],
+    kind: Kind,
+    program: Option<&Path>,
+    max_bytes: u64,
+) -> Result<Session, Error> {
+    if elevated {
+        return Err(Error::Elevated);
+    }
     let mut session = Session::prepare(dir, bytes, kind, max_bytes)?;
     session.process = system::start(&session.file, program).map_err(Error::Start)?;
     Ok(session)
@@ -718,6 +738,30 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     const MOMENT: Duration = Duration::from_millis(100);
+
+    /// The runners of GitHub have administrator rights on Windows.
+    fn open(
+        dir: &Path,
+        bytes: &[u8],
+        kind: Kind,
+        program: Option<&Path>,
+        max_bytes: u64,
+    ) -> Result<Session, Error> {
+        open_as(false, dir, bytes, kind, program, max_bytes)
+    }
+
+    #[test]
+    fn an_administrator_copy_starts_no_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        for program in [None, Some(Path::new("no such editor"))] {
+            let result = open_as(true, dir.path(), b"one", Kind::Text, program, LIMIT);
+            let error = result.err().unwrap();
+            assert!(matches!(error, Error::Elevated));
+            let sentence = error.sentence(&Lang::new("en", &[]));
+            assert!(sentence.contains("administrator"), "{sentence}");
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
     const SECOND: Duration = Duration::from_secs(1);
     const LIMIT: u64 = 1000;
 

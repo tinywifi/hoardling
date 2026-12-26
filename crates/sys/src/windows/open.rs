@@ -1,3 +1,4 @@
+use super::elevate::is_elevated;
 use crate::Error;
 use crate::open::cannot_open;
 use std::ffi::OsString;
@@ -26,6 +27,10 @@ pub fn downloads() -> Result<PathBuf, Error> {
 }
 
 pub(crate) fn mark(path: &Path) -> Result<(), Error> {
+    // Whatever is started from that window could have our rights.
+    if is_elevated() {
+        return Err(cannot_open("Hoardling runs as administrator"));
+    }
     let path = HSTRING::from(path);
     let mut item = null_mut();
     // SAFETY: the name outlives the call, the item is freed once, and a null one is allowed there.

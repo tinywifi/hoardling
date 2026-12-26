@@ -8,7 +8,7 @@ use std::path::PathBuf;
 /// be a full one. The system gets it as a path and never as a command, so nothing is started by it.
 ///
 /// Call it on the thread of the window. It can block on a drive that does not answer. A copy with
-/// administrator rights must not call it, because it would lend them to what it opens.
+/// administrator rights opens nothing, because it would lend them to what it opens.
 pub fn mark(path: &Path) -> Result<(), Error> {
     let path = nearest(path)?;
     #[cfg(target_os = "macos")]
@@ -68,6 +68,16 @@ mod tests {
     fn only_a_full_path_is_opened() {
         for path in ["", "Cargo.toml", "src/lib.rs"] {
             assert!(nearest(Path::new(path)).is_err(), "{path}");
+        }
+    }
+
+    // The runners of GitHub have these rights.
+    #[cfg(windows)]
+    #[test]
+    fn an_administrator_copy_opens_no_folder() {
+        if crate::windows::elevate::is_elevated() {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(mark(dir.path()).is_err());
         }
     }
 
