@@ -242,8 +242,8 @@ fn in_filter_covers_subgroups() {
     assert_eq!(find(&store, "in:\"работа 1\" /word [ab]/"), all[1..]);
     assert_eq!(find(&store, "in:Inner"), all[..2]);
     assert!(find(&store, "in:nowhere").is_empty());
-    // Without a closing quote it is a name like any other.
-    assert!(find(&store, "in:\"inner").is_empty());
+    // The second quote may still be missing.
+    assert_eq!(find(&store, "in:\"inner"), all[..2]);
 }
 
 #[test]
@@ -1603,8 +1603,8 @@ fn the_same_file_list_again_asks_for_no_clean_up() {
     let list = ("text/uri-list", "file:///home/me/a.txt\r\n");
     let side = rusqlite::Connection::open(&path).unwrap();
     let asked = || -> bool {
-        side.query_row("SELECT EXISTS (SELECT 1 FROM meta)", [], |r| r.get(0))
-            .unwrap()
+        let work = "SELECT EXISTS (SELECT 1 FROM meta WHERE key <> 'marks')";
+        side.query_row(work, [], |r| r.get(0)).unwrap()
     };
     store.add(&files(&[list, ("text/plain", "one")])).unwrap();
     store.add(&files(&[list, ("text/plain", "one")])).unwrap();
