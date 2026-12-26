@@ -253,15 +253,17 @@ fn list(dir: &Path, folder: &Path) -> io::Result<Vec<DirEntry>> {
 }
 
 /// While Windows deletes a file, nobody can open it, make it again or delete it again. That is
-/// over soon, so what was denied is tried once more.
+/// over soon, but not always at once on a busy computer, so what was denied is tried again.
 fn second_look<T>(ask: impl Fn() -> io::Result<T>) -> io::Result<T> {
-    match ask() {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            thread::sleep(Duration::from_millis(100));
-            ask()
+    for _ in 0..4 {
+        match ask() {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            answer => return answer,
         }
-        answer => answer,
     }
+    ask()
 }
 
 fn foreign_folder() -> io::Error {
@@ -597,7 +599,7 @@ pub(crate) mod tests {
 
     // Windows says so about a file that is just being deleted.
     #[test]
-    fn what_is_denied_is_tried_once_more() {
+    fn what_is_denied_is_tried_again() {
         let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
         let tries = std::cell::Cell::new(0);
         let attempt = |good: u32, error: fn() -> io::Error| {
@@ -612,8 +614,8 @@ pub(crate) mod tests {
             })
         };
         assert_eq!(attempt(1, denied).unwrap(), 1);
-        assert_eq!(attempt(2, denied).unwrap(), 2);
-        let refused = attempt(3, denied).unwrap_err();
+        assert_eq!(attempt(5, denied).unwrap(), 5);
+        let refused = attempt(6, denied).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
         assert!(attempt(2, || io::ErrorKind::NotFound.into()).is_err());
         assert_eq!(tries.get(), 1);

@@ -15,37 +15,14 @@ into groups. You can also edit or compare clips, and read the text in a picture.
 
 ## Get Hoardling
 
-There is no download yet, but you can [build Hoardling yourself](#build-from-source).
+Version 0.1.0 is being tested and has no download yet. Until it is out, you can
+[build Hoardling yourself](#build-from-source).
 
-[Download Hoardling](https://github.com/tinywifi/hoardling/releases/latest) for Windows 10 or 11
-(installer or portable ZIP, x64 and ARM64) or macOS 11 and later (one disk image for Intel and Apple silicon).
+It will run on Windows 10 and 11 (installer or portable ZIP, x64 and ARM64) and on macOS 11 and later
+(one disk image for Intel and Apple silicon). Packages for winget, Scoop and Homebrew come with it.
 
-<!-- Before publication, verify the release link, SHA256SUMS and package listings. Add published Scoop and Homebrew commands. winget, Scoop and Homebrew are not live yet. -->
-Once the winget listing is live, Windows users can run
-
-```powershell
-winget install tinywifi.Hoardling
-```
-
-Scoop and Homebrew packages are in preparation.
-
-The downloads have no signing certificate, so SmartScreen and Gatekeeper warn you the first time.
-Compare the SHA-256 hash of your download with its entry in `SHA256SUMS` on the release page.
-
-### Windows
-
-In PowerShell, type `Get-FileHash` and a space, drag the download in and press Enter.
-If the hash matches, run the installer or extract the ZIP. At “Windows protected your PC”, choose **More info**
-then **Run anyway**. If Smart App Control blocks it, leave protection on and wait for a signed build.
-
-### macOS
-
-In Terminal, type `shasum -a 256` and a space, drag the download in and press Return.
-If the hash matches, open the disk image and drag Hoardling to Applications.
-On macOS 15 or later, try opening it once, then choose **Open Anyway** in System Settings →
-Privacy & Security. On earlier versions, Control-click Hoardling in Finder and choose **Open** twice.
-
-Allow Hoardling under Privacy & Security → Accessibility to paste directly into other apps.
+To paste directly into other apps on a Mac, allow Hoardling under System Settings →
+Privacy & Security → Accessibility.
 
 ## Finding last week’s email
 
