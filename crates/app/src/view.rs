@@ -199,11 +199,11 @@ pub struct Gate {
 /// Connects the window, the worker and the system. It belongs to the UI thread, and nothing in
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
-    platform: Box<dyn Platform>,
-    post: Rc<dyn Fn(Call)>,
+    pub(crate) platform: Box<dyn Platform>,
+    pub(crate) post: Arc<dyn Fn(Call) + Send + Sync>,
     /// Where the settings are saved.
-    dir: PathBuf,
-    loaded: RefCell<Loaded>,
+    pub(crate) dir: PathBuf,
+    pub(crate) loaded: RefCell<Loaded>,
     lang: RefCell<Arc<Lang>>,
     gate: Arc<Gate>,
     jobs: Sender<Job>,
@@ -311,7 +311,7 @@ impl View {
         store: Store,
         loaded: Loaded,
         platform: Box<dyn Platform>,
-        post: impl Fn(Call) + Clone + Send + 'static,
+        post: impl Fn(Call) + Clone + Send + Sync + 'static,
     ) -> io::Result<Rc<View>> {
         let lang = language(&loaded.settings);
         let recording = Arc::new(Recording::new(&loaded, lang.clone()));
@@ -328,7 +328,7 @@ impl View {
         let clipboard = clipboard::spawn(platform.clipboard(), recording, jobs.clone(), done)?;
         let view = Rc::new(View {
             platform,
-            post: Rc::new(later),
+            post: Arc::new(later),
             dir: dir.to_path_buf(),
             gate: Arc::new(Gate {
                 control_on: AtomicBool::new(loaded.settings.command_line),
@@ -1923,7 +1923,7 @@ fn selected(window: &MainWindow) -> usize {
     usize::try_from(window.get_selected()).unwrap_or(0)
 }
 
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     format!("{}.", text.trim_end_matches('.'))
 }
 
