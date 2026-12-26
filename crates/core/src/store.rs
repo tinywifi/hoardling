@@ -454,8 +454,12 @@ impl Store {
 
     /// Ends what [`Store::open`] says in `recovered_from`, for when the person
     /// does not want the rest of that history, or [`Rescue`](crate::Rescue)
-    /// cannot open it. Its files stay. If it was itself waiting for the rest of an
-    /// older one, the next start names that one, unless this one cannot be read.
+    /// cannot open it. If it was itself waiting for the rest of an older one, the
+    /// next start names that one, unless this one cannot be read.
+    ///
+    /// The files of a history that was set aside stay. A copy from before an update
+    /// goes from then on like any other, see [`Opened::saved_before_update`]. So ask
+    /// [`Store::copies_before_update`] first, and tell the person that a copy exists.
     pub fn forget_recovered(&self) -> Result<(), Error> {
         let next = || {
             let kept = Path::new(self.conn.path()?).with_file_name(recovered(&self.conn).ok()??);
@@ -487,6 +491,10 @@ impl Store {
     /// with [`Error::NotSetAside`] are any other name, a link, because the history
     /// itself would stay, and a file that neither starts like a plain SQLite file
     /// nor has a key file. No [`Rescue`](crate::Rescue) may be open on it.
+    ///
+    /// As long as this one is there, no earlier copy from before an update goes. From
+    /// then on it goes like any other, see [`Opened::saved_before_update`]. So ask
+    /// [`Store::copies_before_update`] first, and tell the person that a copy exists.
     ///
     /// After an error some of the files can be gone, and this can be called again.
     pub fn delete_set_aside(kept: &Path) -> Result<(), Error> {
