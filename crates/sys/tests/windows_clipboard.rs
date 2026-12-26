@@ -1689,7 +1689,7 @@ fn a_delivery_can_be_told_from_a_new_copy() {
                 } else {
                     &[copy]
                 };
-                let mut program = ole::Program::start(&[first, &[&*second]].concat());
+                let mut program = ole::Program::start(&[first, &[&*second, ole::DELIVER]].concat());
                 let id = program.child.id();
                 wait_for(&case, &mut || program.has_done_it());
                 let (promised, _) = look(&case, "first", id);
@@ -1699,23 +1699,53 @@ fn a_delivery_can_be_told_from_a_new_copy() {
                 }
                 program.go_on();
                 wait_for(&case, &mut || program.has_done_it());
-                let (_, delivered) = look(&case, "second", id);
+                let (second, delivered) = look(&case, "second", id);
                 if delivered.is_some_and(|(before, _)| before == promised) {
-                    wrong.push(case);
+                    wrong.push(case.clone());
+                }
+                program.go_on();
+                wait_for(&case, &mut || program.has_done_it());
+                let (number, delivered) = look(&case, "delivers at the end", id);
+                if !is_second_delivered && delivered != Some((second, number)) {
+                    wrong.push(format!("{case}, at the end"));
                 }
             }
         }
     }
 
+    // Only printed: what a program does to the number that delivers with nothing left to deliver.
+    for (kinds, copy) in [
+        ("a text", ole::text("at once", true)),
+        ("all kinds", ole::all_kinds("at once", true)),
+    ] {
+        let case = format!("{kinds} at once");
+        raw_set(&[]);
+        let mut program = ole::Program::start(&[&copy, ole::DELIVER, ole::DELIVER]);
+        let id = program.child.id();
+        wait_for(&case, &mut || program.has_done_it());
+        look(&case, "copied", id);
+        for stage in ["delivers again", "and again"] {
+            program.go_on();
+            wait_for(&case, &mut || program.has_done_it());
+            look(&case, stage, id);
+        }
+        program.go_on();
+        wait_for(&case, &mut || program.has_ended());
+        look(&case, "ended", id);
+    }
+
     // And another one without OLE, which has no window any more.
     raw_set(&[]);
-    let program = ole::Program::start(&[&copies[0].1]);
+    let mut program = ole::Program::start(&[&copies[0].1, ole::DELIVER]);
     let id = program.child.id();
     wait_for("the last one", &mut || program.has_done_it());
     raw_set(&[(CF_UNICODETEXT, utf16z("other"))]);
     if look("then another program", "copied", id).1.is_some() {
         wrong.push("another program".into());
     }
+    program.go_on();
+    wait_for("the last one", &mut || program.has_done_it());
+    look("then another program", "the first one delivers", id);
     assert_eq!(wrong, [""; 0]);
 }
 

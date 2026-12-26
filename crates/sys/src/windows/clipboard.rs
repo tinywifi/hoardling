@@ -213,6 +213,10 @@ static PROMISE: Mutex<Option<(u32, usize)>> = Mutex::new(None);
 ///
 /// Whoever wants to know this later has to look while the copy is still promised. The listener does,
 /// and so does `change_number`.
+///
+/// shortcut: a program that delivers once more, with nothing promised any more, counts as one that
+/// has changed its copy, because overwriting formats in place can look the same. To be looked at
+/// again if a real program does that.
 pub fn delivered() -> Option<(i64, i64)> {
     let mut promise = lock(&PROMISE);
     let now = sequence();
