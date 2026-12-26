@@ -301,6 +301,8 @@ impl<F: Fn(Reply)> Worker<F> {
 
     fn go_on_with(&mut self, mut store: Store) {
         store.set_max_clip_bytes(max_clip_bytes(&self.settings));
+        // The copies that wait are newer than a clearing before this.
+        store.take_cleared();
         match self.undo_ended {
             Some(ended) => store.end_undo_until(ended),
             // What earlier runs deleted is not brought back. If this fails, the purge that comes next
@@ -411,8 +413,9 @@ impl<F: Fn(Reply)> Worker<F> {
                 deleted.ok_or_else(not_done)?.map(drop).map_err(text)
             }
             Job::With(work) => {
-                // It may be about the last copy.
-                self.save();
+                // It may be about the last copy. That waits for another program as long as the work does: a
+                // clearing would throw it away, and no undo could bring it back.
+                self.save_by(Store::add);
                 let store = self.store.as_mut().ok_or_else(not_done)?;
                 let call = work(store);
                 if store.take_cleared() {
@@ -517,14 +520,19 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    // Goes in order, so that the last copy ends up on top.
+    // Fails at once while another program writes.
     fn save(&mut self) {
+        self.save_by(Store::try_add);
+    }
+
+    // Goes in order, so that the last copy ends up on top.
+    fn save_by(&mut self, add: fn(&mut Store, &Capture) -> Result<Added, Error>) {
         self.try_at = None;
         let Some(store) = &mut self.store else {
             return;
         };
         while let Some(next) = self.unsaved.pop_front() {
-            let added = store.try_add(&next.clip);
+            let added = add(store, &next.clip);
             if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
                 return self.unsaved.push_front(next);
@@ -1223,6 +1231,61 @@ mod tests {
         assert_eq!(back, None);
     }
 
+    // As when the history is locked and unlocked: two works on it follow each other.
+    #[test]
+    fn what_was_given_up_for_good_stays_so_after_a_history_that_was_closed_in_between() {
+        let (_dir, path, store) = store_with(&["secret", "other"]);
+        let (reply, next) = receiving();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let done = || while !matches!(next(), Reply::Then(_)) {};
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let other = with(&jobs, move |store| {
+            store.delete(&[ClipId(1)]).unwrap();
+            store.end_undo().unwrap();
+            store.delete(&[ClipId(2)]).unwrap();
+            // The purge has to wait for another program.
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            other
+        });
+        done();
+        jobs.send(Job::Reopen(Box::new(move || {
+            drop(other);
+            (None, Box::new(|_| {}))
+        })))
+        .unwrap();
+        done();
+        jobs.send(Job::Reopen(Box::new(move || {
+            (Some(Store::open(&path).unwrap().store), Box::new(|_| {}))
+        })))
+        .unwrap();
+        done();
+        let back = with(&jobs, |store| {
+            (store.undo_delete().unwrap(), store.undo_delete().unwrap())
+        });
+        assert_eq!(back, (Some(1), None));
+    }
+
+    #[test]
+    fn a_history_that_was_cleared_while_it_was_reopened_loses_no_later_copy() {
+        let (_dir, path, store) = store_with(&["old"]);
+        let (reply, next) = receiving();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let to = path.clone();
+        jobs.send(Job::Reopen(Box::new(move || {
+            let mut store = Store::open(&to).unwrap().store;
+            store.clear_history().unwrap();
+            (Some(store), Box::new(|_| {}))
+        })))
+        .unwrap();
+        while !matches!(next(), Reply::Then(_)) {}
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        jobs.send(copy("a later copy")).unwrap();
+        with(&jobs, move |_| other.execute_batch("COMMIT").unwrap());
+        thread::sleep(2 * TRY_AGAIN);
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 1);
+    }
+
     #[test]
     fn a_copy_that_waits_for_another_program_is_saved_before_other_work() {
         let (_dir, path, store) = store_with(&[]);
@@ -1248,6 +1311,26 @@ mod tests {
         });
         thread::sleep(2 * TRY_AGAIN);
         assert_eq!(with(&jobs, |store| store.clips().unwrap()), 0);
+    }
+
+    #[test]
+    fn an_undo_of_a_clearing_brings_back_a_copy_that_waited_for_another_program() {
+        let (_dir, path, store) = store_with(&["old"]);
+        let jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
+        // The clean-up of the start would wait for the other program as well.
+        thread::sleep(Duration::from_millis(300));
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        jobs.send(copy("the copy")).unwrap();
+        let let_go = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(700));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        with(&jobs, |store| store.clear_history().unwrap());
+        let_go.join().unwrap();
+        with(&jobs, |store| store.undo_delete().unwrap());
+        thread::sleep(2 * TRY_AGAIN);
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 2);
     }
 
     #[test]
