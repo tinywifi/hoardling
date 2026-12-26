@@ -202,7 +202,7 @@ export component MainWindow inherits Window {
 
     property <bool> focused: input.has-focus || gear.has-focus;
     // Where a click elsewhere closes the window. On every other screen people look something up there.
-    property <bool> brief: Frame.shown == Screen.clips || Frame.shown == Screen.commands;
+    property <bool> brief: Frame.shown == Screen.clips || (Frame.shown == Screen.commands && !Frame.asked-by-screen);
     property <bool> searched: Frame.title.is-empty;
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
@@ -390,10 +390,10 @@ export component MainWindow inherits Window {
     }
 
     function move(by: int, extend: bool) -> bool {
+        Clips.drop-status();
         if root.rows.length > 0 {
             root.selected = (root.selected + (Clips.newest-at-bottom ? -by : by)).clamp(0, root.rows.length - 1);
             Clips.follow = true;
-            Clips.drop-status();
             root.show-selection();
             root.moved(root.selected, { shift: extend });
         }
@@ -618,55 +618,95 @@ export component MainWindow inherits Window {
                     if Frame.shown != Screen.clips: Calm {
                         page: Frame.turn;
 
-                        if Frame.shown == Screen.commands: CommandsScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.commands: CommandsScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
                         if Frame.shown == Screen.groups: GroupsScreen {
+                            property <int> asks: Frame.asks;
                             search => { root.focus-search(); }
                             init => { self.open(); }
+                            changed asks => { self.open(); }
                         }
                         if Frame.shown == Screen.text: TextScreen {
+                            property <int> asks: Frame.asks;
                             active: input.has-focus;
                             finished => { root.focus-search(); }
                             init => { self.open(); }
+                            changed asks => { self.open(); }
                         }
                         if Frame.shown == Screen.settings: SettingsScreen {
                             property <int> asks: Frame.asks;
 
                             function go() {
+                                self.open();
                                 if !Frame.at.is-empty {
                                     self.open-at(Frame.section, Frame.at);
                                 }
                             }
 
-                            init => {
-                                self.open();
-                                self.go();
-                            }
+                            init => { self.go(); }
                             changed asks => { self.go(); }
                         }
-                        if Frame.shown == Screen.rules: RulesScreen { init => { self.open(); } }
-                        if Frame.shown == Screen.keys: KeysScreen { init => { self.open(); } }
-                        if Frame.shown == Screen.scripts: ScriptsScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.rules: RulesScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
+                        if Frame.shown == Screen.keys: KeysScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
+                        if Frame.shown == Screen.scripts: ScriptsScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
                         if Frame.shown == Screen.editor: EditorScreen {
                             property <int> asks: Frame.asks;
 
                             function go() {
+                                self.open();
                                 if Frame.at == "find" {
                                     self.find();
                                 }
                             }
 
-                            init => {
-                                self.open();
-                                self.go();
-                            }
+                            init => { self.go(); }
                             changed asks => { self.go(); }
                         }
-                        if Frame.shown == Screen.compare: CompareScreen { init => { self.open(); } }
-                        if Frame.shown == Screen.qr: QrScreen { init => { self.open(); } }
-                        if Frame.shown == Screen.status: StatusScreen { init => { self.open(); } }
-                        if Frame.shown == Screen.sync: SyncScreen { init => { self.open(); } }
-                        if Frame.shown == Screen.transfer: TransferScreen { init => { self.open(); } }
-                        if Frame.shown == Screen.unlock: UnlockScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.compare: CompareScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
+                        if Frame.shown == Screen.qr: QrScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
+                        if Frame.shown == Screen.status: StatusScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
+                        if Frame.shown == Screen.sync: SyncScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
+                        if Frame.shown == Screen.transfer: TransferScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
+                        if Frame.shown == Screen.unlock: UnlockScreen {
+                            property <int> asks: Frame.asks;
+                            init => { self.open(); }
+                            changed asks => { self.open(); }
+                        }
                     }
                 }
 
