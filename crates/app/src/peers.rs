@@ -158,6 +158,9 @@ pub struct Outgoing {
     /// history it is the one that `app_in_history` makes. `clip.source_app` is not looked at,
     /// because it holds only one of the two names.
     pub apps: Vec<App>,
+    /// What the clip is called in the history here. The other machine is told it, so that the clip
+    /// can be taken back.
+    pub number: i64,
     /// The clip is marked to be wiped after one paste.
     pub wipe: bool,
     /// The clip came from another machine.
@@ -206,6 +209,10 @@ pub enum WhyNot {
     OnlyByHand,
     /// The clip is marked to be wiped, so no copy of it may stay on another machine.
     Wipe,
+    /// A rule keeps such clips out of the history by now, or the rules cannot be used.
+    Rule,
+    /// The clip is gone from the history, or it cannot be read there.
+    NotRead,
     /// The address is not on a local network.
     PublicAddress,
     TooLarge,
@@ -239,6 +246,10 @@ impl fmt::Display for WhyNot {
                 "the clip came from another machine, so it does not go on to the next one by itself"
             }
             WhyNot::Wipe => "the clip is wiped after one paste, so no copy of it is sent",
+            WhyNot::Rule => {
+                "a rule keeps such clips out of the history by now, or the rules cannot be used"
+            }
+            WhyNot::NotRead => "the clip is gone from the history, or it cannot be read there",
             WhyNot::PublicAddress => "the address of that machine is not on a local network",
             WhyNot::TooLarge => "the clip is larger than 64 MB",
             WhyNot::TooManyFiles => "one clip holds at most 1,000 files",
@@ -717,6 +728,7 @@ pub(crate) mod tests {
                 program: Some(app.to_string()),
                 path: Some(format!(r"C:\Apps\{app}")),
             }],
+            number: 1,
             wipe: false,
             received: false,
             by_hand: true,

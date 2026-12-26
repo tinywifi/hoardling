@@ -481,6 +481,8 @@ kind-off-images = "Sending images to the other computer is turned off here. Turn
 kind-off-files = "Sending files to the other computer is turned off here. Turn it on under “What is sent”."
 app-unknown = "Hoardling cannot tell if the clip comes from an app under “Never send from these apps”, so it is not sent automatically. Send it yourself if it may go."
 received = "The clip came from another computer, so it does not go on by itself. Send it yourself if it should go there."
+rule = "A rule for recording leaves out clips like this one, or cannot check it, so it stays here. Look at “Text to leave out” and “Apps to leave out”."
+not-read = "The clip is not in the history any more, or it could not be read there. Choose it again."
 
 [say.sync.refusal]
 file-kind = "One of the files is a shortcut, a theme or a settings file, and those are never accepted. Send the other files without it."

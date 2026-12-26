@@ -1136,6 +1136,8 @@ kind-off-images = "Das Senden von Bildern an den anderen Computer ist hier ausge
 kind-off-files = "Das Senden von Dateien an den anderen Computer ist hier ausgeschaltet. Schalten Sie es unter „Was gesendet wird“ ein."
 app-unknown = "Es lässt sich nicht erkennen, ob der Clip aus einer App stammt, aus der nie gesendet wird. Deshalb wird er nicht automatisch gesendet; senden Sie ihn selbst, wenn er gesendet werden darf."
 received = "Der Clip kam von einem anderen Computer, deshalb wird er nicht automatisch weitergesendet. Senden Sie ihn selbst, wenn er dorthin soll."
+rule = "Eine Regel für das Aufzeichnen lässt Clips wie diesen aus oder kann ihn nicht prüfen, deshalb bleibt er hier. Sehen Sie unter „Ausgeschlossener Text“ und „Ausgeschlossene Apps“ nach."
+not-read = "Der Clip ist nicht mehr im Verlauf oder konnte dort nicht gelesen werden. Wählen Sie ihn noch einmal aus."
 
 [say.sync.refusal]
 file-kind = "Eine der Dateien ist eine Verknüpfung, ein Design oder eine Einstellungsdatei, und solche werden nie angenommen. Senden Sie die anderen Dateien ohne sie."
