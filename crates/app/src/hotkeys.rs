@@ -21,17 +21,6 @@ pub trait System {
     fn clear_hotkey(&self, id: u32) -> Result<(), Error>;
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-impl System for hoardling_sys::shell::Shell {
-    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
-        self.set_hotkey(id, keys)
-    }
-
-    fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
-        self.clear_hotkey(id)
-    }
-}
-
 /// A row that can have a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Slot {

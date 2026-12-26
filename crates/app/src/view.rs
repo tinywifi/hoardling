@@ -3,7 +3,7 @@ use crate::clipboard::{self, Done, Requests, is_late};
 use crate::commands::{self, Here};
 use crate::cues;
 use crate::direction::is_rtl;
-use crate::health::{self, Health, HotkeyFault, NotSaved, Unlogged};
+use crate::health::{self, Health, NotSaved};
 use crate::help;
 use crate::hotkeys::Press;
 use crate::instance::{Answer, wait_for_the_end};
@@ -18,7 +18,7 @@ use crate::screens::commands::Choice;
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
-use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
+use crate::startup::{LoginEntry, check_login_entry};
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
     ClipRow, Describe, Frame, KeyHint, MainWindow, PickRow, PreviewData, PreviewFile, PreviewKind,
@@ -45,6 +45,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{io, mem};
+
+mod system_keys;
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -255,10 +257,7 @@ pub struct View {
     notice: RefCell<String>,
     /// What the status screen shows.
     pub health: RefCell<Health>,
-    /// The hotkeys that are not there, for example because another program has them.
-    missing_keys: RefCell<Vec<u32>>,
-    /// What the person knows about them.
-    told_of_keys: RefCell<Vec<String>>,
+    system_keys: system_keys::SystemKeys,
     paused: Cell<bool>,
     /// What was said about the rule that cannot be used, if nothing but that rule keeps the recording
     /// from going on.
@@ -362,8 +361,7 @@ impl View {
             saying: Timer::default(),
             notice: RefCell::default(),
             health: RefCell::default(),
-            missing_keys: RefCell::default(),
-            told_of_keys: RefCell::default(),
+            system_keys: system_keys::SystemKeys::default(),
             paused: Cell::default(),
             broken_rule: RefCell::default(),
             resuming: Cell::default(),
@@ -401,13 +399,8 @@ impl View {
         if !loaded.pause_recording {
             self.broken_rule.replace(rule_problem);
         }
-        let mut keys = vec![WINDOW_KEY];
-        if loaded.settings.win_v {
-            keys.push(WIN_V);
-        }
         drop(loaded);
-        self.missing_keys.replace(keys);
-        self.set_missing_keys();
+        self.fill_keys();
     }
 
     /// A copy. Whoever changes something in it hands it to `change_settings` right away, or it takes
@@ -483,77 +476,11 @@ impl View {
         }
     }
 
-    fn follow_keys(&self, old: &Settings, new: &Settings) {
-        let mut missing = self.missing_keys.take();
-        missing.retain(|id| *id != WIN_V || new.win_v);
-        if new.hotkey != old.hotkey && !missing.contains(&WINDOW_KEY) {
-            missing.push(WINDOW_KEY);
-        }
-        if new.win_v && !old.win_v {
-            missing.push(WIN_V);
-        }
-        self.missing_keys.replace(missing);
-        if old.win_v && !new.win_v {
-            let cleared = self.platform.clear_hotkey(WIN_V);
-            match self.platform.give_back_win_v().and(cleared) {
-                Ok(()) => self.tell(WIN_V_GIVEN_BACK),
-                Err(e) => self.tell(&win_v_failed(&e)),
-            }
-        }
-        self.look_after_keys();
-    }
-
-    /// Gives the sentences about those that are still missing.
-    fn set_missing_keys(&self) -> Vec<String> {
-        let mut refused = Vec::new();
-        self.missing_keys.borrow_mut().retain(|id| {
-            let (command, keys, set) = match *id {
-                WINDOW_KEY => {
-                    let keys = self.loaded.borrow().settings.hotkey.clone();
-                    let set = self.platform.set_hotkey(WINDOW_KEY, &keys);
-                    ("hotkey", keys, set)
-                }
-                _ => ("win-v", "Win+V".into(), self.take_win_v()),
-            };
-            let Err(why) = set else { return false };
-            refused.push(HotkeyFault {
-                command: command.into(),
-                keys: Unlogged(keys),
-                why: why.into(),
-            });
-            true
-        });
-        let mut health = self.health.borrow_mut();
-        health.handle(health::Event::Hotkeys(refused));
-        let lang = self.lang.borrow();
-        let problems = health.status().hotkeys.iter();
-        problems
-            .map(|p| format!("{} {}", p.sentence(&lang), p.todo(&lang)))
-            .collect()
-    }
-
-    /// The program that had a hotkey may have ended since. Says nothing twice.
-    fn look_after_keys(&self) {
-        let problems = self.set_missing_keys();
-        let told = self.told_of_keys.replace(problems.clone());
-        for problem in problems.iter().filter(|p| !told.contains(p)) {
-            self.tell(problem);
-        }
-    }
-
     /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker did
     /// not see the time go by in which clips had to leave.
-    pub fn on_woke(&self) {
+    pub fn on_woke(self: &Rc<Self>) {
         self.send(Job::Purge);
-        let lost = self.platform.register_again();
-        let mut missing = self.missing_keys.borrow_mut();
-        for (id, _) in lost {
-            if !missing.contains(&id) {
-                missing.push(id);
-            }
-        }
-        drop(missing);
-        self.set_missing_keys();
+        self.register_keys_again();
     }
 
     /// Asks the system to tell when the session ends and when the computer wakes up. Belongs to the main thread, and nothing is
@@ -1375,12 +1302,9 @@ impl View {
     }
 
     fn record_hotkey(self: &Rc<Self>, id: u32) -> bool {
-        let keys = match id {
-            WINDOW_KEY => self.loaded.borrow().settings.hotkey.clone(),
-            WIN_V => "Win+V".into(),
-            _ => return false,
-        };
-        Pressed::of_hotkey(&keys).is_some_and(|pressed| {
+        let keys = self.keys_of_hotkey(id);
+        let pressed = keys.and_then(|keys| Pressed::of_hotkey(&keys));
+        pressed.is_some_and(|pressed| {
             let press = pressed.press();
             let repeat = false;
             self.record(Stroke::Down { press, repeat }) | self.record(Stroke::Up(press.code))
