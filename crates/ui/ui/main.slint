@@ -3,6 +3,10 @@ import { Theme, LookName } from "theme.slint";
 import { Clips, ClipRow, KeyHint, PreviewData, PreviewKind, Span, WrappedCode } from "clips.slint";
 import { SheetPage } from "sheet.slint";
 import { MenuPage } from "menu.slint";
+import { WorkbenchPage } from "workbench.slint";
+import { GlidePage } from "glide.slint";
+import { StillPage } from "still.slint";
+import { InsetPage } from "inset.slint";
 import { Calm, Keys, Label, QuietLabel } from "parts.slint";
 import { Describe, Described, Descriptions, Help } from "describe.slint";
 import { Frame, Screen } from "frame.slint";
@@ -594,7 +598,19 @@ export component MainWindow inherits Window {
                     if Theme.look == LookName.sheet: SheetPage {
                         visible: Frame.shown == Screen.clips;
                     }
-                    if Theme.look != LookName.sheet: MenuPage {
+                    if Theme.look == LookName.menu: MenuPage {
+                        visible: Frame.shown == Screen.clips;
+                    }
+                    if Theme.look == LookName.workbench: WorkbenchPage {
+                        visible: Frame.shown == Screen.clips;
+                    }
+                    if Theme.look == LookName.glide: GlidePage {
+                        visible: Frame.shown == Screen.clips;
+                    }
+                    if Theme.look == LookName.still: StillPage {
+                        visible: Frame.shown == Screen.clips;
+                    }
+                    if Theme.look == LookName.inset: InsetPage {
                         visible: Frame.shown == Screen.clips;
                     }
 

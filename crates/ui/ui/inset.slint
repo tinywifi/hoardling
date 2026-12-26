@@ -1,0 +1,14 @@
+import { Theme } from "theme.slint";
+import { Clips } from "clips.slint";
+import { ClipList } from "sheet.slint";
+
+export component InsetPage inherits ClipList {
+    extra: 2 * Theme.row;
+    init => {
+        Clips.preview-width = 0phx;
+        Clips.preview-height = 0phx;
+        Clips.wants-preview = false;
+        Clips.search-left = Theme.edge;
+        Clips.search-right = Theme.gap;
+    }
+}
