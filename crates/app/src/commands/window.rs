@@ -37,6 +37,11 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| view.switch_pause(),
     },
     Command {
+        id: "reset-place",
+        applies: always,
+        run: |view, _| view.reset_place(),
+    },
+    Command {
         id: "quit",
         applies: always,
         run: |view, _| view.quit(),

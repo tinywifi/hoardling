@@ -5,6 +5,7 @@ use hoardling::cli_output;
 use hoardling::data_folder::HISTORY;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
+use hoardling::opening::select_backend;
 use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
@@ -64,6 +65,8 @@ fn main() -> ExitCode {
     let code = print(answer, notice);
     // Whoever started it from the desktop sees nothing of what was printed.
     if starts && !why.is_empty() {
+        // If that fails, showing the window does too.
+        let _ = select_backend();
         let shown = slint::spawn_local(async move { view::give_up(&why, end) });
         let _ = shown.map(|_| slint::run_event_loop_until_quit());
     }
@@ -79,6 +82,7 @@ fn together(why: Option<&String>, notice: Option<&String>) -> String {
 /// `folder` is the one that `instance::claim` gave. Nothing may be read or written elsewhere.
 fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) -> ExitCode {
     log::keep_in(&folder);
+    let selected = select_backend().map_err(|e| e.to_string());
     // The system's icons and hotkeys need an event loop that is running.
     let started = slint::spawn_local(async move {
         // Nobody waits in front of the screen for one that starts with the computer.
@@ -96,8 +100,8 @@ fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) ->
             },
         );
     });
-    let ran = started
-        .map_err(|e| e.to_string())
+    let ran = selected
+        .and_then(|()| started.map_err(|e| e.to_string()))
         .and_then(|_| slint::run_event_loop_until_quit().map_err(|e| e.to_string()));
     View::uninstall();
     match ran {

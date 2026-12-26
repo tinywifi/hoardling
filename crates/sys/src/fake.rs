@@ -3,10 +3,12 @@
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
 use crate::clipboard::{Taken, assemble, reads_for_all, tell_private};
+use crate::place::{Monitor, Native, Point, Rect};
 use crate::{
     Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
 };
 use hoardling_core::{Capture, Format, Seen, Source, Wanted};
+use raw_window_handle::WindowHandle;
 use std::collections::BTreeMap;
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -62,6 +64,10 @@ struct State {
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
     calls: Vec<&'static str>,
+    monitors: Vec<Monitor<Native>>,
+    pointer: Option<Point<Native>>,
+    caret: Option<Rect<Native>>,
+    on_top: Option<bool>,
 }
 
 /// Nothing ever happens on this one, but the window can be tried.
@@ -145,6 +151,24 @@ impl Fake {
         self.state().refused = None;
     }
 
+    /// Without any, the window opens wherever the toolkit puts it.
+    pub fn plug_in(&self, monitors: Vec<Monitor<Native>>) {
+        self.state().monitors = monitors;
+    }
+
+    pub fn point_at(&self, pointer: Point<Native>) {
+        self.state().pointer = Some(pointer);
+    }
+
+    pub fn type_at(&self, caret: Option<Rect<Native>>) {
+        self.state().caret = caret;
+    }
+
+    /// What the window was told last. `None` before it was open.
+    pub fn is_on_top(&self) -> Option<bool> {
+        self.state().on_top
+    }
+
     pub fn hotkeys(&self) -> BTreeMap<u32, String> {
         self.state().hotkeys.clone()
     }
@@ -190,8 +214,26 @@ impl Platform for Fake {
         self.note("give_way");
     }
 
-    fn come_forward(&self) {
-        self.note("come_forward");
+    fn monitors(&self) -> Vec<Monitor<Native>> {
+        self.state().monitors.clone()
+    }
+
+    fn pointer(&self) -> Option<Point<Native>> {
+        self.state().pointer
+    }
+
+    fn caret(&self, _: &[Monitor<Native>]) -> Option<Rect<Native>> {
+        self.state().caret
+    }
+
+    fn come_forward(&self, _: Option<WindowHandle<'_>>, on_top: bool) -> Result<(), Error> {
+        self.state().on_top = Some(on_top);
+        self.try_to("come_forward")
+    }
+
+    fn stay_on_top(&self, _: Option<WindowHandle<'_>>, on: bool) -> Result<(), Error> {
+        self.state().on_top = Some(on);
+        self.try_to("stay_on_top")
     }
 
     fn ask_to_paste(&self) {

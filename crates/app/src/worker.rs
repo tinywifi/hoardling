@@ -4,12 +4,13 @@ use crate::listing::{Head, Listing, Rest, Sought, Wanted, list};
 use crate::log;
 use crate::preview::{Picture, Preview};
 use crate::recording::{Judged, Recording};
-use crate::settings::Settings;
+use crate::settings::{Settings, replace_private};
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
 use hoardling_core::{Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Source, Store};
 use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
@@ -94,6 +95,8 @@ pub enum Job {
     Reopen(Reopening),
     /// The person has changed them.
     Settings(Box<Settings>),
+    /// Puts a small file with this text in the data folder. If that fails it only goes into the log.
+    Write(PathBuf, String),
     /// Whatever was sent before this is still done.
     Stop,
 }
@@ -559,6 +562,12 @@ impl<F: Fn(Reply)> Worker<F> {
                 self.tidy
                     .limits_changed(settings.max_age_days.is_some(), Instant::now());
                 self.settings = *settings;
+                Ok(())
+            }
+            Job::Write(path, text) => {
+                if let Err(e) = replace_private(&path, text.as_bytes()) {
+                    log::note("window", &format!("not written: {e}"));
+                }
                 Ok(())
             }
             // `run` has dealt with these.

@@ -14,6 +14,7 @@ use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
 use crate::listing::{self, Listing, MOST_ROWS, Wanted};
 use crate::log;
+use crate::opening::{self, Desk};
 use crate::palette::{Applies, MOST_RECENT};
 use crate::pictures::Pictures;
 use crate::preview::{Content, Picture, Preview, Size};
@@ -21,10 +22,11 @@ use crate::recording::Recording;
 use crate::rows::{Rows, Shows, Style, app_name, pixels, source_name, when};
 use crate::screens::commands::Choice;
 use crate::screens::{self, Head, News, Page};
-use crate::settings::{self, Loaded, Settings};
+use crate::settings::{self, Loaded, OpenAt, Settings};
 use crate::settings_view::{State, section_of, sections};
 use crate::shape;
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
+use crate::themes;
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
     Clips, Describe, Frame, KeyHint, MainWindow, PickRow, Place, PreviewData, PreviewFile,
@@ -32,6 +34,7 @@ use crate::{
 };
 use hoardling_core::{ClipId, Group, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
+use hoardling_sys::place::{Native, Rect};
 use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, double_click_time, front, session_end,
     utc_offset_minutes, wake,
@@ -39,8 +42,8 @@ use hoardling_sys::{
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::{Key, WindowEvent};
 use slint::{
-    CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelRc, PhysicalSize,
-    PlatformError, SharedString, Timer, TimerMode, VecModel,
+    CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelRc, PlatformError,
+    SharedString, Timer, TimerMode, VecModel,
 };
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -92,6 +95,9 @@ const SETTLING: Duration = Duration::from_millis(500);
 
 /// Until then a window that was closed opens again at once. After it the memory counts for more.
 const PUT_AWAY: Duration = Duration::from_secs(60);
+
+/// A window that is dragged moves many times a second. Its place is written once it has rested this long.
+const AT_REST: Duration = Duration::from_millis(500);
 
 /// Something to do on the UI thread, in turn with everything else there.
 pub type Call = Box<dyn FnOnce(&Rc<View>) + Send>;
@@ -186,9 +192,15 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
         on_close();
         CloseRequestResponse::HideWindow
     });
-    if window.show().is_err() {
-        quit();
-    }
+    opening::once_made(&window, move |window| {
+        if window.show().is_err() {
+            return quit();
+        }
+        // It keeps its place in the taskbar and below others. Esc needs the keyboard.
+        opening::with_handle(window, |handle| {
+            handle.map(|handle| hoardling_sys::window::raise(handle, false, true))
+        });
+    });
     Some(window)
 }
 
@@ -221,7 +233,10 @@ pub struct View {
     /// It stays for a while after it was closed.
     window: RefCell<Option<MainWindow>>,
     put_away: Timer,
-    size: Cell<Option<PhysicalSize>>,
+    /// It is to be shown as soon as the system has made it.
+    coming: Cell<bool>,
+    desk: Desk,
+    resting: Timer,
     /// The window is open and another app has the focus.
     behind: Cell<bool>,
     /// The screen in the place of the clips. This decides what is shown, and the window follows it.
@@ -361,7 +376,9 @@ impl View {
             front: RefCell::default(),
             window: RefCell::default(),
             put_away: Timer::default(),
-            size: Cell::default(),
+            coming: Cell::default(),
+            desk: Desk::load(dir),
+            resting: Timer::default(),
             behind: Cell::default(),
             page: RefCell::default(),
             kept: RefCell::default(),
@@ -485,7 +502,8 @@ impl View {
             }
             dress(window, &settings);
             if settings.look != old.look {
-                shape::change_look(window, look);
+                let size = shape::change_look(window, look);
+                self.desk.dressed(&*self.platform, window, size);
             }
         }
         if let Some(window) = self.window() {
@@ -604,7 +622,7 @@ impl View {
             if let Some(view) = weak.upgrade() {
                 (view.post)(Box::new(|view| {
                     if let Some(window) = &*view.window.borrow() {
-                        crate::themes::apply(window, &view.loaded.borrow().settings);
+                        themes::apply(window, &view.loaded.borrow().settings);
                     }
                 }));
             }
@@ -710,13 +728,56 @@ impl View {
     /// The window, if it is open.
     pub fn window(&self) -> Option<MainWindow> {
         let window = self.window.borrow();
-        let open = window.as_ref().filter(|w| w.window().is_visible());
+        let open = window
+            .as_ref()
+            .filter(|w| w.window().is_visible() || self.coming.get());
         open.map(MainWindow::clone_strong)
     }
 
     /// The window has got the focus or lost it.
     pub fn on_focus(&self, has: bool) {
         self.behind.set(!has);
+    }
+
+    /// The window is somewhere else or has another size.
+    pub fn on_moved_window(&self, now: Rect<Native>) {
+        if let Some(window) = self.window() {
+            self.desk.moved(shape::without_preview(&window, now));
+            self.write_place_soon();
+        }
+    }
+
+    /// Where the window is, or was when it closed. `None` if the system does not know its monitors.
+    pub fn place(&self) -> Option<Rect<Native>> {
+        self.desk.place()
+    }
+
+    fn write_place_soon(&self) {
+        let post = self.post.clone();
+        self.resting.start(TimerMode::SingleShot, AT_REST, move || {
+            post(Box::new(|view| view.write_place()));
+        });
+    }
+
+    fn write_place(&self) {
+        self.desk.keep(&*self.platform);
+        if let Some(text) = self.desk.text() {
+            self.send(Job::Write(self.dir.join(opening::FILE), text));
+        }
+    }
+
+    /// Puts the window back in the middle at its normal size, now or when it opens the next time.
+    pub(crate) fn reset_place(&self) {
+        let window = self.window();
+        if let Some(window) = &window
+            && window.global::<Clips>().get_preview_beside()
+        {
+            shape::run(window, "preview");
+        }
+        let settings = &self.loaded.borrow().settings;
+        let look = themes::look_name(settings.look);
+        self.desk.reset(&*self.platform, window.as_ref(), look);
+        self.write_place();
     }
 
     /// For the next paste, and its name for the window.
@@ -729,7 +790,7 @@ impl View {
         if !self.is_open() || self.behind.get() {
             self.remember_target();
         }
-        self.once_left(|view| view.show());
+        self.once_left(|view| view.show(Desk::open));
     }
 
     /// Now, or when the page of a window that was closed a moment ago has been left. A field in it hands
@@ -766,8 +827,10 @@ impl View {
         }
     }
 
-    fn show(self: &Rc<Self>) {
-        if !self.is_open() {
+    /// `find` is where. A window that is open stays where it is.
+    fn show(self: &Rc<Self>, find: fn(&Desk, &dyn Platform, &MainWindow, OpenAt)) {
+        let was_open = self.is_open();
+        if !was_open {
             self.settling.stop();
             self.clipboard.opened();
             self.look_after_keys();
@@ -782,15 +845,45 @@ impl View {
             }
         }
         let window = self.window.borrow().as_ref().map(MainWindow::clone_strong);
-        if let Some(window) = window {
-            if !window.window().is_visible() {
-                window.global::<Clips>().set_away(false);
-                window.set_loading(true);
-                window.set_notice(self.notice.take().into());
+        let Some(window) = window else { return };
+        if !was_open {
+            window.global::<Clips>().set_away(false);
+            window.set_loading(true);
+            window.set_notice(self.notice.take().into());
+            let at = self.loaded.borrow().settings.open_at;
+            // The app in front is asked where its cursor is, so this comes before anything of ours is seen.
+            find(&self.desk, &*self.platform, &window, at);
+            self.coming.set(true);
+        }
+        self.behind.set(false);
+        let view = Rc::downgrade(self);
+        opening::once_made(&window, move |window| {
+            if let Some(view) = view.upgrade() {
+                view.come(window);
             }
-            let _ = window.show();
-            self.platform.come_forward();
-            self.behind.set(false);
+        });
+    }
+
+    /// The system has made the window. It can have been closed again since it was asked for.
+    fn come(&self, window: &MainWindow) {
+        let is_ours = |ours: MainWindow| std::ptr::eq(ours.window(), window.window());
+        if !self.window().is_some_and(is_ours) {
+            return;
+        }
+        let comes = self.coming.take();
+        if comes {
+            note_window(opening::with_handle(window, |handle| {
+                handle.map_or(Ok(()), hoardling_sys::window::prepare)
+            }));
+            self.desk.put(window);
+        }
+        let _ = window.show();
+        let on_top = self.loaded.borrow().settings.on_top;
+        note_window(opening::with_handle(window, |handle| {
+            self.platform.come_forward(handle, on_top)
+        }));
+        if comes {
+            self.desk.settle(window);
         }
     }
 
@@ -800,9 +893,6 @@ impl View {
         // Without an answer a preview of code stays empty.
         window.global::<Clips>().on_wrap_code(cues::wrap_code);
         window.global::<Clips>().on_backwards(shape::backwards);
-        if let Some(size) = self.size.get() {
-            window.window().set_size(size);
-        }
         let view = Rc::downgrade(self);
         let with = move |f: &dyn Fn(&Rc<View>)| {
             if let Some(view) = view.upgrade() {
@@ -864,8 +954,10 @@ impl View {
         let Some(window) = self.window() else {
             return;
         };
-        self.size.set(Some(shape::fold(&window)));
+        self.coming.set(false);
+        shape::fold(&window);
         let _ = window.hide();
+        self.desk.keep(&*self.platform);
         window.global::<Clips>().invoke_forget();
         self.forget_press();
         if let Some(page) = self.page() {
@@ -988,7 +1080,7 @@ impl View {
         if !self.is_open() {
             self.remember_target();
             return self.once_left(move |view| {
-                view.show();
+                view.show(Desk::open);
                 view.going.replace(Some(going));
                 view.arrive();
             });
@@ -1331,6 +1423,7 @@ impl View {
     pub fn quit(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.close();
+        self.write_place();
         if self.going.borrow().is_some() {
             // Behind what the open screen saves when it is left. Two timers for the same moment do not
             // run in their order.
@@ -1429,8 +1522,8 @@ impl View {
         match reply {
             Reply::Rows { ticket, listing } => {
                 self.on_rows(ticket, listing);
-                if let Some(window) = self.window() {
-                    shape::follow_history(&window);
+                if let Some(size) = self.window().and_then(|w| shape::follow_history(&w)) {
+                    self.desk.resized(size);
                 }
             }
             Reply::Heads { ticket, .. } if ticket != self.ticket.get() => {}
@@ -1499,8 +1592,11 @@ impl View {
         self.tell(&sentence(text));
         match (is_late(chosen), same_target) {
             (true, _) => {}
-            (false, true) => self.show(),
-            (false, false) => self.open(),
+            (false, true) => self.show(Desk::open_again),
+            (false, false) => {
+                self.remember_target();
+                self.once_left(|view| view.show(Desk::open_again));
+            }
         }
     }
 
@@ -2263,6 +2359,12 @@ impl Going {
     }
 }
 
+fn note_window(done: Option<Result<(), Error>>) {
+    if let Some(Err(e)) = done {
+        log::note("window", &e.to_string());
+    }
+}
+
 fn language(settings: &Settings) -> Arc<Lang> {
     Arc::new(Lang::new(&settings.language, &ui_languages()))
 }
@@ -2278,7 +2380,7 @@ fn dress(window: &MainWindow, settings: &Settings) {
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
-    crate::themes::apply(window, settings);
+    themes::apply(window, settings);
     let interval = double_click_time();
     window
         .global::<Clips>()

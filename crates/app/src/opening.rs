@@ -1,7 +1,268 @@
 //! Where the window opens, and what is kept of its size and place.
 
-use crate::{LookName, settings::OpenAt};
-use hoardling_sys::place::{Anchor, LastPlace, Logical, Monitor, Point, Rect, Size, Unit, open_at};
+use crate::{LookName, MainWindow, Theme, settings::OpenAt};
+use hoardling_sys::Platform;
+use hoardling_sys::place::{
+    Anchor, LastPlace, Logical, Monitor, Native, Point, Rect, Size, Unit, open_at,
+};
+use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, WindowHandle};
+use slint::{BackendSelector, ComponentHandle, PlatformError};
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::future::Future;
+use std::path::Path;
+use std::pin::pin;
+use std::task::{Context, Waker};
+
+/// Lies beside the settings.
+pub const FILE: &str = "window.txt";
+
+/// Where the window of the app is. It works in memory only: the view hands what `text` gives to the
+/// worker, which writes it.
+#[derive(Default)]
+pub struct Desk {
+    places: RefCell<Places>,
+    opened: RefCell<Option<Opened<Native>>>,
+    /// Where the window is, or was when it closed.
+    now: Cell<Option<Rect<Native>>>,
+    /// `places` has not heard of `now` yet.
+    moved: Cell<bool>,
+    unwritten: Cell<bool>,
+}
+
+impl Desk {
+    /// A file that cannot be read only means that the window opens at its normal size.
+    pub fn load(dir: &Path) -> Desk {
+        let text = fs::read_to_string(dir.join(FILE)).unwrap_or_default();
+        Desk {
+            places: RefCell::new(Places::parse(&text)),
+            ..Desk::default()
+        }
+    }
+
+    /// Finds a place for a window that is about to be shown.
+    pub(crate) fn open(&self, platform: &dyn Platform, window: &MainWindow, at: OpenAt) {
+        let (look, scale) = look_of(window);
+        let monitors = platform.monitors();
+        let caret = || platform.caret(&monitors);
+        let places = self.places.borrow();
+        let opened = places.open(look, scale, at, &monitors, caret, platform.pointer());
+        self.stands(opened);
+    }
+
+    /// `open` for a window that comes back by itself. The person has not asked for another place.
+    pub(crate) fn open_again(&self, platform: &dyn Platform, window: &MainWindow, at: OpenAt) {
+        if let (Some(opened), Some(now)) = (&mut *self.opened.borrow_mut(), self.now.get())
+            && opened.monitors == platform.monitors()
+        {
+            opened.rect = now;
+            return;
+        }
+        self.open(platform, window, at);
+    }
+
+    fn stands(&self, opened: Option<Opened<Native>>) {
+        self.now.set(opened.as_ref().map(|opened| opened.rect));
+        self.opened.replace(opened);
+        self.moved.set(false);
+    }
+
+    /// Before the window is shown, and once more afterwards, since the system can have moved it.
+    pub(crate) fn put(&self, window: &MainWindow) {
+        // A new size makes Slint call back.
+        let opened = self.opened.borrow().clone();
+        let is_there =
+            |opened: &Opened<_>| rect_of(window.window()).is_some_and(|now| opened.is_at(now));
+        if let Some(opened) = opened.filter(|opened| !is_there(opened)) {
+            opened.put(
+                |at| move_to(window, at),
+                |size| window.window().set_size(slint_size(size)),
+            );
+        }
+    }
+
+    /// After the window is shown. Where the system has it then is no choice of the person.
+    pub(crate) fn settle(&self, window: &MainWindow) {
+        self.put(window);
+        if let (Some(opened), Some(now)) =
+            (&mut *self.opened.borrow_mut(), rect_of(window.window()))
+        {
+            opened.rect = now;
+            self.now.set(Some(now));
+        }
+    }
+
+    pub(crate) fn place(&self) -> Option<Rect<Native>> {
+        self.now.get()
+    }
+
+    /// The window has another place or size now, whoever wanted it.
+    pub(crate) fn moved(&self, now: Rect<Native>) {
+        self.now.set(Some(now));
+        self.moved.set(true);
+    }
+
+    /// The app has given the window another size.
+    pub(crate) fn resized(&self, size: Size<Logical>) {
+        if let Some(opened) = &mut *self.opened.borrow_mut() {
+            opened.resized(size);
+        }
+    }
+
+    /// The window has another look and this size. Its corner stays where it is if the screen has room
+    /// for that.
+    pub(crate) fn dressed(
+        &self,
+        platform: &dyn Platform,
+        window: &MainWindow,
+        size: Size<Logical>,
+    ) {
+        self.keep(platform);
+        let Some(now) = self.now.get() else { return };
+        let corner = Anchor::Pointer(Point::new(now.x, now.y));
+        self.stands(fit(look_of(window), &platform.monitors(), corner, size));
+        self.put(window);
+    }
+
+    /// Remembers where the person has put the window.
+    pub(crate) fn keep(&self, platform: &dyn Platform) {
+        if !self.moved.take() {
+            return;
+        }
+        if let (Some(opened), Some(now)) = (&mut *self.opened.borrow_mut(), self.now.get())
+            && (self.places.borrow_mut()).keep(&platform.monitors(), opened, now)
+        {
+            self.unwritten.set(true);
+        }
+    }
+
+    /// Forgets the place and the size on this monitor. A window that is open goes to the middle.
+    pub(crate) fn reset(
+        &self,
+        platform: &dyn Platform,
+        window: Option<&MainWindow>,
+        look: LookName,
+    ) {
+        let scale = window.map_or(1.0, |window| look_of(window).1);
+        let monitors = platform.monitors();
+        let pointer = || platform.pointer().map(|p| Rect::new(p.x, p.y, 0.0, 0.0));
+        let Some(now) = self.now.get().or_else(pointer) else {
+            return;
+        };
+        let opened = (self.places.borrow_mut()).reset(look, scale, &monitors, now);
+        self.stands(opened);
+        self.unwritten.set(true);
+        if let Some(window) = window {
+            self.put(window);
+        }
+    }
+
+    /// What the file has to hold now, if that is something new.
+    pub(crate) fn text(&self) -> Option<String> {
+        self.unwritten.take().then(|| self.places.borrow().text())
+    }
+}
+
+fn look_of(window: &MainWindow) -> (LookName, f64) {
+    let theme = window.global::<Theme>();
+    (theme.get_look(), theme.get_scale().into())
+}
+
+/// `None` where the system has no window yet, and while the window has a size that is not its own.
+pub(crate) fn rect_of(window: &slint::Window) -> Option<Rect<Native>> {
+    let rect = window.with_winit_window(|window| {
+        let is_itself = !window.is_maximized() && window.is_minimized() != Some(true);
+        let (at, size) = (window.outer_position().ok()?, window.outer_size());
+        // winit counts in physical pixels everywhere.
+        let scale = window.scale_factor();
+        let unit = Native::per_logical(scale) / scale;
+        is_itself.then(|| {
+            Rect::new(
+                f64::from(at.x) * unit,
+                f64::from(at.y) * unit,
+                f64::from(size.width) * unit,
+                f64::from(size.height) * unit,
+            )
+        })
+    });
+    rect.flatten()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn move_to(window: &MainWindow, at: Point<Native>) {
+    let at = slint::PhysicalPosition::new(at.x as i32, at.y as i32);
+    window.window().set_position(at);
+}
+
+#[cfg(target_os = "macos")]
+fn move_to(window: &MainWindow, at: Point<Native>) {
+    let at = slint::LogicalPosition::new(at.x as f32, at.y as f32);
+    window.window().set_position(at);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn slint_size(size: Size<Native>) -> slint::PhysicalSize {
+    slint::PhysicalSize::new(size.width as u32, size.height as u32)
+}
+
+#[cfg(target_os = "macos")]
+fn slint_size(size: Size<Native>) -> slint::LogicalSize {
+    slint::LogicalSize::new(size.width as f32, size.height as f32)
+}
+
+/// Has to come before anything else asks Slint for something, or it picks its own way.
+pub fn select_backend() -> Result<(), PlatformError> {
+    // Showing a window must not take the keyboard. `Platform::come_forward` does that when it is wanted.
+    let selector = BackendSelector::new()
+        .with_winit_window_attributes_hook(|attributes| attributes.with_active(false));
+    #[cfg(target_os = "macos")]
+    let selector = {
+        use slint::winit_030::winit::{
+            event_loop::EventLoop, platform::macos::EventLoopBuilderExtMacOS,
+        };
+        // Or the start at login takes the front from whatever is there.
+        let mut events = EventLoop::with_user_event();
+        events.with_activate_ignoring_other_apps(false);
+        selector.with_winit_event_loop_builder(events)
+    };
+    selector.select()
+}
+
+/// Goes on with the window once the system has made it, which it does in the next turn of the event
+/// loop. At once where no system makes it, as in tests, and on Linux, where some only make a window
+/// that is to be shown.
+pub(crate) fn once_made(window: &MainWindow, then: impl FnOnce(&MainWindow) + 'static) {
+    let made = pin!(window.window().winit_window());
+    let is_made = made
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready();
+    if is_made || cfg!(not(any(windows, target_os = "macos"))) {
+        return then(window);
+    }
+    let window = window.clone_strong();
+    // It fails only when the event loop has ended.
+    let _ = slint::spawn_local(async move {
+        let made = window.window().winit_window().await;
+        // Whoever holds it keeps a closed window alive.
+        if made.map(drop).is_ok() {
+            then(&window);
+        }
+    });
+}
+
+/// Calls with what the system knows the window by, which nothing has in tests.
+pub(crate) fn with_handle<T>(
+    window: &MainWindow,
+    call: impl FnOnce(Option<WindowHandle<'_>>) -> T,
+) -> Option<T> {
+    let window = window.window();
+    if window.has_winit_window() {
+        window.with_winit_window(|window| call(window.window_handle().ok()))
+    } else {
+        Some(call(None))
+    }
+}
 
 /// Size and place of the window on each monitor it has been on.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -40,6 +301,22 @@ impl<U: Unit> Opened<U> {
             position(Point::new(self.rect.x, self.rect.y));
             size(Size::new(self.rect.width, self.rect.height));
         }
+    }
+
+    fn is_at(&self, now: Rect<U>) -> bool {
+        same(now.x, self.rect.x)
+            && same(now.y, self.rect.y)
+            && same(now.width, self.rect.width)
+            && same(now.height, self.rect.height)
+    }
+
+    // The person did not choose this one, so it is not the size to keep.
+    fn resized(&mut self, size: Size<Logical>) {
+        let on = self.monitors.iter().find(|m| m.name == self.on);
+        let unit = on.map_or(1.0, |monitor| U::per_logical(monitor.scale));
+        self.rect.width = (size.width * unit).round();
+        self.rect.height = (size.height * unit).round();
+        self.size = size;
     }
 }
 
@@ -146,10 +423,7 @@ impl Places {
             opened.moved = false;
             return false;
         }
-        opened.moved |= !(same(now.x, opened.rect.x)
-            && same(now.y, opened.rect.y)
-            && same(now.width, opened.rect.width)
-            && same(now.height, opened.rect.height));
+        opened.moved |= !opened.is_at(now);
         if !opened.moved {
             return false;
         }

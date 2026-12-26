@@ -3,6 +3,7 @@
 
 use crate::hotkeys::{PUNCTUATION, Press};
 use crate::keymap::global_hotkey;
+use crate::opening::rect_of;
 use crate::view::View;
 use hoardling_sys::keyboard::virtual_key;
 use slint::winit_030::winit::event::{KeyEvent, WindowEvent};
@@ -125,7 +126,7 @@ fn code_of(key: &str) -> String {
 pub(crate) fn listen(view: &Rc<View>, window: &slint::Window) {
     let view = Rc::downgrade(view);
     let mut held = ModifiersState::empty();
-    window.on_winit_window_event(move |_, event| {
+    window.on_winit_window_event(move |window, event| {
         let Some(view) = view.upgrade() else {
             return EventResult::Propagate;
         };
@@ -137,6 +138,12 @@ pub(crate) fn listen(view: &Rc<View>, window: &slint::Window) {
             }
             WindowEvent::Focused(has) => {
                 view.on_focus(*has);
+                false
+            }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                if let Some(now) = rect_of(window) {
+                    view.on_moved_window(now);
+                }
                 false
             }
             // The synthetic ones are for keys that were down before the window had the focus.
