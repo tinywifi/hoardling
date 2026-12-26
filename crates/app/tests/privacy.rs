@@ -2,11 +2,11 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, PATIENCE, capture};
+use desk::{App, HOTKEY, PATIENCE, capture, source};
 use hoardling::settings::Settings;
 use hoardling::worker::Job;
 use hoardling_core::{ClipId, Store};
-use hoardling_sys::Blocked;
+use hoardling_sys::{Blocked, Event};
 use slint::platform::Key;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -221,4 +221,133 @@ fn a_clip_pasted_right_before_the_end_is_wiped() {
     freed.join().unwrap();
     let store = Store::open(&path).unwrap().store;
     assert!(store.recent(1, None).unwrap().is_empty());
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+const MOMENT: Duration = Duration::from_millis(100);
+
+fn emptying() -> Settings {
+    Settings {
+        clear_clipboard_after: Some(1),
+        ..Settings::default()
+    }
+}
+
+/// For the clock and for the timers, which run on a time of their own in tests.
+fn let_pass(app: &App, time: Duration) {
+    thread::sleep(time);
+    i_slint_backend_testing::mock_elapsed_time(time);
+    app.wait();
+}
+
+fn writes(app: &App) -> usize {
+    let calls = app.fake.calls();
+    calls.iter().filter(|call| **call == "write").count()
+}
+
+/// Whether nothing is there any more, because we have emptied it.
+fn is_emptied(app: &App) -> bool {
+    writes(app) > 0 && app.fake.written().is_empty()
+}
+
+#[test]
+fn the_clipboard_is_emptied_after_its_time() {
+    let app = App::with(Store::in_memory().unwrap(), emptying());
+    app.copy("one");
+    app.wait();
+    assert_eq!(writes(&app), 0);
+    let_pass(&app, SECOND);
+    assert!(is_emptied(&app));
+    assert_eq!(texts(&app), ["one"]);
+    // The system tells of that too, and nothing is there to be emptied then.
+    app.view.on_event(Event::ClipboardChanged);
+    app.wait();
+    let_pass(&app, SECOND + MOMENT);
+    assert_eq!(writes(&app), 1);
+}
+
+#[test]
+fn a_copy_that_is_not_recorded_is_emptied_too() {
+    let mut settings = emptying();
+    settings.skip_apps = vec!["Vault".into()];
+    type Copies = fn(&App);
+    let ways: [Copies; 2] = [
+        |app| app.fake.copy(capture("secret"), vec![source("Vault")]),
+        |app| app.fake.mark_private(vec![source("Vault")]),
+    ];
+    for copies in ways {
+        let app = App::with(Store::in_memory().unwrap(), settings.clone());
+        copies(&app);
+        app.view.on_event(Event::ClipboardChanged);
+        app.wait();
+        let_pass(&app, SECOND);
+        assert!(is_emptied(&app));
+        assert!(texts(&app).is_empty());
+    }
+}
+
+#[test]
+fn a_paste_is_emptied_too() {
+    let (app, ..) = app_on_file(&["one"], emptying());
+    paste(&app);
+    app.wait();
+    assert!(!is_emptied(&app));
+    let_pass(&app, SECOND);
+    assert!(is_emptied(&app));
+}
+
+#[test]
+fn newer_clipboard_is_left_alone() {
+    let app = App::with(Store::in_memory().unwrap(), emptying());
+    app.copy("one");
+    app.wait();
+    // Nobody has told us of this one yet.
+    app.fake.copy(capture("two"), vec![source("notepad.exe")]);
+    let_pass(&app, SECOND);
+    assert_eq!(writes(&app), 0);
+    app.view.on_event(Event::ClipboardChanged);
+    app.wait();
+    let_pass(&app, SECOND);
+    assert!(is_emptied(&app));
+}
+
+#[test]
+fn nothing_is_emptied_during_a_pause() {
+    for something_else in [false, true] {
+        let app = App::with(Store::in_memory().unwrap(), emptying());
+        app.copy("one");
+        app.wait();
+        app.view.pause(true);
+        let_pass(&app, SECOND);
+        assert_eq!(writes(&app), 0);
+        if something_else {
+            app.fake.copy(capture("two"), vec![source("notepad.exe")]);
+        }
+        app.resume();
+        let_pass(&app, MOMENT);
+        assert_eq!(is_emptied(&app), !something_else);
+    }
+}
+
+#[test]
+fn without_the_setting_the_clipboard_is_left_alone() {
+    let app = App::with(Store::in_memory().unwrap(), emptying());
+    app.copy("one");
+    app.wait();
+    app.view.change_settings(Settings::default());
+    let_pass(&app, SECOND + MOMENT);
+    app.copy("two");
+    let_pass(&app, SECOND + MOMENT);
+    assert_eq!(writes(&app), 0);
+}
+
+#[test]
+fn wipe_happens_after_sleep() {
+    let app = App::with(Store::in_memory().unwrap(), emptying());
+    app.copy("one");
+    app.wait();
+    // The timers stand still meanwhile.
+    thread::sleep(SECOND);
+    app.view.on_woke();
+    app.until("the clearing", is_emptied);
 }

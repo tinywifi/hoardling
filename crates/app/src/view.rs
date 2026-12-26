@@ -19,6 +19,7 @@ use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
+use crate::timers::{Due, Timers};
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
     ClipRow, Describe, Frame, KeyHint, MainWindow, PickRow, PreviewData, PreviewFile, PreviewKind,
@@ -43,7 +44,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{io, mem};
 
 /// The hotkeys that open and close the window.
@@ -210,6 +211,9 @@ pub struct View {
     clipboard: Requests,
     /// Gets something once the history is closed.
     ended: Receiver<()>,
+    timers: RefCell<Timers>,
+    /// The one timer for all of them.
+    due: Timer,
     watches: RefCell<Option<(session_end::Watch, wake::Watch)>>,
     front: RefCell<Option<front::Watch>>,
     /// It stays for a while after it was closed.
@@ -339,6 +343,8 @@ impl View {
             jobs,
             clipboard,
             ended,
+            timers: RefCell::default(),
+            due: Timer::default(),
             watches: RefCell::default(),
             front: RefCell::default(),
             window: RefCell::default(),
@@ -462,6 +468,10 @@ impl View {
             self.previewed.take();
             self.preview();
         }
+        if settings.clear_clipboard_after.is_none() {
+            self.timers.borrow_mut().drop_clearing();
+            self.set_timer();
+        }
         self.send(Job::Settings(Box::new(settings)));
         self.follow(News::Settings);
         saved.is_ok()
@@ -545,10 +555,11 @@ impl View {
         }
     }
 
-    /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker did
-    /// not see the time go by in which clips had to leave.
+    /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker and
+    /// the timers did not see the time go by.
     pub fn on_woke(&self) {
         self.send(Job::Purge);
+        self.do_what_is_due();
         let lost = self.platform.register_again();
         let mut missing = self.missing_keys.borrow_mut();
         for (id, _) in lost {
@@ -558,6 +569,39 @@ impl View {
         }
         drop(missing);
         self.set_missing_keys();
+    }
+
+    /// Comes after each change of `timers`. Nothing runs while nothing is due later.
+    fn set_timer(&self) {
+        let Some(wait) = self.timers.borrow_mut().next(SystemTime::now()) else {
+            return self.due.stop();
+        };
+        let post = self.post.clone();
+        self.due.start(TimerMode::SingleShot, wait, move || {
+            post(Box::new(|view| view.do_what_is_due()));
+        });
+    }
+
+    fn do_what_is_due(&self) {
+        let due = self.timers.borrow_mut().take(SystemTime::now());
+        for what in due {
+            match what {
+                Due::ClearClipboard(number) => self.clipboard.clear(number),
+                Due::SkipEnded | Due::Release(_) => {}
+            }
+        }
+        self.set_timer();
+    }
+
+    /// Something new is on the clipboard, so what was to go before it is gone already.
+    fn clear_later(&self, number: i64) {
+        let after = self.loaded.borrow().settings.clear_clipboard_after;
+        let Some(seconds) = after else { return };
+        let after = Duration::from_secs(seconds.into());
+        let mut timers = self.timers.borrow_mut();
+        timers.clear_clipboard(number, after, SystemTime::now());
+        drop(timers);
+        self.set_timer();
     }
 
     /// Asks the system to tell when the session ends and when the computer wakes up. Belongs to the main thread, and nothing is
@@ -1207,8 +1251,14 @@ impl View {
             return;
         }
         self.clipboard.pause();
+        self.keep_clipboard(true);
         // It always works: there is only something to stop.
         let _ = self.platform.set_paused(true);
+    }
+
+    fn keep_clipboard(&self, on: bool) {
+        self.timers.borrow_mut().keep_clipboard(on);
+        self.set_timer();
     }
 
     fn end_pause(&self) {
@@ -1239,6 +1289,7 @@ impl View {
             .map_err(|e| sentence(&format!("Copies are still not recorded: {e}")))?;
         self.clipboard.resume(number, Arc::new(recording));
         self.paused.set(false);
+        self.keep_clipboard(false);
         Ok(())
     }
 
@@ -1361,6 +1412,12 @@ impl View {
                 self.explain(&text, chosen.at, false);
             }
             Done::NotRead(e) => self.tell(&not_read(&e)),
+            Done::Filled(number) => self.clear_later(number),
+            Done::NotCleared(e) => {
+                let why = e.to_string();
+                let said = self.lang().say("privacy.not-cleared", &[("why", &why)]);
+                self.tell(&said);
+            }
             Done::NoCopy { change, own, rule } => {
                 self.health.borrow_mut().handle(if own {
                     health::Event::Seen { change }

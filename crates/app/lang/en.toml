@@ -1305,6 +1305,7 @@ stays = "The clip stays in the history until Hoardling has pasted it."
 not-wiped = "A clip that was to go after one paste is still in the history: {why}."
 gone = "That clip is no longer there."
 failed = "This was not done: {why}."
+not-cleared = "The system clipboard was not emptied: {why}."
 
 [say.privacy.wipe-on]
 one = "The clip goes from the history for good once Hoardling has pasted it."
