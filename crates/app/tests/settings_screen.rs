@@ -1053,7 +1053,7 @@ fn a_screen_reader_gets_role_state_and_description_once() {
     let said = compact.accessible_description().unwrap();
     assert!(said.ends_with(&format!("The history is in {}.", path.display())));
     let left = fixture.part(AccessibleRole::List, "Sections");
-    assert_eq!(left.accessible_item_count(), Some(7));
+    assert_eq!(left.accessible_item_count(), Some(fixture.all().len()));
     let history = fixture.part(AccessibleRole::ListItem, "History");
     assert_eq!(history.accessible_item_index(), Some(0));
     assert_eq!(history.accessible_item_selected(), Some(true));
