@@ -6,7 +6,7 @@ use crate::hotkeys::Target;
 use crate::screens::commands::answer;
 use crate::screens::keys::Keys;
 use crate::view::{Owner, View};
-use hoardling_core::{Group, GroupId, Store};
+use hoardling_core::{Error, Group, GroupId, Store};
 use std::rc::Rc;
 
 pub(super) const COMMANDS: &[Command] = &[
@@ -15,24 +15,40 @@ pub(super) const COMMANDS: &[Command] = &[
         applies: one_clip,
         run: |view, here| {
             if let [clip] = &here.clips[..] {
-                record(view, Owner::of_clip(clip));
+                let id = clip.id;
+                // The one from the list comes without its text.
+                look_up(
+                    view,
+                    move |store| store.row(id),
+                    |view, clip| {
+                        if let Some(clip) = clip {
+                            record(view, Owner::of_clip(&clip));
+                        }
+                    },
+                );
             }
         },
     },
     Command {
         id: "group-hotkey",
         applies: always,
-        run: |view, _| {
-            let was_open = view.is_open();
-            view.look_up(Store::groups, move |view, groups| {
-                // Nobody waits for the question once the window is closed.
-                if view.is_open() || !was_open {
-                    ask_which(view, groups);
-                }
-            });
-        },
+        run: |view, _| look_up(view, Store::groups, ask_which),
     },
 ];
+
+/// Nobody waits for the answer any more once the window is closed.
+fn look_up<T: Send + 'static>(
+    view: &Rc<View>,
+    find: impl FnOnce(&Store) -> Result<T, Error> + Send + 'static,
+    then: impl FnOnce(&Rc<View>, T) + Send + 'static,
+) {
+    let was_open = view.is_open();
+    view.find_out(find, move |view, found| {
+        if view.is_open() || !was_open {
+            then(view, found);
+        }
+    });
+}
 
 /// Opens the list of the keys with the recorder at this clip or group.
 fn record(view: &Rc<View>, owner: Owner) {

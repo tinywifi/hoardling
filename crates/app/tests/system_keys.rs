@@ -153,9 +153,9 @@ fn ready(settings: Settings) -> App {
 
 /// Presses these keys in another app.
 fn press(app: &App, keys: &str) {
-    let hotkeys = app.fake.hotkeys().into_iter();
-    let id = hotkeys.filter(|(_, held)| held == keys).map(|(id, _)| id);
-    app.view.on_event(Event::Hotkey(id.last().unwrap()));
+    let mut hotkeys = app.fake.hotkeys().into_iter();
+    let (id, _) = hotkeys.find(|(_, held)| held == keys).expect(keys);
+    app.view.on_event(Event::Hotkey(id));
 }
 
 fn written(app: &App) -> Vec<u8> {

@@ -527,8 +527,10 @@ fn a_clip_command_does_nothing_on_a_screen() {
         app.go(screen);
         pause();
         for id in ["delete", "paste-row:1", "paste", "paste-plain"] {
-            // In the command list Enter runs what is marked there.
-            if screen != Screen::Commands || !id.starts_with("paste") {
+            // In the command list Enter runs what is marked there, and in the list of the keys it opens
+            // the recorder.
+            let has_enter = matches!(screen, Screen::Commands | Screen::Keys);
+            if !has_enter || !id.starts_with("paste") {
                 app.view.run(id, false);
             }
         }
@@ -1560,9 +1562,10 @@ fn a_key_given_to_a_command_goes_before_the_field() {
     settings.keys.bind("delete", Some(chord)).unwrap();
     let app = App::with(Store::in_memory().unwrap(), settings);
     app.view.open();
-    app.copy("one");
-    app.copy("only");
-    app.until("the copies", |app| app.lines().len() == 2);
+    for (n, text) in ["one", "only"].into_iter().enumerate() {
+        app.copy(text);
+        app.until("the copy", |app| app.lines().len() == n + 1);
+    }
     app.type_text("on");
     app.until("the matches", |app| app.lines().len() == 2);
     let press = Press {

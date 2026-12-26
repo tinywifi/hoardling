@@ -2,7 +2,6 @@
 //! keys of the window that a text field does not get.
 
 use super::{Call, MOVES, View, WIN_V, sentence};
-use crate::Screen;
 use crate::commands::Here;
 use crate::health::{self, HotkeyFault, Unlogged, WhyNoHotkey};
 use crate::hotkeys::{self, Hotkeys, Press, Problem, Refusal, Slot, System, Target};
@@ -364,7 +363,7 @@ impl View {
         find: impl FnOnce(&Store) -> Result<Option<Row>, hoardling_core::Error> + Send + 'static,
     ) {
         let id = id.to_string();
-        self.look_up(find, move |view, row| {
+        self.find_out(find, move |view, row| {
             let here = Here {
                 clips: row.into_iter().collect(),
                 ..Here::default()
@@ -376,7 +375,7 @@ impl View {
     }
 
     /// Looks something up in the history. That it is not open or cannot be read is told.
-    pub(crate) fn look_up<T: Send + 'static>(
+    pub(crate) fn find_out<T: Send + 'static>(
         &self,
         find: impl FnOnce(&Store) -> Result<T, hoardling_core::Error> + Send + 'static,
         then: impl FnOnce(&Rc<View>, T) + Send + 'static,
@@ -401,16 +400,8 @@ impl View {
     fn show_group(self: &Rc<Self>, name: &str) {
         self.open();
         // Its name is not known while the history is closed.
-        if name.is_empty() {
-            return;
-        }
-        let search = format!("in:\"{name}\"");
-        match self.window().filter(|_| self.shown() == Screen::Clips) {
-            Some(window) => {
-                window.invoke_write_query(search.into());
-                self.on_search();
-            }
-            None => self.search_clips(&search),
+        if !name.is_empty() {
+            self.search_clips(&format!("in:\"{name}\""));
         }
     }
 
