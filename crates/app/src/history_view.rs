@@ -55,32 +55,6 @@ impl Say {
     }
 }
 
-/// A stored chord as the keys are called on the person's system.
-pub fn key_name(chord: &str, mac: bool, german: bool) -> String {
-    let mut rest = chord;
-    let mut keys = String::new();
-    for (name, symbol, english, german_name) in [
-        ("Ctrl+", "⌃", "Ctrl+", "Strg+"),
-        ("Alt+", "⌥", "Alt+", "Alt+"),
-        ("Shift+", "⇧", "Shift+", "Umschalt+"),
-        ("Cmd+", "⌘", "Win+", "Win+"),
-    ] {
-        if let Some(after) = rest.strip_prefix(name) {
-            rest = after;
-            keys.push_str(match (mac, german) {
-                (true, _) => symbol,
-                (false, true) => german_name,
-                (false, false) => english,
-            });
-        }
-    }
-    keys.push_str(match rest {
-        "Delete" if german && !mac => "Entf",
-        other => other,
-    });
-    keys
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Delete,
@@ -842,18 +816,6 @@ mod tests {
         assert_eq!(back(None), "nothing-to-undo");
         assert_eq!(back(Some(0)), "group-back");
         assert_eq!(back(Some(2)), "brought-back");
-    }
-
-    #[test]
-    fn keys_are_called_as_on_the_system() {
-        assert_eq!(key_name("Ctrl+Z", false, false), "Ctrl+Z");
-        assert_eq!(
-            key_name("Ctrl+Shift+Delete", false, true),
-            "Strg+Umschalt+Entf"
-        );
-        assert_eq!(key_name("Shift+Cmd+Z", true, true), "⇧⌘Z");
-        assert_eq!(key_name("Cmd++", true, false), "⌘+");
-        assert_eq!(key_name("", false, true), "");
     }
 
     #[test]

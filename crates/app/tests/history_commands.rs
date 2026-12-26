@@ -51,6 +51,16 @@ fn says(app: &App, text: &str) {
     app.until(text, |app| app.window().get_notice() == text);
 }
 
+/// `says` with the name that the key has on this system.
+fn says_undo(app: &App, text: &str) {
+    let held = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    says(app, &text.replace("Ctrl", held));
+}
+
 fn lists(app: &App, lines: &[&str]) {
     app.until(&format!("the list {lines:?}"), |app| app.lines() == lines);
 }
@@ -101,7 +111,7 @@ fn delete_says_how_to_bring_back_and_ctrl_z_does_it() {
     app.select(1);
     app.press(Key::Delete);
     lists(&app, &["three", "one"]);
-    says(&app, "1 clip deleted, Ctrl+Z brings it back.");
+    says_undo(&app, "1 clip deleted, Ctrl+Z brings it back.");
     chord(&app, 'z');
     lists(&app, &["three", "two", "one"]);
     says(&app, "1 clip brought back.");
@@ -125,7 +135,7 @@ fn ctrl_z_takes_back_typing_before_it_brings_clips_back() {
 fn undo_brings_all_back_in_one_step() {
     let app = open(Settings::default(), &["one", "two", "three"]);
     run_on_all(&app, "delete");
-    says(&app, "3 clips deleted, Ctrl+Z brings them back.");
+    says_undo(&app, "3 clips deleted, Ctrl+Z brings them back.");
     run(&app, "undo-delete");
     lists(&app, &["three", "two", "one"]);
 }
@@ -138,7 +148,7 @@ fn clear_keeps_what_is_kept_and_several_clips_are_kept_at_once() {
     says(&app, "1 clip kept.");
     run(&app, "clear-history");
     lists(&app, &["two"]);
-    says(&app, "2 clips deleted, Ctrl+Z brings them back.");
+    says_undo(&app, "2 clips deleted, Ctrl+Z brings them back.");
     run(&app, "undo-delete");
     lists(&app, &["three", "two", "one"]);
     run_on_all(&app, "keep");
@@ -275,7 +285,7 @@ fn reopens_on_the_last_used_clip() {
 fn forgetting_asks_and_starts_on_the_answer_that_changes_nothing() {
     let app = open(Settings::default(), &["one", "two"]);
     app.press(Key::Delete);
-    says(&app, "1 clip deleted, Ctrl+Z brings it back.");
+    says_undo(&app, "1 clip deleted, Ctrl+Z brings it back.");
     by_list(&app, "forget deleted");
     assert_eq!(asked(&app), ["Cancel", "Delete for good"]);
     pause();

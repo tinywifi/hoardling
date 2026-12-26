@@ -4,6 +4,7 @@
 use super::{Command, Here, always};
 use crate::help;
 use crate::history_view::{self as logic, Change, Say, State, Step};
+use crate::keymap::readable;
 use crate::palette::Applies;
 use crate::screens::News;
 use crate::screens::commands::answer;
@@ -274,14 +275,9 @@ fn apply(view: &View, change: Change) {
 // `done_at + UNDO_MS` and offers Undo until then.
 fn footer(view: &View, change: &Change, done: Option<u64>, done_at: i64) {
     let lang = view.lang();
-    let key = change.taken_back_by().map_or_else(String::new, |id| {
-        let keys = view.settings().keys;
-        logic::key_name(
-            keys.chord(id),
-            cfg!(target_os = "macos"),
-            lang.code() == "de",
-        )
-    });
+    let key = change
+        .taken_back_by()
+        .map_or_else(String::new, |id| readable(view.settings().keys.chord(id)));
     // Without a window it is read some time later, when undo can be over.
     let now = if view.is_open() {
         now_ms()
