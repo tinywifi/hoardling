@@ -232,6 +232,10 @@ export component Found inherits Rectangle {
     in property <TextWrap> wrap: no-wrap;
     in property <TextHorizontalAlignment> horizontal-alignment;
     in property <color> ink;
+    // When the mark changes the ink too, paint the letters through its bounds.
+    in property <color> hit-ink: transparent;
+    // Never lay out a long document again for each visible match.
+    property <bool> underline: hit-ink != transparent && (root.height > 4 * view-height || spans.length > 32);
     // The text ends with an ellipsis.
     in property <bool> cut;
     // The part of it that can be seen.
@@ -392,11 +396,29 @@ export component Found inherits Rectangle {
 
                 for area in self.seen ? page.areas : []: mark := Rectangle {
                     x: area.x;
-                    y: area.y + root.letters * (root.line-height-factor - 1) / 2;
+                    y: area.y + root.letters * (root.line-height-factor - 1) / 2
+                        + (root.underline ? root.letters - 2px : 0px);
                     width: area.width;
-                    height: root.letters;
-                    border-radius: 2px;
+                    height: root.underline ? 2px : root.letters;
+                    border-radius: root.underline ? 0px : 2px;
                     background: root.ink;
+                    clip: root.hit-ink != transparent;
+                    if root.hit-ink != transparent && !root.underline: Text {
+                        x: -mark.x;
+                        y: -mark.y;
+                        width: root.width;
+                        height: root.height;
+                        text: root.text;
+                        font-family: root.font-family;
+                        font-size: root.font-size;
+                        line-height-factor: root.line-height-factor;
+                        horizontal-alignment: root.horizontal-alignment;
+                        vertical-alignment: center;
+                        wrap: root.wrap;
+                        overflow: root.cut ? elide : clip;
+                        color: root.hit-ink;
+                        accessible-role: none;
+                    }
                 }
             }
         }
@@ -407,20 +429,25 @@ export component FoundLabel inherits Rectangle {
     in property <string> text;
     in property <[Span]> matches;
     in property <bool> quiet;
+    in property <color> ink: root.quiet && root.matches.length == 0 ? Theme.quiet : Theme.text;
+    in property <color> hit: Theme.found;
+    in property <color> hit-ink: transparent;
 
     if root.matches.length > 0: Found {
         spans: root.matches;
         text: label.text;
         font-size: label.font-size;
         cut: label.preferred-width > label.width;
-        ink: Theme.found;
+        ink: root.hit;
+        hit-ink: root.hit-ink;
+        z: root.hit-ink == transparent ? 0 : 1;
     }
 
     label := Label {
         width: 100%;
         height: 100%;
         text: root.text;
-        color: root.quiet && root.matches.length == 0 ? Theme.quiet : Theme.text;
+        color: root.ink;
         font-size: root.quiet ? Theme.small : Theme.body;
         changed text => { }
         // Since another label has words of its own for a screen reader, Slint keeps these apart.
@@ -628,6 +655,12 @@ export component Clip inherits Rectangle {
 
 export component Preview inherits Rectangle {
     in property <PreviewData> data;
+    in property <color> ink: Theme.text;
+    in property <color> ground: Theme.surface;
+    in property <color> hit: Theme.found;
+    in property <color> hit-ink: transparent;
+    property <bool> on-sheet: ground == Theme.surface && ink == Theme.text;
+    property <color> quiet: on-sheet ? Theme.quiet : ink;
     in property <bool> body-only;
     in property <length> reading-size: Theme.body;
     // Zero keeps the font’s normal proportional spacing.
@@ -678,12 +711,14 @@ export component Preview inherits Rectangle {
         height: Theme.row;
         spacing: Theme.gap;
         if !root.data.source.is-empty: QuietLabel {
+            color: root.quiet;
             text: root.data.source;
             horizontal-stretch: 1;
             changed text => { }
         }
 
         if !root.data.detail.is-empty: QuietLabel {
+            color: root.quiet;
             text: root.data.detail;
             horizontal-alignment: right;
             changed text => { }
@@ -729,7 +764,9 @@ export component Preview inherits Rectangle {
                     line-height-factor: text.line-height-factor;
                     wrap: text.wrap;
                     horizontal-alignment: text.horizontal-alignment;
-                    ink: Theme.found;
+                    ink: root.hit;
+                    hit-ink: root.hit-ink;
+                    z: root.hit-ink == transparent ? 0 : 1;
                     view-top: -root.content-y;
                     view-height: scroll.height;
                     first(y) => {
@@ -744,7 +781,7 @@ export component Preview inherits Rectangle {
                     width: root.measure;
                     text: code ? broken.text : root.data.text;
                     accessible-label: root.data.text;
-                    color: Theme.text;
+                    color: root.ink;
                     font-family: code ? Theme.code-font : "";
                     font-size: code ? Theme.code : root.reading-size;
                     horizontal-alignment: root.data.rtl ? right : left;
@@ -756,12 +793,15 @@ export component Preview inherits Rectangle {
             }
 
             Fade {
+                ground: root.ground;
                 spare: 2 * Theme.gap;
                 content: scroll.content-height;
                 offset: root.content-y;
             }
 
             ScrollMark {
+                ink: root.on-sheet ? Theme.mark : root.ink;
+                hover-ink: root.quiet;
                 y: 0;
                 height: parent.height - Theme.gap;
                 spare: 2 * Theme.gap;
@@ -778,13 +818,16 @@ export component Preview inherits Rectangle {
             Rectangle {
                 height: 4 * Theme.row;
                 border-width: root.edge;
-                border-color: Theme.line;
+                border-color: root.on-sheet ? Theme.line : root.ink;
                 background: root.data.colour;
             }
 
             Rectangle { height: Theme.gap; }
 
             FoundLabel {
+                ink: root.ink;
+                hit: root.hit;
+                hit-ink: root.hit-ink;
                 height: Theme.row;
                 text: root.data.text;
                 matches: root.data.matches;
@@ -798,7 +841,7 @@ export component Preview inherits Rectangle {
             height: picture.height + 2 * root.edge;
             // A white screenshot would have no end on a light window.
             border-width: root.edge;
-            border-color: Theme.line;
+            border-color: root.on-sheet ? Theme.line : root.ink;
 
             picture := Image {
                 // Slint takes the nearest pixel when it shrinks an image, so one that fits is sharpest.
@@ -851,6 +894,9 @@ export component Preview inherits Rectangle {
                     padding-bottom: index == root.data.files.length - 1 ? 2 * Theme.gap : 0;
 
                     if new-folder && !file.folder.is-empty: FoundLabel {
+                        ink: file.folder-matches.length == 0 ? root.quiet : root.ink;
+                        hit: root.hit;
+                        hit-ink: root.hit-ink;
                         height: 20px;
                         text: file.folder;
                         matches: file.folder-matches;
@@ -858,6 +904,9 @@ export component Preview inherits Rectangle {
                     }
 
                     FoundLabel {
+                        ink: root.ink;
+                        hit: root.hit;
+                        hit-ink: root.hit-ink;
                         height: 20px;
                         text: file.name;
                         matches: file.name-matches;
@@ -866,12 +915,15 @@ export component Preview inherits Rectangle {
             }
 
             Fade {
+                ground: root.ground;
                 spare: 2 * Theme.gap;
                 content: files.content-height;
                 offset: root.content-y;
             }
 
             ScrollMark {
+                ink: root.on-sheet ? Theme.mark : root.ink;
+                hover-ink: root.quiet;
                 y: 0;
                 height: parent.height - Theme.gap;
                 spare: 2 * Theme.gap;
@@ -887,7 +939,7 @@ export component Preview inherits Rectangle {
             y: 0;
             width: root.measure;
             height: Theme.row / 2;
-            background: @linear-gradient(0deg, Theme.surface.with-alpha(0), Theme.surface);
+            background: @linear-gradient(0deg, root.ground.with-alpha(0), root.ground);
         }
     }
 }
