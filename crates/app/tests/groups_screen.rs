@@ -20,7 +20,7 @@ use hoardling::screens::News;
 use hoardling::screens::groups::Groups as Page;
 use hoardling::settings::Settings;
 use hoardling::worker::Job;
-use hoardling::{Describe, Frame, GroupStep, Groups, MainWindow, PickRow, Screen, Theme};
+use hoardling::{Clips, Describe, Frame, GroupStep, Groups, MainWindow, PickRow, Screen, Theme};
 use hoardling_core::{Added, ClipId, GroupId, Store};
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
@@ -729,7 +729,7 @@ fn the_best_match_stands_first() {
     });
     let typed = |text: &str| {
         fixture.frame.set_query(text.into());
-        fixture.frame.invoke_search(text.into());
+        fixture.frame.global::<Clips>().invoke_search(text.into());
         let rows = fixture.rows();
         rows.iter()
             .map(|row| row.id.to_string())
