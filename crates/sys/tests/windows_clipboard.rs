@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hoardling_core::{Capture, Format, Seen, Wanted};
+use hoardling_core::{Capture, Format, Seen, Source, Wanted};
 use hoardling_sys::windows::clipboard::{self, Listener};
-use hoardling_sys::{Copied, Error, Event, Fields, TooLarge};
+use hoardling_sys::{Copied, Error, Event, Fields, TooLarge, may_be_same_program};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
 use windows::Win32::System::DataExchange::{
@@ -589,13 +589,24 @@ fn private_marker_is_skipped() {
         read().unwrap().is_some(),
         "control read should see the text"
     );
+    // It only hears which program it was, and its answer does not count.
     let read = || {
         let with = Fields {
             title: true,
             address: true,
             ..Fields::default()
         };
-        clipboard::read(&|_| panic!("a private copy is nobody's business"), with)
+        let heard = Cell::new(false);
+        let want = |source: &Source| {
+            assert!(source.private, "nobody is asked about a private copy");
+            assert_eq!(source.window_title, Seen::Missing);
+            assert_eq!(source.page_address, Seen::Missing);
+            heard.set(true);
+            Wanted::All
+        };
+        let read = clipboard::read(&want, with).unwrap();
+        assert!(heard.get(), "nobody hears of it");
+        read
     };
 
     for marker in [
@@ -603,12 +614,12 @@ fn private_marker_is_skipped() {
         "Clipboard Viewer Ignore",
     ] {
         raw_set(&[secret.clone(), (format_id(marker), vec![1, 0, 0, 0])]);
-        assert!(read().unwrap().is_none(), "{marker}");
+        assert_eq!(read(), None, "{marker}");
     }
 
     let history = format_id("CanIncludeInClipboardHistory");
     raw_set(&[secret.clone(), (history, 0u32.to_le_bytes().to_vec())]);
-    assert!(read().unwrap().is_none());
+    assert_eq!(read(), None);
     raw_set(&[secret.clone(), (history, 1u32.to_le_bytes().to_vec())]);
     let capture = read_capture();
     assert_eq!(data(&capture, "text/plain"), Some(b"secret".as_slice()));
@@ -618,6 +629,46 @@ fn private_marker_is_skipped() {
             .iter()
             .all(|f| !f.name.starts_with("win:CanInclude"))
     );
+}
+
+#[test]
+fn a_mark_that_is_added_to_a_copy_is_a_change_by_the_same_program() {
+    let _turn = serial();
+    let owner = owner_window();
+    let add = |id, data: &[u8]| {
+        set_data(id, data);
+        unsafe { CloseClipboard() }.unwrap();
+    };
+    for marker in [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "Clipboard Viewer Ignore",
+        "CanIncludeInClipboardHistory",
+    ] {
+        open_clipboard(Some(owner));
+        unsafe { EmptyClipboard() }.unwrap();
+        add(CF_UNICODETEXT, &utf16z("secret"));
+        let first = read()
+            .unwrap()
+            .expect("nothing says yet that it is private");
+        let number = clipboard::change_number();
+        open_clipboard(Some(owner));
+        add(format_id(marker), &[0; 4]);
+        assert_ne!(clipboard::change_number(), number, "{marker}");
+
+        let heard = RefCell::new(Vec::new());
+        let want = |source: &Source| {
+            heard.borrow_mut().push(source.clone());
+            Wanted::All
+        };
+        assert_eq!(clipboard::read(&want, Fields::default()).unwrap(), None);
+        let heard = heard.into_inner();
+        let [marked] = &heard[..] else {
+            panic!("{marker}: {heard:?}");
+        };
+        assert!(marked.private && marked.program.is_some());
+        assert!(may_be_same_program(marked, &first.source), "{marker}");
+    }
+    unsafe { DestroyWindow(owner) }.unwrap();
 }
 
 #[test]
@@ -948,14 +999,95 @@ fn a_private_copy_that_comes_while_the_rules_are_asked_is_not_read() {
     let _turn = serial();
     let private = format_id("ExcludeClipboardContentFromMonitorProcessing");
     raw_set(&[(CF_UNICODETEXT, utf16z("first"))]);
-    let asked = Cell::new(0);
-    let want = |_: &_| {
-        asked.set(asked.get() + 1);
-        raw_set(&[(CF_UNICODETEXT, utf16z("secret")), (private, vec![1])]);
+    let asked = RefCell::new(Vec::new());
+    let want = |source: &Source| {
+        asked.borrow_mut().push(source.private);
+        if !source.private {
+            raw_set(&[(CF_UNICODETEXT, utf16z("secret")), (private, vec![1])]);
+        }
         Wanted::All
     };
     assert_eq!(clipboard::read(&want, Fields::default()).unwrap(), None);
-    assert_eq!(asked.get(), 1);
+    assert_eq!(asked.into_inner(), [false, true]);
+}
+
+#[test]
+fn a_copy_that_is_gone_does_not_open_the_clipboard() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("first"))]);
+    let held = RefCell::new(None);
+    let between = Cell::new(None);
+    let want = |_: &_| {
+        match held.take() {
+            None => {
+                raw_set(&[(CF_UNICODETEXT, utf16z("second"))]);
+                let (release, _) = hold_clipboard(Duration::from_secs(20));
+                held.replace(Some((release, Instant::now())));
+            }
+            Some((_release, since)) => between.set(Some(since.elapsed())),
+        }
+        Wanted::All
+    };
+    let copied = clipboard::read(&want, Fields::default()).unwrap().unwrap();
+    assert_eq!(copied.capture.text(), Some("second"));
+    // Trying to open it takes 180 ms.
+    let between = between.get().expect("it asks about both");
+    assert!(between < Duration::from_millis(150), "took {between:?}");
+}
+
+#[test]
+fn a_copy_is_unfinished_until_its_text_or_picture_is_there() {
+    let _turn = serial();
+    let html = || (format_id("HTML Format"), page("hi"));
+    raw_set(&[html()]);
+    assert!(clipboard::may_be_unfinished());
+    raw_set(&[html(), (CF_UNICODETEXT, utf16z("hi"))]);
+    assert!(!clipboard::may_be_unfinished());
+    raw_set(&[(CF_DIB, vec![0; 44])]);
+    assert!(!clipboard::may_be_unfinished());
+}
+
+/// OLE tells whether the data is there in a way that nobody promises to keep.
+#[test]
+fn a_copy_is_unfinished_until_ole_has_delivered_it() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("before"))]);
+    assert!(!clipboard::may_be_unfinished());
+    // It goes on when one of these is deleted.
+    let (promised, delivered) = (
+        tempfile::NamedTempFile::new().unwrap(),
+        tempfile::NamedTempFile::new().unwrap(),
+    );
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         Add-Type -Namespace Test -Name Ole -MemberDefinition \
+         '[DllImport(\"ole32.dll\")] public static extern int OleFlushClipboard();'; \
+         [Windows.Forms.Clipboard]::SetDataObject('late', $false); \
+         while (Test-Path '{}') {{ Start-Sleep -Milliseconds 20 }}; \
+         [Test.Ole]::OleFlushClipboard(); \
+         while (Test-Path '{}') {{ Start-Sleep -Milliseconds 20 }}",
+        promised.path().display(),
+        delivered.path().display(),
+    );
+    let program = thread::spawn(move || powershell(&script));
+    let wait_until = |is_unfinished: bool| {
+        let start = Instant::now();
+        while clipboard::may_be_unfinished() != is_unfinished {
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(60), "not {is_unfinished}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Long enough for the clipboard not to be in the middle of a change.
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(clipboard::may_be_unfinished(), is_unfinished);
+        assert!(unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok());
+    };
+    wait_until(true);
+    promised.close().unwrap();
+    wait_until(false);
+    delivered.close().unwrap();
+    assert_eq!(program.join().unwrap(), "0");
+    assert_eq!(read_capture().text(), Some("late"));
 }
 
 #[test]
@@ -1239,7 +1371,9 @@ fn own_copy_is_known_from_a_private_one() {
         clipboard::change_number()
     ));
     assert!(clipboard::holds_own_copy());
-    assert!(read().unwrap().is_none());
+    let of_ours = |_: &Source| panic!("our own copy is not a private one");
+    let read_ours = clipboard::read(&of_ours, Fields::default());
+    assert!(read_ours.unwrap().is_none());
     assert!(clipboard::holds_own_copy());
 
     let private = format_id("ExcludeClipboardContentFromMonitorProcessing");
