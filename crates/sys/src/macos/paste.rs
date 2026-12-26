@@ -114,8 +114,9 @@ fn remember(desktop: &dyn Desktop, own: Pid) -> bool {
 /// Main thread only. Call it when the user picks a clip, before `paste`.
 /// Hiding our app hands the front back, and on macOS 14 and later we also
 /// yield activation to the remembered app, which newer systems require
-/// before they let another app be brought forward.
-pub fn give_way() {
+/// before they let another app be brought forward. While our window stays open,
+/// that app is brought forward right here instead.
+pub fn give_way(stays_open: bool) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -129,7 +130,11 @@ pub fn give_way() {
     {
         app.yieldActivationToApplication(&running);
     }
-    app.hide(None);
+    if !stays_open {
+        app.hide(None);
+    } else if let Some(target) = target {
+        System.activate(target);
+    }
 }
 
 /// For a worker thread, since it waits for the other app to come forward and

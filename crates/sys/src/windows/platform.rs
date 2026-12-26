@@ -48,7 +48,7 @@ impl Platform for Windows {
     }
 
     // Hiding the window is enough here.
-    fn give_way(&self) {}
+    fn give_way(&self, _: bool) {}
 
     fn monitors(&self) -> Vec<Monitor<Native>> {
         place::monitors()

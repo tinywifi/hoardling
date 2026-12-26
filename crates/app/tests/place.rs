@@ -1,20 +1,21 @@
-//! Where the window opens, and what is kept of its place, on two monitors that are made up.
+//! Where the window opens and what is kept of its place, on two monitors that are made up, and what
+//! happens while it stays open.
 
 mod desk;
 
 use desk::*;
-use hoardling::MainWindow;
 use hoardling::cli::Command;
 use hoardling::opening::FILE;
 use hoardling::settings::{Look, OpenAt, Settings};
 use hoardling::view::View;
+use hoardling::{MainWindow, Screen};
 use hoardling_core::Store;
 use hoardling_sys::Blocked;
 use hoardling_sys::fake::Fake;
 use hoardling_sys::place::{Monitor, Native, Point, Rect};
-use i_slint_backend_testing::mock_elapsed_time;
+use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use slint::ComponentHandle;
-use slint::platform::Key;
+use slint::platform::{Key, WindowEvent};
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
@@ -265,4 +266,136 @@ fn a_window_that_is_open_stays_where_it_is() {
     app.view.on_focus(false);
     app.answer(Command::Show).unwrap();
     assert_eq!(place(&app), there);
+}
+
+/// Open on two clips, the newest one on top.
+fn with_two_clips(settings: Settings) -> App {
+    let app = app(settings);
+    app.view.on_event(HOTKEY);
+    for (n, text) in ["one", "two"].into_iter().enumerate() {
+        app.copy(text);
+        app.until("the copy", |app| app.lines().len() == n + 1);
+    }
+    app.select(0);
+    app
+}
+
+fn staying() -> App {
+    with_two_clips(Settings {
+        stay_open: true,
+        ..sheet()
+    })
+}
+
+/// The person clicks into this app.
+fn go_to(app: &App, other: u32) {
+    app.fake.put_in_front(Some(other));
+    let window = app.window();
+    app.view.on_focus(false);
+    window
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    app.wait();
+}
+
+#[test]
+fn esc_closes_a_window_that_stays_open() {
+    let app = staying();
+    go_to(&app, 2);
+    assert!(app.view.is_open());
+    app.view.on_focus(true);
+    app.type_text("tw");
+    app.press(Key::Escape);
+    assert!(app.view.is_open());
+    app.press(Key::Escape);
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn the_hotkey_brings_a_window_that_stays_open_to_the_front_and_closes_it() {
+    let app = staying();
+    go_to(&app, 2);
+    app.view.on_event(HOTKEY);
+    assert!(app.view.is_open());
+    assert_eq!(app.fake.calls().last(), Some(&"come_forward"));
+    app.view.on_event(HOTKEY);
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn the_command_list_stays_open_too() {
+    let app = staying();
+    app.press('>');
+    app.until("the commands", |app| app.view.shown() == Screen::Commands);
+    go_to(&app, 2);
+    assert_eq!(app.view.shown(), Screen::Commands);
+    assert!(app.view.is_open());
+}
+
+#[test]
+fn a_paste_leaves_the_window_open() {
+    let app = staying();
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert!(app.view.is_open());
+    assert_eq!(app.calls("come_forward"), ["give_way", "write", "paste"]);
+    assert_eq!(app.lines().len(), 2);
+
+    app.fake.block(Blocked::NotInFront);
+    app.press(Key::Return);
+    app.until("the reason", |app| !app.window().get_notice().is_empty());
+    assert!(!app.calls("paste").contains(&"come_forward"));
+}
+
+#[test]
+fn target_follows_the_app_used_last() {
+    let app = staying();
+    let first = app.fake.target();
+    go_to(&app, 2);
+    let second = app.fake.target();
+    assert_ne!(second, first);
+    app.fake.put_in_front(Some(3));
+    app.view.on_front();
+    assert!(![first, second].contains(&app.fake.target()));
+
+    app.view.change_settings(sheet());
+    go_to(&app, 4);
+    assert!(!app.view.is_open());
+    assert_eq!(app.fake.calls().last(), Some(&"give_way"), "nobody watches");
+}
+
+#[test]
+fn stay_open_is_shown_in_every_look() {
+    let app = staying();
+    let marks = |app: &App| {
+        settle();
+        ElementHandle::find_by_accessible_label(&app.window(), "Stay open").count()
+    };
+    for look in Look::ALL {
+        let with = |stay_open| Settings {
+            look,
+            stay_open,
+            ..Settings::default()
+        };
+        app.view.change_settings(with(true));
+        assert_eq!(marks(&app), 1, "{}", look.name());
+        app.view.change_settings(with(false));
+        assert_eq!(marks(&app), 0, "{}", look.name());
+    }
+}
+
+#[test]
+fn on_top_counts_for_the_open_window_and_leaves_the_keyboard_alone() {
+    let app = with_two_clips(sheet());
+    assert_eq!(app.fake.is_on_top(), Some(false));
+    app.view.change_settings(Settings {
+        on_top: true,
+        ..sheet()
+    });
+    assert_eq!(app.fake.is_on_top(), Some(true));
+    assert!(app.calls("come_forward").contains(&"stay_on_top"));
+    app.view.close();
+    app.view.on_event(HOTKEY);
+    assert_eq!(app.fake.is_on_top(), Some(true));
 }

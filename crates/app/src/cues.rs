@@ -85,7 +85,7 @@ pub fn primary(receiver: Option<&str>, keys: &Keymap, lang: &Lang) -> KeyHint {
 }
 
 /// `key_hint` with the words of the command in the language of the person.
-fn translated(id: &str, action: &str, keys: &Keymap, lang: &Lang) -> KeyHint {
+pub(crate) fn translated(id: &str, action: &str, keys: &Keymap, lang: &Lang) -> KeyHint {
     let words = help::entry(id).map_or(("", ""), |entry| (lang.label(entry), lang.text(entry)));
     KeyHint {
         label: words.0.into(),

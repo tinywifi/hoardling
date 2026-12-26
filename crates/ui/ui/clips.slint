@@ -332,6 +332,9 @@ export global Clips {
     // From the left and the right edge of the window.
     in-out property <length> search-left;
     in-out property <length> search-right;
+    // The words for the mark of a window that stays open, which is at the end of the field, or none.
+    in property <KeyHint> staying;
+    out property <length> staying-room: root.staying.label.is-empty ? 0px : 20px * Theme.scale;
     // Inset has a higher strip for a long action.
     in-out property <length> search-extra;
     // An input method composes a word in the field, which is not in `TextTools.typed` yet.

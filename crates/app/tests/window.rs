@@ -29,6 +29,7 @@ enum Call {
     Removed(i32),
     Command(String),
     Dismissed,
+    Left,
 }
 
 struct Fixture {
@@ -80,6 +81,8 @@ impl Fixture {
             .on_command(move |id| log.borrow_mut().push(Call::Command(id.into())));
         let log = calls.clone();
         window.on_dismissed(move || log.borrow_mut().push(Call::Dismissed));
+        let log = calls.clone();
+        window.on_left(move || log.borrow_mut().push(Call::Left));
 
         window.show().unwrap();
         let fixture = Self {
@@ -665,7 +668,7 @@ fn tab_goes_to_the_gear_and_back() {
     fixture.press(Key::Tab);
     assert_eq!(fixture.calls(), []);
     fixture.send(WindowEvent::WindowActiveChanged(false));
-    assert_eq!(fixture.calls(), [Call::Dismissed]);
+    assert_eq!(fixture.calls(), [Call::Left]);
     fixture.send(WindowEvent::WindowActiveChanged(true));
     assert_eq!(ring(), 0);
     fixture.type_text("a");
@@ -673,10 +676,10 @@ fn tab_goes_to_the_gear_and_back() {
 }
 
 #[test]
-fn losing_focus_dismisses() {
+fn losing_focus_is_told() {
     let fixture = Fixture::new(clips(3));
     fixture.send(WindowEvent::WindowActiveChanged(false));
-    assert_eq!(fixture.calls(), [Call::Dismissed]);
+    assert_eq!(fixture.calls(), [Call::Left]);
 }
 
 #[test]

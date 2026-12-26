@@ -640,7 +640,7 @@ export component InsetBar inherits Rectangle {
     }
     if root.query.is-empty && !Clips.composing: Rectangle {
         x: root.field-x + 3 * root.unit;
-        width: max(0px, root.field-end - self.x);
+        width: max(0px, root.field-end - Clips.staying-room - self.x);
         long-hint := QuietLabel {
             x: 0;
             text: root.hint;

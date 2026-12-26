@@ -47,8 +47,8 @@ impl Platform for Mac {
         paste::target()
     }
 
-    fn give_way(&self) {
-        paste::give_way();
+    fn give_way(&self, stays_open: bool) {
+        paste::give_way(stays_open);
     }
 
     fn monitors(&self) -> Vec<Monitor<Native>> {

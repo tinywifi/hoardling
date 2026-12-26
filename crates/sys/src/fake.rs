@@ -210,7 +210,7 @@ impl Platform for Fake {
         self.state().target.clone()
     }
 
-    fn give_way(&self) {
+    fn give_way(&self, _: bool) {
         self.note("give_way");
     }
 

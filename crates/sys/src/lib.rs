@@ -130,8 +130,8 @@ pub trait Platform {
     fn remember_target(&self);
     /// That app. `None` when there was none to paste into.
     fn target(&self) -> Option<Target>;
-    /// Hands the front back to that app. Comes after our window is hidden.
-    fn give_way(&self);
+    /// Hands the front back to that app. Comes after our window is hidden, unless that stays open.
+    fn give_way(&self, stays_open: bool);
     /// The monitors that are there now.
     fn monitors(&self) -> Vec<Monitor<Native>>;
     /// Where the pointer of the mouse is.
