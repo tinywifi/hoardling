@@ -1711,8 +1711,8 @@ impl View {
             return true;
         }
         let known = shape::run(window, id);
-        // The window reports a move by key like a click.
-        self.clicked.set(clicked);
+        // The window reports a move by key like a click. A new search has forgotten the click.
+        self.clicked.set(clicked && self.clicked.get());
         known
     }
 
@@ -1954,6 +1954,9 @@ impl View {
         self.pictures.set_scale(scale);
         let old = selected(&window);
         let searched = self.search.replace(Search::Done) != Search::Done;
+        let clicked = self.clicked.get();
+        let kept = self.rows().and_then(|rows| rows.id(old));
+        let found = kept.and_then(|id| listing.rows.iter().position(|row| row.id == id));
         let newest = listing.newest();
         let shown = listing.rows.len();
         let cut_short = listing.cut_short;
@@ -1967,10 +1970,6 @@ impl View {
         }
         match self.rows().filter(|_| !searched) {
             Some(rows) => {
-                let found = rows.id(old).and_then(|id| {
-                    let rows = &listing.rows;
-                    rows.iter().position(|row| row.id == id)
-                });
                 let index = found.unwrap_or(old.min(shown.saturating_sub(1)));
                 window.set_selected(index as i32);
                 rows.replace(listing, index, self.style());
@@ -1980,9 +1979,10 @@ impl View {
                 self.searched_at.set(ticket);
                 self.anchor.take();
                 window.global::<Clips>().set_picked(ModelRc::default());
-                window.set_selected(newest as i32);
+                let index = found.filter(|_| clicked).unwrap_or(newest);
+                window.set_selected(index as i32);
                 // A new model takes the list back to its top.
-                let rows = Rc::new(Rows::new(listing, newest, self.style()));
+                let rows = Rc::new(Rows::new(listing, index, self.style()));
                 self.rows.replace(Some(rows.clone()));
                 window.set_rows(ModelRc::from(rows));
             }
@@ -1990,11 +1990,14 @@ impl View {
         self.show_keys(&window);
         self.preview();
         for id in self.waiting.take() {
-            if id != "commands" {
+            if id == "commands" {
+                if self.is_open() {
+                    // Not by `run`, which does nothing right after a change of screens: `>` is typed.
+                    self.run_on(&id, &self.marked());
+                }
+            } else if !clicked {
+                // The person has clicked since otherwise, so the key is not about that row.
                 self.run(&id, false);
-            } else if self.is_open() {
-                // Not by `run`, which does nothing right after a change of screens: `>` is typed.
-                self.run_on(&id, &self.marked());
             }
         }
     }

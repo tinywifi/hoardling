@@ -11,7 +11,9 @@ less memory at idle than SparkClip, and have an interface of its own.
 - Window visible within 50 ms of the hotkey. Search results within 30 ms.
 - No measurable CPU use at idle. Capture is event driven on Windows. macOS has no
   clipboard event, so there it polls a change counter.
-- No network traffic unless sync or update checks are turned on.
+- No network traffic of its own unless sync or update checks are turned on. A
+  program that a script starts can use the network, and a backup goes to the folder
+  that was chosen for it, also if that is on a network drive.
 - No low-level keyboard or mouse hooks. Hotkeys are registered with the system.
 
 These are targets. The README only ever quotes measured numbers, together with
@@ -38,13 +40,19 @@ the script and machine that produced them.
 
 ## Structure
 
-A Cargo workspace with three crates.
+A Cargo workspace with five crates.
 
-- `hoardling-core`: clips, storage, search, groups, transforms, rules, scripting,
-  sync protocol. No platform or UI code, so all of it is testable anywhere.
+- `hoardling-core`: clips, storage, search, groups, transforms, rules, scripting and
+  the import from Ditto. No platform or UI code, so all of it is testable anywhere.
+- `hoardling-sync`: the protocol for pairing and for sending clips. It works over any
+  stream and opens no sockets.
 - `hoardling-sys`: clipboard, hotkeys, simulated paste, foreground app, tray, OCR
   and autostart, behind a `Platform` trait. One module each for Windows and macOS.
-- `hoardling`: the Slint interface, settings, command line and wiring.
+- `hoardling-ui`: the window, written in Slint. Compiling it takes long and about
+  2 GB of memory. As a crate of its own it is compiled once, and not again after
+  every change to the program.
+- `hoardling`: settings, commands, the command line, the sockets for sync, and the
+  wiring between the others.
 
 The UI thread owns the window. One worker thread owns the database connection and
 handles capture, search and expiry through a channel. A second thread has a
@@ -112,14 +120,16 @@ of those win over "keep". History can be cleared when Hoardling quits.
 
 An encrypted history is a SQLCipher file with a random key. `<history>.key` beside
 it holds that key, wrapped with the password, and with the login as well if that is
-switched on. A new password rewrites only this small file. Turning encryption on or
+switched on. A new password rewrites only this small file, and the one of a copy from
+before an update, which has the same key. Turning encryption on or
 off writes a second history, checks it and swaps it in, so a crash or a full disk
-leaves the old one in place. The readable file is then overwritten and deleted.
-Solid-state disks, snapshots and backups can still hold parts of it. So can the
-free space of the disk, because SQLite deletes its log without overwriting it.
-Older files stay readable as they are: histories that were set aside
-(`*.damaged-*`, `*.kept-*`, `*.left-*`), copies from before an update, backups and
-exports.
+leaves the old one in place. The readable file is then overwritten and deleted,
+and so is a readable copy from before an update, except where such a copy has to
+stay, see below. Solid-state disks, snapshots and
+backups can still hold parts of them. So can the free space of the disk, because
+SQLite deletes its log without overwriting it. Older files stay readable as they
+are: histories that were set aside (`*.damaged-*`, `*.kept-*`, `*.left-*`), backups
+and exports.
 
 `<history>.lock` keeps a second Hoardling away while the encryption changes. It is
 empty and stays there. A key file that is already there when encryption is turned
@@ -127,8 +137,20 @@ on is kept as `<history>.key.old-<time>`, because it may belong to a history tha
 was moved away.
 
 The database is checked once after each start, when idle, and copied before its
-layout changes. Settings show where it is, how large it is, and a button that
-compacts it.
+layout changes. If the copy fails, for example on a full disk, the layout stays as
+it is. The copy, `<history>.before-update-<time>`, is deleted by a check that finds no
+damage at all, once it is 7 days old or a later change has made another one. So it
+stays longer for somebody who copies so often that no check comes to its end. It is
+deleted at once when the history is cleared without an undo or the deleted clips are
+forgotten. It stays in any case while a history that was set aside later lies beside
+it, because what that one has lost may only be in the copy, and while clips are being
+copied back from it. Until the layout is changed it is called
+`<history>.before-unfinished-update-<time>`. If an update was cut short, that one
+stays beside the copy of the next try as long as there is room for both, because the
+history can have been damaged in between. No name gets an earlier time than one that is
+there already, so the order is right also after the clock was set back. If the history
+itself is gone, the new one names the last copy as if it were a damaged history.
+Settings show where the database is, how large it is, and a button that compacts it.
 
 ## Features
 

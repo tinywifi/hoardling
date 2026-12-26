@@ -7,7 +7,7 @@ use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
-use hoardling_core::{Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Source, Store};
+use hoardling_core::{Added, Capture, CleanUp, ClipId, Error, Format, Kind, Limits, Source, Store};
 use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -844,9 +844,10 @@ impl<F: Fn(Reply)> Worker<F> {
         let step = match chore {
             Chore::Purge => store.purge_deleted(now_ms()).map(more),
             Chore::Expire => {
-                let limits = Expiry {
+                let limits = Limits {
                     max_clips: self.settings.max_clips,
                     max_age_days: self.settings.max_age_days,
+                    ..Limits::default()
                 };
                 self.expired_until = now_ms();
                 store.expire(&limits, self.expired_until).map(more)

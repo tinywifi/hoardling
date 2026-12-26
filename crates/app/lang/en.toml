@@ -1063,7 +1063,11 @@ other = "{count} files from editing in another program hold changes that the cli
 
 [say.unlock]
 locked = "The history is locked. Type its password to open it."
-gone = "The history file is missing, or its beginning is damaged. If you have a backup, put it back as {file} first. Otherwise its password starts a new, empty history that is encrypted like the old one."
+gone = "The history is gone: its file is missing, or its beginning is damaged. A damaged file was kept in the same folder under another name."
+gone-backup = "If you have a backup, copy it to {file} and press “Try again”. If that backup can be read without a password, the history is not encrypted after that."
+gone-new = "Without a backup, the password of the lost history starts a new, empty one that is encrypted in the same way."
+all-gone = "The history is gone, and its key file too. Connect their drive if it is missing, or put both back if you moved them, so that the history is {file} again. Then press “Try again”."
+all-gone-new = "If you have a backup, choose it. Without one you can start a new, empty history. It is not encrypted, and you can turn encryption on for it afterwards."
 not-recording = "Nothing you copy is recorded until the history is open."
 password = "Password"
 unlock = "Unlock"
@@ -1076,50 +1080,91 @@ show = "Show"
 show-about = "Shows what you typed for 15 seconds, or until you type on or click again."
 back = "Back"
 done = "Done"
-login-refused = "Your login could not open the history this time, so it needs the password."
+login-refused = "Your login could not open the history this time."
 plain-copy = "A readable copy of the history could not be deleted: {file}. Close the program that has it open. Hoardling tries again at its next start."
+aside-copy = "A readable copy that was set aside with an earlier history is still there: {file}. Anyone who can open its folder can read it. Delete it once you no longer need it."
 
 [say.unlock.shut]
-key-missing = "The key file {file} is missing, and without it no password opens the history. Look for it in a backup, or beside the history, where it can have a longer name such as {file}.old and a number. Put it back as {file} and try again. If you never turned encryption on, the beginning of the history is damaged."
+key-missing = "The key file {file} is missing, and without it no password opens the history. Look for it in a backup, or in the same folder, where it can have a longer name with “.key” in it. Put it back as {file} and try again. If you never turned encryption on, the beginning of the history is damaged."
 key-damaged = "The key file {file} cannot be read. It is damaged, or a newer version of Hoardling wrote it. Update Hoardling or put the key file from a backup in its place, and try again."
 key-does-not-fit = "The key file {file} belongs to another history, or the beginning of this history is damaged. No password helps with that. Put the key file that belongs to it back from a backup, and try again."
 newer = "A newer version of Hoardling wrote this history, and this one cannot read it. Update Hoardling, then the history opens again."
 in-use = "Another program is using the history, perhaps a second Hoardling. Close it and try again."
 unreadable = "The history cannot be read. Check that its drive is connected and that you are allowed to open its folder, and try again."
+damaged = "The history is damaged and cannot be opened. You can start a new one and copy the clips that can still be read into it."
 full = "The drive is full. Make room and try again."
-unchanged = "Nothing was changed. Until the history is open, nothing you copy is recorded."
+plain-copy = "A readable copy of the history is still there: {file}. Do not delete it before the history opens again without trouble."
+copy-is-older = "The readable copy has the clips as they were when turning encryption on or off was tried, and what was copied after that is missing. If you go on with it, the history is not encrypted any more, and nothing is deleted."
+copy-failed = "The readable copy is damaged or not complete, so the history cannot go on with it. Nothing was changed."
+presence-may-open = "Perhaps only the password in it is damaged, and {name} still opens the history. Press “Try again”."
+login-may-open = "Perhaps only the password in it is damaged, and your login still opens the history. Press “Try again”."
 again = "Try again"
 folder = "Open the folder"
+use-copy = "Use the readable copy"
+backup = "Choose a backup…"
 aside = "Start a new history…"
+
+[say.unlock.readable]
+about = "This history is not encrypted. Anyone who can open its folder can read it."
+choose = "Encryption was turned on here before. Nothing you copy is recorded until you choose."
+encrypt = "Encrypt it…"
+go-on = "Go on without encryption"
 
 [say.unlock.aside]
 question = "Start a new, empty history? What is there now is not deleted. It stays in the same folder under another name."
-needs-password = "If the old history is encrypted, it opens only with its password and its key file, so keep both if you may still remember or find them."
+copy = "The readable copy stays there too, under the same name with “.readable” behind it. Anyone who can open the folder can read it."
+needs-password = "If the old history is encrypted, only its password and its key file together open it. Do not delete the old files: if what is missing turns up again, the clips are still there."
 readable = "The old history stays as it is, so anyone who can open the folder can read it."
 plain = "The new history is not encrypted. You can turn encryption on for it afterwards."
 same-key = "The new history is encrypted with the password you have now."
 yes = "Start a new history"
-failed = "The new history could not be started, because the old one could not get another name. Close other programs that use it, check that Hoardling may write to its folder, and try again."
+failed = "The new history could not be started. Close other programs that use the old one, check that Hoardling may write to its folder and that the drive has room, and try again."
 
 [say.unlock.home]
 is-on = "The history is encrypted."
+one-way = "Only one of the two switches can be on. Turning one on turns the other off."
 login = "Unlock the history with your login"
 login-about = "Opens the encrypted history without asking for its password, so anyone who can log in as you can open it. Keep the password: after a reset of your login, or on another computer, only it opens the history and its backups."
-login-failed = "That did not work, so nothing was changed. Try again."
+login-failed = "That did not work. Try again."
 off = "Turn encryption off"
 off-about = "Makes the history file readable again for anyone who can open its folder."
+key-lost = "The key file {file} is missing, cannot be read or belongs to another history. The history is still open, but once Hoardling quits, nobody can open it again and the clips are gone for good."
+key-lost-way-out = "Do not quit now. Turn encryption off, which needs no password here, or put the right key file back from a backup and try again. Without encryption, anyone who can open the folder can read the clips. You can turn it on again right after that and get a new key file."
+password-damaged = "The password in the key file {file} is damaged and opens nothing any more. Set it again with “Change the password” before you quit Hoardling."
+
+[say.unlock.presence]
+use = "Use {name}"
+waiting = "{name} is waiting for you."
+failed = "{name} did not work this time."
+password-works = "The password always works."
+reason = "open your clipboard history"
+
+[say.unlock.presence.touch-id]
+label = "Unlock with Touch ID"
+about = "Opens the encrypted history with your fingerprint."
+password = "The password still works, and is needed again after you add or remove a finger."
+not-now = "Touch ID cannot be used right now, for example after too many tries or with the lid closed."
+gone = "Touch ID cannot open this history any more. That happens after a finger was added or removed, and on another computer. You can turn it on again once the history is open."
+
+[say.unlock.presence.windows-hello]
+label = "Unlock with Windows Hello"
+about = "Opens the encrypted history with your face, your fingerprint or the PIN of this computer, so whoever knows the PIN can open it. Windows may ask for you twice while you turn this on."
+password = "The password still works."
+not-now = "Windows Hello cannot be used right now, for example after too many tries. Try again or restart the PC."
+gone = "Windows Hello cannot open this history any more. That happens after the PIN was set up anew, and on another computer. You can turn it on again once the history is open."
+no-tpm = "This PC has no TPM. Whoever takes its disk could guess your PIN and open the history."
 
 [say.unlock.on]
 about = "Nobody can read the history file without your password, for example on a lost computer. Hoardling asks for the password at start and records nothing until then."
 not-protected = "Not protected are exports, earlier backups and histories that you set aside. Parts of the readable file can remain on the disk. Other programs under your login can read the history while it is open."
-hint = "Length counts more than signs and digits. Four or five words that have nothing to do with each other are easy to remember and hard to guess."
+hint = "Length counts more than signs and digits. Four or five words that have nothing to do with each other are easy to remember and hard to guess. Press “Show” to check what you typed."
 repeat = "The same password again"
 forget = "If you forget the password or lose the .key file beside the history, the clips are gone for good."
 start = "Encrypt the history"
 
 [say.unlock.on.backups]
-one = "{count} earlier backup can be read without a password. It stays like that until you delete it."
-other = "{count} earlier backups can be read without a password. They stay like that until you delete them."
+one = "{count} earlier backup in {folder} can be read without a password. It stays like that until you delete it."
+other = "{count} earlier backups in {folder} can be read without a password. They stay like that until you delete them."
 
 [say.unlock.on.damaged]
 one = "{count} damaged history that was set aside is deleted for good when you encrypt."
@@ -1132,9 +1177,9 @@ later = "This can take a while with a large history. Leave Hoardling running unt
 
 [say.unlock.message]
 encrypted = "The history is encrypted. Hoardling asks for the password at every start."
-changed = "The password was changed. Backups from before still open only with the old one."
+changed = "The password was changed. Encrypted backups from before still need the old one."
 decrypted = "The history is no longer encrypted. Anyone who can open its folder can read it."
-decrypted-backups = "Backups from before stay encrypted and still need their password."
+decrypted-backups = "Encrypted backups from before still need their password."
 backups-deleted = "The readable backups were deleted. Make a new one soon with “Back up now”."
 
 [say.unlock.message.backups]
@@ -1150,24 +1195,33 @@ one = "Delete {count} backup"
 other = "Delete {count} backups"
 
 [say.unlock.fail]
-damaged = "A part of this history is damaged, so its encryption cannot be changed. You can set this history aside and start a new one."
+damaged = "A part of this history is damaged, so its encryption cannot be changed. You can start a new one and copy the clips that can still be read into it."
 full = "The drive has no room for a second copy of the history, which is needed for a moment. Make room and try again."
 in-use = "Another program is using the history, perhaps a second Hoardling. Close it and try again."
 copy = "The new file did not become a complete copy, so it was thrown away. Try again."
 link = "The history is only a link to a file in another place, so it was not encrypted. Quit Hoardling, put the file itself where the link is, and try again."
-unexpected = "It did not work. Try again, and check that Hoardling may write to the folder of the history."
+unexpected = "It did not work. Try again, and check that Hoardling may write to the folder of the history and that its drive has room."
 unchanged = "Nothing was changed. The history is as it was."
+still-lost = "The key file is still lost. Do not quit Hoardling."
+last-key = "The history is closed now and its key file is lost, so only Hoardling still has the key. Do not quit this one, or nobody can open the history again."
+still-damaged = "The password in the key file is still damaged. Set it again with “Change the password” before you quit Hoardling."
+last-password = "The history is closed now and the password in its key file is damaged, so only Hoardling still has the key. Do not quit this one, or nobody can open the history again."
+damaged-last-password = "A part of this history is damaged, so its encryption cannot be turned off."
+damaged-last-key = "A part of this history is damaged, so its encryption cannot be turned off, and its key file is lost. Put the right key file back, or export the clips before you quit Hoardling."
 password-unsure = "The password could not be saved. Try the new one at the next start, and the old one if that does not open the history."
 
 [say.unlock.change]
 old = "Present password"
 new = "New password"
 login-is-enough = "Your login opened the history, so you can set a new password without the present one."
+presence-is-enough = "{name} opened the history and asks for you once more. The present password is not needed."
+password-damaged = "The password in the key file {file} is damaged, so the present one is not asked for."
 old-copies = "Anyone who has the old password and an earlier copy of Hoardling's files can still open the history. To lock those out too, turn encryption off and on again."
 start = "Change the password"
 
 [say.unlock.off]
 about = "Anyone who can open the folder of the history can then read all clips. Hoardling no longer asks for a password."
+login = "If you forgot the password, go back and set a new one first. Your login is enough for that."
 start = "Turn encryption off"
 
 [say.sync.screen]

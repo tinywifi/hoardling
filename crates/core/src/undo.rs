@@ -1,4 +1,5 @@
 use crate::ClipId;
+use crate::before_update;
 use crate::expire::UNPROTECTED;
 use crate::store::{Error, Store, count_replaced, is_damage, now_ms};
 use rusqlite::{Connection, Params, Transaction};
@@ -40,6 +41,34 @@ impl Store {
         tx.commit()?;
         self.cleared = true;
         Ok(deleted)
+    }
+
+    /// The same without an undo, also for what was deleted before. This is for a
+    /// history that has to be gone when Hoardling quits. The copy from before an
+    /// update goes as with `forget_deleted`, the clips themselves with
+    /// `purge_deleted` and `compact`.
+    ///
+    /// After [`Error::Io`] the history is cleared, but the copy is still there.
+    /// Go on as without the error, and call this again to delete the copy.
+    pub fn clear_for_good(&mut self) -> Result<usize, Error> {
+        let deleted = self.clear_history()?;
+        self.forget_deleted()?;
+        Ok(deleted)
+    }
+
+    /// Ends the undo like `end_undo`, and deletes the copy from before an update,
+    /// which still has the deleted clips. For a person who wants them gone now.
+    /// The copy stays if a history that was set aside later lies beside it, or if a
+    /// [`Rescue`](crate::Rescue) from it is not done: call `forget_recovered` first
+    /// if the person does not want the rest. After [`Error::Io`] the undo has
+    /// ended, but a copy is still there. [`Store::copies_before_update`] tells in
+    /// both cases which ones.
+    pub fn forget_deleted(&mut self) -> Result<(), Error> {
+        self.end_undo()?;
+        let copies = before_update::deletable(&self.conn)?;
+        let removed = copies.iter().map(|copy| before_update::remove(&copy.path));
+        // One that is stuck does not keep the others.
+        Ok(removed.fold(Ok(()), std::io::Result::and)?)
     }
 
     /// Whether `clear_history` has run since the last call. A copy from before it that is not in the
@@ -97,8 +126,7 @@ impl Store {
 
     /// Ends the undo for everything that is deleted by now, so that
     /// `purge_deleted` removes it as well. This is for the start, where it covers
-    /// what earlier sessions deleted, and for a history that has to be gone when
-    /// Hoardling quits.
+    /// what earlier sessions deleted.
     pub fn end_undo(&mut self) -> Result<(), Error> {
         let span = undo_span(now_ms(), self.undo_ended);
         if let Some(step) = last_step(&self.conn, &span)? {

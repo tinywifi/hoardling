@@ -50,6 +50,7 @@ pub mod themes;
 mod tidy;
 pub mod timers;
 pub mod transfer_view;
+pub mod unlock_view;
 pub mod update;
 pub mod view;
 pub mod worker;

@@ -57,11 +57,27 @@ struct State {
     target: Option<Target>,
     reads: u32,
     unfinished: bool,
+    delivered: Option<(i64, i64)>,
+    /// The first number of the copy that is there, and the last.
+    same: (i64, i64),
+    /// The names of formats that do not come.
+    lost: Vec<String>,
     blocked: Option<Blocked>,
     busy: u32,
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
     calls: Vec<&'static str>,
+}
+
+impl State {
+    fn same_since(&self) -> i64 {
+        let (first, last) = self.same;
+        if last == self.number {
+            first
+        } else {
+            self.number
+        }
+    }
 }
 
 /// Nothing ever happens on this one, but the window can be tried.
@@ -123,6 +139,27 @@ impl Fake {
     /// Stands in for a program that has not put its whole copy there yet.
     pub fn set_unfinished(&self, on: bool) {
         self.state().unfinished = on;
+    }
+
+    /// Stands in for a program that delivers what it had only promised of its copy.
+    pub fn deliver(&self) {
+        let mut state = self.state();
+        let before = state.number;
+        state.same = (state.same_since(), before + 2);
+        state.number += 2;
+        state.delivered = Some((before, state.number));
+    }
+
+    /// Stands in for a program that does so once more, with nothing left to deliver.
+    pub fn deliver_again(&self) {
+        let mut state = self.state();
+        state.same = (state.same_since(), state.number + 1);
+        state.number += 1;
+    }
+
+    /// Stands in for a program that is too slow with this format from now on.
+    pub fn lose(&self, format: &str) {
+        self.state().lost.push(format.into());
     }
 
     /// Makes every paste end like this.
@@ -262,6 +299,7 @@ impl Clipboard for Fake {
         }
         let (copied, number) = (state.copied.clone(), state.number);
         let private = state.private.clone();
+        let lost = state.lost.clone();
         // `want` may ask us something.
         drop(state);
         for source in private {
@@ -295,6 +333,7 @@ impl Clipboard for Fake {
             }
         }
         let mut formats = capture.formats;
+        formats.retain(|format| !lost.contains(&format.name));
         let mut left = with.max_bytes;
         let mut too_large = Vec::new();
         formats.retain(|format| {
@@ -337,6 +376,15 @@ impl Clipboard for Fake {
 
     fn may_be_unfinished(&self) -> bool {
         self.state().unfinished
+    }
+
+    fn delivered(&self) -> Option<(i64, i64)> {
+        let state = self.state();
+        state.delivered.filter(|(_, after)| *after == state.number)
+    }
+
+    fn same_since(&self) -> i64 {
+        self.state().same_since()
     }
 
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
