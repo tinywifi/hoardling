@@ -271,7 +271,7 @@ component Entry inherits Rectangle {
             x: 44px * root.s;
             y: paste.y;
             height: paste.height;
-            visible: self.x + self.width < paste.x;
+            visible: !Still.question && self.x + self.width < paste.x;
             hint: Still.clear;
             enabled: !Still.question;
             run => { Clips.command("clear"); }
@@ -280,6 +280,7 @@ component Entry inherits Rectangle {
             x: parent.width - self.width - 14px * root.s;
             y: parent.height - 36px * root.s;
             height: 34px * root.s;
+            visible: !Still.question;
             enabled: !Still.question;
             primary: true;
             room: parent.width - 28px * root.s;
@@ -482,6 +483,7 @@ component LargePreview inherits Rectangle {
         paste := Action {
             x: parent.width - self.width - 14px * Theme.scale;
             room: parent.width - 28px * Theme.scale;
+            visible: !Still.question;
             enabled: !Still.question;
             primary: true;
             hint: Still.paste;
