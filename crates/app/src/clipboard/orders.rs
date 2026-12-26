@@ -7,6 +7,7 @@ use crate::paste_run::{
     takes_clipboard, text_of,
 };
 use crate::settings::Settings;
+use crate::view::only_copied;
 use crate::worker::{Job, Wipe, now_ms};
 use hoardling_core::template::{MAX_FILLED, Values};
 use hoardling_core::{ClipId, Format, Source, Wanted};
@@ -280,7 +281,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
             if let Err(done) = one {
                 let is_told = pasted > 0 && !is_only;
                 let how_far = is_told.then(|| self.how_far(pasted, clips.len()));
-                return Err(self.after(how_far.unwrap_or_default(), done));
+                return Err(self.after(&how_far.unwrap_or_default(), done));
             }
             self.until.set(None);
             target.is_in_front_now();
@@ -333,7 +334,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let turn = match turn {
             Ok(Some(turn)) => turn,
             Ok(None) => return Err(self.failed("no-line")),
-            Err(done) => return Err(self.after(said, done)),
+            Err(done) => return Err(self.after(&said, done)),
         };
         let is_over = turn.progress.left == 0;
         if is_over {
@@ -350,7 +351,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
             }
             outcome => {
                 if let Err(done) = self.judge(outcome, clip.get().as_slice(), true) {
-                    return Err(self.after(said, done));
+                    return Err(self.after(&said, done));
                 }
             }
         }
@@ -402,7 +403,9 @@ impl<F: Fn(Done)> Desk<'_, F> {
             Typing::NotTyped(why) => {
                 let said = self.order.not_done(&self.reason(&why));
                 Err(match why {
-                    Why::Blocked(Blocked::NeedsPermission) => Done::NotAllowed(said, self.chosen()),
+                    Why::Blocked(why @ Blocked::NeedsPermission) => {
+                        Done::Blocked(why, said, self.chosen())
+                    }
                     _ => self.told(said),
                 })
             }
@@ -636,14 +639,20 @@ impl<F: Fn(Done)> Desk<'_, F> {
         self.say("how-far", &[("done", &count(done)), ("all", &count(all))])
     }
 
-    /// Says something first, if there is anything.
-    fn after(&self, first: String, done: Done) -> Done {
-        if !first.is_empty() {
-            let (at, text) = (self.aim.at, first.trim_end().to_string());
-            let (here, stays) = (false, false);
-            (self.turn.done)(Done::Failed(text, Chosen { at, here, stays }));
+    /// Says something first, if there is anything. Together with the rest, because a second notice
+    /// would take the place of the first before anybody has read it.
+    fn after(&self, first: &str, done: Done) -> Done {
+        if first.is_empty() {
+            return done;
         }
-        done
+        let both = |then: &str| format!("{} {then}", first.trim_end());
+        match done {
+            Done::Failed(then, chosen) => Done::Failed(both(&then), chosen),
+            Done::Pasted(Pasted::OnlyCopied(why), chosen) => {
+                Done::Blocked(why, both(&only_copied(&self.order.lang, why)), chosen)
+            }
+            done => done,
+        }
     }
 
     fn remark(&self, text: String) {
@@ -909,7 +918,7 @@ mod tests {
                     Done::Failed(text, _) if text.starts_with("Not copied: it took too long") => {
                         return said;
                     }
-                    Done::Failed(text, _) | Done::NotAllowed(text, _) => text,
+                    Done::Failed(text, _) | Done::Blocked(_, text, _) => text,
                     Done::Remark(text) => text,
                     Done::Pasted(Pasted::Sent, _) => "pasted".into(),
                     Done::Pasted(Pasted::OnlyCopied(why), _) => format!("{why:?}"),
@@ -1009,7 +1018,10 @@ mod tests {
         thread.begin(order);
         thread.until(|fake| !fake.sent().is_empty());
         thread.fake.put_in_front(Some(2));
-        assert_eq!(thread.said(), ["Pasted 1 of 3 clips.", "NotInFront"]);
+        let not_in_front = "Copied, but not pasted, because that window was not in front. \
+                            Paste it yourself.";
+        let said = format!("Pasted 1 of 3 clips. {not_in_front}");
+        assert_eq!(thread.said(), [said]);
         assert_eq!(thread.sent(), [pasted("one")]);
         assert_eq!(thread.fake.written(), text("two").formats);
     }
@@ -1026,7 +1038,7 @@ mod tests {
 
     #[test]
     fn a_copy_between_two_clips_stays_and_ends_the_paste() {
-        let replaced = "Not pasted: something else was copied meanwhile.";
+        let replaced = "Pasted 1 of 2 clips. Not pasted: something else was copied meanwhile.";
         for is_private in [true, false] {
             let thread = between_two_clips();
             if is_private {
@@ -1037,7 +1049,7 @@ mod tests {
                 let saved = thread.saved.recv_timeout(PATIENCE);
                 assert_eq!(saved.as_deref(), Ok("theirs"));
             }
-            assert_eq!(thread.said(), ["Pasted 1 of 2 clips.", replaced]);
+            assert_eq!(thread.said(), [replaced]);
             assert_eq!(thread.sent(), [pasted("one")]);
             assert_eq!(thread.fake.written(), text("one").formats);
         }
@@ -1104,8 +1116,7 @@ mod tests {
     fn a_missing_clip_ends_a_paste_of_several_and_is_said() {
         let thread = Thread::new(vec![text("one"), gone(), text("three")]);
         let said = thread.carry_out(order(PASTE, &[1, 2, 3]));
-        let gone = "That clip is no longer there.";
-        assert_eq!(said, ["Pasted 1 of 3 clips.", gone]);
+        assert_eq!(said, ["Pasted 1 of 3 clips. That clip is no longer there."]);
         assert_eq!(thread.sent(), [pasted("one")]);
     }
 
@@ -1532,8 +1543,9 @@ mod tests {
         thread.begin(order);
         thread.until(|fake| fake.sent().len() == 2);
         thread.fake.put_in_front(Some(2));
-        let no_enter = "Pasted, but Enter was not pressed: that window was not in front.";
-        assert_eq!(thread.said(), ["Pasted 2 of 2 clips.", no_enter]);
+        let no_enter = "Pasted 2 of 2 clips. Pasted, but Enter was not pressed: that window was \
+                        not in front.";
+        assert_eq!(thread.said(), [no_enter]);
     }
 
     #[test]
@@ -1542,13 +1554,14 @@ mod tests {
         let thread = Thread::new(vec![gone(), text("two")]);
         thread.fake.hold_modifiers(true);
         let said = thread.carry_out(order(line(&[1, 2], &[]).0, &[]));
-        assert_eq!(said[0], passed);
-        assert!(said[1].contains("still held down"), "{said:?}");
+        assert!(said[0].starts_with(passed), "{said:?}");
+        assert!(said[0].contains("still held down"), "{said:?}");
 
         let slow = Duration::from_millis(1200);
         let thread = Thread::slow(vec![gone(), text("two")], slow);
         let said = thread.carry_out(order(line(&[1, 2], &[]).0, &[]));
-        assert_eq!(said, [passed, "Not pasted: it took too long. Try again."]);
+        let late = format!("{passed} Not pasted: it took too long. Try again.");
+        assert_eq!(said, [late]);
     }
 
     #[test]

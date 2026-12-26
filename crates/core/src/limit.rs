@@ -1,12 +1,18 @@
-//! Ends the look at a database from outside that takes too long.
+//! Ends the look at a database from outside that takes too long, and waits for a file that somebody
+//! else holds for a moment.
 
 use rusqlite::Connection;
+use std::io;
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// A file of a few pages can keep SQLite busy for years, since its pages may point to one another.
 pub(crate) const LIMIT: Duration = Duration::from_secs(10);
 
 const STEPS_PER_LOOK: i32 = 1000;
+
+pub(crate) const TRIES: u32 = 5;
+const PAUSE: Duration = Duration::from_millis(200);
 
 /// Whatever is running when the time is up ends with `ErrorCode::OperationInterrupted`.
 pub(crate) fn within<T>(
@@ -19,6 +25,27 @@ pub(crate) fn within<T>(
     let done = work(conn);
     conn.progress_handler(0, None::<fn() -> bool>)?;
     Ok(done)
+}
+
+// For a file that somebody may be writing: nothing means it moved, and on Windows
+// an error can be a lock held for a moment.
+pub(crate) fn retry<T>(mut attempt: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    let mut last = io::Error::new(
+        io::ErrorKind::ResourceBusy,
+        "another program is saving clips there right now, close it and try again",
+    );
+    for tries in 0..TRIES {
+        if tries > 0 {
+            thread::sleep(PAUSE);
+        }
+        match attempt() {
+            Ok(Some(done)) => return Ok(done),
+            Ok(None) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 #[cfg(test)]
@@ -79,6 +106,27 @@ pub(crate) mod tests {
         page[header + 5..header + 7].copy_from_slice(&(start as u16).to_be_bytes());
         page[header + 8..header + 12].copy_from_slice(&right);
         page
+    }
+
+    #[test]
+    fn waits_out_a_lock_but_not_a_missing_file() {
+        let mut tries = 0;
+        let done = retry(|| {
+            tries += 1;
+            match tries {
+                1 => Err(io::Error::other("locked")),
+                _ => Ok(Some(tries)),
+            }
+        });
+        assert_eq!(done.unwrap(), 2);
+
+        let mut tries = 0;
+        let gone = retry(|| {
+            tries += 1;
+            Err::<Option<()>, _>(io::ErrorKind::NotFound.into())
+        });
+        assert!(gone.is_err());
+        assert_eq!(tries, 1);
     }
 
     #[test]

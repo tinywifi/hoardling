@@ -11,6 +11,7 @@ mod privacy;
 mod settings;
 mod status;
 pub(crate) mod text;
+mod transfer;
 mod window;
 
 use crate::keymap::split;
@@ -61,6 +62,7 @@ pub const LISTS: &[&[Command]] = &[
     keys::COMMANDS,
     groups::COMMANDS,
     privacy::COMMANDS,
+    transfer::COMMANDS,
 ];
 
 pub fn find(id: &str) -> Option<&'static Command> {

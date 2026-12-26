@@ -110,6 +110,9 @@ clips, clips with a hotkey and clips marked "keep" never expire. A clip can also
 have an expiry time of its own, or be marked to be wiped after one paste, and both
 of those win over "keep". History can be cleared when Hoardling quits.
 
+`<history>.lock` keeps a second Hoardling away while a backup is restored. It is
+empty and stays there.
+
 The database is checked once after each start, when idle, and copied before its
 layout changes. If the copy fails, for example on a full disk, the layout stays as
 it is. The copy, `<history>.before-update-<time>`, is deleted by a check that finds no
@@ -186,9 +189,21 @@ Any database file can also be picked by hand, which is how it works on macOS.
 The import reads a temporary copy, so the original is never opened for writing
 and Ditto can stay running. It brings over every stored format, the original
 dates, groups and the "never delete" mark. Clips already in Hoardling are merged,
-so importing twice adds nothing. At the end it says how many clips were added,
-merged and skipped, and why. An encrypted or unknown database version is refused
-with a clear message, not half imported.
+so importing twice adds nothing. They keep the formats they have. At the end it
+says how many clips were added, merged and skipped, and why. An encrypted or
+unknown database version is refused with a clear message, not half imported.
+
+An import adds all of its clips or none: if it is cancelled, or the file turns out
+to be cut off, the history is as it was. Each clip goes to the place of its own date
+in the list. One that is there already keeps the later of its two dates, and gets a
+group or a title only if it has none. Undo does not take an import back. It would
+have to delete clips that were there before or have been used since.
+
+An export file and the history of another Hoardling are imported in the same way.
+Pins, hotkeys and copy buffers belong to one history, so a clip with one of those
+arrives as "keep". Clips that were to expire or to be wiped after a paste stay
+where they are. A history that holds anything besides Hoardling's own tables is
+refused, because a trigger in it could change clips later.
 
 The file format is worked out by examining databases that Ditto writes.
 

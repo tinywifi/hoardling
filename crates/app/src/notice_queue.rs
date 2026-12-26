@@ -26,6 +26,10 @@ pub enum Cause {
     RecordingNotResumed,
     /// Copies are not being saved. Ends when one is saved again.
     NotSaved,
+    /// A text from the editor that the history did not take.
+    EditNotSaved,
+    /// Where a file is that another program has edited.
+    EditedFile,
     /// One copy could not be saved.
     CopyNotSaved,
     /// One copy was left out or changed on purpose.
@@ -72,6 +76,8 @@ pub enum Cause {
     /// A limit from the settings file waits for an answer.
     HeldLimit,
     CommandLine,
+    /// A regular backup was not made. Ends with the next one that is.
+    Backup,
     /// The colour file cannot be used. Ends when it can, or is not chosen any more.
     ThemeFile,
     Deleted,

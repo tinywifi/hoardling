@@ -6,7 +6,7 @@ use crate::recording::Recording;
 use crate::view::Call;
 use crate::worker::{Job, MARK_WAIT};
 use hoardling_core::{Format, Source, Wanted};
-use hoardling_sys::{Clipboard, Error, Pasted, Target, may_be_same_program};
+use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target, may_be_same_program};
 use std::cell::{Cell, RefCell};
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -70,9 +70,9 @@ enum Request {
 
 pub enum Done {
     Pasted(Pasted, Chosen),
-    /// Nothing was typed, because that needs the permission that a paste needs, too. With a sentence
-    /// for the person.
-    NotAllowed(String, Chosen),
+    /// Nothing was pasted or typed for this reason. With a sentence for the person that says more than
+    /// the reason.
+    Blocked(Blocked, String, Chosen),
     /// Not everything went as it should, for another reason. With a sentence for the person.
     Failed(String, Chosen),
     /// All went well, and this is worth a word.
@@ -659,7 +659,7 @@ mod tests {
     use hoardling_sys::fake::Fake;
     use hoardling_sys::keystroke::Keystroke;
     use hoardling_sys::type_text::Typed;
-    use hoardling_sys::{Blocked, Copied, Fields, Platform};
+    use hoardling_sys::{Copied, Fields, Platform};
     use std::path::Path;
 
     const PASTE: What = What::Paste {
@@ -1433,12 +1433,12 @@ mod tests {
         let aim = desk.requests.aim(Platform::target(&desk.fake), true);
         desk.requests.paste(order, aim);
         let said = loop {
-            match desk.next() {
-                Done::Failed(text, _) if !text.starts_with("Pasted 1 of 2") => break text,
-                _ => {}
+            if let Done::Failed(text, _) = desk.next() {
+                break text;
             }
         };
-        assert_eq!(said, "Not pasted: something else was copied meanwhile.");
+        let replaced = "Pasted 1 of 2 clips. Not pasted: something else was copied meanwhile.";
+        assert_eq!(said, replaced);
         let calls = desk.fake.calls();
         assert_eq!(calls.iter().filter(|call| **call == "write").count(), 1);
     }

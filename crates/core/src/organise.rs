@@ -89,20 +89,7 @@ impl Store {
     /// missing on the way. Blank names are left out.
     pub fn group_at(&mut self, path: &[String]) -> Result<Option<GroupId>, Error> {
         let tx = self.begin()?;
-        let mut at = None;
-        for name in path.iter().filter_map(|n| group_name(n).ok()) {
-            let found = tx
-                .prepare_cached(
-                    "SELECT id FROM clip_groups
-                     WHERE parent IS ?1 AND name = ?2 AND deleted_at IS NULL ORDER BY id",
-                )?
-                .query_row(params![at.map(|g: GroupId| g.0), name], |r| r.get(0))
-                .optional()?;
-            at = Some(match found {
-                Some(id) => GroupId(id),
-                None => insert_group(&tx, at, name)?,
-            });
-        }
+        let at = group_at(&tx, path)?;
         tx.commit()?;
         Ok(at)
     }
@@ -402,6 +389,24 @@ impl Store {
         self.conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
     }
+}
+
+pub(crate) fn group_at(conn: &Connection, path: &[String]) -> rusqlite::Result<Option<GroupId>> {
+    let mut at = None;
+    for name in path.iter().filter_map(|n| group_name(n).ok()) {
+        let found = conn
+            .prepare_cached(
+                "SELECT id FROM clip_groups
+                 WHERE parent IS ?1 AND name = ?2 AND deleted_at IS NULL ORDER BY id",
+            )?
+            .query_row(params![at.map(|g: GroupId| g.0), name], |r| r.get(0))
+            .optional()?;
+        at = Some(match found {
+            Some(id) => GroupId(id),
+            None => insert_group(conn, at, name)?,
+        });
+    }
+    Ok(at)
 }
 
 fn group_name(name: &str) -> Result<&str, Error> {

@@ -194,6 +194,8 @@ pub trait Platform {
     /// It returns at once. The system asks before an old file is written over. When this fails,
     /// nobody was asked, and `then` never runs.
     fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error>;
+    /// `choose_file` for a folder, which the person can also make there.
+    fn choose_folder(&self, then: Chosen) -> Result<(), Error>;
     /// Gives memory back that the program has let go of. Comes after the window is gone, and does
     /// nothing outside Windows.
     fn release_memory(&self);

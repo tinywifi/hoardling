@@ -54,8 +54,8 @@ pub enum LockError {
     KeyFileDamaged,
     /// The new file is not a full copy of the history. The history was left as it is.
     CopyFailed,
-    /// Another Hoardling is changing the encryption or the key file, or cleans up. Nothing was
-    /// done here.
+    /// Another Hoardling, or another thread, is changing the encryption or the key file, restores a
+    /// backup or cleans up. Nothing was done here. It is worth another try after a moment.
     InUse,
     /// A program has the history open.
     Busy,
@@ -415,12 +415,21 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
     Ok(())
 }
 
-/// Finishes or undoes what an interrupted change left, and tells what there is to open. Has to
-/// run before every opening, or a history that lost its name on a drive without hard links would
-/// be taken for a new one. After an error, the history must not be opened. Never while this program
-/// has it open, see `is_encrypted`.
+/// Finishes or undoes what an interrupted change or an interrupted [`restore`](crate::restore)
+/// left, and tells what there is to open. Has to run before every opening, or a history that lost
+/// its name on a drive without hard links would be taken for a new one. After an error, the history
+/// must not be opened. Never while this program has it open, see `is_encrypted`.
 pub fn clean_up(db: &Path) -> Result<Found, LockError> {
     let _alone = alone(db)?;
+    // With an `.old` the change came last, and that file can be the history.
+    if !beside(db, ".old").try_exists()? {
+        crate::transfer::finish(db)?;
+    }
+    clean_up_alone(db)
+}
+
+// Only while `alone` holds.
+pub(crate) fn clean_up_alone(db: &Path) -> Result<Found, LockError> {
     finish_or_undo(db)?;
     Ok(if is_encrypted(db)? {
         Found::Encrypted
@@ -436,7 +445,7 @@ pub fn clean_up(db: &Path) -> Result<Found, LockError> {
 //
 // Some network drives offer no locks. There it goes on without one, and two Hoardlings at the same
 // moment can undo each other's work.
-fn alone(db: &Path) -> Result<Option<impl Sized>, LockError> {
+pub(crate) fn alone(db: &Path) -> Result<Option<impl Sized>, LockError> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     let file = match private(&mut options).open(beside(db, ".lock")) {
@@ -862,7 +871,7 @@ fn overwrite(path: &Path) -> io::Result<()> {
 
 // Also makes the name of the file last: overwriting the old history before the swap is safely on
 // disk could lose both in a power cut.
-fn settle(path: &Path) -> io::Result<()> {
+pub(crate) fn settle(path: &Path) -> io::Result<()> {
     OpenOptions::new().write(true).open(path)?.sync_all()?;
     settle_folder(path);
     Ok(())
@@ -905,7 +914,7 @@ fn beside(db: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),

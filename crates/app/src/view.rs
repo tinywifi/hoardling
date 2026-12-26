@@ -1,3 +1,4 @@
+use crate::backups::{self, Backups};
 use crate::cli::Command;
 use crate::clipboard::{self, Aim, Chosen, Done, Order, Requests, is_late};
 use crate::commands::paste::{Pastes, copy_and_stay, takes_found};
@@ -319,6 +320,8 @@ pub struct View {
     answering: Cell<bool>,
     /// What the status screen shows.
     pub health: RefCell<Health>,
+    /// The backups that are made without anybody asking.
+    pub backups: Backups,
     pub(crate) held: RefCell<Held>,
     system_keys: system_keys::SystemKeys,
     paused: Cell<bool>,
@@ -453,6 +456,7 @@ impl View {
             notices: NoticeView::default(),
             answering: Cell::default(),
             health: RefCell::default(),
+            backups: Backups::default(),
             held: RefCell::default(),
             system_keys: system_keys::SystemKeys::default(),
             paused: Cell::default(),
@@ -715,7 +719,11 @@ impl View {
             self.timers.borrow_mut().drop_clearing();
             self.set_timer();
         }
+        let follows_backups = settings.scheduled_backup != old.scheduled_backup;
         self.follow_system(&old, &settings, saved.is_ok());
+        if follows_backups {
+            backups::look(self);
+        }
         self.follow(News::Settings);
         if let Some(fault) = fault {
             self.theme_fault(fault);
@@ -752,6 +760,7 @@ impl View {
         self.draw_notice();
         self.send(Job::Purge);
         self.do_what_is_due();
+        backups::look(self);
         self.register_keys_again();
         self.look_for_missed(|change| health::Event::Woke { change });
     }
@@ -1564,6 +1573,13 @@ impl View {
         self.kept.borrow_mut().retain(|open| open.page.stays());
     }
 
+    /// Another history is there now, and what the other pages know is about the one before.
+    pub(crate) fn forget_pages(&self, but: &impl Page) {
+        let is_it = |open: &Open| std::ptr::addr_eq(Rc::as_ptr(&open.page), but);
+        self.kept.borrow_mut().retain(is_it);
+        self.way_back.take();
+    }
+
     pub fn shown(&self) -> Screen {
         let page = self.page.borrow();
         page.as_ref().map_or(Screen::Clips, |open| open.screen)
@@ -1902,10 +1918,15 @@ impl View {
         // The person has just asked for it.
         if matches!(
             cause,
-            Cause::Done | Cause::NotDone | Cause::Reading | Cause::Skipping
+            Cause::Done | Cause::NotDone | Cause::Reading | Cause::CommandRefused | Cause::Skipping
         ) {
             self.notices.bring(cause);
         }
+        self.draw_notice();
+    }
+
+    pub(crate) fn bring_notice(&self, cause: Cause) {
+        self.notices.bring(cause);
         self.draw_notice();
     }
 
@@ -2125,9 +2146,7 @@ impl View {
                 self.heard(health::Event::Pasted(pasted));
                 self.end_notice(Cause::NotPasted);
             }
-            Done::NotAllowed(text, chosen) => {
-                self.on_blocked(Blocked::NeedsPermission, &text, chosen);
-            }
+            Done::Blocked(why, text, chosen) => self.on_blocked(why, &text, chosen),
             Done::Failed(text, chosen) => self.explain(&text, chosen, false),
             Done::Remark(text) => self.remark(&text),
             Done::Written(written) => {
@@ -3310,7 +3329,7 @@ fn not_read(e: &Error) -> String {
     sentence(&(first.unwrap_or_default() + letters.as_str()))
 }
 
-fn only_copied(lang: &Lang, why: Blocked) -> String {
+pub(crate) fn only_copied(lang: &Lang, why: Blocked) -> String {
     let key = match why {
         Blocked::NeedsPermission => "needs-permission",
         Blocked::ElevatedTarget => "elevated-target",

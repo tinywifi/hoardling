@@ -110,6 +110,10 @@ impl Platform for Windows {
         choose::file(new_name, then)
     }
 
+    fn choose_folder(&self, then: Chosen) -> Result<(), Error> {
+        choose::folder(then)
+    }
+
     fn release_memory(&self) {
         memory::release();
     }

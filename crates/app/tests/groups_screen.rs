@@ -20,7 +20,9 @@ use hoardling::screens::News;
 use hoardling::screens::groups::Groups as Page;
 use hoardling::settings::Settings;
 use hoardling::worker::Job;
-use hoardling::{Clips, Describe, Frame, GroupStep, Groups, MainWindow, PickRow, Screen, Theme};
+use hoardling::{
+    Clips, Describe, Frame, GroupStep, Groups, LookName, MainWindow, PickRow, Screen, Theme,
+};
 use hoardling_core::{Added, ClipId, GroupId, Store};
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
@@ -164,7 +166,8 @@ impl Fixture {
         seed(&mut store, &state.groups);
         let mut settings = Settings {
             language: language.into(),
-            ..Settings::default()
+            // The places and sizes here are those of this look.
+            ..desk::sheet()
         };
         for (command, key) in [
             ("rename-group", "F2"),
@@ -190,6 +193,7 @@ impl Fixture {
             made: Cell::default(),
         };
         fixture.send(WindowEvent::WindowActiveChanged(true));
+        fixture.resize(720.0, 440.0);
         if let Some(open) = state.open {
             fixture.open_screen(Pick::Open);
             wait(PAUSE);
@@ -198,6 +202,10 @@ impl Fixture {
             wait(PAUSE);
         }
         fixture.open_screen(state.pick);
+        // The store lists the groups before the page comes.
+        fixture
+            .app
+            .until("the groups", |app| app.view.shown() == Screen::Groups);
         // Only the list of clips says which group is open, and it is not shown here.
         fixture.last.borrow_mut().open = state.open;
         fixture.last.replace(fixture.snapshot());
@@ -2498,4 +2506,16 @@ fn a_slow_store_is_asked_only_once() {
     fixture.store_answers();
     assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
     assert_eq!(fixture.screen().get_asked(), asked + 1);
+}
+
+#[test]
+fn the_menu_look_has_room_for_the_answers() {
+    let fixture = Fixture::new();
+    fixture.frame.global::<Theme>().set_look(LookName::Menu);
+    fixture.resize(380.0, 460.0);
+    fixture.go_to(8);
+    fixture.press(Key::Delete);
+    fixture.button("Keep the clips");
+    fixture.button("Delete the clips too");
+    fixture.button("Back");
 }

@@ -36,6 +36,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(20);
 const CLEAR_WITHIN: Duration = Duration::from_secs(2);
 const STEP_PAUSE: Duration = Duration::from_millis(5);
 const NOT_OPEN: &str = "the history is not open";
+const LOCKED: &str = "This was not done, because another program locks the history. Try it again.";
 pub(crate) const GONE: &str = "That clip is no longer there.";
 /// For the log, since nobody can be told any more.
 pub const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
@@ -53,6 +54,8 @@ pub type Look = Box<dyn FnOnce(Option<&Store>) -> Call + Send>;
 
 /// How long after its copy a program can copy it once more and mark it as private then.
 pub(crate) const MARK_WAIT: Duration = Duration::from_millis(500);
+/// The mark itself can come later than that, since the clipboard may have to be read once more for it.
+const SETTLED: Duration = Duration::from_millis(1500);
 
 /// What a clip held when it was read for a paste after which it goes for good.
 pub struct Wipe {
@@ -125,6 +128,11 @@ pub enum Job {
     /// Closes the history, does the work on a thread of its own and goes on with the history that
     /// comes out of it. Copies wait for that one.
     Reopen(Reopening),
+    /// The job in it, once no copy waits to be saved or removed and the last new one is too old to be
+    /// marked as private. For work that writes the clips into another file, where nobody would find such
+    /// a copy again. Other jobs go first meanwhile. After a minute it is refused, a `Read` with `None`.
+    /// It goes around `OrElse`, not into it.
+    Settled(Box<Job>),
     /// The person has changed them.
     Settings(Box<Settings>),
     /// The person quits or the session ends. Without it before `Stop` another copy of Hoardling goes on
@@ -347,13 +355,15 @@ struct Unsaved {
 impl<F: Fn(Reply)> Worker<F> {
     fn run(mut self, queue: &Receiver<Job>) {
         let mut waiting = VecDeque::new();
+        let mut held = VecDeque::new();
         loop {
             self.look_for_stuck();
             waiting.extend(queue.try_iter());
             if self.at_work.as_ref().is_some_and(|w| w.done.is_finished()) {
                 self.end_work();
             }
-            let Some(job) = waiting.pop_front() else {
+            let next_job = waiting.pop_front();
+            let Some(job) = next_job.or_else(|| self.settled(&mut held)) else {
                 let waits = || {
                     waiting.extend(queue.try_iter());
                     !waiting.iter().all(is_picture)
@@ -361,9 +371,17 @@ impl<F: Fn(Reply)> Worker<F> {
                 if self.catch_up(waits) {
                     continue;
                 }
-                match next(queue, self.due()) {
+                let mut due = self.due();
+                if !held.is_empty() {
+                    let look = Instant::now() + LOOK_AGAIN;
+                    due = Some(due.map_or(look, |at| at.min(look)));
+                }
+                match next(queue, due) {
                     Ok(job) => waiting.push_back(job),
                     Err(RecvTimeoutError::Timeout) if self.store.is_none() => {}
+                    // It only looked after a job that is held.
+                    Err(RecvTimeoutError::Timeout)
+                        if !held.is_empty() && self.due().is_none_or(|at| at > Instant::now()) => {}
                     Err(RecvTimeoutError::Timeout) => match self.try_at {
                         Some(at) if at <= Instant::now() => self.save(),
                         _ => self.tidy_up(),
@@ -373,6 +391,10 @@ impl<F: Fn(Reply)> Worker<F> {
                 continue;
             };
             if is_outdated(&job, &waiting) {
+                continue;
+            }
+            if let Job::Settled(job) = job {
+                held.push_back((*job, Instant::now()));
                 continue;
             }
             let (job, or_else) = match job {
@@ -413,10 +435,45 @@ impl<F: Fn(Reply)> Worker<F> {
         drop(self.store);
         // Such as the next step of longer work, which did not know of the end.
         waiting.extend(queue.try_iter());
-        if waiting.iter().any(is_missed) {
+        if waiting
+            .iter()
+            .chain(held.iter().map(|(job, _)| job))
+            .any(is_missed)
+        {
             log::note("history", ENDED_EARLY);
         }
         (self.reply)(Reply::Stopped);
+    }
+
+    /// The first job that is held, if it can be done now.
+    fn settled(&self, held: &mut VecDeque<(Job, Instant)>) -> Option<Job> {
+        let (_, since) = held.front()?;
+        let is_old = |one: &Fresh| one.made.at.elapsed() >= SETTLED;
+        let is_at_rest = self.store.is_none()
+            || self.unsaved.is_empty()
+                && self.unwanted.is_empty()
+                && self.returned.is_empty()
+                && self.fresh.iter().all(is_old);
+        if self.at_work.is_none() && is_at_rest {
+            return held.pop_front().map(|(job, _)| job);
+        }
+        if since.elapsed() >= self.pace.keep_trying
+            && let Some((job, _)) = held.pop_front()
+        {
+            self.refuse(job);
+        }
+        None
+    }
+
+    fn refuse(&self, job: Job) {
+        (self.reply)(match job {
+            Job::OrElse(job, call) => {
+                self.refuse(*job);
+                Reply::Then(call)
+            }
+            Job::Read(look) => Reply::Then(look(None)),
+            _ => Reply::Problem(Cause::HistoryTrouble, LOCKED.into()),
+        });
     }
 
     /// When it has to look after something without a job.
@@ -717,7 +774,12 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(())
             }
             // `run` has dealt with these.
-            Job::Preview { .. } | Job::Expire | Job::Purge | Job::OrElse(..) | Job::Stop => Ok(()),
+            Job::Preview { .. }
+            | Job::Expire
+            | Job::Purge
+            | Job::OrElse(..)
+            | Job::Settled(_)
+            | Job::Stop => Ok(()),
         }
     }
 
@@ -1339,7 +1401,7 @@ fn is_picture(job: &Job) -> bool {
 /// Whether something is lost if the job is never done.
 fn is_missed(job: &Job) -> bool {
     match job {
-        Job::OrElse(job, _) => is_missed(job),
+        Job::OrElse(job, _) | Job::Settled(job) => is_missed(job),
         job => matches!(
             job,
             Job::Capture(..)
@@ -1357,7 +1419,7 @@ fn is_missed(job: &Job) -> bool {
 /// Whether another history can follow.
 pub(crate) fn reopens(job: &Job) -> bool {
     match job {
-        Job::OrElse(job, _) => reopens(job),
+        Job::OrElse(job, _) | Job::Settled(job) => reopens(job),
         job => matches!(job, Job::Reopen(_)),
     }
 }
@@ -1553,6 +1615,34 @@ mod tests {
         for _ in 0..2 {
             assert!(matches!(next(), Reply::Saved));
         }
+    }
+
+    #[test]
+    fn settled_work_is_refused_after_a_while() {
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let pace = Pace {
+            keep_trying: TRY_AGAIN,
+            ..Pace::default()
+        };
+        let store = Store::in_memory().unwrap();
+        let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
+        jobs.send(copy("one")).unwrap();
+        let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(next(), Reply::Changed));
+        let work = Job::Reopen(Box::new(|| panic!("the copy is too new")));
+        let work = Job::OrElse(Box::new(work), Box::new(|_| {}));
+        jobs.send(Job::Settled(Box::new(work))).unwrap();
+        assert!(matches!(next(), Reply::Problem(_, why) if why == LOCKED));
+        assert!(matches!(next(), Reply::Then(_)));
+        let look = Job::Read(Box::new(|store| {
+            assert!(store.is_none());
+            Box::new(|_| {})
+        }));
+        jobs.send(Job::Settled(Box::new(look))).unwrap();
+        assert!(matches!(next(), Reply::Then(_)));
     }
 
     #[test]

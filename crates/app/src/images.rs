@@ -132,6 +132,7 @@ impl Finished {
                     group: Vec::new(),
                     keep: false,
                     title: Some(lang.say("images.title", &[])),
+                    app_name: None,
                 },
             },
             Err(OcrError::NoLanguage) => {

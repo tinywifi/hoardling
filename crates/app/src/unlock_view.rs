@@ -393,6 +393,7 @@ pub fn after_opening(error: Error) -> State {
         Error::NewerSchema { .. } => Shut::Newer,
         Error::Db(e) => Shut::after(&e.into()).unwrap_or(Shut::Unreadable),
         Error::Io(e) | Error::NotCopied(e) => Shut::after(&e.into()).unwrap_or(Shut::Unreadable),
+        Error::Lock(e) => Shut::after(&e).unwrap_or(Shut::Unreadable),
         Error::NotPlain => Shut::Damaged,
         Error::Query(_)
         | Error::Missing
@@ -402,7 +403,13 @@ pub fn after_opening(error: Error) -> State {
         | Error::TooLarge
         | Error::NoSuchBuffer(_)
         | Error::EmptyText
-        | Error::NotSetAside => Shut::Unreadable,
+        | Error::NotSetAside
+        | Error::NeedsPassword
+        | Error::NotOurs
+        | Error::NotEncrypted
+        | Error::StillOpen
+        | Error::NotClosed
+        | Error::HoldsDeletedText => Shut::Unreadable,
     })
 }
 
