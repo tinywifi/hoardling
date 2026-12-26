@@ -1050,16 +1050,15 @@ impl View {
 
     /// Tells the open screen what has changed.
     pub fn follow(self: &Rc<Self>, news: News) {
+        let page = self.page();
+        if page.is_none() && news == News::Clips {
+            self.refresh();
+        }
         if matches!(news, News::Clips | News::Hotkeys) {
+            // After the list, which the person waits for.
             self.look_up_owners();
         }
-        let Some(page) = self.page() else {
-            if news == News::Clips {
-                self.refresh();
-            }
-            return;
-        };
-        if let Some(window) = self.window() {
+        if let Some((page, window)) = page.zip(self.window()) {
             page.follow(self, &window, news);
             self.show_keys(&window);
         }

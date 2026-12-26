@@ -8,6 +8,7 @@ use hoardling::cli::Command;
 use hoardling::instance::Answer;
 use hoardling::settings::{Loaded, Settings};
 use hoardling::view::{self, Call, View};
+use hoardling::worker::Job;
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::Event;
 use hoardling_sys::fake::Fake;
@@ -16,6 +17,8 @@ use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Model, SharedString};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -155,6 +158,16 @@ impl App {
         app.view.on_event(HOTKEY);
         app.until("the rows", |app| app.lines().len() == texts.len());
         app
+    }
+
+    /// Handles all that the history was asked for so far.
+    pub fn catch_up(&self) {
+        let done = Arc::new(AtomicBool::default());
+        let tell = done.clone();
+        self.view.send(Job::Read(Box::new(move |_| {
+            Box::new(move |_| tell.store(true, Ordering::SeqCst))
+        })));
+        self.until("the answers", |_| done.load(Ordering::SeqCst));
     }
 
     /// Opens the window on these clips, the last one on top.

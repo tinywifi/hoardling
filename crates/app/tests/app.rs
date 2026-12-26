@@ -793,6 +793,7 @@ fn a_problem_does_not_forget_the_key_that_waits() {
     app.copy("apple");
     app.view.open();
     app.until("the rows", |app| app.lines() == ["apple"]);
+    app.catch_up();
     app.copy(&"a".repeat((1 << 20) + 1));
     let problem = app.calls.recv_timeout(PATIENCE).unwrap();
     app.type_text("apple");
@@ -1785,6 +1786,7 @@ fn problems_wait_for_the_window() {
         ..Settings::default()
     };
     let app = App::with(Store::in_memory().unwrap(), settings);
+    app.catch_up();
     app.copy(&"a".repeat((1 << 20) + 1));
     let call = app.calls.recv_timeout(PATIENCE).unwrap();
     call(&app.view);
