@@ -66,7 +66,11 @@ impl Commands {
     fn chosen(self: &Rc<Self>, view: &Rc<View>, id: &str, _: &str) {
         let Some(entry) = help::entry(id) else { return };
         if entry.control != help::Control::None {
-            return view.go(Screen::Settings, entry.id);
+            let page = match entry.id {
+                "look" | "theme" | "paper-slips" | "accent" => Screen::Look,
+                _ => Screen::Settings,
+            };
+            return view.go(page, entry.id);
         }
         view.used(entry.id);
         view.go(Screen::Clips, "");

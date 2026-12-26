@@ -98,6 +98,7 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
         Screen::Text => Rc::new(text::Text),
         Screen::Settings => Rc::new(settings::Settings),
         Screen::Rules => Rc::new(rules::Rules),
+        Screen::Start | Screen::Look => Rc::new(crate::view::first::Setup::default()),
         Screen::Keys => Rc::new(keys::Keys),
         Screen::Scripts => Rc::new(scripts::Scripts),
         Screen::Editor => Rc::new(editor::Editor),

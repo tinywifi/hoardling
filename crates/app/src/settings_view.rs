@@ -97,7 +97,14 @@ const LAYOUT: Layout = &[
         &[
             (
                 "colours",
-                &["look", "accent", "theme", "theme-file", "language"],
+                &[
+                    "look",
+                    "paper-slips",
+                    "accent",
+                    "theme",
+                    "theme-file",
+                    "language",
+                ],
             ),
             (
                 "clips",
@@ -1262,6 +1269,7 @@ mod tests {
             preview_width,
             fixed_width,
             look,
+            paper_slips,
             accent,
             theme,
             theme_file,
