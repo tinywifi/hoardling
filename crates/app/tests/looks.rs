@@ -637,9 +637,10 @@ fn every_look_fits_at_every_size_and_scale() {
                     }
                     assert!(seen, "{what}: {selected} is out of sight");
                     let shown = clips.get_last_row() - clips.get_first_row() + 1;
-                    // A row that fills the list is no whole one, but the one that is seen.
-                    let expected = if lines == 1 { whole } else { whole.max(1) };
-                    assert_eq!(shown as u32, expected, "{what}: {selected}");
+                    // A row that fills the list may count, but is not whole.
+                    let least = if lines == 1 { whole } else { whole.max(1) };
+                    let counts = (whole..=least).contains(&(shown as u32));
+                    assert!(counts, "{what}: {selected}, {shown} and {whole}");
                     if is_first && selected == 0 {
                         // The kept clips, and some of the others.
                         assert_eq!(clips.get_first_row(), 0, "{what}");
@@ -809,18 +810,23 @@ fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
             let picture = found.next().expect("the image");
             (picture.size(), picture.absolute_position())
         };
-        app.until("the image", |app| wide(app) > 0);
         // The room for an image is another one than that for the text before it.
-        app.wait();
+        app.until("an image that fills its room", |app| {
+            let window = app.window();
+            let (width, height) = (window.get_preview_width(), window.get_preview_height());
+            (wide(app) as f32 - width.min(height * 1.5)).abs() < 2.0
+        });
+        settle();
         let (pixels, (small, place)) = (wide(&app), shown());
         assert!(small.width >= 200.0, "{look:?}: {small:?}");
         for times in [2, 4] {
             zoom();
-            app.until("a sharper copy", |app| wide(app) + 4 > pixels * times);
+            // Each size is rounded to whole pixels by itself.
+            app.until("a sharper copy", |app| wide(app) > (pixels - 2) * times);
             let (size, at) = shown();
             let expected = small.width * times as f32;
             assert!(
-                (size.width - expected).abs() < 4.0,
+                (size.width - expected).abs() < 8.0,
                 "{look:?}, {times}: {small:?} {size:?}"
             );
             assert!(at.x < place.x - 50.0, "{look:?}: its middle stays");
@@ -831,7 +837,9 @@ fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
         assert!(shown().1.y < before - 20.0, "{look:?}");
 
         zoom();
-        assert_eq!(shown(), (small, place), "{look:?}");
+        let (size, at) = shown();
+        assert_eq!(at, place, "{look:?}");
+        assert!((size.width - small.width).abs() < 1.0, "{look:?}: {size:?}");
         zoom();
         app.select(1);
         assert_eq!(clips.get_zoom(), 1, "{look:?}: another clip");

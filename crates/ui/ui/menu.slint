@@ -192,7 +192,7 @@ component Entry inherits Rectangle {
     }
     if picture: Rectangle {
         x: Menu.column;
-        y: (root.selected ? 12px : 4px) * Theme.scale;
+        y: (root.selected ? 12px : 4px) * Theme.scale + (root.selected ? 0px : Clips.more-lines / 2);
         width: root.media;
         height: (root.selected ? 78px : 28px) * Theme.scale;
         if root.data.kind == PreviewKind.colour: Rectangle {
