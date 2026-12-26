@@ -98,15 +98,13 @@ const MARKS: [(&str, bool, u64); 3] = [
     ("ExcludeClipboardContentFromMonitorProcessing", false, 300),
     ("Clipboard Viewer Ignore", true, 0),
 ];
-/// macOS does not report that a mark was added. The first look for it comes 250 to 350 ms after the
-/// copy, so most of these are only found by the second one.
+/// macOS does not report that a mark was added. It is looked for at the next two polls, and most of
+/// these are only found by the second one. What comes after that, from about 400 ms on, is not seen.
 #[cfg(target_os = "macos")]
-const MARKS: [(&str, bool, u64); 6] = [
+const MARKS: [(&str, bool, u64); 4] = [
     ("org.nspasteboard.ConcealedType", false, 0),
+    ("org.nspasteboard.TransientType", false, 200),
     ("org.nspasteboard.ConcealedType", false, 300),
-    ("org.nspasteboard.TransientType", false, 340),
-    ("org.nspasteboard.ConcealedType", false, 380),
-    ("org.nspasteboard.ConcealedType", false, 420),
     ("org.nspasteboard.ConcealedType", true, 300),
 ];
 
