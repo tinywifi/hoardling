@@ -589,6 +589,37 @@ fn listener_reports_foreign_changes_only() {
 }
 
 #[test]
+fn what_fills_the_clipboard_long_after_it_was_emptied_is_reported() {
+    let _guard = lock();
+    let texts = Rc::new(RefCell::new(Vec::new()));
+    let seen = texts.clone();
+    let _listener = Listener::new(Box::new(move || {
+        let copied = read().expect("read");
+        let text = copied.and_then(|it| data(&it.capture, "text/plain").map(<[u8]>::to_vec));
+        seen.borrow_mut().push(text);
+    }))
+    .expect("listener");
+    let pb = NSPasteboard::generalPasteboard();
+    let add = |ty: &str, data: &[u8]| {
+        let data = NSData::with_bytes(data);
+        assert!(pb.setData_forType(Some(&data), &NSString::from_str(ty)));
+    };
+
+    let number = pb.clearContents();
+    spin(2.5);
+    assert_eq!(*texts.borrow(), [None]);
+    add("public.utf8-plain-text", b"late");
+    assert_eq!(pb.changeCount(), number, "macOS tells of it by itself");
+    spin(0.5);
+    assert_eq!(*texts.borrow(), [None, Some(b"late".to_vec())]);
+    // A mark that comes after that is noticed as well.
+    add("org.nspasteboard.ConcealedType", b"");
+    spin(1.2);
+    assert_eq!(texts.borrow().len(), 3);
+    assert_eq!(texts.borrow().last(), Some(&None));
+}
+
+#[test]
 fn a_callback_may_drop_the_listener() {
     struct Captured(Rc<Cell<bool>>);
     impl Drop for Captured {

@@ -7,6 +7,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hoardling_core::Error;
 use hoardling_core::lock::{self, hold_lock, is_encrypted};
 use hoardling_sys::volume::{self, Access, Links};
 use tempfile::TempPath;
@@ -121,7 +122,7 @@ pub enum Step {
         path: PathBuf,
         tell: Option<Trouble>,
     },
-    /// Another run has not finished.
+    /// Another run has not finished, or something was deleted since the caller asked.
     Busy,
     /// `tell` is set the first time only.
     Failed { tell: Option<Trouble> },
@@ -201,7 +202,7 @@ impl BackupPlan {
     ///
     /// `Store::backup` is refused for as long as `Store::holds_deleted_text` says yes, so that nothing
     /// a person has deleted stays in a backup. Ask that first and wait with this call until the clean-up
-    /// is through. Otherwise the person is told that the backup failed, and the next try has to wait.
+    /// is through. If something is deleted in between, this is `Step::Busy` and no failure.
     ///
     /// If what it wrote is encrypted, the key file of the history goes beside the backup as
     /// `<backup>.key`, before the backup has its name. It is removed after its backup. One that belongs
@@ -428,8 +429,11 @@ impl BackupPlan {
                 drop(file);
                 write(&copy.0)
             })
-            .and_then(|()| File::open(&copy.0))
-            .map_err(|e| own_trouble(&e))?;
+            .and_then(|()| File::open(&copy.0));
+        let source = match source {
+            Err(e) if waits_for_clean_up(&e) => return Ok((Step::Busy, FIRST_PAUSE)),
+            source => source.map_err(|e| own_trouble(&e))?,
+        };
         let key = if is_encrypted(&copy.0).map_err(|e| own_trouble(&e))? {
             let history = self.data_dir.join(HISTORY);
             // A key file that is damaged opens nothing either.
@@ -832,6 +836,12 @@ fn lock_and_read(
     bytes.extend_from_slice(data_dir.canonicalize()?.as_os_str().as_encoded_bytes());
     let tag = blake3::hash(&bytes).to_hex()[..16].to_string();
     Ok(Some((lock, tag, list)))
+}
+
+/// Whether `Store::backup` was refused because deleted text is still in the history.
+fn waits_for_clean_up(error: &io::Error) -> bool {
+    let inner = error.get_ref().and_then(|e| e.downcast_ref());
+    matches!(inner, Some(Error::HoldsDeletedText))
 }
 
 fn trouble(error: &io::Error) -> Trouble {
@@ -1274,6 +1284,16 @@ mod tests {
         assert_eq!(s.run(0).step, Step::Waiting);
         assert!(!Path::new(&ours).exists());
         assert!(made.exists());
+    }
+
+    #[test]
+    fn a_clip_that_is_deleted_meanwhile_is_no_failure_and_holds_nothing_up() {
+        let mut s = Setup::new(5);
+        let refused = |_: &Path| Err(Error::HoldsDeletedText.into());
+        let ran = s.plan.run(&s.settings, at(0), refused, check);
+        assert_eq!((ran.step, ran.again_in), (Step::Busy, Some(FIRST_PAUSE)));
+        assert_eq!(s.names(), [""; 0]);
+        s.made(0);
     }
 
     /// Nothing in the folder can be deleted.
