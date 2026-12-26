@@ -1,5 +1,6 @@
 use crate::cli::Command;
-use crate::clipboard::{self, Done, Requests, is_late};
+use crate::clipboard::{self, Chosen, Done, Order, Requests, is_late};
+use crate::commands::paste::Pastes;
 use crate::commands::{self, Here};
 use crate::cues;
 use crate::direction::is_rtl;
@@ -26,11 +27,12 @@ use crate::{
 use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
-    Blocked, Error, Event, Pasted, Platform, double_click_time, notice, session_end,
+    Blocked, Error, Event, Pasted, Platform, Target, double_click_time, notice, session_end,
     utc_offset_minutes, wake,
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::Key;
+use slint::winit_030::WinitWindowAccessor;
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
     SharedString, Timer, TimerMode, VecModel,
@@ -42,7 +44,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{io, mem};
 
 /// The hotkeys that open and close the window.
@@ -246,6 +248,7 @@ pub struct View {
     pressed: RefCell<Option<Pressed>>,
     /// The person has clicked a row since the search began, so the keys are for the rows they see.
     clicked: Cell<bool>,
+    pub(crate) pastes: Pastes,
     saying: Timer,
     /// What to say when the window opens.
     notice: RefCell<String>,
@@ -353,6 +356,7 @@ impl View {
             waiting: RefCell::default(),
             pressed: RefCell::default(),
             clicked: Cell::default(),
+            pastes: Pastes::default(),
             saying: Timer::default(),
             notice: RefCell::default(),
             health: RefCell::default(),
@@ -1166,6 +1170,22 @@ impl View {
         }
     }
 
+    /// `tell` for what the person has to know now, also without our window.
+    fn tell_at_once(&self, text: &str) {
+        if !self.is_open() {
+            // It is gone after two seconds, so the window says it once more.
+            let _ = notice::show(text);
+        }
+        self.tell(text);
+    }
+
+    /// For what is worth a word and is old news when the window opens the next time.
+    pub(crate) fn remark(&self, text: &str) {
+        if self.is_open() || notice::show(text).is_err() {
+            self.tell(text);
+        }
+    }
+
     /// For something that was told and is not so any more.
     fn take_back(&self, text: &str) {
         let without = |said: &str| {
@@ -1189,10 +1209,8 @@ impl View {
             } => self.on_rows(ticket, rows, cut_short, clips),
             Reply::NoRows { ticket, why } => self.on_no_rows(ticket, &why),
             Reply::Preview(id, preview) => self.on_preview(id, preview),
-            Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
             Reply::Changed => self.follow(News::Clips),
             Reply::Then(call) => call(self),
-            Reply::NotPasted(why, chosen) => self.explain(&why, chosen, false),
             Reply::Problem(text) => self.tell(&sentence(&text)),
             Reply::NotSaved(why, text) => self.not_saved(why, &text),
             // A locked history says so in the window, for as long as it is locked.
@@ -1215,16 +1233,26 @@ impl View {
 
     fn on_clipboard(self: &Rc<Self>, done: Done) {
         match done {
-            Done::Pasted(Pasted::Sent, _) => {}
-            Done::Pasted(Pasted::OnlyCopied(why), chosen) => {
-                if why == Blocked::NeedsPermission && self.permission.get() != Permission::Asked {
-                    self.permission.set(Permission::AskNext);
+            Done::Pasted(pasted, mut chosen) => {
+                let event = health::Event::Pasted(pasted);
+                self.health.borrow_mut().handle(event);
+                let Pasted::OnlyCopied(why) = pasted else {
+                    return;
+                };
+                if why == Blocked::NeedsPermission {
+                    // Every paste would fail, and only our window leads to the permission.
+                    chosen.here = true;
+                    if self.permission.get() != Permission::Asked {
+                        self.permission.set(Permission::AskNext);
+                    }
                 }
                 self.explain(only_copied(why), chosen, why == Blocked::NotInFront);
             }
-            Done::TooLate => self.tell(TOO_LATE),
-            Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
+            Done::TooLate => self.tell_at_once(TOO_LATE),
+            Done::TooLateToPaste => self.tell_at_once(TOO_LATE_TO_PASTE),
             Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen, false),
+            Done::Failed(text, chosen) => self.explain(&text, chosen, false),
+            Done::Remark(text) => self.remark(&text),
             Done::NotRead(e) => self.tell(&not_read(&e)),
             Done::NoCopy { change, own, rule } => {
                 self.health.borrow_mut().handle(if own {
@@ -1242,12 +1270,15 @@ impl View {
     // A paste that did not work is told at once. The window was hidden for it, so it comes back,
     // except when the person may already be typing somewhere else. The app that was meant can be gone
     // by now, so the next paste is for the one in front, unless it is only the wrong one.
-    fn explain(self: &Rc<Self>, text: &str, chosen: Instant, same_target: bool) {
+    fn explain(self: &Rc<Self>, text: &str, chosen: Chosen, same_target: bool) {
+        if !chosen.here || is_late(chosen.at) {
+            return self.tell_at_once(&sentence(text));
+        }
         self.tell(&sentence(text));
-        match (is_late(chosen), same_target) {
-            (true, _) => {}
-            (false, true) => self.show(),
-            (false, false) => self.open(),
+        if same_target {
+            self.show();
+        } else {
+            self.open();
         }
     }
 
@@ -1597,8 +1628,9 @@ impl View {
         self.show_keys(&window);
     }
 
-    fn on_chosen(&self, index: i32, plain: bool) {
-        self.paste(&self.row_at(index), plain);
+    fn on_chosen(self: &Rc<Self>, index: i32, plain: bool) {
+        let command = if plain { "paste-plain" } else { "paste" };
+        self.run_on(command, &self.row_at(index));
     }
 
     fn on_removed(&self, index: i32) {
@@ -1617,20 +1649,32 @@ impl View {
         }
     }
 
-    pub(crate) fn paste(&self, here: &Here, plain: bool) {
-        let Some(row) = here.clips.first() else {
-            return;
+    /// It can also be open behind another app.
+    fn is_in_front(&self) -> bool {
+        let has_focus = |window: MainWindow| {
+            let window = window.window();
+            // The tests have a window without a system.
+            window.with_winit_window(|w| w.has_focus()).unwrap_or(true)
         };
-        if !self.is_open() {
+        self.window().is_some_and(has_focus)
+    }
+
+    /// What a command that is given now pastes into.
+    pub(crate) fn paste_target(&self) -> Option<Target> {
+        if !self.is_in_front() {
             self.platform.remember_target();
         }
-        let aim = self.clipboard.aim(self.platform.target());
-        self.close();
-        self.send(Job::Paste {
-            id: row.id,
-            plain,
-            aim,
-        });
+        self.platform.target()
+    }
+
+    /// `target` is the answer of `paste_target`.
+    pub(crate) fn hand_over(&self, order: Order, target: Option<Target>, closes: bool) {
+        let here = self.is_in_front();
+        let aim = self.clipboard.aim(target, here);
+        if here && closes {
+            self.close();
+        }
+        self.clipboard.paste(order, aim);
     }
 
     pub(crate) fn delete(&self, here: &Here) {
@@ -1746,7 +1790,7 @@ fn only_copied(why: Blocked) -> &'static str {
         }
         Blocked::NoTarget => "Copied, but there is no window to paste into, so paste it yourself",
         Blocked::NotInFront => {
-            "Copied, but the system did not bring that window to the front, so paste it yourself"
+            "Copied, but not pasted, because that window was not in front. Paste it yourself"
         }
     }
 }
@@ -1869,6 +1913,7 @@ mod tests {
     use super::*;
     use crate::settings::Settings;
     use hoardling_sys::fake::Fake;
+    use std::time::Instant;
 
     #[test]
     fn a_late_paste_that_fails_leaves_the_window_closed() {
@@ -1877,19 +1922,21 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let platform = Box::new(Fake::default());
         let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
-        let answers: [fn(&Rc<View>, Instant); 3] = [
-            |view, at| view.on_clipboard(Done::NotPasted(Error::Busy, at)),
-            |view, at| {
-                let how = Pasted::OnlyCopied(Blocked::NoTarget);
-                view.on_clipboard(Done::Pasted(how, at));
-            },
-            |view, at| view.on_reply(Reply::NotPasted("it is gone".into(), at)),
+        let answers: [fn(Chosen) -> Done; 3] = [
+            |chosen| Done::NotPasted(Error::Busy, chosen),
+            |chosen| Done::Pasted(Pasted::OnlyCopied(Blocked::NoTarget), chosen),
+            |chosen| Done::Failed("it is gone".into(), chosen),
         ];
+        let now = Instant::now();
         for answer in answers {
-            answer(&view, Instant::now() - Duration::from_secs(3));
-            assert!(!view.is_open());
-            assert!(!view.notice.take().is_empty());
-            answer(&view, Instant::now());
+            // Late, or meant for an app that the person has never left.
+            for (at, here) in [(now - Duration::from_secs(3), true), (now, false)] {
+                view.on_clipboard(answer(Chosen { at, here }));
+                assert!(!view.is_open());
+                assert!(!view.notice.take().is_empty());
+            }
+            let (at, here) = (Instant::now(), true);
+            view.on_clipboard(answer(Chosen { at, here }));
             assert!(view.is_open());
             view.close();
         }

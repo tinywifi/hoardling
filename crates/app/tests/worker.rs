@@ -1,4 +1,4 @@
-use hoardling::clipboard::Aim;
+use hoardling::clipboard::Stored;
 use hoardling::lang::Lang;
 use hoardling::preview::Content;
 use hoardling::recording::Recording;
@@ -43,6 +43,13 @@ impl Worker {
         self.replies.recv_timeout(PATIENCE).expect("a reply")
     }
 
+    /// What the thread of the clipboard gets for a paste.
+    fn read(&self, id: ClipId) -> Result<Stored, String> {
+        let (to, answer) = mpsc::channel();
+        self.send(Job::Read { id, to });
+        answer.recv_timeout(PATIENCE).expect("an answer")
+    }
+
     fn store(&self, formats: &[(&str, &[u8])]) {
         self.send(copy(formats));
         assert!(matches!(self.next(), Reply::Changed));
@@ -61,15 +68,6 @@ impl Worker {
     fn lines(&self, input: &str) -> Vec<String> {
         self.list(input).into_iter().map(|r| r.preview).collect()
     }
-}
-
-fn paste(id: ClipId, plain: bool) -> Job {
-    let aim = Aim {
-        target: None,
-        at: Instant::now(),
-        opening: 0,
-    };
-    Job::Paste { id, plain, aim }
 }
 
 fn capture(formats: &[(&str, &[u8])]) -> Capture {
@@ -173,32 +171,21 @@ fn bad_query_reports_a_problem() {
 }
 
 #[test]
-fn plain_paste_keeps_only_text() {
+fn a_clip_is_read_as_it_is_stored() {
     let worker = Worker::new(&Settings::default());
     worker.store(&[("text/plain", b"one"), ("text/html", b"<b>one</b>")]);
     let id = worker.list("")[0].id;
-
-    for (plain, want) in [
-        (true, vec!["text/plain"]),
-        (false, vec!["text/plain", "text/html"]),
-    ] {
-        worker.send(paste(id, plain));
-        let Reply::Ready(formats, _) = worker.next() else {
-            panic!("nothing to paste");
-        };
-        let names: Vec<_> = formats.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, want);
-        assert!(matches!(worker.next(), Reply::Changed));
+    for on in [true, false] {
+        worker.send(Job::With(Box::new(move |store| {
+            store.set_template(id, on).unwrap();
+            nothing()
+        })));
+        assert!(matches!(worker.next(), Reply::Then(_)));
+        let clip = worker.read(id).unwrap();
+        let names: Vec<_> = clip.formats.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["text/plain", "text/html"]);
+        assert_eq!(clip.template, on);
     }
-}
-
-#[test]
-fn plain_paste_of_an_image_keeps_it() {
-    let worker = Worker::new(&Settings::default());
-    worker.store(&[("image/png", b"png")]);
-    let id = worker.list("")[0].id;
-    worker.send(paste(id, true));
-    assert!(matches!(worker.next(), Reply::Ready(formats, _) if formats.len() == 1));
 }
 
 #[test]
@@ -211,8 +198,7 @@ fn pasting_moves_a_clip_to_the_top_unless_switched_off() {
         worker.store(&[("text/plain", b"one")]);
         worker.store(&[("text/plain", b"two")]);
         let id = worker.list("")[1].id;
-        worker.send(paste(id, false));
-        assert!(matches!(worker.next(), Reply::Ready(..)));
+        worker.send(Job::Used(vec![id]));
         if paste_moves_up {
             assert!(matches!(worker.next(), Reply::Changed));
         }
@@ -221,10 +207,9 @@ fn pasting_moves_a_clip_to_the_top_unless_switched_off() {
 }
 
 #[test]
-fn a_deleted_clip_is_not_pasted() {
+fn a_deleted_clip_has_nothing_to_paste() {
     let worker = Worker::new(&Settings::default());
-    worker.send(paste(ClipId(9), false));
-    assert!(matches!(worker.next(), Reply::NotPasted(..)));
+    assert!(worker.read(ClipId(9)).unwrap().formats.is_empty());
 }
 
 #[test]
@@ -294,8 +279,7 @@ fn a_paste_does_not_wait_for_a_preview() {
     worker.store(&[("image/png", &png)]);
     let id = worker.list("")[0].id;
     worker.send(Job::Preview { id, room: ROOM });
-    worker.send(paste(id, false));
-    assert!(matches!(worker.next(), Reply::Ready(..)));
+    worker.send(Job::Used(vec![id]));
     assert!(matches!(worker.next(), Reply::Changed));
     assert!(matches!(worker.next(), Reply::Preview(of, _) if of == id));
 
@@ -475,8 +459,7 @@ fn copies_wait_while_the_history_is_closed() {
     // Everything else is refused and not kept waiting.
     worker.send(list("", 7));
     assert!(matches!(worker.next(), Reply::NoRows { ticket: 7, .. }));
-    worker.send(paste(ClipId(1), false));
-    assert!(matches!(worker.next(), Reply::NotPasted(..)));
+    assert!(worker.read(ClipId(1)).is_err());
     worker.send(Job::With(Box::new(|_| panic!("there is no history"))));
     assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
     drop(go_on);

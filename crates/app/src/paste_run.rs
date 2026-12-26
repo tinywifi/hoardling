@@ -100,6 +100,11 @@ impl<W: PartialEq> Target<W> {
         }
     }
 
+    /// For the clips after the first one. Whoever has gone to another window by then stays there.
+    pub fn is_in_front_now(&mut self) {
+        self.was_in_front = true;
+    }
+
     // The window, unless a hotkey was pressed in another one since.
     fn check(&self, system: &impl System<Window = W>) -> Result<&W, Why> {
         let no_target = Why::Blocked(Blocked::NoTarget);
@@ -663,6 +668,11 @@ pub fn questions(clip: &[Format]) -> Vec<String> {
     asks.into_iter().map(str::to_string).collect()
 }
 
+/// Whether the text of the clipboard goes into the template.
+pub fn takes_clipboard(clip: &[Format]) -> bool {
+    template::parse(text_of(clip).unwrap_or_default()).takes_clipboard()
+}
+
 /// A template with everything filled in.
 pub struct Filled {
     /// Empty when no text came out of it.
@@ -795,7 +805,7 @@ fn data<'a>(clip: &'a [Format], name: &str) -> Option<&'a [u8]> {
 }
 
 // Blank text beside an image is not what was copied, as in `Capture::kind`.
-fn text_of(clip: &[Format]) -> Option<&str> {
+pub(crate) fn text_of(clip: &[Format]) -> Option<&str> {
     let text = std::str::from_utf8(data(clip, TEXT)?).ok()?;
     let has_image = data(clip, "image/png").is_some();
     let is_there = !text.is_empty() && !(has_image && text.trim().is_empty());

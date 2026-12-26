@@ -1,4 +1,4 @@
-use crate::clipboard::Aim;
+use crate::clipboard::Stored;
 use crate::health::NotSaved;
 use crate::log;
 use crate::preview::Preview;
@@ -6,9 +6,7 @@ use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
-use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Found, Query, Row, Store,
-};
+use hoardling_core::{Added, Capture, CleanUp, ClipId, Error, Expiry, Found, Query, Row, Store};
 use hoardling_sys::Copied;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -48,11 +46,13 @@ pub enum Job {
         /// What an image can fill, in pixels.
         room: (u32, u32),
     },
-    Paste {
+    /// For the thread of the clipboard, which waits for the clip.
+    Read {
         id: ClipId,
-        plain: bool,
-        aim: Aim,
+        to: Sender<Result<Stored, String>>,
     },
+    /// These were pasted or typed, in this order.
+    Used(Vec<ClipId>),
     Delete(Vec<ClipId>),
     /// Applies the limits now instead of at the next idle moment.
     Expire,
@@ -86,16 +86,12 @@ pub enum Reply {
         why: String,
     },
     Preview(ClipId, Preview),
-    /// The clip to paste.
-    Ready(Vec<Format>, Aim),
-    /// Comes in place of `Ready`, with the time when the clip was chosen.
-    NotPasted(String, Instant),
     /// The history is not what the last rows showed.
     Changed,
     /// What `With` and `Reopen` came to.
     Then(Call),
     /// Something else to say, mostly that it went wrong. One plain sentence without anything out of
-    /// a clip, like the other two. It can name a rule, so it never goes into the log.
+    /// a clip, like the other one. It can name a rule, so it never goes into the log.
     Problem(String),
     /// The same, for copies that are lost.
     NotSaved(NotSaved, String),
@@ -352,7 +348,12 @@ impl<F: Fn(Reply)> Worker<F> {
                 });
                 Ok(())
             }
-            Job::Paste { id, plain, aim } => self.paste(id, plain, aim),
+            Job::Read { id, to } => {
+                // Whoever has stopped waiting has said so already.
+                let _ = to.send(self.read(id));
+                Ok(())
+            }
+            Job::Used(ids) => self.move_up(&ids),
             Job::Delete(ids) => {
                 let deleted = self.store.as_mut().map(|store| store.delete(&ids));
                 // Also when it failed: the window has already taken the rows away.
@@ -482,28 +483,23 @@ impl<F: Fn(Reply)> Worker<F> {
         Ok((found, store.clips().map_err(text)?))
     }
 
-    fn paste(&mut self, id: ClipId, plain: bool, aim: Aim) -> Result<(), String> {
-        let formats = self.store.as_ref().ok_or_else(|| NOT_OPEN.to_string());
-        let mut formats = match formats.and_then(|store| store.formats(id).map_err(text)) {
-            Ok(formats) if !formats.is_empty() => formats,
-            missing => {
-                let why = missing.map_or_else(
-                    |e| format!("Not pasted: {e}"),
-                    |_| "That clip is no longer there.".into(),
-                );
-                (self.reply)(Reply::NotPasted(why, aim.at));
-                return Ok(());
-            }
+    fn read(&self, id: ClipId) -> Result<Stored, String> {
+        let store = self.store.as_ref().ok_or(NOT_OPEN)?;
+        let details = store.details(id).map_err(text)?;
+        Ok(Stored {
+            formats: store.formats(id).map_err(text)?,
+            template: details.is_some_and(|details| details.template),
+        })
+    }
+
+    fn move_up(&mut self, ids: &[ClipId]) -> Result<(), String> {
+        let Some(store) = self.store.as_mut().filter(|_| self.settings.paste_moves_up) else {
+            return Ok(());
         };
-        let is_text = |f: &Format| f.name == "text/plain";
-        if plain && formats.iter().any(is_text) {
-            formats.retain(is_text);
+        for id in ids {
+            store.touch(*id, now_ms()).map_err(text)?;
         }
-        (self.reply)(Reply::Ready(formats, aim));
-        if let Some(store) = self.store.as_mut().filter(|_| self.settings.paste_moves_up) {
-            store.touch(id, now_ms()).map_err(text)?;
-            (self.reply)(Reply::Changed);
-        }
+        (self.reply)(Reply::Changed);
         Ok(())
     }
 
@@ -613,7 +609,7 @@ pub(crate) fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use crate::lang::Lang;
-    use hoardling_core::{Origin, Source};
+    use hoardling_core::{Format, Origin, Source};
     use hoardling_sys::TooLarge;
     use std::path::{Path, PathBuf};
 

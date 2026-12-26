@@ -2,10 +2,13 @@ use super::paste::{self, Target};
 use super::{autostart, clipboard, memory, win_v};
 use crate::keystroke::Keystroke;
 use crate::shell::Shell;
-use crate::{Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
-use hoardling_core::{Format, Source, Wanted};
+use crate::type_text::{Typed, type_text};
+use crate::{Blocked, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
+use hoardling_core::{App, Format, Source, Wanted};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 struct Windows {
     shell: Shell,
@@ -128,10 +131,29 @@ impl Clipboard for System {
         paste::target()
     }
 
-    fn paste(&self, target: &Target) -> Result<Pasted, Error> {
-        match paste::bring_forward(target) {
-            Ok(()) => paste::paste_if_in_front(target, &[Keystroke::PASTE]),
-            Err(why) => Ok(Pasted::OnlyCopied(why)),
-        }
+    fn app_of(&self, target: &Target) -> Option<App> {
+        paste::app_of(target)
+    }
+
+    fn bring_forward(&self, target: &Target) -> Result<(), Blocked> {
+        paste::bring_forward(target)
+    }
+
+    fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error> {
+        paste::paste_if_in_front(target, keys)
+    }
+
+    fn type_text(
+        &self,
+        target: &Target,
+        text: &str,
+        delay: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Typed, Error> {
+        type_text(target, text, delay, stop)
+    }
+
+    fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
+        paste::wait_for_modifiers_up(limit)
     }
 }

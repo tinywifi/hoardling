@@ -1,5 +1,9 @@
-use hoardling_core::{Format, Source, Wanted};
+use hoardling_core::{App, Format, Source, Wanted};
+use keystroke::Keystroke;
 use std::fmt;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+use type_text::Typed;
 
 pub mod autostart;
 mod clipboard;
@@ -199,6 +203,21 @@ pub trait Clipboard: Send {
     fn holds_own_copy(&self) -> bool;
     /// Same as `Platform::target`, so it can be another app than a moment ago.
     fn target(&self) -> Option<Target>;
-    /// Brings this app to the front and sends it the paste keys.
-    fn paste(&self, target: &Target) -> Result<Pasted, Error>;
+    /// The program behind this target. `None` when the system does not tell.
+    fn app_of(&self, target: &Target) -> Option<App>;
+    /// Returns once the target is in front.
+    fn bring_forward(&self, target: &Target) -> Result<(), Blocked>;
+    /// Sends these keys to the target if it is in front, and never brings it there.
+    fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error>;
+    /// Types into the target if it is in front, and never brings it there. Esc ends it, and so does
+    /// `stop`.
+    fn type_text(
+        &self,
+        target: &Target,
+        text: &str,
+        delay: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Typed, Error>;
+    /// Waits until no modifier key is held any more, and says whether that happened in time.
+    fn wait_for_modifiers_up(&self, limit: Duration) -> bool;
 }

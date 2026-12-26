@@ -1,7 +1,11 @@
+mod orders;
+
+pub use orders::{Line, Order, Stored, What};
+
 use crate::recording::Recording;
 use crate::worker::Job;
 use hoardling_core::{Format, Source, Wanted};
-use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target};
+use hoardling_sys::{Clipboard, Error, Pasted, Target};
 use std::cell::RefCell;
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,30 +26,49 @@ const LONG: Duration = Duration::from_secs(1);
 // After this long the person has gone on to something else.
 const LATEST: Duration = Duration::from_secs(2);
 
+/// When a clip was chosen, and whether that was in our window, which hides for it.
+#[derive(Debug, Clone, Copy)]
+pub struct Chosen {
+    pub at: Instant,
+    pub here: bool,
+}
+
 /// The app that a clip was chosen for, and when.
 pub struct Aim {
     pub target: Option<Target>,
     pub at: Instant,
+    /// Our window was in front. Otherwise the app itself was, and it is not brought back there.
+    pub here: bool,
     /// How often the window had been opened by then.
     pub opening: u64,
+}
+
+impl Aim {
+    fn chosen(&self) -> Chosen {
+        let (at, here) = (self.at, self.here);
+        Chosen { at, here }
+    }
 }
 
 enum Request {
     /// With `Shared::pauses` at that time.
     Read(u64),
-    Paste(Vec<Format>, Aim),
+    Paste(Box<Order>, Aim),
     /// Whether the main thread waits for it.
     Stop(bool),
 }
 
 pub enum Done {
-    /// With the time when the clip was chosen, like `NotPasted`.
-    Pasted(Pasted, Instant),
+    Pasted(Pasted, Chosen),
     /// It took too long or another app is meant by now, and the clipboard was left as it is.
     TooLate,
     /// The same, but the clip was on the clipboard already.
     TooLateToPaste,
-    NotPasted(Error, Instant),
+    NotPasted(Error, Chosen),
+    /// Not everything went as it should, for another reason. With a sentence for the person.
+    Failed(String, Chosen),
+    /// All went well, and this is worth a word.
+    Remark(String),
     NotRead(Error),
     /// A change was looked at, and no copy came out of it.
     NoCopy {
@@ -128,16 +151,17 @@ impl Requests {
     }
 
     /// For a clip that is chosen now.
-    pub fn aim(&self, target: Option<Target>) -> Aim {
+    pub fn aim(&self, target: Option<Target>, here: bool) -> Aim {
         Aim {
             target,
             at: Instant::now(),
+            here,
             opening: self.shared.openings.load(Ordering::SeqCst),
         }
     }
 
-    pub fn paste(&self, formats: Vec<Format>, aim: Aim) {
-        let _ = self.queue.send(Request::Paste(formats, aim));
+    pub fn paste(&self, order: Order, aim: Aim) {
+        let _ = self.queue.send(Request::Paste(Box::new(order), aim));
     }
 
     /// Ends this thread and then the worker, once both have done what they were given before.
@@ -169,6 +193,7 @@ pub fn spawn(
         jobs,
         done,
         looked_at: 0,
+        text: None,
     };
     thread::Builder::new()
         .name("clipboard".into())
@@ -188,6 +213,9 @@ struct Turn<F> {
     /// The number of a change that has been looked at without getting a copy out of it, or that we
     /// made ourselves. An event can still come for it.
     looked_at: i64,
+    /// What a template puts in for the clipboard while that holds our own copy. `None` when there is
+    /// too much of it.
+    text: Option<String>,
 }
 
 impl<F: Fn(Done)> Turn<F> {
@@ -201,9 +229,9 @@ impl<F: Fn(Done)> Turn<F> {
                     self.shared.read_waits.store(false, Ordering::SeqCst);
                     self.read(pauses, false);
                 }
-                Request::Paste(formats, aim) => {
-                    let pasted = self.paste(&formats, &aim);
-                    (self.done)(pasted.unwrap_or_else(|e| Done::NotPasted(e, aim.at)));
+                Request::Paste(order, aim) => {
+                    let done = self.carry_out(&order, &aim);
+                    (self.done)(done);
                 }
                 Request::Stop(main_waits) => {
                     self.read_what_nobody_has(main_waits);
@@ -288,36 +316,6 @@ impl<F: Fn(Done)> Turn<F> {
         }
     }
 
-    fn paste(&mut self, formats: &[Format], aim: &Aim) -> Result<Done, Error> {
-        // The person may have copied something else since.
-        if self.is_too_late(aim) {
-            return Ok(Done::TooLate);
-        }
-        self.read_what_nobody_has(false);
-        if self.is_too_late(aim) {
-            return Ok(Done::TooLate);
-        }
-        self.write(formats)?;
-        let number = self.clipboard.number();
-        if self.clipboard.holds_own_copy() {
-            self.looked_at = number;
-        }
-        if self.is_too_late(aim) {
-            return Ok(Done::TooLateToPaste);
-        }
-        let pasted = match &aim.target {
-            Some(target) => self.clipboard.paste(target)?,
-            None => Pasted::OnlyCopied(Blocked::NoTarget),
-        };
-        Ok(Done::Pasted(pasted, aim.at))
-    }
-
-    fn is_too_late(&self, aim: &Aim) -> bool {
-        is_late(aim.at)
-            || self.clipboard.target() != aim.target
-            || self.shared.openings.load(Ordering::SeqCst) != aim.opening
-    }
-
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         for _ in 0..TRIES {
             let started = Instant::now();
@@ -343,10 +341,17 @@ mod tests {
     use super::*;
     use crate::lang::Lang;
     use crate::settings::Settings;
-    use hoardling_core::{Capture, Origin};
+    use hoardling_core::{App, Capture, ClipId, Origin};
     use hoardling_sys::fake::Fake;
-    use hoardling_sys::{Copied, Fields, Platform};
+    use hoardling_sys::keystroke::Keystroke;
+    use hoardling_sys::type_text::Typed;
+    use hoardling_sys::{Blocked, Copied, Fields, Platform};
     use std::path::Path;
+
+    const PASTE: What = What::Paste {
+        plain: false,
+        enter: false,
+    };
 
     fn clip(text: &str) -> [Format; 1] {
         [Format {
@@ -376,6 +381,37 @@ mod tests {
         Arc::new(Recording::new(&loaded, Arc::new(Lang::new("en", &[]))))
     }
 
+    fn order(what: What) -> Order {
+        Order {
+            clips: vec![ClipId(1)],
+            what,
+            answers: Vec::new(),
+            settings: Settings::default(),
+            lang: Arc::new(Lang::new("en", &[])),
+            own_keys: true,
+        }
+    }
+
+    /// A history with one clip, which passes on everything else that it is asked.
+    fn history(asked: Receiver<Job>) -> Receiver<Job> {
+        let (pass_on, jobs) = mpsc::channel();
+        thread::spawn(move || {
+            for job in asked {
+                let _ = match job {
+                    Job::Read { to, .. } => {
+                        let formats = clip("ours").to_vec();
+                        let template = false;
+                        let _ = to.send(Ok(Stored { formats, template }));
+                        continue;
+                    }
+                    Job::Used(_) => continue,
+                    job => pass_on.send(job),
+                };
+            }
+        });
+        jobs
+    }
+
     struct Desk {
         fake: Fake,
         requests: Requests,
@@ -387,7 +423,8 @@ mod tests {
         /// The thread has begun, so that what is copied from now on is new to it.
         fn new(fake: Fake, clipboard: Box<dyn Clipboard>) -> Desk {
             fake.remember_target();
-            let (send, jobs) = mpsc::channel();
+            let (send, asked) = mpsc::channel();
+            let jobs = history(asked);
             let (tell, done) = mpsc::channel();
             let done_with = move |done| {
                 let _ = tell.send(done);
@@ -404,9 +441,9 @@ mod tests {
         }
 
         fn paste_from(&self, seconds: u64) -> Done {
-            let mut aim = self.requests.aim(Platform::target(&self.fake));
+            let mut aim = self.requests.aim(Platform::target(&self.fake), true);
             aim.at -= Duration::from_secs(seconds);
-            self.requests.paste(clip("ours").to_vec(), aim);
+            self.requests.paste(order(PASTE), aim);
             self.next()
         }
 
@@ -586,8 +623,8 @@ mod tests {
         let desk = desk();
         copy(&desk.fake, "one", "Mail");
         let held = desk.fake.hold_reads();
-        let aim = desk.requests.aim(Platform::target(&desk.fake));
-        desk.requests.paste(clip("ours").to_vec(), aim);
+        let aim = desk.requests.aim(Platform::target(&desk.fake), true);
+        desk.requests.paste(order(PASTE), aim);
         while desk.fake.reads() == 0 {
             thread::yield_now();
         }
@@ -637,8 +674,30 @@ mod tests {
             Clipboard::target(&self.0)
         }
 
-        fn paste(&self, target: &Target) -> Result<Pasted, Error> {
-            self.0.paste(target)
+        fn app_of(&self, target: &Target) -> Option<App> {
+            self.0.app_of(target)
+        }
+
+        fn bring_forward(&self, target: &Target) -> Result<(), Blocked> {
+            self.0.bring_forward(target)
+        }
+
+        fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error> {
+            self.0.paste_if_in_front(target, keys)
+        }
+
+        fn type_text(
+            &self,
+            target: &Target,
+            text: &str,
+            delay: Duration,
+            stop: &AtomicBool,
+        ) -> Result<Typed, Error> {
+            self.0.type_text(target, text, delay, stop)
+        }
+
+        fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
+            self.0.wait_for_modifiers_up(limit)
         }
     }
 

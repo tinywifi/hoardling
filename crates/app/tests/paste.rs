@@ -1,0 +1,365 @@
+//! Pasting with the real window, worker, store and thread of the clipboard, on a clipboard in memory.
+
+mod desk;
+
+use desk::*;
+use hoardling::commands::Here;
+use hoardling::settings::Settings;
+use hoardling::{Frame, Screen};
+use hoardling_core::{Capture, Format, Store};
+use hoardling_sys::keystroke::Keystroke;
+use hoardling_sys::{Blocked, Event, Platform};
+use i_slint_backend_testing::mock_elapsed_time;
+use slint::Global;
+use slint::platform::Key;
+use std::time::Duration;
+
+const PASTE: &str = if cfg!(target_os = "macos") {
+    "Cmd+V"
+} else {
+    "Ctrl+V"
+};
+
+fn with(change: impl FnOnce(&mut Settings)) -> Settings {
+    let mut settings = Settings::default();
+    change(&mut settings);
+    settings
+}
+
+/// The window is open on these clips, the last one on top and marked.
+fn open(settings: Settings, texts: &[&str]) -> App {
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.on_event(HOTKEY);
+    for (n, text) in texts.iter().enumerate() {
+        app.copy(text);
+        app.until("the copy", |app| app.lines().len() == n + 1);
+    }
+    app.window().set_selected(0);
+    // Clicks and Enter count again.
+    pause();
+    app
+}
+
+fn pause() {
+    mock_elapsed_time(Duration::from_millis(501));
+}
+
+fn keys(name: &str) -> Vec<Keystroke> {
+    vec![Keystroke::parse(name).unwrap()]
+}
+
+impl App {
+    /// These clips, in this order.
+    fn here(&self, lines: &[&str]) -> Here {
+        let (window, all) = (self.window(), self.lines());
+        let row = |line: &&str| {
+            let at = all.iter().position(|one| one == line).unwrap();
+            window.set_selected(at as i32);
+            self.view.marked().clips.remove(0)
+        };
+        Here {
+            clips: lines.iter().map(row).collect(),
+        }
+    }
+
+    fn run(&self, id: &str, lines: &[&str]) {
+        assert!(self.view.run_on(id, &self.here(lines)), "{id}");
+    }
+
+    /// The text on the clipboard at each paste so far.
+    fn pasted(&self) -> Vec<String> {
+        let mut sent = self.fake.sent();
+        sent.retain(|sent| sent.keys == keys(PASTE));
+        let text = |formats: &[Format]| {
+            let text = formats.iter().find(|format| format.name == "text/plain");
+            text.map(|format| String::from_utf8(format.data.clone()).unwrap())
+        };
+        let texts = sent.iter().map(|sent| text(&sent.clipboard));
+        texts.map(Option::unwrap_or_default).collect()
+    }
+
+    /// These and nothing else.
+    fn pastes(&self, texts: &[&str]) {
+        self.until("the paste", |app| app.pasted().len() >= texts.len());
+        self.wait();
+        assert_eq!(self.pasted(), texts);
+    }
+
+    fn pastes_nothing(&self) {
+        self.wait();
+        assert!(self.fake.sent().is_empty());
+        assert_eq!(self.fake.written(), []);
+    }
+
+    fn says(&self, words: &str) {
+        self.until(words, |app| {
+            let window = app.view.window();
+            window.is_some_and(|window| window.get_notice().contains(words))
+        });
+    }
+
+    /// A question has taken the place of the clips.
+    fn asks(&self, hint: &str) {
+        self.until(hint, |app| {
+            let window = app.window();
+            app.view.shown() == Screen::Commands && Frame::get(&window).get_hint() == hint
+        });
+        self.press(Key::Shift);
+        pause();
+    }
+
+    fn open_again(&self, lines: usize) {
+        self.view.on_event(HOTKEY);
+        self.until("the rows", |app| app.lines().len() == lines);
+        pause();
+    }
+}
+
+#[test]
+fn several_clips_go_in_the_order_in_which_they_were_picked() {
+    let settings = with(|s| s.paste_separator = " + ".into());
+    let app = open(settings, &["one", "two", "three", "four"]);
+    app.run("paste", &["two", "four", "one"]);
+    assert!(!app.view.is_open());
+    app.pastes(&["two", "four", "one"]);
+    let to = Platform::target(&app.fake).unwrap();
+    assert!(app.fake.sent().iter().all(|sent| sent.to == to));
+
+    app.open_again(4);
+    app.run("paste-joined", &["three", "two"]);
+    app.pastes(&["two", "four", "one", "three + two"]);
+}
+
+#[test]
+fn enter_comes_once_after_several_clips() {
+    let app = open(Settings::default(), &["one", "two"]);
+    app.run("paste-enter", &["one", "two"]);
+    app.until("Enter", |app| app.fake.sent().len() == 3);
+    app.pastes(&["one", "two"]);
+    assert_eq!(app.fake.sent()[2].keys, keys("Enter"));
+}
+
+#[test]
+fn plain_by_default_swaps_the_two_commands() {
+    let app = open(with(|s| s.plain_by_default = true), &["one"]);
+    app.run("paste", &["one"]);
+    app.pastes(&["one"]);
+    assert_eq!(app.fake.written().len(), 1);
+    app.open_again(1);
+    app.run("paste-plain", &["one"]);
+    app.pastes(&["one", "one"]);
+    assert_eq!(app.fake.written().len(), 2);
+}
+
+#[test]
+fn a_paste_that_misses_its_window_is_said_and_the_text_stays() {
+    let settings = with(|s| s.paste_delay = 500);
+    let app = open(settings, &["one", "two", "three"]);
+    app.run("paste", &["one", "two", "three"]);
+    app.until("the first one", |app| app.pasted().len() == 1);
+    app.fake.put_in_front(Some(2));
+    app.says("not pasted");
+    app.says("Pasted 1 of 3 clips.");
+    app.pastes(&["one"]);
+    assert_eq!(app.fake.written()[0], format("text/plain", "two"));
+}
+
+#[test]
+fn a_command_without_our_window_is_for_the_app_in_front_and_leaves_the_window_closed() {
+    let app = open(Settings::default(), &["one"]);
+    let here = app.here(&["one"]);
+    app.view.close();
+    app.fake.put_in_front(Some(2));
+    assert!(app.view.run_on("paste", &here));
+    app.pastes(&["one"]);
+    let second = Platform::target(&app.fake).unwrap();
+    assert_eq!(app.fake.sent()[0].to, second);
+    assert!(!app.view.is_open());
+
+    app.fake.block(Blocked::NotInFront);
+    let writes = |app: &App| app.fake.calls().iter().filter(|c| **c == "write").count();
+    assert!(app.view.run_on("paste", &here));
+    app.until("the clip", |app| writes(app) == 2);
+    app.wait();
+    assert!(!app.view.is_open());
+    // Whoever missed the words on the screen finds them here.
+    app.view.on_event(Event::TrayOpen);
+    app.says("not pasted");
+}
+
+#[test]
+fn a_copy_leaves_the_other_app_alone_and_the_clip_in_its_place() {
+    let app = open(Settings::default(), &["one", "two"]);
+    app.run("copy-only", &["one"]);
+    assert!(!app.view.is_open());
+    app.until("the clip", |app| !app.fake.written().is_empty());
+    app.open_again(2);
+    app.wait();
+    assert_eq!(app.lines(), ["two", "one"]);
+    assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+    assert!(app.fake.sent().is_empty());
+    app.run("copy-only", &["one", "two"]);
+    app.says("one clip at a time");
+}
+
+#[test]
+fn a_line_pastes_one_clip_for_each_press() {
+    let app = open(Settings::default(), &["one", "two", "three"]);
+    app.run("paste-next", &["one"]);
+    app.says("No clip is in line.");
+    app.run("paste-in-turn", &["two", "one", "three"]);
+    app.says("Clips in line: 3.");
+    app.pastes_nothing();
+    app.view.close();
+    let next = |app: &App| assert!(app.view.run_on("paste-next", &Here::default()));
+    next(&app);
+    app.pastes(&["two"]);
+    app.fake.put_in_front(Some(2));
+    next(&app);
+    app.pastes(&["two", "one"]);
+    let to = |at: usize| app.fake.sent()[at].to.clone();
+    assert_ne!(to(0), to(1));
+
+    // Another line takes the place of the one before it.
+    app.open_again(3);
+    app.run("paste-in-turn", &["three"]);
+    app.view.close();
+    next(&app);
+    app.pastes(&["two", "one", "three"]);
+    next(&app);
+    app.wait();
+    assert_eq!(app.pasted().len(), 3);
+}
+
+/// Makes a template of the clip on top.
+fn template(app: &App) {
+    let here = app.view.marked();
+    assert!(app.view.run_on("make-template", &here));
+    app.until("the template", |app| app.view.marked().clips[0].template);
+}
+
+#[test]
+fn a_template_asks_while_the_window_is_open_and_is_filled_in() {
+    let written = "{=ask:Name} and {=ask:Name}";
+    let app = open(Settings::default(), &["one", written]);
+    app.press(Key::Return);
+    app.pastes(&[written]);
+
+    app.open_again(2);
+    template(&app);
+    app.says("filled in");
+    app.press(Key::Return);
+    app.asks("Name?");
+    app.type_text("Ada");
+    app.press(Key::Return);
+    app.pastes(&[written, "Ada and Ada"]);
+    assert!(!app.view.is_open());
+
+    app.open_again(2);
+    template_off(&app);
+    app.press(Key::Return);
+    app.until("the paste", |app| app.pasted().len() == 3);
+    assert_eq!(app.pasted()[2], written);
+}
+
+fn template_off(app: &App) {
+    let here = app.view.marked();
+    assert!(app.view.run_on("make-template", &here));
+    app.until("the text", |app| !app.view.marked().clips[0].template);
+}
+
+#[test]
+fn leaving_the_question_pastes_nothing() {
+    let app = open(Settings::default(), &["{=ask:Name}"]);
+    template(&app);
+    app.press(Key::Return);
+    app.asks("Name?");
+    app.press(Key::Escape);
+    app.until("the clips", |app| app.view.shown() == Screen::Clips);
+    app.pastes_nothing();
+    assert!(app.view.is_open());
+}
+
+#[test]
+fn a_question_that_comes_after_the_window_has_closed_is_not_asked() {
+    let app = open(Settings::default(), &["{=ask:Name}"]);
+    template(&app);
+    app.press(Key::Return);
+    app.view.close();
+    app.pastes_nothing();
+    assert!(!app.view.is_open());
+    // The last command counts.
+    app.open_again(1);
+    app.view.run_on("paste", &app.view.marked());
+    app.view.run_on("paste-in-turn", &app.view.marked());
+    app.asks("Name?");
+    app.press(Key::Return);
+    app.says("Clips in line: 1.");
+    app.pastes_nothing();
+}
+
+#[test]
+fn the_questions_for_a_line_come_before_its_first_clip() {
+    let app = open(Settings::default(), &["one", "Dear {=ask:Name}"]);
+    template(&app);
+    app.run("paste-in-turn", &["one", "Dear {=ask:Name}"]);
+    app.asks("Name?");
+    app.type_text("Ada");
+    app.press(Key::Return);
+    app.says("Clips in line: 2.");
+    app.view.close();
+    for count in 1..=2 {
+        app.view.run_on("paste-next", &Here::default());
+        app.until("the paste", |app| app.pasted().len() == count);
+    }
+    app.pastes(&["one", "Dear Ada"]);
+}
+
+#[test]
+fn a_clip_with_line_breaks_is_typed_after_a_yes() {
+    let app = open(Settings::default(), &["one", "two\nthree"]);
+    let marked = || app.view.marked();
+    app.view.run_on("type-out", &marked());
+    app.asks("Type the clip?");
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    app.until("the clips", |app| app.view.shown() == Screen::Clips);
+    app.wait();
+    assert_eq!(app.fake.typed(), "");
+
+    pause();
+    app.view.run_on("type-out", &marked());
+    app.asks("Type the clip?");
+    app.press(Key::Return);
+    app.until("the text", |app| app.fake.typed() == "two\nthree");
+    assert!(!app.view.is_open());
+    // Nothing else has to be asked first.
+    app.open_again(2);
+    app.run("type-out", &["one"]);
+    app.until("the text", |app| app.fake.typed() == "two\nthreeone");
+    app.pastes_nothing();
+}
+
+#[test]
+fn files_are_pasted_as_paths_and_names() {
+    let app = open(Settings::default(), &["one"]);
+    let files = Capture {
+        formats: vec![format("text/uri-list", "file:///home/a%20b.txt")],
+        ..capture("")
+    };
+    app.fake.copy(files, vec![source("files.exe")]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.until("the file", |app| app.lines().len() == 2);
+    app.window().set_selected(0);
+    let here = app.view.marked();
+    app.view.run_on("paste-paths", &here);
+    app.pastes(&["/home/a b.txt"]);
+    app.view.run_on("paste-names", &here);
+    app.pastes(&["/home/a b.txt", "a b.txt"]);
+
+    app.open_again(2);
+    let text = app.here(&["one"]);
+    for id in ["paste-paths", "paste-names", "open-folder"] {
+        assert!(!app.view.run_on(id, &text), "{id}");
+    }
+}

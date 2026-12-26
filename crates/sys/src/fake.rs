@@ -3,13 +3,17 @@
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
 use crate::clipboard::{Taken, assemble, reads_for_all};
+use crate::keystroke::Keystroke;
+use crate::type_text::Typed;
 use crate::{
     Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
 };
-use hoardling_core::{Capture, Format, Seen, Source, Wanted};
+use hoardling_core::{App, Capture, Format, Seen, Source, Wanted};
 use std::collections::BTreeMap;
 use std::mem;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// What was in front, as a number.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -23,6 +27,14 @@ impl Target {
     }
 }
 
+/// Keys that arrived, with what the clipboard held at that moment.
+#[derive(Clone)]
+pub struct Sent {
+    pub to: Target,
+    pub keys: Vec<Keystroke>,
+    pub clipboard: Vec<Format>,
+}
+
 /// Clones share one clipboard.
 #[derive(Clone)]
 pub struct Fake {
@@ -33,7 +45,7 @@ pub struct Fake {
 impl Default for Fake {
     fn default() -> Self {
         let state = State {
-            front: Some(1),
+            front: Some(Target::made_up(1)),
             ..State::default()
         };
         Fake {
@@ -51,7 +63,11 @@ struct State {
     number: i64,
     /// The number after our own last write.
     own: Option<i64>,
-    front: Option<u32>,
+    front: Option<Target>,
+    app: Option<App>,
+    keys_held: bool,
+    sent: Vec<Sent>,
+    typed: String,
     target: Option<Target>,
     reads: u32,
     blocked: Option<Blocked>,
@@ -87,7 +103,7 @@ impl Fake {
 
     /// Puts this app in front, or none, as when only the desktop is there.
     pub fn put_in_front(&self, app: Option<u32>) {
-        self.state().front = app;
+        self.state().front = app.map(Target::made_up);
     }
 
     /// Stands in for a program that is slow to hand over its copy. A read ends once this is
@@ -99,6 +115,25 @@ impl Fake {
     /// How many reads have begun.
     pub fn reads(&self) -> u32 {
         self.state().reads
+    }
+
+    /// The program that every target belongs to.
+    pub fn set_app(&self, app: App) {
+        self.state().app = Some(app);
+    }
+
+    /// Stands in for somebody who does not let go of Shift, Ctrl, Alt or the system key.
+    pub fn hold_modifiers(&self, held: bool) {
+        self.state().keys_held = held;
+    }
+
+    /// What the apps in front got as keys, in order.
+    pub fn sent(&self) -> Vec<Sent> {
+        self.state().sent.clone()
+    }
+
+    pub fn typed(&self) -> String {
+        self.state().typed.clone()
     }
 
     /// Makes every paste end like this.
@@ -154,7 +189,7 @@ impl Platform for Fake {
 
     fn remember_target(&self) {
         let mut state = self.state();
-        state.target = state.front.map(Target::made_up);
+        state.target = state.front.clone();
         state.calls.push("remember_target");
     }
 
@@ -342,17 +377,65 @@ impl Clipboard for Fake {
         self.state().target.clone()
     }
 
-    fn paste(&self, _target: &Target) -> Result<Pasted, Error> {
+    fn app_of(&self, _target: &Target) -> Option<App> {
+        self.state().app.clone()
+    }
+
+    fn bring_forward(&self, target: &Target) -> Result<(), Blocked> {
+        let mut state = self.state();
+        if state.blocked.is_none() {
+            state.front = Some(target.clone());
+        }
+        Ok(())
+    }
+
+    fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error> {
         self.note("paste");
-        let blocked = self.state().blocked;
-        Ok(blocked.map_or(Pasted::Sent, Pasted::OnlyCopied))
+        let mut state = self.state();
+        let is_in_front = state.front.as_ref() == Some(target);
+        let away = (!is_in_front).then_some(Blocked::NotInFront);
+        if let Some(why) = state.blocked.or(away) {
+            return Ok(Pasted::OnlyCopied(why));
+        }
+        let sent = Sent {
+            to: target.clone(),
+            keys: keys.to_vec(),
+            clipboard: state.written.clone(),
+        };
+        state.sent.push(sent);
+        Ok(Pasted::Sent)
+    }
+
+    fn type_text(
+        &self,
+        target: &Target,
+        text: &str,
+        _delay: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Typed, Error> {
+        self.note("type");
+        let mut state = self.state();
+        if state.blocked.is_some() || state.front.as_ref() != Some(target) {
+            let why = "the window is not in front, so nothing was typed";
+            return Err(Error::Os(why.into()));
+        }
+        let finished = !stop.load(Ordering::Relaxed);
+        if finished {
+            state.typed.push_str(text);
+        }
+        let typed = if finished { text.chars().count() } else { 0 };
+        Ok(Typed { typed, finished })
+    }
+
+    fn wait_for_modifiers_up(&self, _limit: Duration) -> bool {
+        !self.state().keys_held
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hoardling_core::{App, Origin};
+    use hoardling_core::Origin;
     use std::cell::RefCell;
 
     fn text() -> Format {

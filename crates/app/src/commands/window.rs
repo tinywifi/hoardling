@@ -7,16 +7,6 @@ use std::rc::Rc;
 
 pub(super) const COMMANDS: &[Command] = &[
     Command {
-        id: "paste",
-        applies: one_clip,
-        run: |view, here| view.paste(here, false),
-    },
-    Command {
-        id: "paste-plain",
-        applies: one_clip,
-        run: |view, here| view.paste(here, true),
-    },
-    Command {
         id: "delete",
         applies: some_clip,
         run: |view, here| view.delete(here),
@@ -42,13 +32,6 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| view.quit(),
     },
 ];
-
-fn one_clip(_: &View, here: &Here) -> Applies {
-    match here.clips[..] {
-        [_] => Applies::Yes,
-        _ => Applies::No,
-    }
-}
 
 fn some_clip(_: &View, here: &Here) -> Applies {
     if here.clips.is_empty() {
