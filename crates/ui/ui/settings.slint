@@ -94,6 +94,14 @@ struct SettingPlace {
 }
 
 export global Settings {
+    in-out property <bool> narrow;
+    in-out property <bool> inside;
+    in-out property <int> back;
+    in property <string> back-label;
+    out property <bool> detail: self.narrow && (self.inside || !self.typed.is-empty);
+    changed detail => { self.moved(); }
+    changed narrow => { self.moved(); }
+
     in property <[SettingsSection]> sections;
     // The row of the section that is shown.
     in property <int> section;
@@ -477,6 +485,7 @@ component Control inherits VerticalLayout {
 
         VerticalLayout {
             number := Number {
+                stacked: Settings.narrow;
                 property <int> calls: root.calls;
                 property <string> usual: self.value == 0 && !self.no-limit.is-empty ? self.no-limit : self.value;
                 property <bool> open: self.focused && self.accessible-value != self.usual;
@@ -552,6 +561,7 @@ component Control inherits VerticalLayout {
     }
 
     if root.line.kind == SettingKind.choice: Choice {
+        stacked: Settings.narrow;
         property <int> calls: root.calls;
 
         help: root.line.help;
@@ -567,6 +577,7 @@ component Control inherits VerticalLayout {
     }
 
     if root.line.kind == SettingKind.text: TextLine {
+        stacked: Settings.narrow;
         property <int> calls: root.calls;
 
         help: root.line.help;
@@ -807,6 +818,7 @@ component Row inherits VerticalLayout {
 
 component Sections inherits Described {
     property <bool> searching: !Settings.typed.is-empty;
+    property <string> title: root.searching ? (Settings.hits.is-empty ? Settings.sections-label : Settings.hits) : Settings.sections[Settings.section].label;
     property <string> wanted;
     // The setting to go to in there, or empty.
     property <string> then;
@@ -824,8 +836,8 @@ component Sections inherits Described {
 
     accessible-role: list;
     accessible-label: Settings.sections-label;
-    accessible-item-count: Settings.sections.length;
-    accessible-delegate-focus: Settings.section;
+    accessible-item-count: Settings.detail ? 1 : Settings.sections.length;
+    accessible-delegate-focus: Settings.detail ? 0 : Settings.section;
 
     changed focused => {
         let what = { kind: SettingKind.sections, id: "", part: "", open: false };
@@ -854,6 +866,9 @@ component Sections inherits Described {
         later.running = true;
     }
 
+    property <int> back: Settings.back;
+    changed back => { root.pick("", ""); }
+
     function show-section() {
         left.ensure-row-visible(Settings.section, ScrollBehavior.instant);
     }
@@ -871,6 +886,7 @@ component Sections inherits Described {
                 return;
             }
             Settings.picked(root.wanted);
+            Settings.inside = !root.wanted.is-empty;
             if !root.then.is-empty {
                 Settings.wanted = root.then;
                 Settings.asks += 1;
@@ -890,6 +906,20 @@ component Sections inherits Described {
     scope := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
+            if Settings.narrow && Keys.alone(event) {
+                if event.text == Key.Return || event.text == Key.Space {
+                    if !event.repeat {
+                        root.pick(Settings.detail ? "" : Settings.sections[Settings.section].id, "");
+                    }
+                    return accept;
+                }
+                if event.text == Key.Tab {
+                    Settings.inside = true;
+                }
+                if Settings.detail {
+                    return reject;
+                }
+            }
             if (event.text != Key.UpArrow && event.text != Key.DownArrow) || !Keys.alone(event) {
                 return reject;
             }
@@ -901,8 +931,34 @@ component Sections inherits Described {
             return accept;
         }
 
+        if Settings.detail: TouchArea {
+            accessible-role: button;
+            accessible-label: Settings.back-label + ", " + root.title;
+            accessible-action-default => { root.pick("", ""); }
+            clicked => { root.pick("", ""); }
+
+            Rectangle {
+                x: Theme.gap;
+                width: parent.width - 2 * Theme.gap;
+                height: Theme.row - 2px;
+                border-radius: Theme.row-radius;
+                border-width: root.focused ? 2px : 0;
+                border-color: Theme.focus;
+                background: parent.has-hover ? Theme.hover : transparent;
+
+                Label {
+                    x: Theme.gap;
+                    width: parent.width - 2 * Theme.gap;
+                    text: "←  " + root.title;
+                    font-weight: 600;
+                    accessible-role: none;
+                }
+            }
+        }
+
         left := ListView {
-            for section[index] in Settings.sections: VerticalLayout {
+            visible: !Settings.detail;
+            for section[index] in Settings.detail ? [] : Settings.sections: VerticalLayout {
                 property <bool> shown: index == Settings.section && !root.searching;
                 // The arrow keys go on from the last one that was shown.
                 property <bool> here: index == Settings.section && root.searching && root.focused;
@@ -978,8 +1034,18 @@ export component SettingsScreen inherits Rectangle {
     // For the scroll mark at the right edge.
     property <length> free: 12px;
 
+    property <bool> narrow: root.width < 640px;
+    changed narrow => {
+        Settings.narrow = root.narrow;
+        if root.narrow && root.holds-focus() {
+            Settings.inside = true;
+        }
+    }
+
     // Puts the focus where a person starts, and the rows back to the top.
     public function open() {
+        Settings.narrow = root.narrow;
+        Settings.inside = false;
         Settings.wanted = "";
         root.scroll(0px);
         sections.focus();
@@ -1110,6 +1176,8 @@ export component SettingsScreen inherits Rectangle {
             sections.focus();
         }
     }
+    property <bool> detail: Settings.detail;
+    changed detail => { root.scroll(0px); }
     changed typed => { root.turn-over(); }
     changed section => { root.turn-over(); }
 
@@ -1134,8 +1202,10 @@ export component SettingsScreen inherits Rectangle {
 
     // The second half of a double click must not leave the page with a question that just came up.
     left := Calm {
+        y: 0;
         x: 0;
-        width: round(min(sections.wide, 0.4 * root.width) / 1phx) * 1phx;
+        height: Settings.detail ? Theme.row + Theme.gap : root.height;
+        width: root.narrow ? root.width : round(min(sections.wide, 0.4 * root.width) / 1phx) * 1phx;
         page: Settings.refusals;
 
         Rectangle { background: Theme.list; }
@@ -1146,13 +1216,19 @@ export component SettingsScreen inherits Rectangle {
     }
 
     line := Rectangle {
-        x: left.width;
-        width: 1px;
+        x: root.narrow ? 0 : left.width;
+        y: Settings.detail ? left.height : 0;
+        width: root.narrow ? root.width : 1px;
+        height: root.narrow ? 1px : root.height;
+        visible: !root.narrow || Settings.detail;
         background: Theme.line;
     }
 
     pane := FocusScope {
-        x: line.x + line.width;
+        visible: !root.narrow || Settings.detail;
+        x: root.narrow ? 0 : line.x + line.width;
+        y: Settings.detail ? left.height + 1px : 0;
+        height: root.height - self.y;
         width: parent.width - self.x;
         focus-on-click: false;
         focus-on-tab-navigation: false;
@@ -1208,7 +1284,7 @@ export component SettingsScreen inherits Rectangle {
                             padding-top: Theme.gap;
                             padding-bottom: 2 * Theme.gap;
 
-                            for row[index] in Settings.rows: shown := Row {
+                            for row[index] in pane.visible ? Settings.rows : []: shown := Row {
                                 setting: row;
                                 first: index == 0;
                             }
