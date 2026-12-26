@@ -910,6 +910,9 @@ fn the_html_of_a_clip_is_hidden_with_its_text() {
         hide_text: true,
         ..app.view.settings()
     });
+    app.until("the hidden rows", |app| {
+        app.lines().len() == 2 && !app.lines()[0].contains("secret")
+    });
     assert!(app.view.run("show-source", false));
     app.until("the source", |app| {
         let detail = app.window().get_preview().detail;
