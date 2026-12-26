@@ -409,7 +409,7 @@ mod tests {
     fn icacls(path: &Path, args: &[&str]) {
         let mut command = std::process::Command::new("icacls");
         let out = command.arg(path).args(args).output().unwrap();
-        assert!(out.status.success(), "{out:?}");
+        assert!(out.status.success(), "run it as administrator: {out:?}");
     }
 
     /// Hands a file to another account.

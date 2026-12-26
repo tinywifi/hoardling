@@ -27,7 +27,7 @@ and reads them again if anything differs. So a new or edited script counts at on
 change of permissions alone is seen when you open the list of scripts, or after two
 minutes without a copy or paste.
 
-A file may be at most 64 KiB, and only the first 32 files run. Files whose name starts
+A file may be at most 64 KiB, and only the first 32 files that are switched on run. Files whose name starts
 with a dot are ignored. A name that ends in `.rhai.txt`, which some editors make, does not
 run; rename the file. One copy or paste can take about 15 seconds at worst, and
 longer with many slow scripts: after 10 seconds no script may start a program, and a
@@ -68,7 +68,8 @@ such as HTML and RTF, no longer fit and are removed.
 
 ## Functions
 
-- `skip()` drops the clip and stops the script.
+- `skip()` drops the clip and stops the script. On copy the clip is not saved, on paste nothing
+  is pasted and the clip stays, on demand Hoardling asks and then deletes it.
 - `matches(text, pattern)` is true when the regular expression matches anywhere in text.
 - `replace(text, pattern, with)` replaces every match; `$1` style references work in `with`.
 - `run(name, text)` gives text to a program from your list and returns what the program wrote.

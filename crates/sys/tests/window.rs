@@ -1,5 +1,6 @@
 //! Opens a window over another app. That app is this program, started a second
-//! time, with a window that covers the whole monitor.
+//! time, with a window that covers the whole monitor. On macOS it also takes the keys
+//! of a paste.
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn main() {}
@@ -55,6 +56,12 @@ mod cover {
         #[cfg(target_os = "macos")]
         pub fn pid(&self) -> u32 {
             self.process.id()
+        }
+
+        /// Enter ends the ones that wait for keys.
+        #[cfg(target_os = "macos")]
+        pub fn got_enter(&mut self) -> bool {
+            self.process.try_wait().unwrap().is_some()
         }
     }
 
@@ -473,14 +480,19 @@ mod system {
 #[cfg(target_os = "macos")]
 mod system {
     use super::cover::Cover;
+    use block2::RcBlock;
+    use hoardling_sys::keystroke::Keystroke;
+    use hoardling_sys::macos::paste::{paste_if_in_front, remember_target, target};
     use hoardling_sys::window::{prepare, raise};
+    use hoardling_sys::{Blocked, Pasted};
     use objc2::rc::{Retained, autoreleasepool};
-    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEventMask,
-        NSFloatingWindowLevel, NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSScreen,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask,
+        NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSScreen,
         NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
+    use objc2_application_services::AXIsProcessTrusted;
     use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
     use std::ptr::NonNull;
@@ -488,6 +500,7 @@ mod system {
 
     const OURS: NSRect = NSRect::new(NSPoint::new(100.0, 100.0), NSSize::new(400.0, 300.0));
     const IN_OURS: NSPoint = NSPoint::new(300.0, 250.0);
+    const DIALOG: NSRect = NSRect::new(NSPoint::new(200.0, 150.0), NSSize::new(200.0, 200.0));
 
     fn start(policy: NSApplicationActivationPolicy) -> Retained<NSApplication> {
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
@@ -517,10 +530,17 @@ mod system {
             ("comes_to_the_front_when_asked", &|| {
                 comes_to_the_front_when_asked(&app)
             }),
+            ("enter_is_only_for_the_window_that_was_in_front", &|| {
+                enter_is_only_for_the_window_that_was_in_front(&app)
+            }),
+            ("a_hung_app_holds_nobody_up", &|| {
+                a_hung_app_holds_nobody_up(&app)
+            }),
         ]);
     }
 
-    /// The other app. "fullscreen" is what the green button does.
+    /// The other app. "fullscreen" is what the green button does. "plain", "sheet" and
+    /// "dialog" wait for keys, and the last two answer a paste with a question.
     pub fn cover(kind: &str) {
         let app = start(NSApplicationActivationPolicy::Regular);
         let mtm = MainThreadMarker::from(&*app);
@@ -532,6 +552,8 @@ mod system {
             );
             window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
             window
+        } else if ["plain", "sheet", "dialog"].contains(&kind) {
+            new_window(NSWindowStyleMask::Titled, OURS)
         } else {
             let window = new_window(NSWindowStyleMask::Borderless, screen);
             // Above the menu bar.
@@ -553,7 +575,24 @@ mod system {
             run(&app, Duration::from_secs(2));
         }
         println!("{}", window.windowNumber());
-        run(&app, Duration::from_secs(60));
+        let dialog = new_window(NSWindowStyleMask::Titled, DIALOG);
+        run_with(&app, Duration::from_secs(60), |event| {
+            if event.r#type() != NSEventType::KeyDown {
+                return;
+            }
+            match (event.keyCode(), kind) {
+                (0x24, _) => std::process::exit(0),
+                (0x09, "sheet") if !dialog.isVisible() => {
+                    let ended = RcBlock::new(|_: isize| ());
+                    // SAFETY: takes a window and a block with one NSInteger.
+                    let _: () = unsafe {
+                        msg_send![&*window, beginSheet: &*dialog, completionHandler: &*ended]
+                    };
+                }
+                (0x09, "dialog") => dialog.makeKeyAndOrderFront(None),
+                _ => (),
+            }
+        });
     }
 
     fn new_window(style: NSWindowStyleMask, frame: NSRect) -> Retained<NSWindow> {
@@ -606,6 +645,10 @@ mod system {
     }
 
     fn run(app: &NSApplication, time: Duration) {
+        run_with(app, time, |_| ());
+    }
+
+    fn run_with(app: &NSApplication, time: Duration, on_event: impl Fn(&NSEvent)) {
         let end = Instant::now() + time;
         while Instant::now() < end {
             autoreleasepool(|_| {
@@ -619,13 +662,14 @@ mod system {
                     true,
                 );
                 if let Some(event) = event {
+                    on_event(&event);
                     app.sendEvent(&event);
                 }
             });
         }
     }
 
-    fn wait_for(app: &NSApplication, done: impl Fn() -> bool) -> bool {
+    fn wait_for(app: &NSApplication, mut done: impl FnMut() -> bool) -> bool {
         let end = Instant::now() + Duration::from_secs(5);
         while !done() && Instant::now() < end {
             run(app, Duration::from_millis(50));
@@ -759,5 +803,78 @@ mod system {
             cover.pid()
         );
         assert!(ours.is_on_top() && ours.0.isKeyWindow());
+    }
+
+    /// Without the permission the system lets nobody send keys or ask for windows.
+    fn has_permission() -> bool {
+        // SAFETY: plain query, which does not show the system's prompt.
+        let has = unsafe { AXIsProcessTrusted() };
+        println!("Accessibility permission: {has}");
+        if !has {
+            println!("NOT SHOWN: what follows needs it");
+        }
+        has
+    }
+
+    fn press(text: &str) -> Pasted {
+        let keys = [Keystroke::parse(text).unwrap()];
+        let started = Instant::now();
+        let pasted = paste_if_in_front(&target().unwrap(), &keys).unwrap();
+        println!("{text}: {pasted:?} after {:?}", started.elapsed());
+        pasted
+    }
+
+    fn enter_is_only_for_the_window_that_was_in_front(app: &NSApplication) {
+        if !has_permission() {
+            return;
+        }
+        for kind in ["plain", "sheet", "dialog"] {
+            let (mut cover, front) = covered(app, kind);
+            assert_eq!(front, Some(cover.pid() as i32));
+            let started = Instant::now();
+            assert!(remember_target());
+            println!("{kind}: remembered after {:?}", started.elapsed());
+            assert_eq!(press("Cmd+V"), Pasted::Sent);
+            if kind == "plain" {
+                run(app, Duration::from_millis(300));
+                assert_eq!(press("Enter"), Pasted::Sent);
+                assert!(wait_for(app, || cover.got_enter()), "no Enter");
+                continue;
+            }
+            assert!(wait_for(app, || on_top() != cover.window), "no {kind}");
+            // The dialog takes the keyboard a moment after it shows.
+            run(app, Duration::from_millis(500));
+            let refused = Pasted::OnlyCopied(Blocked::NotInFront);
+            assert_eq!(press("Enter"), refused);
+            assert_eq!(press("Cmd+V"), Pasted::Sent);
+            run(app, Duration::from_millis(500));
+            assert!(!cover.got_enter(), "the {kind} got Enter");
+            // Who opens Hoardling with the question on the screen has seen it.
+            assert!(remember_target());
+            assert_eq!(press("Enter"), Pasted::Sent);
+            assert!(wait_for(app, || cover.got_enter()), "no Enter");
+        }
+    }
+
+    fn a_hung_app_holds_nobody_up(app: &NSApplication) {
+        if !has_permission() {
+            return;
+        }
+        let (cover, front) = covered(app, "plain");
+        assert_eq!(front, Some(cover.pid() as i32));
+        assert!(remember_target());
+        // SAFETY: a signal to a child that is still there.
+        assert_eq!(unsafe { libc::kill(cover.pid() as i32, libc::SIGSTOP) }, 0);
+        let refused = Pasted::OnlyCopied(Blocked::NotInFront);
+        let started = Instant::now();
+        assert_eq!(press("Enter"), refused);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let started = Instant::now();
+        assert!(remember_target());
+        let took = started.elapsed();
+        println!("remembered a hung app after {took:?}");
+        assert!(took < Duration::from_millis(200));
+        // Its window is not known now.
+        assert_eq!(press("Enter"), refused);
     }
 }

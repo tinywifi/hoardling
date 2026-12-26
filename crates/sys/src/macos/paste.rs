@@ -1,6 +1,8 @@
 use super::clipboard;
 use super::front::names_of;
-use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
+use super::type_text::{ANSWER, focused_window};
+use crate::keystroke::{Copied, Key, Keystroke, may_get, no_key_types, wait_for_copy};
+use crate::place::{Asking, PATIENCE};
 use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
 use hoardling_core::App;
@@ -22,11 +24,12 @@ use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Pid = i32;
 
 static TARGET: Mutex<Option<Target>> = Mutex::new(None);
+static APP: Asking = Asking::new();
 
 const POLL: Duration = Duration::from_millis(10);
 // Two waits of this length, so about 300 ms in the worst case.
@@ -70,6 +73,8 @@ pub(super) trait Desktop {
     fn running(&self, pid: Pid) -> bool;
     /// When the process started.
     fn started(&self, pid: Pid) -> Option<(u64, u64)>;
+    /// The window that gets the keys of this app, if it says so within `limit`.
+    fn window(&self, pid: Pid, limit: Duration) -> Option<Window>;
     /// False when the system did not take the request.
     fn activate(&self, pid: Pid) -> bool;
     fn change_count(&self) -> isize;
@@ -95,6 +100,11 @@ fn remember(desktop: &dyn Desktop, own: Pid) -> bool {
     let target = front.map(|pid| Target {
         pid,
         started: desktop.started(pid),
+        // Our window opens after this, so the app gets little time to answer.
+        window: desktop
+            .trusted()
+            .then(|| desktop.window(pid, PATIENCE))
+            .flatten(),
     });
     let found = target.is_some();
     *lock_target() = target;
@@ -129,9 +139,12 @@ pub fn paste() -> Result<Pasted, Error> {
 }
 
 /// `paste_with` for an app that is in front already. It never brings one
-/// forward, and answers `NotInFront` when the person has gone to another.
+/// forward, and answers `NotInFront` when the person has gone to another. Every
+/// window of the app takes the keys, but Enter only the one that was in front when
+/// the app was remembered.
 pub fn paste_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
-    autoreleasepool(|_| send_after(&System, keystrokes, || in_front(&System, Some(target))))
+    let target = Some(target);
+    autoreleasepool(|_| send_after(&System, target, keystrokes, || in_front(&System, target)))
 }
 
 /// Waits up to `limit` until Shift, Control, Option and Command are all up, and
@@ -152,14 +165,35 @@ pub fn bring_forward(target: &Target) -> Result<(), Blocked> {
 }
 
 /// The remembered app's process, so that a later one of the same program, or one
-/// that got its id, is told apart. Windows of one process are not.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// that got its id, is told apart. Windows of one process are not, except for Enter.
+#[derive(Debug, Clone)]
 pub struct Target {
     pub(super) pid: Pid,
     /// Seconds and microseconds, read when the app was remembered. `None` if the
     /// system did not tell.
     started: Option<(u64, u64)>,
+    /// `None` if the app did not tell in time, or without the permission.
+    window: Option<Window>,
 }
+
+// Without the window, because an app that was too busy to name it is still the same.
+impl PartialEq for Target {
+    fn eq(&self, other: &Target) -> bool {
+        (self.pid, self.started) == (other.pid, other.started)
+    }
+}
+
+impl Eq for Target {}
+
+/// The name that the accessibility interface has for a window.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Window(CFRetained<CFType>);
+
+// SAFETY: nothing changes the name once it is made, and the counting of references in
+// Core Foundation is safe across threads.
+unsafe impl Send for Window {}
+// SAFETY: as above.
+unsafe impl Sync for Window {}
 
 impl Target {
     /// One that no app has, for the fake platform.
@@ -167,6 +201,7 @@ impl Target {
         Target {
             pid: -1 - number as Pid,
             started: None,
+            window: None,
         }
     }
 }
@@ -236,7 +271,10 @@ fn copy_in_front(desktop: &dyn Desktop, target: &Target, keystrokes: &[Keystroke
     let Ok(steps) = chord_steps(keystrokes, lock_layout().as_ref()) else {
         return NOT_SENT;
     };
-    if let Err(blocked) = in_front(desktop, Some(target)) {
+    let target = Some(target);
+    if let Err(blocked) =
+        in_front(desktop, target).and_then(|()| check(desktop, target, keystrokes))
+    {
         return Copied::NotSent(blocked);
     }
     copy_by(desktop, &steps).unwrap_or(NOT_SENT)
@@ -257,17 +295,18 @@ fn paste_into(
     target: Option<&Target>,
     keystrokes: &[Keystroke],
 ) -> Result<Pasted, Error> {
-    send_after(desktop, keystrokes, || reach(desktop, target))
+    send_after(desktop, target, keystrokes, || reach(desktop, target))
 }
 
 // The keys are worked out first, so that an unusable one moves no window.
 fn send_after(
     desktop: &dyn Desktop,
+    target: Option<&Target>,
     keystrokes: &[Keystroke],
     ready: impl FnOnce() -> Result<(), Blocked>,
 ) -> Result<Pasted, Error> {
     let steps = chord_steps(keystrokes, lock_layout().as_ref())?;
-    if let Err(blocked) = ready() {
+    if let Err(blocked) = ready().and_then(|()| check(desktop, target, keystrokes)) {
         return Ok(Pasted::OnlyCopied(blocked));
     }
     desktop.type_steps(&steps)?;
@@ -280,7 +319,7 @@ fn copy_from(
     keystrokes: &[Keystroke],
 ) -> Result<Copied, Error> {
     let steps = chord_steps(keystrokes, lock_layout().as_ref())?;
-    if let Err(blocked) = reach(desktop, target) {
+    if let Err(blocked) = reach(desktop, target).and_then(|()| check(desktop, target, keystrokes)) {
         return Ok(Copied::NotSent(blocked));
     }
     copy_by(desktop, &steps)
@@ -316,6 +355,24 @@ fn reach(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> 
 pub(super) fn in_front(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
     let pid = may_be_typed_into(desktop, target)?;
     if desktop.frontmost() != Some(pid) {
+        return Err(Blocked::NotInFront);
+    }
+    Ok(())
+}
+
+// For a target that is in front.
+fn check(
+    desktop: &dyn Desktop,
+    target: Option<&Target>,
+    keystrokes: &[Keystroke],
+) -> Result<(), Blocked> {
+    let target = target.ok_or(Blocked::NoTarget)?;
+    let window = || {
+        let window = desktop.window(target.pid, ANSWER);
+        // The answer can take a moment, so the app is looked at once more.
+        window.filter(|_| desktop.frontmost() == Some(target.pid))
+    };
+    if !may_get(keystrokes, target.window.as_ref(), window) {
         return Err(Blocked::NotInFront);
     }
     Ok(())
@@ -441,6 +498,12 @@ impl Desktop for System {
     fn running(&self, pid: Pid) -> bool {
         NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
             .is_some_and(|app| !app.isTerminated())
+    }
+
+    fn window(&self, pid: Pid, limit: Duration) -> Option<Window> {
+        APP.ask(Instant::now() + limit, move || {
+            focused_window(pid, limit).map(Window)
+        })
     }
 
     fn activate(&self, pid: Pid) -> bool {
@@ -656,16 +719,26 @@ mod tests {
     use super::*;
     use crate::macos::type_text::window_to_type_into;
     use objc2_app_kit::NSPasteboard;
+    use objc2_application_services::AXUIElement;
     use std::cell::{Cell, RefCell};
 
     const TARGET_PID: Pid = 42;
+    const WINDOW: Pid = 1;
+    const DIALOG: Pid = 2;
     const STARTED: (u64, u64) = (7, 0);
 
     fn remembered() -> Target {
         Target {
             pid: TARGET_PID,
             started: Some(STARTED),
+            window: Some(window(WINDOW)),
         }
+    }
+
+    // Any two names that differ will do, so these are names of whole apps.
+    fn window(number: Pid) -> Window {
+        // SAFETY: any process id is accepted, and nobody is asked.
+        Window(unsafe { AXUIElement::new_application(number) }.into())
     }
 
     struct Fake {
@@ -677,6 +750,9 @@ mod tests {
         /// Whether the system makes key events.
         types: bool,
         front: Cell<Option<Pid>>,
+        window: Cell<Option<Pid>>,
+        // Another app comes to the front while this one says which window it is.
+        is_left_meanwhile: bool,
         calls: Cell<u32>,
         log: RefCell<Vec<&'static str>>,
         typed: RefCell<Vec<Step>>,
@@ -697,6 +773,8 @@ mod tests {
                 activation_works: true,
                 types: true,
                 front: Cell::new(Some(1)),
+                window: Cell::new(Some(WINDOW)),
+                is_left_meanwhile: false,
                 calls: Cell::new(0),
                 log: RefCell::new(Vec::new()),
                 typed: RefCell::new(Vec::new()),
@@ -732,6 +810,14 @@ mod tests {
 
         fn started(&self, _pid: Pid) -> Option<(u64, u64)> {
             Some(STARTED)
+        }
+
+        fn window(&self, _pid: Pid, _limit: Duration) -> Option<Window> {
+            self.log.borrow_mut().push("window");
+            if self.is_left_meanwhile {
+                self.front.set(Some(1));
+            }
+            self.window.get().map(window)
         }
 
         fn activate(&self, _pid: Pid) -> bool {
@@ -809,7 +895,8 @@ mod tests {
     #[test]
     fn keys_for_the_front_app_move_nothing() {
         let send = |fake: &Fake, target: Option<&Target>| {
-            send_after(fake, &[Keystroke::PASTE], || in_front(fake, target)).unwrap()
+            let ready = || in_front(fake, target);
+            send_after(fake, target, &[Keystroke::PASTE], ready).unwrap()
         };
         let mut fake = Fake::new();
         let behind = send(&fake, Some(&remembered()));
@@ -823,6 +910,43 @@ mod tests {
         fake.trusted = false;
         let untrusted = send(&fake, Some(&remembered()));
         assert_eq!(untrusted, Pasted::OnlyCopied(Blocked::NeedsPermission));
+    }
+
+    #[test]
+    fn a_dialog_takes_a_paste_but_no_enter() {
+        let send = |fake: &Fake, target: &Target, texts: &[&str]| {
+            let target = Some(target);
+            let ready = || in_front(fake, target);
+            send_after(fake, target, &keys(texts), ready).unwrap()
+        };
+        let refused = Pasted::OnlyCopied(Blocked::NotInFront);
+        let mut fake = Fake::new();
+        fake.front.set(Some(TARGET_PID));
+        assert_eq!(send(&fake, &remembered(), &["Enter"]), Pasted::Sent);
+        let unknown = Target {
+            window: None,
+            ..remembered()
+        };
+        assert_eq!(send(&fake, &unknown, &["Enter"]), refused);
+        fake.typed.borrow_mut().clear();
+        // The second is an app that gave no answer in time.
+        for window in [Some(DIALOG), None] {
+            fake.window.set(window);
+            for texts in [&["Enter"][..], &["Cmd+V", "Enter"]] {
+                assert_eq!(send(&fake, &remembered(), texts), refused);
+                let copied = copy_from(&fake, Some(&remembered()), &keys(texts)).unwrap();
+                assert_eq!(copied, Copied::NotSent(Blocked::NotInFront));
+                let copied = copy_in_front(&fake, &remembered(), &keys(texts));
+                assert_eq!(copied, Copied::NotSent(Blocked::NotInFront));
+            }
+            assert!(fake.typed.borrow().is_empty());
+            assert_eq!(send(&fake, &remembered(), &["Cmd+V"]), Pasted::Sent);
+            fake.typed.borrow_mut().clear();
+        }
+        fake.window.set(Some(WINDOW));
+        fake.is_left_meanwhile = true;
+        assert_eq!(send(&fake, &remembered(), &["Enter"]), refused);
+        assert!(fake.typed.borrow().is_empty());
     }
 
     #[test]
@@ -1034,6 +1158,13 @@ mod tests {
         fake.front.set(Some(TARGET_PID));
         assert!(remember(&fake, 1));
         assert_eq!(target(), Some(remembered()));
+        assert_eq!(target().unwrap().window, Some(window(WINDOW)));
+        assert_eq!(fake.log(), ["window"]);
+        // Without the permission nobody is asked.
+        fake.trusted = false;
+        assert!(remember(&fake, 1));
+        assert_eq!(target().unwrap().window, None);
+        assert_eq!(fake.log(), ["window"]);
         // Our own app in front keeps it.
         fake.front.set(Some(1));
         assert!(remember(&fake, 1));
@@ -1064,7 +1195,7 @@ mod tests {
 
     #[test]
     fn a_process_has_a_start_time_of_its_own() {
-        fn can_be_sent<T: Send + Clone>() {}
+        fn can_be_sent<T: Send + Sync + Clone>() {}
         can_be_sent::<Target>();
 
         let ours = process_start(own_pid()).expect("our own start");
@@ -1093,6 +1224,7 @@ mod tests {
         let target = Target {
             pid,
             started: process_start(pid),
+            window: None,
         };
         *lock_target() = Some(target.clone());
         let named = target_app().unwrap();

@@ -47,6 +47,8 @@ export global ScriptList {
     in property <[ScriptRow]> rows;
     in property <ScriptWords> words;
     in-out property <int> current;
+    // The marked row is another one, or says something else.
+    callback marked-changed();
     in property <bool> off;
     in property <Help> switch-help;
     in property <Help> folder-help;
@@ -65,9 +67,13 @@ export global ScriptList {
     in property <[ChangeRow]> lines;
     in property <[int]> line-changes;
     in property <Help> lines-help;
+    // What is lost. It stands above everything else, so that it is seen without scrolling.
+    in property <[string]> lost;
+    // Which clip is asked about.
+    in property <string> asked;
     // What the lines do not show, a sentence each.
     in property <[string]> says;
-    // The text changes in a way that no line shows.
+    // No line shows what changes, or all that was in the clip goes, so the answer is not filled.
     in property <bool> unseen;
     // Names the selected clip, or says that there is none.
     in property <string> selected;
@@ -197,12 +203,14 @@ component Line inherits Described {
                     }
 
                     if root.pointed && root.data.can-run: Word {
+                        min-width: self.preferred-width;
                         text: ScriptList.words.run;
                         marked: root.current;
                         subject: root.data.help.label;
                         chosen => { root.run(); }
                     }
                     if root.pointed: Word {
+                        min-width: self.preferred-width;
                         text: ScriptList.words.edit;
                         marked: root.current;
                         subject: root.data.help.label;
@@ -220,6 +228,7 @@ component Line inherits Described {
                     QuietLabel {
                         accessible-role: none;
                         horizontal-alignment: right;
+                        min-width: self.preferred-width;
                         text: root.data.result;
                         color: root.faint;
                     }
@@ -267,24 +276,23 @@ export component ScriptsScreen inherits Rectangle {
     property <bool> previewing: ScriptList.previewing;
     property <int> count: ScriptList.rows.length;
     property <ScriptRow> marked: ScriptList.rows[ScriptList.current];
+    changed marked => { ScriptList.marked-changed(); }
 
     background: Theme.surface;
 
-    // The question takes the focus and gives it back. One that comes late does not take it
-    // from somewhere else.
+    // The question takes the focus and gives it back.
     changed previewing => {
         Describe.forget();
         head.content-y = 0;
-        if !root.previewing || scope.has-focus {
-            later.running = true;
-        }
+        later.running = true;
     }
-    // What had the focus is gone once scripts are on, or once there is a first one.
+    // What had the focus is gone once scripts are on.
     property <bool> all-off: ScriptList.off;
     changed all-off => { later.running = true; }
     property <bool> had-none: true;
     changed count => {
-        if root.had-none && root.count > 0 {
+        // A first script or the last one gone: what had the focus is no longer there.
+        if root.had-none != (root.count == 0) {
             later.running = true;
         }
         root.had-none = root.count == 0;
@@ -359,7 +367,8 @@ export component ScriptsScreen inherits Rectangle {
 
     // Nothing that has only just appeared is answered by a second press or click.
     Calm {
-        page: ScriptList.preview;
+        // What has just appeared or moved: a question, the list after "Scripts", a first script.
+        page: ScriptList.preview + (ScriptList.off ? "1" : "0") + (root.count == 0 ? "1" : "0");
 
         VerticalLayout {
             visible: !root.previewing;
@@ -552,6 +561,8 @@ export component ScriptsScreen inherits Rectangle {
             }
 
             VerticalLayout {
+                x: 0;
+                y: 0;
                 padding-top: Theme.gap;
                 padding-bottom: Theme.gap;
                 spacing: Theme.gap;
@@ -559,7 +570,7 @@ export component ScriptsScreen inherits Rectangle {
                 Rectangle {
                     vertical-stretch: ScriptList.lines.length > 0 ? 0 : 1;
                     // With lines below, a long title leaves them their room.
-                    min-height: ScriptList.lines.length > 0 ? min(asked.preferred-height, Theme.row * 3) : Theme.row;
+                    min-height: ScriptList.lines.length > 0 ? min(asked.preferred-height, max(Theme.row * 3, root.height / 2)) : Theme.row;
                     max-height: ScriptList.lines.length > 0 ? self.min-height : 100000px;
 
                     head := Flickable {
@@ -578,11 +589,19 @@ export component ScriptsScreen inherits Rectangle {
                                 text: ScriptList.preview;
                                 accessible-live-region: polite;
                             }
-                            for change in ScriptList.changes: VerticalLayout {
+                            for sentence in ScriptList.lost: Sentence {
+                            text: sentence;
+                            accessible-live-region: polite;
+                        }
+                        Sentence { text: ScriptList.asked; }
+                        for change in ScriptList.changes: VerticalLayout {
                                 Sentence { text: change.what + ", " + ScriptList.words.now + ": " + change.before; }
                                 Sentence { text: change.what + ", " + ScriptList.words.after + ": " + change.after; }
                             }
-                            for sentence in ScriptList.says: Sentence { text: sentence; }
+                            for sentence in ScriptList.says: Sentence {
+                            text: sentence;
+                            accessible-live-region: polite;
+                        }
                         }
                     }
 

@@ -48,7 +48,7 @@ pub enum Status {
     /// The new content. Call `taken_over` once it is stored, or `refused`.
     Saved(Vec<u8>),
     /// The session is over and its files are gone, except for these. They hold
-    /// something that was not taken over.
+    /// something that was not taken over, so tell the person with `left_sentence`.
     Finished(Vec<PathBuf>),
 }
 
@@ -63,6 +63,8 @@ pub enum Error {
     NotPng(PathBuf),
     /// The person saved more than the app takes. Their file stays here.
     TooLarge(PathBuf),
+    /// The app could not store what the person saved. Their file stays here.
+    NotStored(PathBuf),
 }
 
 impl Error {
@@ -81,6 +83,7 @@ impl Error {
             Error::NotUtf8(path) => ("external.not-utf8", Some(path)),
             Error::NotPng(path) => ("external.not-png", Some(path)),
             Error::TooLarge(path) => ("external.too-large", Some(path)),
+            Error::NotStored(path) => ("external.not-stored", Some(path)),
         };
         let path = path.map_or(String::new(), |path| path.display().to_string());
         lang.say(key, &[("path", &path)])
@@ -99,6 +102,7 @@ impl fmt::Display for Error {
             Error::NotUtf8(_) => f.write_str("the text saved in the editor is not UTF-8"),
             Error::NotPng(_) => f.write_str("the image saved in the editor is not a PNG"),
             Error::TooLarge(_) => f.write_str("the file saved in the editor is too large"),
+            Error::NotStored(_) => f.write_str("what the editor saved could not be stored"),
         }
     }
 }
@@ -158,6 +162,17 @@ pub fn open(
     let mut session = Session::prepare(dir, bytes, kind, max_bytes)?;
     session.process = system::start(&session.file, program).map_err(Error::Start)?;
     Ok(session)
+}
+
+/// What the person reads about files that stay after `Finished` or `sweep`. It names them, so it
+/// must not go into a log.
+pub fn left_sentence(files: &[PathBuf], lang: &Lang) -> Option<String> {
+    let names: Vec<_> = files
+        .iter()
+        .map(|file| file.display().to_string())
+        .collect();
+    let count = files.len() as u64;
+    (count > 0).then(|| lang.count("external.left", count, &[("files", &names.join(", "))]))
 }
 
 /// Removes what an earlier run left below `dir` and returns the files that stay,
@@ -249,9 +264,11 @@ impl Session {
     }
 
     /// The app could not store what `poll` reported last. The file keeps it, and the
-    /// next save is reported as usual.
-    pub fn refused(&mut self) {
+    /// next save is reported as usual. Returns what to tell the person.
+    #[must_use]
+    pub fn refused(&mut self) -> Error {
         self.waiting = None;
+        Error::NotStored(self.file.clone())
     }
 
     /// The person is done. Keep polling until `Finished`, so that a save from just
@@ -899,13 +916,13 @@ pub(crate) mod tests {
         let file = desk.session.file.clone();
         desk.save("too long");
         assert!(matches!(desk.settled(), Ok(Status::Saved(_))));
-        desk.session.refused();
+        assert!(matches!(desk.session.refused(), Error::NotStored(path) if path == file));
         desk.quiet(SECOND);
         desk.save("short");
         desk.takes("short");
         desk.save("too long again");
         assert!(matches!(desk.settled(), Ok(Status::Saved(_))));
-        desk.session.refused();
+        let _ = desk.session.refused();
         desk.session.finish();
         assert_eq!(finished(desk.after(MOMENT)), [file.as_path()]);
         assert_eq!(fs::read(&file).unwrap(), b"too long again");
@@ -972,6 +989,11 @@ pub(crate) mod tests {
             ),
             (Error::NotPng(path()), "not a PNG image", "kein PNG-Bild"),
             (Error::TooLarge(path()), "larger than", "größer als"),
+            (
+                Error::NotStored(path()),
+                "could not be stored",
+                "nicht übernommen",
+            ),
         ] {
             for (lang, words) in [(&en, english), (&de, german)] {
                 let sentence = error.sentence(lang);
@@ -982,6 +1004,21 @@ pub(crate) mod tests {
                 assert!(!logged.contains("ada"), "{logged}");
             }
         }
+    }
+
+    #[test]
+    fn files_that_stay_are_named() {
+        let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
+        assert_eq!(left_sentence(&[], &en), None);
+        let files = ["/tmp/a/clip.txt", "/tmp/b/clip.png"].map(PathBuf::from);
+        assert_eq!(
+            left_sentence(&files[..1], &en).unwrap(),
+            "A file from editing in another program holds changes that the clip does not have, so it was not deleted. It is here: /tmp/a/clip.txt"
+        );
+        assert_eq!(
+            left_sentence(&files, &de).unwrap(),
+            "2 Dateien vom Bearbeiten in einem anderen Programm enthalten Änderungen, die den Clips fehlen, und wurden deshalb nicht gelöscht. Sie liegen hier: /tmp/a/clip.txt, /tmp/b/clip.png"
+        );
     }
 
     #[test]

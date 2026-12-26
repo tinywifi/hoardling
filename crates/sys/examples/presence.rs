@@ -85,7 +85,7 @@ fn make(window: Window) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
         Some(kind) => println!("This computer has: {kind:?}"),
         None => return Err("this computer has neither Touch ID nor Windows Hello set up".into()),
     }
-    println!("Making a key. Windows asks twice now, a Mac does not ask yet.");
+    println!("Making a key. Windows may ask twice, a Mac does not ask yet.");
     let name = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let blob = presence::guard(KEY, &format!("trial {name}"), REASON, window)?;
     println!("Made. What would be stored has {} bytes.", blob.len());

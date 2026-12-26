@@ -88,6 +88,10 @@ export component Changes inherits Described {
     in property <bool> beside;
     // Where the letters of the newer text begin beside the other.
     out property <length> right-start: root.half + root.gap / 2 + 48px;
+    // The first row of the marked change for a screen reader, which does not follow the marks.
+    out property <string> said: root.has-present ? root.rows[root.changes[root.present]].spoken : "";
+
+    property <bool> has-present: root.present >= 0 && root.present < root.changes.length;
 
     property <length> gap: Theme.gap;
     // Whole pixels of the screen, so that the line between the two is sharp.
@@ -101,6 +105,11 @@ export component Changes inherits Described {
     describes-itself: self.pointed;
     forward-focus: scope;
     clicked => { scope.focus(); }
+
+    accessible-role: list;
+    accessible-label: root.help.label;
+    accessible-description: root.spoken;
+    accessible-item-count: root.rows.length;
 
     public function go(by: int) {
         let count = root.changes.length;
@@ -163,11 +172,6 @@ export component Changes inherits Described {
     }
 
     view := ListView {
-        accessible-role: list;
-        accessible-label: root.help.label;
-        accessible-description: root.spoken;
-        accessible-item-count: root.rows.length;
-
         for row[index] in root.rows: line := Rectangle {
             property <bool> same: row.kind == ChangeKind.same;
             property <bool> has-left: row.kind == ChangeKind.changed || row.kind == ChangeKind.removed || (self.same && root.beside);
@@ -211,6 +215,23 @@ export component Changes inherits Described {
                 code: root.code;
             }
 
+            // The keys go to the change, so the ring is around all of its rows.
+            if line.marked && root.focused: Rectangle {
+                property <bool> first: index == root.changes[root.present];
+                property <bool> last: index + 1 == root.rows.length || root.rows[index + 1].change != row.change;
+
+                x: Theme.gap;
+                width: root.end - self.x;
+                clip: true;
+
+                Rectangle {
+                    y: parent.first ? 0 : -2px;
+                    height: parent.height - self.y + (parent.last ? 0 : 2px);
+                    border-width: 2px;
+                    border-color: Theme.accent;
+                }
+            }
+
             if row.kind == ChangeKind.folded: QuietLabel {
                 accessible-role: none;
                 x: Theme.edge;
@@ -237,5 +258,13 @@ export component Changes inherits Described {
         view: view.height;
         content: view.content-height;
         offset <=> view.content-y;
+    }
+
+    if root.focused && !root.has-present: Rectangle {
+        x: Theme.gap;
+        width: root.end - self.x;
+        border-radius: Theme.radius;
+        border-width: 2px;
+        border-color: Theme.accent;
     }
 }

@@ -369,8 +369,13 @@ impl<F: Fn(Reply)> Worker<F> {
     fn work(&mut self, job: Job) -> Result<(), String> {
         match job {
             Job::Capture(copied, recording) => {
+                let name = copied.source.program.clone();
                 match recording.judge(*copied) {
-                    Judged::Save(clip, remarks) => self.capture(clip, remarks),
+                    Judged::Save(clip, remarks) => {
+                        let app = clip.source_app.clone();
+                        self.capture(clip, remarks);
+                        self.name(app, name);
+                    }
                     Judged::LeftOut(why) => self.say(why),
                 }
                 Ok(())
@@ -481,6 +486,18 @@ impl<F: Fn(Reply)> Worker<F> {
             try_until: Instant::now() + self.pace.keep_trying,
         });
         self.save();
+    }
+
+    // On a Mac the history knows an app by its identifier. If this fails, the next copy brings the
+    // name again.
+    fn name(&mut self, app: Option<String>, name: Option<String>) {
+        if let (Some(store), Some(app), Some(name)) = (&mut self.store, app, name)
+            && app != name
+            // Nor would another program that locks the file let this in.
+            && self.unsaved.is_empty()
+        {
+            let _ = store.set_app_name(&app, &name);
+        }
     }
 
     // Goes in order, so that the last copy ends up on top.
