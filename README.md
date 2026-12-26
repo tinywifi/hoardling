@@ -10,6 +10,9 @@
   </picture>
 </p>
 
+Search text and pictures as you type, paste several clips one after another, and keep the ones you need
+in groups. You can also edit or compare clips, and read the text in a picture.
+
 ## Get Hoardling
 
 [Download Hoardling](https://github.com/tinywifi/hoardling/releases/latest) for Windows 10 or 11
@@ -51,7 +54,7 @@ in Mail, [filter it](docs/search.md) with `app:mail since:2w`.
 Keep the hall address with Ctrl+K (Cmd+K on a Mac). It stays even when old clips drop out of
 history. Put the address, directions and poster in a group for the next concert.
 
-## Booking the hall
+## Filling in a form
 
 For a form with separate fields for the hall, street and town, give “Paste the next clip” a shortcut. Select the clips with Shift and the
 arrow keys, then choose “Paste one after another”. Move through the form and press your shortcut
