@@ -70,6 +70,75 @@ other = "{count} matches"
 one = "At least {count} match"
 other = "At least {count} matches"
 
+[say.picked]
+one = "{count} clip selected"
+other = "{count} clips selected"
+
+[say.list]
+blank = "(blank)"
+found = "{found} of {all}"
+rgb = "RGB {red}, {green}, {blue}"
+line-break = "Ends with a line break"
+match = "Match {at} of {all}"
+pixels = "{width} × {height}"
+
+[say.list.files]
+one = "{count} file"
+other = "{count} files"
+
+[say.place]
+all = "All"
+kept = "Kept"
+text = "Text"
+code = "Code"
+link = "Links"
+image = "Pictures"
+files = "Files"
+
+[say.do]
+paste = "Paste"
+paste-into = "Paste into {app}"
+paste-plain = "Paste plain"
+paste-paths = "Paste paths"
+keep = "Keep"
+stop-keeping = "Stop keeping"
+delete = "Remove"
+preview = "Preview"
+places = "Places"
+commands = "Commands"
+actions = "Actions"
+clear = "Clear search"
+close = "Close"
+
+[say.do-several.keep]
+one = "Keep {count}"
+other = "Keep {count}"
+
+[say.do-several.stop-keeping]
+one = "Stop keeping {count}"
+other = "Stop keeping {count}"
+
+[say.do-several.delete]
+one = "Remove {count}"
+other = "Remove {count}"
+
+[say.age]
+now = "now"
+just-now = "just now"
+minute = "m"
+hour = "h"
+day = "d"
+week = "w"
+year = "y"
+
+[say.age.weeks]
+one = "{count} week ago"
+other = "{count} weeks ago"
+
+[say.age.years]
+one = "{count} year ago"
+other = "{count} years ago"
+
 [say.choice.hotkey-again]
 close = "Close the window"
 next = "Move to the next clip"
