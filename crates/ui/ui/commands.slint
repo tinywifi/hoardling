@@ -509,6 +509,7 @@ export global Commands {
 }
 
 export component CommandsScreen inherits Rectangle {
+    property <bool> stacked: root.width < 480px * Theme.scale;
     property <PickRow> now: Commands.rows[Commands.marked];
 
     // The focus stays in the search field.
@@ -518,8 +519,10 @@ export component CommandsScreen inherits Rectangle {
 
     list := PickList {
         x: 0;
+        y: 0;
         // A whole number of pixels keeps the line beside it sharp, as in the list of clips.
-        width: round(0.4 * root.width / 1phx) * 1phx;
+        height: root.stacked ? min(parent.height / 2, (parent.height < 380px ? 3 : 4) * Theme.row + 2 * Theme.gap) : parent.height;
+        width: root.stacked ? root.width : round(0.4 * root.width / 1phx) * 1phx;
         name: Commands.name;
         rows: Commands.rows;
         headed: true;
@@ -533,14 +536,16 @@ export component CommandsScreen inherits Rectangle {
     }
 
     line := Rectangle {
-        x: list.width;
-        width: 1px;
+        x: root.stacked ? 0px : list.width;
+        y: root.stacked ? list.height : 0px;
+        width: root.stacked ? parent.width : 1px;
+        height: root.stacked ? 1px : list.height;
         background: Theme.line;
     }
 
     pane := PickPane {
-        x: line.x + line.width + 20px;
-        y: Theme.gap;
+        x: root.stacked ? 20px : line.x + line.width + 20px;
+        y: (root.stacked ? line.y + line.height : 0px) + Theme.gap;
         width: parent.width - self.x;
         height: parent.height - self.y;
         source: root.now.label;

@@ -397,6 +397,7 @@ component LargePreview inherits Rectangle {
 }
 
 component Message inherits Rectangle {
+    out property <length> needed: words.preferred-height + actions.height + Theme.gap;
     background: Theme.sheet;
     accessible-role: groupbox;
     accessible-label: Clips.notice;
@@ -405,7 +406,7 @@ component Message inherits Rectangle {
     accessible-live-region: Clips.question ? assertive : polite;
     TouchArea {
         changed has-hover => { Clips.notice-pointed = self.has-hover; }
-        Label {
+        words := Label {
             // As in `FoundLabel`.
             changed accessible-label => { }
             x: 18px * Theme.scale;
@@ -418,6 +419,7 @@ component Message inherits Rectangle {
         }
         actions := HorizontalLayout {
             x: (Clips.question ? 26px : 16px) * Theme.scale;
+            width: parent.width - 2 * self.x;
             y: parent.height - self.height - (Clips.question ? 5px : 3px) * Theme.scale;
             height: Clips.answers.length > 0 ? 31px * Theme.scale : 0px;
             spacing: Clips.question ? 26px * Theme.scale : Theme.gap;
@@ -477,8 +479,9 @@ component GroupButton inherits TouchArea {
 
 component Body inherits Rectangle {
     property <length> space: 8px * Theme.scale;
+    property <length> needed;
     property <length> message: Clips.notice.is-empty ? 0px
-        : min(2 * Still.step, max(0px, root.height - root.space - (Clips.large ? 120px * Theme.scale : Still.open)));
+        : min(root.width < 480px ? max(2 * Still.step, root.needed) : 2 * Still.step, max(0px, root.height - root.space - (Clips.large ? 120px * Theme.scale : Still.open)));
     property <length> group-height: 38px * Theme.scale;
     property <length> groups: Clips.places-open && !Clips.large
         ? min(places.preferred-height, max(0, floor((root.height - root.message - root.space - Still.open) / root.group-height)) * root.group-height) : 0px;
@@ -554,7 +557,12 @@ component Body inherits Rectangle {
             run => { Clips.command(self.hint.id); }
         }
     }
-    if root.message > 0px: Message { y: 0; height: root.message; }
+    if root.message > 0px: Message {
+        y: 0;
+        height: root.message;
+        init => { root.needed = self.needed; }
+        changed needed => { root.needed = self.needed; }
+    }
 }
 
 component StillSearch inherits Rectangle {

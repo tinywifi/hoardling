@@ -331,6 +331,44 @@ component Message inherits Page {
     }
 }
 
+component FileActions inherits Rectangle {
+    in property <bool> available: true;
+    in property <Help> help;
+    in property <bool> locked;
+    callback chosen();
+
+    property <bool> stacked: left.preferred-width + apply.preferred-width + 3 * Theme.gap > self.width;
+    vertical-stretch: 0;
+    height: left.y + left.height + (root.stacked && apply.visible ? Theme.gap + apply.height : 0px);
+
+    left := HorizontalLayout {
+        x: Theme.gap;
+        y: Theme.gap;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        spacing: Theme.gap;
+
+        Button {
+            help: Transfer.back-help;
+            chosen => { Transfer.back(); }
+        }
+
+        @children
+    }
+
+    apply := Button {
+        visible: root.available;
+        x: parent.width - Theme.gap - self.width;
+        y: root.stacked ? left.y + left.height + Theme.gap : left.y;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        help: root.help;
+        primary: true;
+        locked: root.locked;
+        chosen => { root.chosen(); }
+    }
+}
+
 component Export inherits Page {
     Begin {
         ask: Transfer.opens;
@@ -353,17 +391,9 @@ component Export inherits Page {
 
     Lines { }
 
-    Buttons {
-        Button {
-            help: Transfer.back-help;
-            chosen => { Transfer.back(); }
-        }
-
-        Button {
-            help: Transfer.write-help;
-            primary: true;
-            chosen => { Transfer.write(); }
-        }
+    FileActions {
+        help: Transfer.write-help;
+        chosen => { Transfer.write(); }
     }
 }
 
@@ -380,7 +410,8 @@ component Backups inherits Described {
         && Transfer.backups[Transfer.proposed].hint != "" ? Transfer.proposed : -1;
     property <length> second-line: 16px;
     property <length> extra: root.narrow && root.reasoned >= 0 ? root.second-line : 0;
-    property <length> all: root.count * Theme.row + root.extra;
+    property <length> stride: Theme.row + (root.width < 480px ? root.second-line : 0px);
+    property <length> all: root.count * root.stride + root.extra;
     property <bool> astray: root.count > 0 && (root.current >= root.count || Transfer.backups[root.current].id != Transfer.marked);
     // The marked one cannot be restored.
     out property <bool> locked: root.current < root.count && !Transfer.backups[root.current].opens;
@@ -408,9 +439,9 @@ component Backups inherits Described {
     accessible-delegate-focus: root.current;
 
     function bring() {
-        let top = root.current * Theme.row + (root.reasoned >= 0 && root.current > root.reasoned ? root.extra : 0);
+        let top = root.current * root.stride + (root.reasoned >= 0 && root.current > root.reasoned ? root.extra : 0);
         // As little as it takes to bring the whole row into view.
-        let high = Theme.row + (root.current == root.reasoned ? root.extra : 0);
+        let high = root.stride + (root.current == root.reasoned ? root.extra : 0);
         let low = max(-top, rows.visible-height - top - high);
         rows.content-y = min(0, clamp(rows.content-y, -top, low));
     }
@@ -464,7 +495,7 @@ component Backups inherits Described {
         key-pressed(event) => {
             root.settle();
             // As many as are in view, less one to go on from.
-            let jump = max(1, floor(rows.visible-height / Theme.row) - 1);
+            let jump = max(1, floor(rows.visible-height / root.stride) - 1);
             if Keys.press(event) {
                 if !event.repeat {
                     root.pick();
@@ -496,7 +527,7 @@ component Backups inherits Described {
                 property <bool> below: root.narrow && backup.hint != "";
 
                 width: rows.visible-width;
-                height: Theme.row + (self.below ? root.second-line : 0);
+                height: root.stride + (self.below ? root.second-line : 0);
 
                 accessible-role: list-item;
                 accessible-label: backup.age;
@@ -564,7 +595,7 @@ component Backups inherits Described {
                         color: line.lit ? Theme.on-accent : Theme.quiet;
                     }
 
-                    QuietLabel {
+                    if root.width >= 480px: QuietLabel {
                         accessible-role: none;
                         min-width: 0;
                         text: backup.note;
@@ -572,9 +603,19 @@ component Backups inherits Described {
                     }
                 }
 
-                if line.below: QuietLabel {
+                if root.width < 480px: QuietLabel {
                     x: root.column;
                     y: Theme.row - 6px;
+                    width: parent.width - self.x - Theme.rail - Theme.gap;
+                    height: root.second-line;
+                    accessible-role: none;
+                    text: backup.note;
+                    color: line.lit ? Theme.on-accent : Theme.quiet;
+                }
+
+                if line.below: QuietLabel {
+                    x: root.column;
+                    y: root.stride - 6px;
                     width: parent.width - self.x - Theme.rail - Theme.gap;
                     height: root.second-line;
                     accessible-role: none;
@@ -640,27 +681,15 @@ component Restore inherits Rectangle {
             padding-left: root.inset;
             padding-right: Theme.rail;
 
-            Buttons {
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    alignment: start;
+            FileActions {
+                available: Transfer.backups.length > 0;
+                help: Transfer.choose-help;
+                locked: list.locked;
+                chosen => { list.pick-marked(); }
 
-                    Button {
-                        help: Transfer.back-help;
-                        chosen => { Transfer.back(); }
-                    }
-
-                    other := Button {
-                        help: Transfer.other-file-help;
-                        chosen => { Transfer.other-file(); }
-                    }
-                }
-
-                if Transfer.backups.length > 0: Button {
-                    help: Transfer.choose-help;
-                    primary: true;
-                    locked: list.locked;
-                    chosen => { list.pick-marked(); }
+                other := Button {
+                    help: Transfer.other-file-help;
+                    chosen => { Transfer.other-file(); }
                 }
             }
         }
