@@ -57,6 +57,8 @@ pub enum Kind {
     },
     Update,
     News,
+    /// True for as long as what it is about is on screen. Stays until its cause ends.
+    Standing,
 }
 
 impl Kind {
@@ -67,7 +69,7 @@ impl Kind {
             Kind::FailedOperation => 2,
             Kind::Pause => 3,
             Kind::Undo { .. } => 4,
-            Kind::Update | Kind::News => 5,
+            Kind::Update | Kind::News | Kind::Standing => 5,
         }
     }
 }
@@ -102,7 +104,8 @@ impl Item {
     /// The reading time that is left, for those that go once they were read.
     fn left(&self, system: Duration) -> Option<Duration> {
         let ours = match self.notice.kind {
-            Kind::Question | Kind::Failure | Kind::Pause | Kind::Undo { .. } => return None,
+            Kind::Question | Kind::Failure | Kind::Pause | Kind::Standing => return None,
+            Kind::Undo { .. } => return None,
             _ if self.notice.actions == [None, None] => NEWS,
             _ => WITH_ACTION,
         };
@@ -519,6 +522,18 @@ mod tests {
         assert_eq!(queue.wait(at(9999)), None);
         assert_eq!(shown(&mut queue, 9999), Some(Cause::Paused));
         queue.end(Cause::Paused, at(9999));
+        assert_eq!(shown(&mut queue, 9999), None);
+    }
+
+    #[test]
+    fn a_standing_notice_comes_last_and_stays_until_its_cause_ends() {
+        let cut = notice(Cause::SearchCutShort, Kind::Standing, "Not everything.");
+        let mut queue = queue([cut, paused()]);
+        assert_eq!(shown(&mut queue, 0), Some(Cause::Paused));
+        queue.end(Cause::Paused, at(0));
+        assert_eq!(queue.wait(at(9999)), None);
+        assert_eq!(shown(&mut queue, 9999), Some(Cause::SearchCutShort));
+        queue.end(Cause::SearchCutShort, at(9999));
         assert_eq!(shown(&mut queue, 9999), None);
     }
 
