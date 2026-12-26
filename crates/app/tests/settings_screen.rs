@@ -12,9 +12,9 @@ use hoardling::lang::Lang;
 use hoardling::rules_view::{RuleProblem, compile};
 use hoardling::settings as stored;
 use hoardling::settings_view::{
-    Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, Unsaved, Widget,
-    answer, change_or_ask, counted, entry_problem, forget_counts, notice, only, own_separator,
-    part_of, place, search, section_of, sections, to_count,
+    Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, ToCount,
+    Unsaved, Widget, answer, change_or_ask, counted, entry_problem, forget_counts, notice, only,
+    own_separator, part_of, place, search, section_of, sections, to_count,
 };
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, ElementQuery, ElementRoot, mock_elapsed_time,
@@ -407,6 +407,7 @@ const HISTORY: &str = "/Users/mira/Library/Application Support/Hoardling/history
 
 const UNSAVED: Unsaved = Unsaved {
     clips: false,
+    backups: false,
     others: true,
 };
 
@@ -427,8 +428,10 @@ struct Keeper {
     unsaved: Unsaved,
     /// How many clips a clean-up with these limits would delete.
     clips: fn(&stored::Settings) -> Option<u64>,
+    /// How many backups there are.
+    backups: u64,
     /// What the worker still has to count, and whether it takes its time.
-    to_count: Vec<stored::Settings>,
+    to_count: Vec<ToCount>,
     is_slow: bool,
     shown: Rc<VecModel<SettingRow>>,
     left: Rc<VecModel<SettingsSection>>,
@@ -552,9 +555,16 @@ impl Keeper {
     /// The numbers arrive. The app saves the settings here too.
     fn counted(&mut self) {
         while let Some(wanted) = self.to_count.pop() {
-            let lost = (self.clips)(&wanted);
+            let (wanted, lost) = match &wanted {
+                ToCount::Clips(with) => (with, (self.clips)(with)),
+                // `BackupPlan::would_remove` in the app. The next one takes a place too.
+                ToCount::Backups(with) => {
+                    let kept = u64::from(with.scheduled_backup.keep) - 1;
+                    (with, Some(self.backups.saturating_sub(kept)))
+                }
+            };
             let (settings, questions) = (&self.loaded.settings, &mut self.questions);
-            if let Some(settings) = counted(settings, questions, &wanted, lost, &self.lang) {
+            if let Some(settings) = counted(settings, questions, wanted, lost, &self.lang) {
                 self.loaded.settings = settings;
                 self.count();
             }
@@ -630,6 +640,7 @@ impl Fixture {
             faults: Vec::new(),
             unsaved: Unsaved::default(),
             clips: |_| Some(0),
+            backups: 0,
             to_count: Vec::new(),
             is_slow: false,
             shown: Rc::default(),
@@ -2057,6 +2068,36 @@ fn a_changed_history_brings_a_new_number_and_a_new_pause() {
 }
 
 #[test]
+fn fewer_backups_ask_like_a_limit() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.keeper.borrow_mut().backups = 4;
+    let kept = || fixture.settings().scheduled_backup.keep;
+    fixture.tab_to("scheduled-backup", "keep");
+    for (keys, want) in [
+        (&[Key::Return][..], 5),
+        (&[Key::RightArrow, Key::Return], 2),
+    ] {
+        fixture.enter("2");
+        fixture.part(AccessibleRole::Text, "3 older backups would be deleted.");
+        fixture.part(AccessibleRole::Button, "Keep 5");
+        assert_eq!(kept(), 5);
+        settle();
+        fixture.press(Key::Tab);
+        for key in keys {
+            fixture.press(*key);
+        }
+        assert_eq!(kept(), want);
+        assert!(!fixture.has(AccessibleRole::Button, "Keep 5"));
+        settle();
+    }
+    // None would go.
+    fixture.keeper.borrow_mut().backups = 0;
+    fixture.enter("1");
+    assert_eq!(kept(), 1);
+}
+
+#[test]
 fn leaving_keeps_the_old_limit() {
     i_slint_backend_testing::init_no_event_loop();
     let fixture = hoarder();
@@ -2766,6 +2807,13 @@ fn pictures() {
         settle();
         f.press(Key::Tab);
     };
+    let ask_backups = |f: &Fixture| {
+        f.keeper.borrow_mut().backups = 4;
+        f.tab_to("scheduled-backup", "keep");
+        f.enter("2");
+        settle();
+        f.press(Key::Tab);
+    };
     let pause = |f: &Fixture| {
         f.set(|settings| settings.skip_apps.push("tools/a.exe".into()));
         f.go_to("privacy");
@@ -2777,10 +2825,12 @@ fn pictures() {
     };
 
     type Set<'a> = &'a dyn Fn(&Fixture);
-    let states: [(&str, &str, (u32, u32), Set); 28] = [
+    let states: [(&str, &str, (u32, u32), Set); 30] = [
         ("question", "en", (720, 440), &ask),
         ("question-german", "de", (720, 440), &ask),
         ("question-small", "de", (480, 260), &ask),
+        ("question-backups", "en", (720, 440), &ask_backups),
+        ("question-backups-german", "de", (720, 440), &ask_backups),
         ("paused", "en", (720, 440), &pause),
         ("paused-german", "de", (720, 440), &pause),
         ("paused-small", "de", (480, 260), &pause),

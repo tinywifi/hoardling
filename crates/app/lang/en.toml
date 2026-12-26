@@ -186,6 +186,7 @@ off = "off"
 no-key = "no key"
 other-clips = "Clips of other kinds, neither text, image nor files."
 lost-uncounted = "Clips could be deleted for good."
+lost-backups-uncounted = "Older backups could be deleted."
 keep = "Keep {value}"
 paused = "Recording is paused because of “{setting}”."
 paused-until = "Recording is paused until you correct it."
@@ -193,6 +194,7 @@ all-paused = "Recording is paused, because the settings could not be read whole.
 unread = "Some settings could not be read, so the usual ones are used instead."
 unsaved = "The settings could not be saved, so the last changes are lost when Hoardling quits."
 old-limits-stay = "The settings could not be saved, so the old limits stay and no clips are deleted."
+old-backups-stay = "The settings could not be saved, so the old number of backups stays and none are deleted."
 others-unsaved = "The other changes are lost when Hoardling quits."
 change = "Change"
 details = "Details"
@@ -235,6 +237,10 @@ more = "more"
 [say.settings.lost]
 one = "{count} clip would be deleted for good."
 other = "{count} clips would be deleted for good."
+
+[say.settings.lost-backups]
+one = "{count} older backup would be deleted."
+other = "{count} older backups would be deleted."
 
 [say.settings.delete]
 one = "Delete it"

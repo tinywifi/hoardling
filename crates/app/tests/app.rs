@@ -1128,7 +1128,9 @@ fn a_stricter_limit_that_cannot_be_saved_deletes_nothing() {
     };
     let mut young_images = old();
     young_images.kind_limits.image = Some(1);
-    for stricter in [young, small, young_images, few.clone()] {
+    let mut one_backup = old();
+    one_backup.scheduled_backup.keep = 1;
+    for stricter in [one_backup, young, small, young_images, few.clone()] {
         assert!(!app.view.change_settings(stricter));
         assert!(app.view.settings() == old());
     }
@@ -1157,7 +1159,7 @@ fn a_stricter_limit_that_cannot_be_saved_deletes_nothing() {
     let notice = app.window().get_notice();
     assert!(notice.starts_with(&format!("{stay} {others}")), "{notice}");
     let unsaved = app.view.unsaved();
-    assert!(unsaved.clips && unsaved.others);
+    assert!(unsaved.clips && unsaved.others && !unsaved.backups);
 
     fs::remove_dir(&file).unwrap();
     assert!(app.view.change_settings(few));
