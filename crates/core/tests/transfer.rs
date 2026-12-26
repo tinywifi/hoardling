@@ -1218,9 +1218,9 @@ fn a_search_finds_after_an_import_what_reading_every_clip_finds() {
         .flat_map(|n| [format!("w{n}w"), format!("t{n}t")])
         .chain(["even".into(), "uneven".into()])
         .collect();
-    let check = |store: &Store, when: &str| {
+    let check = |store: &Store, words: &[String], when: &str| {
         let all = store.recent(1000, None).unwrap();
-        for word in &words {
+        for word in words {
             let read: Vec<ClipId> = all
                 .iter()
                 .filter(|r| {
@@ -1236,6 +1236,7 @@ fn a_search_finds_after_an_import_what_reading_every_clip_finds() {
         }
     };
     let mut random = Random(23);
+    let mut partly_filled = 0;
     for round in 0..60 {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clips.db");
@@ -1247,8 +1248,14 @@ fn a_search_finds_after_an_import_what_reading_every_clip_finds() {
             );
         };
         // So long that the index is only filled again in several steps.
-        let long = random.one_in(4);
-        let rest = "- ".repeat(if long { 20_000 } else { 1 });
+        let long = round % 8 == 0;
+        // A search without the index reads all of that, so a few words have to do.
+        let words = if long {
+            &words[round % 40..][..6]
+        } else {
+            &words
+        };
+        let rest = "- ".repeat(if long { 10_000 } else { 1 });
         let words_of = |n: u64| {
             let kind = if n.is_multiple_of(2) {
                 "even"
@@ -1278,8 +1285,17 @@ fn a_search_finds_after_an_import_what_reading_every_clip_finds() {
                 i64::MAX
             ))
             .unwrap();
-            for _ in 0..random.below(12) {
+            // The import comes while the old index is being emptied, or while the new
+            // one has some of the clips.
+            let steps = if random.one_in(3) { 1 } else { 50 };
+            let clips = rows(&path, "SELECT id FROM clips").len();
+            for _ in 0..steps {
                 store.compact(200).unwrap();
+                let back = rows(&path, "SELECT id FROM clip_text_docsize").len();
+                if (1..clips).contains(&back) {
+                    partly_filled += 1;
+                    break;
+                }
             }
         }
         for _ in 0..1 + random.below(2) {
@@ -1293,19 +1309,20 @@ fn a_search_finds_after_an_import_what_reading_every_clip_finds() {
                 })
                 .collect();
             import(&mut store, &clips);
-            check(&store, &format!("{round}, imported"));
+            check(&store, words, &format!("{round}, imported"));
             if !long {
                 in_place(&format!("{round}, imported"));
             }
         }
         while store.undo_delete().unwrap().is_some() {}
-        check(&store, &format!("{round}, undone"));
+        check(&store, words, &format!("{round}, undone"));
         settle(&mut store);
-        check(&store, &format!("{round}, cleaned up"));
+        check(&store, words, &format!("{round}, cleaned up"));
         in_place(&format!("{round}, cleaned up"));
         drop(store);
         assert_sound(&path);
     }
+    assert!(partly_filled > 1, "{partly_filled}");
 }
 
 #[test]
