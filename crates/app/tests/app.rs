@@ -3,7 +3,6 @@
 mod desk;
 
 use desk::*;
-use hoardling::PreviewKind;
 use hoardling::cli::Command;
 use hoardling::commands;
 use hoardling::health::{self, Action, NotSaved, Problem};
@@ -13,6 +12,7 @@ use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view;
 use hoardling::worker::Job;
+use hoardling::{Clips, PreviewKind};
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
@@ -512,7 +512,7 @@ fn closing_forgets_an_enter_that_waits() {
 fn a_click_during_a_search_is_for_the_clip_that_was_clicked() {
     let app = App::open_with(&["apple", "pear"]);
     app.type_text("apple");
-    app.window().invoke_chosen(0, false);
+    app.window().global::<Clips>().invoke_chosen(0, false);
     app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
     assert_eq!(app.fake.written()[0], format("text/plain", "pear"));
 }
@@ -1059,9 +1059,10 @@ fn a_preview_of_code_is_not_empty() {
     let app = App::open_with(&["one"]);
     let code = "let one = 1;";
     // What the window shows is the answer to this.
-    let shown = app
-        .window()
-        .invoke_wrap_code(code.into(), ModelRc::default(), 40);
+    let shown =
+        app.window()
+            .global::<Clips>()
+            .invoke_wrap_code(code.into(), ModelRc::default(), 40);
     assert_eq!(shown.text, code);
 }
 

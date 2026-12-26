@@ -752,7 +752,7 @@ impl View {
         let window = MainWindow::new()?;
         dress(&window, &self.loaded.borrow().settings);
         // Without an answer a preview of code stays empty.
-        window.on_wrap_code(cues::wrap_code);
+        window.global::<Clips>().on_wrap_code(cues::wrap_code);
         if let Some(size) = self.size.get() {
             window.window().set_size(size);
         }
@@ -768,20 +768,27 @@ impl View {
             view.is_some_and(|view| view.on_key(&text, &held, repeated))
         });
         let view = with.clone();
-        window.on_search(move |_| view(&|view| view.on_search()));
+        window
+            .global::<Clips>()
+            .on_search(move |_| view(&|view| view.on_search()));
         let view = with.clone();
-        window.on_moved(move |_, _| view(&|view| view.on_moved()));
+        window
+            .global::<Clips>()
+            .on_moved(move |_, _| view(&|view| view.on_moved()));
         let view = with.clone();
         window.on_preview_resized(move || view(&|view| view.on_resized()));
         let view = with.clone();
-        window.on_chosen(move |index, plain| view(&|view| view.on_chosen(index, plain)));
+        window
+            .global::<Clips>()
+            .on_chosen(move |index, plain| view(&|view| view.on_chosen(index, plain)));
         let view = with.clone();
-        window.on_removed(move |index| view(&|view| view.on_removed(index)));
+        window
+            .global::<Clips>()
+            .on_removed(move |index| view(&|view| view.on_removed(index)));
         let view = with.clone();
-        window.on_command(move |id| {
-            view(&|view| {
-                view.run(&id, false);
-            });
+        window
+            .global::<Clips>()
+            .on_command(move |id| view(&|view| drop(view.run(&id, false))));
         });
         let view = with.clone();
         window

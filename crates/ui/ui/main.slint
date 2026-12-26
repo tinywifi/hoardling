@@ -186,17 +186,7 @@ export component MainWindow inherits Window {
     // Every key press comes here first. True means that it is dealt with, false leaves it to the
     // search field. The window has no keys of its own.
     callback key(text: string, modifiers: KeyboardModifiers, repeated: bool) -> bool;
-    callback search <=> Clips.search;
-    callback chosen <=> Clips.chosen;
-    callback removed <=> Clips.removed;
-    // A person clicked a row or moved the selection, with Shift to stretch it and Control or Cmd to
-    // add to it. It also comes when the row stays the same, and never for a change by the app.
-    callback moved <=> Clips.moved;
-    // A button was pressed that stands for this command.
-    callback command <=> Clips.command;
     callback preview-resized();
-    // Breaks the lines of a preview of code. The app answers with cues::wrap_code.
-    pure callback wrap-code <=> Clips.wrap-code;
     callback dismissed();
 
     out property <bool> searching: input.has-focus;
@@ -327,7 +317,7 @@ export component MainWindow inherits Window {
         }
         if command == "paste" || command == "paste-plain" {
             if root.has-selection {
-                root.chosen(root.selected, command == "paste-plain");
+                Clips.chosen(root.selected, command == "paste-plain");
             }
             return true;
         }
@@ -336,14 +326,14 @@ export component MainWindow inherits Window {
             let index = Clips.first-row + number - 1;
             if index <= Clips.last-row && index < root.rows.length {
                 Clips.pick(index, { shift: false });
-                root.chosen(index, false);
+                Clips.chosen(index, false);
             }
             return true;
         }
         if command == "delete" {
             if root.has-selection {
                 Clips.follow = true;
-                root.removed(root.selected);
+                Clips.removed(root.selected);
                 // Often neither the rows nor the number of the selected one have changed.
                 root.show-selection();
             }
@@ -394,7 +384,7 @@ export component MainWindow inherits Window {
             Clips.kept-news = root.news;
             Clips.typing = true;
         }
-        root.search(root.query);
+        Clips.search(root.query);
     }
 
     pure function number-in(command: string) -> int {
@@ -413,7 +403,7 @@ export component MainWindow inherits Window {
             root.selected = (root.selected + (Clips.newest-at-bottom ? -by : by)).clamp(0, root.rows.length - 1);
             Clips.follow = true;
             root.show-selection();
-            root.moved(root.selected, { shift: extend });
+            Clips.moved(root.selected, { shift: extend });
         }
         return true;
     }
@@ -586,20 +576,20 @@ export component MainWindow inherits Window {
                         description: root.settings.description + (root.settings.key.is-empty ? "" : " " + root.settings.key),
                     };
                     focused: gear.has-focus;
-                    clicked => { root.command("settings"); }
+                    clicked => { Clips.command("settings"); }
 
                     gear := FocusScope {
                         focus-on-click: false;
                         accessible-role: button;
                         accessible-label: root.settings.label;
                         accessible-description: corner.help.description;
-                        accessible-action-default => { root.command("settings"); }
+                        accessible-action-default => { Clips.command("settings"); }
                         key-pressed(event) => {
                             let held = event.modifiers;
                             let alone = !held.control && !held.alt && !held.shift && !held.meta;
                             if alone && (event.text == Key.Return || event.text == Key.Space) {
                                 if !event.repeat {
-                                    root.command("settings");
+                                    Clips.command("settings");
                                 }
                                 return accept;
                             }

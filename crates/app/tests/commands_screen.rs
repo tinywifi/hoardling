@@ -8,7 +8,7 @@ use hoardling::keymap::Keymap;
 use hoardling::lang::Lang;
 use hoardling::palette::{Applies, Palette};
 use hoardling::screens::commands::pick_rows;
-use hoardling::{Commands, Frame, Hit, KeyHint, MainWindow, PickRow, Theme};
+use hoardling::{Clips, Commands, Frame, Hit, KeyHint, MainWindow, PickRow, Theme};
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
 };
@@ -153,7 +153,7 @@ impl Fixture {
         }
 
         let (weak, state) = (frame.as_weak(), list.clone());
-        frame.on_search(move |query| {
+        frame.global::<Clips>().on_search(move |query| {
             let frame = weak.unwrap();
             let Some(typed) = query.strip_prefix('>') else {
                 state.borrow_mut().open = false;

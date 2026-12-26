@@ -14,7 +14,8 @@ use hoardling::settings::Settings;
 use hoardling::view::View;
 use hoardling::worker::Job;
 use hoardling::{
-    Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine, SettingRow,
+    Clips, Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine,
+    SettingRow,
 };
 use hoardling::{SettingsSection, help::Control};
 use hoardling_core::{ClipId, Store};
@@ -331,7 +332,9 @@ fn a_command_from_a_key_the_list_a_click_and_a_hotkey_does_the_same() {
             app.press(Key::Return);
             app.arrived(Screen::Clips);
         }),
-        ("click", |app| app.window().invoke_removed(1)),
+        ("click", |app| {
+            app.window().global::<Clips>().invoke_removed(1)
+        }),
         ("hotkey", |app| {
             let here = app.view.marked();
             assert!(app.view.run_on("delete", &here));
