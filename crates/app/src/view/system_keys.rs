@@ -8,6 +8,7 @@ use crate::hotkeys::{self, Hotkeys, Press, Problem, Refusal, Slot, System, Targe
 use crate::keymap::window_warning;
 use crate::lang::Lang;
 use crate::screens::News;
+use crate::screens::keys::Keys;
 use crate::settings::{CommandHotkey, Settings};
 use crate::startup::{WIN_V_GIVEN_BACK, win_v_failed};
 use crate::worker::Job;
@@ -202,6 +203,9 @@ impl View {
     pub(super) fn forget_titles(&self) {
         for owner in self.system_keys.owners.borrow_mut().iter_mut() {
             owner.title.clear();
+        }
+        if let Some(page) = self.find_page::<Keys>(|_| true) {
+            page.forget(self);
         }
     }
 

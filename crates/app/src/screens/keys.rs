@@ -432,6 +432,16 @@ impl Keys {
         list.set_current(current.unwrap_or_default() as i32);
     }
 
+    /// The clips and groups that only this screen knows of can have other numbers in the next history.
+    pub(crate) fn forget(&self, view: &View) {
+        self.bare.take();
+        // They name clips and groups too.
+        self.notes.take();
+        if let Some(window) = view.window() {
+            self.refill(view, &window);
+        }
+    }
+
     /// Opens the recorder in a row.
     fn start(&self, view: &View, window: &MainWindow, id: &str) {
         self.held.take();

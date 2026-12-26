@@ -1452,6 +1452,31 @@ fn the_open_screen_shows_what_was_lost_in_sleep() {
     assert!(!fixture.rows()[0].broken);
 }
 
+// The clips of the next history can have the same numbers.
+#[test]
+fn no_clip_stays_in_the_list_when_the_history_is_closed() {
+    let fixture = Fixture::new();
+    fixture.change_history(|store| {
+        store.add(&capture("Kind regards, Juno Falk")).unwrap();
+    });
+    run_in_the_clips(&fixture, "clip-hotkey");
+    fixture.until(|| fixture.app.view.shown() == Screen::Keys);
+    fixture.settle();
+    assert_ne!(fixture.list().get_recording(), "");
+    let closed = Job::Reopen(Box::new(|| (None, Box::new(|_| {}))));
+    fixture.app.view.send(closed);
+    wait(1);
+    assert_eq!(fixture.list().get_recording(), "");
+    let labels = fixture.rows().into_iter().map(|row| row.help.label);
+    let own: Vec<_> = labels.filter(|label| label.contains("regards")).collect();
+    assert_eq!(own, [""; 0]);
+    // It has a hotkey, which counts until there is another history.
+    assert_eq!(
+        fixture.row(&fixture.clip_row()).help.label,
+        "Paste “a clip”"
+    );
+}
+
 #[test]
 fn another_language_changes_the_words_of_the_open_screen() {
     let fixture = Fixture::new();
