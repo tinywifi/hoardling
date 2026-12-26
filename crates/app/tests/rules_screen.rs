@@ -2348,6 +2348,8 @@ fn a_list_without_a_usable_rule_says_so() {
         ..Default::default()
     };
     let fixture = Fixture::new(settings);
+    // Fonts of another height can push the row out of the first window.
+    fixture.resize(720.0, 620.0);
     let sentence = fixture.desk.borrow().lang.say("rules.whole-list", &[]);
     let said = fixture.part(AccessibleRole::Text, &sentence);
     let add = fixture.part(AccessibleRole::ListItem, "backup.exe --quiet");
