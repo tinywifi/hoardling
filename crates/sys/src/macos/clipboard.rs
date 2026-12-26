@@ -67,9 +67,15 @@ const POLL_TOLERANCE_SECONDS: f64 = 0.1;
 /// How many polls after a copy still look if it is marked private by now. A program that marks it
 /// as late as 700 ms after we have read it is still heard.
 const LOOKS_FOR_A_MARK: u8 = 4;
+/// How many polls after a clipboard was emptied still look if something is in it by now, which is
+/// 10 s at least. Each asks for the names of the types only.
+const LOOKS_FOR_A_FILL: u8 = 40;
 
 /// Change count after our own last write, so the poll can skip it.
 static OWN_COUNT: AtomicIsize = AtomicIsize::new(-1);
+/// Change count at which the last read gave up on an empty clipboard. Until then the read notices
+/// itself when the data comes, and names that are asked for too early can hide a mark.
+static EMPTY_COUNT: AtomicIsize = AtomicIsize::new(-1);
 /// True from before we clear the pasteboard until `OWN_COUNT` is stored, so a
 /// poll in between never reports our half-written clip.
 static WRITING: AtomicBool = AtomicBool::new(false);
@@ -77,7 +83,7 @@ static WRITING: AtomicBool = AtomicBool::new(false);
 /// Polls the pasteboard change count on the run loop of the thread that
 /// creates it, which is the main thread in the app. It never reads content. A mark
 /// that a program adds to its copy right after it counts as a change, as it does on
-/// Windows. The callback may drop the listener.
+/// Windows, and so does what fills an empty clipboard. The callback may drop the listener.
 pub struct Listener {
     timer: Retained<NSTimer>,
     _fronts: Option<Watch>,
@@ -88,6 +94,7 @@ impl Listener {
         let fronts = origin::watch_fronts();
         let last = Cell::new(change_count());
         let looks_left = Cell::new(0u8);
+        let fill_looks_left = Cell::new(0u8);
         let on_change = Rc::new(on_change);
         let tick = RcBlock::new(move |_timer: NonNull<NSTimer>| {
             autoreleasepool(|_| {
@@ -99,14 +106,22 @@ impl Listener {
                 }
                 if now == last.replace(now) || now == OWN_COUNT.load(Ordering::SeqCst) {
                     origin::forget_earlier_fronts();
-                    // It does not raise the number.
+                    // Neither the data nor a mark raises the number.
                     let looks = looks_left.replace(looks_left.get().saturating_sub(1));
-                    if looks == 0 || !is_private_by_now(&NSPasteboard::generalPasteboard()) {
+                    let fill_looks =
+                        fill_looks_left.replace(fill_looks_left.get().saturating_sub(1));
+                    let was_empty = fill_looks > 0 && EMPTY_COUNT.load(Ordering::SeqCst) == now;
+                    if was_empty && !is_empty() {
+                        fill_looks_left.set(0);
+                        looks_left.set(LOOKS_FOR_A_MARK);
+                    } else if looks > 0 && is_private_by_now(&NSPasteboard::generalPasteboard()) {
+                        looks_left.set(0);
+                    } else {
                         return;
                     }
-                    looks_left.set(0);
                 } else {
                     looks_left.set(LOOKS_FOR_A_MARK);
+                    fill_looks_left.set(LOOKS_FOR_A_FILL);
                     origin::remember_source();
                 }
                 // Without the listener nobody else may hold it while it runs.
@@ -381,7 +396,11 @@ fn read_pasteboard(
         .map(|item| item.types().iter().map(|t| t.to_string()).collect())
         .collect();
     let item_with = |ty: &str| types.iter().position(|types| types.iter().any(|t| t == ty));
-    if items.is_empty() || item_with(OWN_TYPE).is_some() {
+    if items.is_empty() {
+        EMPTY_COUNT.store(before, Ordering::SeqCst);
+        return Ok(None);
+    }
+    if item_with(OWN_TYPE).is_some() {
         return Ok(None);
     }
     if !with.private && has_private_item(&types) {
