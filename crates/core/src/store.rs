@@ -1001,20 +1001,16 @@ impl Store {
     /// wait for an undo or for [`Store::purge_deleted`], or [`Store::compact`] has not
     /// taken them out of the search index yet. [`Store::backup`] is refused until this
     /// says no. That is so once `compact` was [`CleanUp::Done`] or
-    /// [`CleanUp::Damaged`], if nothing was deleted since.
+    /// [`CleanUp::Damaged`], if nothing was deleted since. After an update that has
+    /// changed the search index it says yes too, until `compact` has made that again.
     pub fn holds_deleted_text(&self) -> Result<bool, Error> {
-        let waits: bool = self.conn.query_row(
+        Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM clips WHERE deleted_at IS NOT NULL)
-                OR EXISTS (SELECT 1 FROM clip_groups WHERE deleted_at IS NOT NULL)",
-            [],
+                OR EXISTS (SELECT 1 FROM clip_groups WHERE deleted_at IS NOT NULL)
+                OR EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+            [SCRUB_KEY],
             |r| r.get(0),
-        )?;
-        if waits || meta(&self.conn, SCRUB_KEY)?.is_none() {
-            return Ok(waits);
-        }
-        // A copy that was only made again is noted there too, and leaves nothing.
-        let in_index = self.past(may_be_the_index, self.index_has_deleted_text())?;
-        Ok(!self.index_is_whole()? || in_index.unwrap_or(true))
+        )?)
     }
 
     pub(crate) fn index_has_gaps(&self) -> rusqlite::Result<bool> {

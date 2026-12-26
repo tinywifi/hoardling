@@ -914,30 +914,6 @@ mod tests {
     }
 
     #[test]
-    fn a_search_index_that_cannot_be_read_may_hold_deleted_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("clips.db");
-        let mut store = open(&path);
-        import(&mut store, &[incoming("the first".into(), 1)]).unwrap();
-        assert!(!store.holds_deleted_text().unwrap());
-        let id = store.recent(1, None).unwrap()[0].id;
-        store.set_text(id, "something else").unwrap();
-        let page: i64 = store
-            .conn
-            .query_row(
-                "SELECT rootpage FROM sqlite_schema WHERE name = 'clip_text_data'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        drop(store);
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[(page as usize - 1) * 4096] = 0xff;
-        fs::write(&path, bytes).unwrap();
-        assert!(open(&path).holds_deleted_text().unwrap());
-    }
-
-    #[test]
     fn only_damage_outside_the_search_index_makes_a_backup_useless() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir.path().join("clips.db"));

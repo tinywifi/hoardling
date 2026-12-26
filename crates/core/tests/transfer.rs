@@ -995,8 +995,8 @@ fn a_backup_waits_until_no_deleted_text_is_left() {
     store.remove_group(group, true).unwrap();
     refused(&store);
     while store.undo_delete().unwrap().is_some() {}
-    // For good at once, and no index holds it.
     store.remove_group(group, false).unwrap();
+    settle(&mut store);
     store.backup(&to).unwrap();
     let name = "Ω≈ç√".as_bytes();
     let bytes = fs::read(&to).unwrap();
