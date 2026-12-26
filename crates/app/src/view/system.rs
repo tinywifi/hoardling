@@ -118,7 +118,7 @@ impl View {
                 elevation: Some(Elevation::Restart),
                 prompt: Some(prompt),
             });
-            self.quit();
+            self.make_way();
         } else {
             self.go_on_without_rights(after.note);
         }

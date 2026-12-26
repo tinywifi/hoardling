@@ -23,7 +23,7 @@ pub(super) const COMMANDS: &[Command] = &[
                     move |store| store.row(id),
                     |view, clip| {
                         if let Some(clip) = clip {
-                            record(view, Owner::of_clip(&clip));
+                            record(view, Owner::of_clip(&clip, view.settings().hide_text));
                         }
                     },
                 );

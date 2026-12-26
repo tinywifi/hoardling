@@ -156,7 +156,7 @@ fn end() {
 
 // Without a history or a clipboard there is nothing else to do.
 fn end_or_explain(command: &Command, why: &str) -> Answer {
-    if *command == Command::Quit {
+    if command.quits() {
         end();
         wait_for_the_end();
     }

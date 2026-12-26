@@ -89,6 +89,8 @@ pub struct Style {
     pub shows: Shows,
     /// Every text gets a small picture of its first lines.
     pub slips: bool,
+    /// What is in the clips is not to be seen. Their text comes without it, and pictures are left out.
+    pub hides: bool,
     pub pictures: Rc<Pictures>,
 }
 
@@ -376,7 +378,9 @@ impl State {
                     Some((width.parse().ok()?, height.parse().ok()?))
                 });
                 shown.line = size.map_or(row.preview.as_str().into(), |size| pixels(lang, size));
-                let picture = self.style.pictures.get(row.id, is_open);
+                let picture = (!self.style.hides)
+                    .then(|| self.style.pictures.get(row.id, is_open))
+                    .flatten();
                 shown.thumbnail = picture.unwrap_or_else(|| empty_picture(size));
             }
             Kind::Other => shown.line = row.preview.as_str().into(),
@@ -563,6 +567,7 @@ mod tests {
             lang: Arc::new(Lang::new(code, &[])),
             shows: Shows::of(look),
             slips: false,
+            hides: false,
             pictures: Rc::new(Pictures::new(mpsc::channel().0)),
         }
     }

@@ -176,7 +176,7 @@ unsafe extern "system" fn window_proc(
         WM_QUERYENDSESSION => session_end::asked(window),
         // False means the shutdown was cancelled.
         WM_ENDSESSION if wparam.0 != 0 => {
-            session_end::ended(window);
+            session_end::ended(window, lparam);
             return LRESULT(0);
         }
         _ => {}

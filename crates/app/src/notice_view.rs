@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 pub fn notice(cause: Cause, text: &str) -> Notice {
     use Cause::*;
     let kind = match cause {
-        Paused => Kind::Pause,
+        Paused | Skipping => Kind::Pause,
         UnreadSettings | BrokenRule | RecordingNotResumed | NotSaved | SettingsNotSaved
         | EditNotSaved | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved => {
             Kind::Failure

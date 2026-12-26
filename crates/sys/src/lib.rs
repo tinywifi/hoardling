@@ -175,6 +175,8 @@ pub trait Platform {
     /// Stops telling about changes of the clipboard, or starts again with the next one. The tray
     /// shows which it is.
     fn set_paused(&self, on: bool) -> Result<(), Error>;
+    /// While the next copy is to be left out, the tray icon looks as in a pause and says this.
+    fn set_skipping(&self, text: Option<&str>) -> Result<(), Error>;
     /// Open, pause and quit in the menu of the tray.
     fn set_tray_words(&self, _words: [&str; 3]) {}
     fn set_autostart(&self, on: bool) -> Result<(), Error>;

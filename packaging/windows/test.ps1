@@ -79,7 +79,7 @@ static class StandIn {
     static int Main(string[] args) {
         File.AppendAllText(Environment.GetEnvironmentVariable("STAND_IN_LOG"), args[0] + "\n");
         var quit = new EventWaitHandle(false, EventResetMode.ManualReset, "HoardlingStandIn");
-        if (args[0] == "quit") quit.Set();
+        if (args[0] == "quit-for-update") quit.Set();
         else if (args[0] == "stubborn") Thread.Sleep(300000);
         else if (args[0] == "patient") quit.WaitOne(300000);
         else return 2;
@@ -239,7 +239,7 @@ Set-ItemProperty $approved Hoardling ([byte[]](3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 $process = StartStandIn
 Check 'the uninstaller succeeds' ((Uninstall) -eq 0)
 Check 'the running copy quit' $process.HasExited
-Check 'it was asked to give Win+V back after it quit' (((Get-Content $asked | Select-Object -Last 2) -join ' ') -eq 'quit give-back-win-v')
+Check 'it was asked to give Win+V back after it quit' (((Get-Content $asked | Select-Object -Last 2) -join ' ') -eq 'quit-for-update give-back-win-v')
 CheckRemoved
 Check 'the login entry is gone' (-not (LoginEntry) -and -not (Get-ItemProperty $approved).Hoardling)
 Check 'the clips were kept' ((Hashes) -eq $before)

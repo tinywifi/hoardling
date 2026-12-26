@@ -34,6 +34,8 @@ pub enum Cause {
     CopyNotSaved,
     /// One copy was left out or changed on purpose.
     CopyLeftOut,
+    /// The next copy will be left out. Ends with that copy or after a minute.
+    Skipping,
     HistoryClosed,
     /// The file is damaged.
     HistoryDamaged,

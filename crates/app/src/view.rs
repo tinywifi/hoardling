@@ -33,6 +33,7 @@ use crate::settings::{self, ClickDoes, Loaded, OpenOn, Settings};
 use crate::settings_view::{State, Unsaved, keep_old_limits, section_of, sections};
 use crate::shape;
 use crate::startup::{LoginEntry, check_login_entry, is_portable};
+use crate::timers::{Due, SKIP_FOR, Timers};
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
     Clips, Describe, Frame, KeyHint, MainWindow, PickRow, Place, PreviewData, PreviewFile,
@@ -41,6 +42,7 @@ use crate::{
 use hoardling_core::{ClipId, Group, GroupId, Kind, Row, Store};
 use hoardling_sys::autostart;
 use hoardling_sys::language::ui_languages;
+use hoardling_sys::session_end::End;
 use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, Target, double_click_time, front, notice, session_end,
     utc_offset_minutes, wake,
@@ -135,7 +137,7 @@ pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
     if gate.ending.load(Ordering::SeqCst) {
         wait_for_the_end();
     }
-    let quits = command == Command::Quit;
+    let quits = command.quits();
     let call: Call = match command {
         Command::Start { hidden: true } => return Ok(Vec::new()),
         Command::Start { hidden: false } | Command::Show => Box::new(|view| view.open()),
@@ -160,6 +162,7 @@ pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
             });
         }
         Command::Quit => Box::new(|view| view.quit()),
+        Command::QuitForUpdate => Box::new(|view| view.make_way()),
         _ => return Err("this version of Hoardling cannot do that yet".into()),
     };
     post(call);
@@ -244,6 +247,9 @@ pub struct View {
     /// Gets something once the history is closed.
     ended: Receiver<()>,
     appearance: RefCell<Option<hoardling_sys::contrast::Watch>>,
+    timers: RefCell<Timers>,
+    /// The one timer for all of them.
+    due: Timer,
     watches: RefCell<Option<(session_end::Watch, wake::Watch)>>,
     front: RefCell<Option<front::Watch>>,
     /// It stays for a while after it was closed.
@@ -408,6 +414,8 @@ impl View {
             clipboard,
             ended,
             appearance: RefCell::default(),
+            timers: RefCell::default(),
+            due: Timer::default(),
             watches: RefCell::default(),
             front: RefCell::default(),
             window: RefCell::default(),
@@ -686,6 +694,14 @@ impl View {
                 shape::change_look(window, look);
             }
         }
+        // Before the window asks for anything again, since it decides how much of a clip is shown.
+        self.send(Job::Settings(Box::new(settings.clone())));
+        if settings.hide_text != old.hide_text {
+            if settings.hide_text {
+                self.take_text_away();
+            }
+            self.name_owners_again();
+        }
         if let Some(window) = self.window() {
             self.show_keys(&window);
             self.previewed.take();
@@ -699,9 +715,12 @@ impl View {
                 self.refresh();
             }
         }
+        if settings.clear_clipboard_after.is_none() {
+            self.timers.borrow_mut().drop_clearing();
+            self.set_timer();
+        }
         let follows_backups = settings.scheduled_backup != old.scheduled_backup;
         self.follow_system(&old, &settings, saved.is_ok());
-        self.send(Job::Settings(Box::new(settings)));
         if follows_backups {
             backups::look(self);
         }
@@ -734,15 +753,84 @@ impl View {
         self.tell_recording();
     }
 
-    /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker did
-    /// not see the time go by in which clips had to leave.
+    /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker and
+    /// the timers did not see the time go by.
     pub fn on_woke(self: &Rc<Self>) {
         self.notices.woke();
         self.draw_notice();
         self.send(Job::Purge);
+        self.do_what_is_due();
         backups::look(self);
         self.register_keys_again();
         self.look_for_missed(|change| health::Event::Woke { change });
+    }
+
+    /// Comes after each change of `timers`. Nothing runs while nothing is due later.
+    fn set_timer(&self) {
+        let Some(wait) = self.timers.borrow_mut().next(SystemTime::now()) else {
+            return self.due.stop();
+        };
+        let post = self.post.clone();
+        self.due.start(TimerMode::SingleShot, wait, move || {
+            post(Box::new(|view| view.do_what_is_due()));
+        });
+    }
+
+    fn do_what_is_due(&self) {
+        let due = self.timers.borrow_mut().take(SystemTime::now());
+        for what in due {
+            match what {
+                Due::ClearClipboard(number) => self.clipboard.clear(number),
+                Due::SkipEnded => {
+                    self.end_skip();
+                    self.tell(Cause::Done, &self.lang().say("privacy.skip-ended", &[]));
+                }
+                Due::Release(_) => {}
+            }
+        }
+        self.set_timer();
+    }
+
+    /// Leaves out the next copy, if it comes within a minute from now.
+    pub fn skip_next(&self) {
+        let now = SystemTime::now();
+        let before = self.platform.clipboard().number();
+        self.clipboard.skip_next(before, now + SKIP_FOR);
+        self.timers.borrow_mut().skip_next(now);
+        self.set_timer();
+        let lang = self.lang();
+        // Without a taskbar there is no icon, and the window says it too.
+        let _ = self
+            .platform
+            .set_skipping(Some(&lang.say("privacy.skip-tray", &[])));
+        self.tell(Cause::Skipping, &lang.say("privacy.skip-on", &[]));
+    }
+
+    fn end_skip(&self) {
+        self.clipboard.stop_skipping();
+        self.timers.borrow_mut().drop_skip();
+        self.set_timer();
+        let _ = self.platform.set_skipping(None);
+        self.end_notice(Cause::Skipping);
+    }
+
+    fn on_skipped(&self) {
+        // The person can have asked again since.
+        if !self.clipboard.is_skipping() {
+            self.end_skip();
+        }
+        self.tell(Cause::CopyLeftOut, &self.lang().say("privacy.skipped", &[]));
+    }
+
+    /// Something new is on the clipboard, so what was to go before it is gone already.
+    fn clear_later(&self, number: i64) {
+        let after = self.loaded.borrow().settings.clear_clipboard_after;
+        let Some(seconds) = after else { return };
+        let after = Duration::from_secs(seconds.into());
+        let mut timers = self.timers.borrow_mut();
+        timers.clear_clipboard(number, after, SystemTime::now());
+        drop(timers);
+        self.set_timer();
     }
 
     /// A clipboard whose number has changed without an event means that nobody listens any more.
@@ -805,9 +893,12 @@ impl View {
         self.appearance
             .replace(hoardling_sys::contrast::watch(Box::new(changed)).ok());
         let view = Rc::downgrade(self);
-        let finish = move || {
+        let finish = move |end| {
             if let Some(view) = view.upgrade() {
-                view.finish();
+                match end {
+                    End::ForGood => view.finish(),
+                    End::ForAnotherProgram => view.make_way_at_once(),
+                }
             }
         };
         let woken = Rc::downgrade(self);
@@ -1675,8 +1766,17 @@ impl View {
         }
         self.held.borrow_mut().paused_since = Some(now_ms());
         self.clipboard.pause();
+        self.keep_clipboard(true);
+        if self.clipboard.is_skipping() {
+            self.end_skip();
+        }
         // It always works: there is only something to stop.
         let _ = self.platform.set_paused(true);
+    }
+
+    fn keep_clipboard(&self, on: bool) {
+        self.timers.borrow_mut().keep_clipboard(on);
+        self.set_timer();
     }
 
     fn end_pause(&self) {
@@ -1735,12 +1835,20 @@ impl View {
         }
         self.clipboard.resume(number, Arc::new(recording));
         self.paused.set(false);
+        self.keep_clipboard(false);
         self.heard(health::Event::ListenerStarted);
         Ok(number)
     }
 
-    /// Copies that are already on their way are still saved.
+    /// For the person.
     pub fn quit(self: &Rc<Self>) {
+        self.send(Job::Quitting);
+        self.make_way();
+    }
+
+    /// `quit` for another copy of Hoardling, which goes on with the history. Copies that are already on
+    /// their way are still saved.
+    pub fn make_way(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.stop_reading();
         let wait = if self.images.under_way.is_empty() {
@@ -1780,6 +1888,12 @@ impl View {
     /// for this to return. It can come in the middle of anything else here, so it borrows nothing that
     /// can be in use.
     pub fn finish(&self) {
+        self.send(Job::Quitting);
+        self.make_way_at_once();
+    }
+
+    /// `finish` for an installer that closes the program through the system.
+    pub fn make_way_at_once(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.end_pages();
         self.images.cancel_reading();
@@ -1804,7 +1918,7 @@ impl View {
         // The person has just asked for it.
         if matches!(
             cause,
-            Cause::Done | Cause::NotDone | Cause::Reading | Cause::CommandRefused
+            Cause::Done | Cause::NotDone | Cause::Reading | Cause::CommandRefused | Cause::Skipping
         ) {
             self.notices.bring(cause);
         }
@@ -2050,6 +2164,13 @@ impl View {
                 }));
                 self.tell(Cause::CopyNotSaved, &not_read(&e));
             }
+            Done::Skipped => self.on_skipped(),
+            Done::Filled(number) => self.clear_later(number),
+            Done::NotCleared(e) => {
+                let why = e.to_string();
+                let said = self.lang().say("privacy.not-cleared", &[("why", &why)]);
+                self.tell(Cause::NotDone, &said);
+            }
             Done::Copied {
                 change,
                 not_working,
@@ -2086,10 +2207,14 @@ impl View {
     // except when the person may already be typing somewhere else. The app that was meant can be gone
     // by now, so the next paste is for the one in front, unless it is only the wrong one.
     fn explain(self: &Rc<Self>, text: &str, chosen: Chosen, same_target: bool) {
-        if !chosen.here || is_late(chosen.at) {
-            return self.tell_at_once(&sentence(text));
+        let mut text = sentence(text);
+        if chosen.stays {
+            text = format!("{text} {}", self.lang().say("privacy.stays", &[]));
         }
-        self.tell(Cause::NotPasted, &sentence(text));
+        if !chosen.here || is_late(chosen.at) {
+            return self.tell_at_once(&text);
+        }
+        self.tell(Cause::NotPasted, &text);
         if same_target {
             self.show();
         } else {
@@ -2639,6 +2764,7 @@ impl View {
             lang: self.lang(),
             shows: Shows::of(self.loaded.borrow().settings.look),
             slips: self.shows_slips(),
+            hides: self.loaded.borrow().settings.hide_text,
             pictures: self.pictures.clone(),
         }
     }
@@ -3018,6 +3144,22 @@ impl View {
         self.show_keys(&window);
     }
 
+    /// The clips are to be hidden, and the window does not wait for the rows without their text.
+    fn take_text_away(&self) {
+        self.ticket.set(self.ticket.get() + 1);
+        self.rows.take();
+        self.pictures.clear();
+        self.previewed.take();
+        self.saying.stop();
+        if let Some(window) = self.window() {
+            window.set_rows(ModelRc::default());
+            window.set_preview(PreviewData::default());
+            window.set_loading(true);
+        }
+        // It can name a rule.
+        self.end_notice(Cause::CopyLeftOut);
+    }
+
     /// Another history can follow, in which the numbers of these clips belong to others.
     fn forget_clips(&self) {
         self.stop_reading();
@@ -3275,6 +3417,30 @@ mod tests {
     use hoardling_sys::fake::Fake;
 
     #[test]
+    fn a_skip_that_no_copy_has_used_is_over_and_told() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let fake = Fake::default();
+        let view = View::new(Path::new(""), store, loaded, Box::new(fake.clone()), |_| {}).unwrap();
+        view.open();
+        view.skip_next();
+        view.do_what_is_due();
+        assert!(view.clipboard.is_skipping());
+        let asked = SystemTime::now() - SKIP_FOR;
+        view.timers.borrow_mut().skip_next(asked);
+        view.do_what_is_due();
+        assert!(!view.clipboard.is_skipping());
+        let skips = fake
+            .calls()
+            .into_iter()
+            .filter(|call| call.contains("skip"));
+        assert_eq!(skips.collect::<Vec<_>>(), ["skip", "stop skipping"]);
+        let said = "The minute is over, so copies are recorded again.";
+        assert_eq!(view.window().unwrap().get_notice(), said);
+    }
+
+    #[test]
     fn a_late_paste_that_fails_leaves_the_window_closed() {
         i_slint_backend_testing::init_no_event_loop();
         let loaded = Settings::load(Path::new("no such folder"));
@@ -3286,11 +3452,11 @@ mod tests {
             |chosen| Done::Pasted(Pasted::OnlyCopied(Blocked::NoTarget), chosen),
             |chosen| Done::Failed("it is gone".into(), chosen),
         ];
-        let now = Instant::now();
+        let (now, stays) = (Instant::now(), false);
         for answer in answers {
             // Late, or meant for an app that the person has never left.
             for (at, here) in [(now - Duration::from_secs(3), true), (now, false)] {
-                view.on_clipboard(answer(Chosen { at, here }));
+                view.on_clipboard(answer(Chosen { at, here, stays }));
                 assert!(!view.is_open());
                 view.open();
                 assert!(!view.window().unwrap().get_notice().is_empty());
@@ -3298,7 +3464,7 @@ mod tests {
                 view.close();
             }
             let (at, here) = (Instant::now(), true);
-            view.on_clipboard(answer(Chosen { at, here }));
+            view.on_clipboard(answer(Chosen { at, here, stays }));
             assert!(view.is_open());
             view.close();
         }
@@ -3312,7 +3478,8 @@ mod tests {
         let platform = Box::new(Fake::default());
         let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
         let late = Instant::now() - Duration::from_secs(3);
-        let chosen = |at| Chosen { at, here: true };
+        let (here, stays) = (true, false);
+        let chosen = |at| Chosen { at, here, stays };
         view.on_clipboard(Done::Failed("it is gone".into(), chosen(late)));
         view.on_clipboard(Done::Pasted(Pasted::Sent, chosen(Instant::now())));
         view.open();

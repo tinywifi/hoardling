@@ -142,7 +142,8 @@ impl Server {
 /// elevated Hoardling would lend those programs its rights.
 fn allowed(command: &Command, control_on: bool, elevated: bool) -> bool {
     match command {
-        Command::Start { .. } | Command::Show | Command::Hide | Command::Quit => true,
+        Command::Start { .. } | Command::Show | Command::Hide => true,
+        command if command.quits() => true,
         _ => control_on && !elevated,
     }
 }
@@ -231,7 +232,7 @@ impl Client {
             Ok((word, bytes)) if word == "ok" => Ok(Ok(bytes)),
             Ok((_, bytes)) => Ok(Err(String::from_utf8_lossy(&bytes).into_owned())),
             // It may be gone before its answer is out.
-            Err(e) if *command == Command::Quit && e.kind() == io::ErrorKind::UnexpectedEof => {
+            Err(e) if command.quits() && e.kind() == io::ErrorKind::UnexpectedEof => {
                 Ok(Ok(Vec::new()))
             }
             Err(e) => Err(e),
@@ -408,6 +409,7 @@ mod tests {
             Command::Show,
             Command::Hide,
             Command::Quit,
+            Command::QuitForUpdate,
         ];
         let controlled = [
             Command::Pause,

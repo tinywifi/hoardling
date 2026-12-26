@@ -885,7 +885,7 @@ label = "Maximale Clipgröße"
 text = "Kopien über dieser Größe werden nicht gespeichert. Sie werden benachrichtigt, wenn das passiert."
 [help.clear-on-quit]
 label = "Verlauf beim Beenden leeren"
-text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
+text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird, außer er ist gesperrt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.history-size]
 label = "Größe auf dem Datenträger"
 text = "Zeigt, wo der Verlauf gespeichert ist, wie groß er ist und welche Clips den meisten Platz belegen."
@@ -2265,6 +2265,28 @@ deep = "Dieses JSON ist mehr als {limit} Ebenen tief verschachtelt."
 large = "Das Ergebnis wäre größer als {limit} MB."
 unknown = "Es gibt kein Werkzeug namens „{step}“."
 
+[say.privacy]
+stays = "Der Clip bleibt im Verlauf, bis Hoardling ihn eingefügt hat."
+not-wiped = "Ein Clip, der nach dem Einfügen gelöscht werden sollte, ist noch im Verlauf: {why}."
+gone = "Diesen Clip gibt es nicht mehr."
+failed = "Das wurde nicht ausgeführt: {why}."
+not-cleared = "Die Zwischenablage des Systems wurde nicht geleert: {why}."
+skip-on = "Die nächste Kopie wird ausgelassen, wenn sie innerhalb einer Minute kommt."
+skipped = "Die letzte Kopie wurde ausgelassen, wie Sie es wollten."
+skip-ended = "Die Minute ist um. Kopien werden wieder aufgezeichnet."
+skip-paused = "In der Pause wird nichts aufgezeichnet, also gibt es keine Kopie zum Auslassen."
+skip-tray = "Hoardling: Die nächste Kopie wird ausgelassen"
+hide-on = "Der Text der Clips ist jetzt verborgen."
+hide-off = "Der Text der Clips ist wieder zu sehen."
+
+[say.privacy.wipe-on]
+one = "Der Clip wird endgültig aus dem Verlauf gelöscht, sobald Hoardling ihn eingefügt hat."
+other = "Jeder der {count} Clips wird endgültig aus dem Verlauf gelöscht, sobald Hoardling ihn eingefügt hat."
+
+[say.privacy.wipe-off]
+one = "Der Clip bleibt nach dem Einfügen im Verlauf."
+other = "Die {count} Clips bleiben nach dem Einfügen im Verlauf."
+
 [say.screens]
 not-recording = "Nichts wird aufgezeichnet. Das Hoardling-Symbol sagt, warum."
 unread-settings = "Es wird nichts aufgezeichnet, weil Ihre Einstellungen nicht zu lesen waren. Korrigieren Sie die Datei settings.toml und starten Sie Hoardling neu, oder wählen Sie im Status „Trotzdem aufzeichnen“."
@@ -2984,7 +3006,7 @@ other = "{count} Clips laufen nicht mehr zu einer festen Zeit ab."
 "Copied, but the system did not bring that window to the front, so paste it yourself" = "Kopiert, aber das System hat das Fenster nicht nach vorne geholt. Fügen Sie selbst ein"
 "the history is not open" = "der Verlauf ist nicht geöffnet"
 "Hoardling ended while work on the history was still going on. The last copies and changes may be lost." = "Hoardling wurde beendet, während noch am Verlauf gearbeitet wurde. Die letzten Kopien und Änderungen sind vielleicht verloren."
-"This was not done, because another program locks the history and a copy that was marked as private is still in it. Try it again." = "Das wurde nicht ausgeführt, weil ein anderes Programm den Verlauf sperrt und eine als privat markierte Kopie noch darin ist. Versuchen Sie es erneut."
+"This was not done, because another program locks the history and a private copy is still in it. Try it again." = "Das wurde nicht ausgeführt, weil ein anderes Programm den Verlauf sperrt und eine private Kopie noch darin ist. Versuchen Sie es erneut."
 "This was not done, because another program locks the history. Try it again." = "Das wurde nicht ausgeführt, weil ein anderes Programm den Verlauf sperrt. Versuchen Sie es noch einmal."
 "The history is closed now: {}" = "Der Verlauf ist jetzt geschlossen: {}"
 "The work on the history broke off, so the history is closed until Hoardling starts again" = "Die Arbeit am Verlauf ist abgebrochen, deshalb ist er bis zum nächsten Start von Hoardling geschlossen"
