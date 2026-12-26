@@ -712,6 +712,7 @@ mod tests {
                 assert_eq!(desk.read(), None);
             }
             assert_eq!(desk.fake.reads(), reads);
+            assert!(desk.is_silent());
         };
         copy(&desk.fake, "one", "Mail");
         assert_eq!(desk.read().as_deref(), Some("one"));
@@ -724,13 +725,14 @@ mod tests {
         copy(&desk.fake, "secret", "Mail");
         desk.requests.resume(desk.fake.number(), recording());
         deliver();
-        assert!(desk.is_silent());
 
         copy(&desk.fake, "two", "Mail");
         assert_eq!(desk.read().as_deref(), Some("two"));
         // The event of the delivery is still on its way.
         desk.fake.deliver();
-        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        let first = desk.paste_from(0);
+        assert!(matches!(first, Done::NoCopy { rule: None, .. }));
+        assert!(matches!(desk.next(), Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.saved(), None);
     }
 
@@ -782,6 +784,7 @@ mod tests {
         desk.fake.deliver();
         assert_eq!(desk.read().as_deref(), Some("one"));
         assert_eq!(desk.read(), None);
+        assert!(desk.is_silent());
         copy(&desk.fake, "two", "Mail");
         desk.fake.deliver();
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
