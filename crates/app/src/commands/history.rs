@@ -257,6 +257,10 @@ fn apply(view: &View, change: Change) {
         move |view, done| {
             footer(view, &change, done, done_at);
             view.follow(News::Clips);
+            if matches!(change, Change::Undo) {
+                // A group that is back has its hotkey again.
+                view.follow(News::Hotkeys);
+            }
         },
     );
     if purges {
