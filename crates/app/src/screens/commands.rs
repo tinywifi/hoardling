@@ -210,6 +210,8 @@ impl Choice {
     }
 
     fn chosen(self: &Rc<Self>, view: &Rc<View>, id: &str, typed: &str) {
+        // Only what this answer tells is still there after it, and not why an earlier one was refused.
+        view.end_notice(Cause::CommandRefused);
         match (self.then)(view, id, typed) {
             Ok(()) => view.done_with(self),
             Err(why) => view.tell(Cause::CommandRefused, &why),

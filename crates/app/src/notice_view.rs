@@ -80,6 +80,10 @@ impl NoticeView {
         self.queue.borrow_mut().step(SystemTime::now());
     }
 
+    pub(crate) fn bring(&self, cause: Cause) {
+        self.queue.borrow_mut().bring(cause, SystemTime::now());
+    }
+
     pub(crate) fn woke(&self) {
         self.queue.borrow_mut().woke(SystemTime::now());
     }

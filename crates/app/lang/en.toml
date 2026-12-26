@@ -251,7 +251,7 @@ hotkey-needed-mac = "{key} is needed in other apps; hold Control, Option or Comm
 hotkey-copies = "Other apps use this key to copy, cut or paste, and will no longer get it."
 hotkey-altgr = "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
 hotkey-shortcut = "Other apps lose this shortcut while Hoardling runs."
-hotkey-field = "The search field uses this key to edit, and will no longer get it in Hoardling."
+hotkey-field = "In a text field this key edits the text. Hoardling runs this command instead."
 
 [say.settings]
 network-theme = "Choose a local colour file. Waiting for a network drive could freeze the window."
@@ -614,8 +614,8 @@ csv = "CSV for spreadsheets"
 newest = "This is the newest backup that opens."
 newest-with-clips = "This is the newest backup that holds clips."
 before-loss = "This backup holds far more clips than the newest one, so it is probably from before clips were lost."
-no-backups = "No backups were found. Choose another file."
-none-opens = "None of these backups can be opened. Choose another file."
+no-backups = "No backups were found. Choose another folder or file."
+none-opens = "None of these backups can be opened. Choose another folder or file."
 none-without-password = "None of these backups can be opened without a password. Choose an encrypted one and enter the password it was made with."
 foreign = "Some files here are named like backups, but are links or belong to another account, so they are left out. If one is yours from another computer, make your account its owner."
 unreadable = "cannot be opened"
@@ -821,13 +821,14 @@ lost = "The system could not set {new}, and {old} stopped working. Restart Hoard
 not-released = "{keys} could not be released. Restart Hoardling to free the key."
 twice = "There are two hotkeys for {holder}. Only the first one works, so remove one."
 typing = "{keys} is needed for typing; hold Ctrl, Alt or Cmd with it."
+editing = "{keys} is needed for typing. Choose another key."
 enter = "{keys} only pastes, copies or opens."
 
 # The screen with the scripts.
 [say.scripts]
 change = "Change"
 list = "Scripts"
-empty = "A script can change, file or drop a clip when you copy it, paste it or ask for it. Add the example to see one, then change it as you like."
+empty = "A script can change or file a clip when you copy it, paste it or ask for it. Add the example to see one, then change it as you like."
 off = "Scripts are off, so none of them runs."
 run = "Run"
 edit = "Edit"
@@ -839,11 +840,11 @@ folder-text = "Opens the folder that holds your scripts."
 example = "Add the example"
 example-text = "Writes a small script into the folder that you can try on a clip."
 apply = "Change the clip"
-apply-text = "Changes the selected clip to what is shown here."
+apply-text = "Changes the clip as the question says."
 discard = "Leave it"
 discard-text = "Keeps the clip as it is."
 would-change = "“{name}” would change the clip like this."
-would-drop = "“{name}” would drop the clip."
+would-drop = "“{name}” would delete the clip."
 no-change = "“{name}” would change nothing."
 what-text = "Text"
 what-title = "Title"
@@ -861,11 +862,33 @@ without-text = "a clip without text"
 no-clip = "No clip is selected."
 meanwhile = "The clip has changed meanwhile, so nothing was done."
 switched-off = "off"
-line-endings = "Only the line endings change."
+line-endings = "In the text, only the line endings change."
+files-removed = "What is in the clip now, such as copied files, is removed."
+title-removed = "The title is removed."
+group-removed = "The group is removed."
+asked = "Clip: {name}"
+picture-removed = "The picture is removed."
+nothing-left = "Nothing is left in the clip."
+formatting-lost = "Only the plain text is kept, so the clip loses its formatting."
+blanks = "{what}: only the spaces at the start or end differ."
+deleted-meanwhile = "The clip was deleted meanwhile, so nothing was done."
+example-failed = "The example could not be written. Check that the folder of the scripts can be written to. {error}"
 
 [say.scripts.too-many-lines]
 one = "The text has too many lines to compare. It changes from {from} lines to {count} line."
 other = "The text has too many lines to compare. It changes from {from} to {count} lines."
+
+[say.scripts.text-new-long]
+one = "The clip gets a text of {count} line, too many to show."
+other = "The clip gets a text of {count} lines, too many to show."
+
+[say.scripts.too-many-same]
+one = "The text has too many lines to compare. It changes and keeps its {count} line."
+other = "The text has too many lines to compare. It changes and keeps its {count} lines."
+
+[say.scripts.too-many-from-one]
+one = "The text has too many lines to compare. It changes from 1 line to {count} line."
+other = "The text has too many lines to compare. It changes from 1 line to {count} lines."
 
 [say.scripts.use]
 copy = "on copy"
@@ -883,7 +906,7 @@ demand-programs = "Runs when you ask for it. Programs that it uses start at once
 [say.scripts.result]
 changed = "changed"
 unchanged = "no change"
-dropped = "dropped"
+dropped = "deleted"
 failed = "failed"
 running = "Running"
 kept = "left as it was"
@@ -891,7 +914,7 @@ kept = "left as it was"
 [say.scripts.fault]
 rename = "Rename the file so that its name ends in .rhai, not .rhai.txt."
 unreadable = "The file could not be read ({error}). Check that you may open it."
-too-many = "Only the first {most} scripts run. Remove some."
+too-many = "Only the first {most} scripts that are on run. Switch one off or remove one."
 too-large = "The file is larger than {most} KiB. Make it shorter."
 not-utf8 = "The file is not UTF-8 text. Save it as UTF-8."
 no-use = "The first line has to be // use: copy, // use: paste or // use: demand."
@@ -958,6 +981,7 @@ keep = "Cancel"
 keep-text = "Opens nothing and writes no file."
 open = "Open in {program}"
 open-text = "Writes the text to a file that anyone with access to it can read, until you finish editing."
+not-saved = "The text you changed is not saved yet, and Hoardling keeps it only until it quits. Edit the clip again to save it."
 
 [say.compare]
 lines = "Lines of both clips"
@@ -971,6 +995,7 @@ place = "Change {number} of {count}"
 removed = "Removed: {text}"
 added = "Added: {text}"
 changed = "Changed: {old}. Now: {new}"
+cut = "{text}, shortened"
 
 [say.qr]
 code = "QR code"
@@ -992,6 +1017,8 @@ too-many-lines = "These two texts have more than {most} lines together, which is
 rough = "The comparison took too long, so some equal lines may show as removed and added."
 no-code = "There is no text to show as a QR code."
 loses-formatting = "Saving keeps only the plain text, so this clip loses its formatting."
+empty = "An empty text is not saved, so this clip keeps the text it had."
+too-large = "A clip may have up to {most} MB, so this text is not saved yet. Shorten it, or raise “Maximum clip size”."
 
 [say.edit.found]
 one = "{count} found"
@@ -1039,6 +1066,12 @@ batch-file = "A batch file cannot edit clips. Choose the program itself in the s
 not-utf8 = "What you saved is not UTF-8 text, so the clip was not changed. Save it again as UTF-8. Your file is still here: {path}"
 not-png = "What you saved is not a PNG image, so the clip was not changed. Save it again as PNG. Your file is still here: {path}"
 too-large = "What you saved is larger than the maximum clip size, so the clip was not changed. Make it smaller and save it again. Your file is still here: {path}"
+not-stored = "What you saved could not be stored, so the clip was not changed. Save it again. Your file is still here: {path}"
+
+[say.external.left]
+one = "A file from editing in another program holds changes that the clip does not have, so it was not deleted. It is here: {files}"
+other = "{count} files from editing in another program hold changes that the clips do not have, so they were not deleted. They are here: {files}"
+
 
 [say.unlock]
 locked = "The history is locked. Type its password to open it."

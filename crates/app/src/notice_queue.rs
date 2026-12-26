@@ -215,6 +215,16 @@ impl NoticeQueue {
         self.stepped = next.map(|i| self.items[*i].notice.cause);
     }
 
+    /// In front of what comes first by its kind, for what the person has just tried. A question
+    /// that waits for its answer stays.
+    pub fn bring(&mut self, cause: Cause, now: SystemTime) {
+        self.advance(now);
+        let current = self.current().map(|i| self.items[i].notice.kind);
+        if current != Some(Kind::Question) {
+            self.stepped = Some(cause);
+        }
+    }
+
     pub fn set_visible(&mut self, visible: bool, now: SystemTime) {
         self.advance(now);
         self.visible = visible;
@@ -367,6 +377,18 @@ mod tests {
             Some(cause)
         })
         .collect()
+    }
+
+    #[test]
+    fn what_was_just_tried_goes_in_front_but_not_of_a_question() {
+        let other = notice(Cause::HistoryDamaged, Kind::Failure, "Damaged.");
+        let mut queue = queue([failure(), other]);
+        queue.bring(Cause::HistoryDamaged, at(0));
+        assert_eq!(shown(&mut queue, 0), Some(Cause::HistoryDamaged));
+        assert!(queue.put(question(), at(0)));
+        let asked = shown(&mut queue, 0);
+        queue.bring(Cause::HistoryDamaged, at(0));
+        assert_eq!(shown(&mut queue, 0), asked);
     }
 
     #[test]

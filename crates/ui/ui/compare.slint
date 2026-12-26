@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Help } from "describe.slint";
-import { Button, Label, QuietLabel } from "parts.slint";
+import { Button, Label, Notice, QuietLabel } from "parts.slint";
 import { ChangeRow, Changes } from "changes.slint";
 
 export global Compare {
@@ -93,14 +93,14 @@ export component CompareScreen inherits Rectangle {
         }
 
         if !Compare.note.is-empty: HorizontalLayout {
-            padding-left: Theme.edge;
+            // The words begin at the edge.
+            padding-left: Theme.edge - Theme.gap;
             padding-right: 2 * Theme.gap;
             padding-bottom: Theme.gap;
 
-            QuietLabel {
+            Notice {
                 text: Compare.note;
-                color: Theme.text;
-                wrap: word-wrap;
+                fresh: true;
             }
         }
 
@@ -128,6 +128,7 @@ export component CompareScreen inherits Rectangle {
             QuietLabel {
                 horizontal-stretch: 1;
                 text: Compare.place(Compare.present, Compare.changes.length);
+                accessible-label: lines.said.is-empty ? self.text : self.text + ". " + lines.said;
                 accessible-live-region: polite;
             }
 

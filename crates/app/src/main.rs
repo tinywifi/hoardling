@@ -10,7 +10,7 @@ use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
 use hoardling_core::{Error, Opened};
-use hoardling_sys::autostart;
+use hoardling_sys::{autostart, notice};
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
@@ -188,7 +188,7 @@ fn start(
         }
     }
     if hidden {
-        view.start_hidden();
+        view.start_hidden(notice::show);
     } else {
         view.open();
     }

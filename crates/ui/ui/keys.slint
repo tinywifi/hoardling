@@ -39,6 +39,15 @@ export global KeyList {
     // What stands in the search field of the frame.
     in property <string> typed;
     in-out property <int> current;
+    out property <KeyRow> marked: self.rows[self.current];
+    // For the footer. Nothing is confirmed while `fresh`: a change was made just now, and the
+    // frame reads it for the keys that it takes itself.
+    in-out property <bool> fresh;
+    out property <bool> can-record: self.recording.is-empty && self.rows.length > 0;
+    out property <bool> can-remove: self.can-record && (!self.marked.key.is-empty || self.marked.broken);
+    out property <bool> can-reset: self.can-record && self.marked.changed;
+    // The marked row is another one, or says something else.
+    callback marked-changed();
 
     // The id of the row that records. Empty if none does.
     in property <string> recording;
@@ -222,16 +231,13 @@ component Line inherits VerticalLayout {
 export component KeysScreen inherits Rectangle {
     public function open() { scope.focus(); }
 
-    // A change of a key was made just now, so nothing is confirmed yet. The frame reads it for
-    // the keys that it takes itself.
-    out property <bool> fresh: calm.fresh;
-
     // For the footer of the frame.
     out property <bool> recording: !KeyList.recording.is-empty;
-    out property <bool> can-record: !root.recording && KeyList.rows.length > 0;
-    property <KeyRow> marked: KeyList.rows[KeyList.current];
-    out property <bool> can-remove: root.can-record && (!root.marked.key.is-empty || root.marked.broken);
-    out property <bool> can-reset: root.can-record && root.marked.changed;
+    property <KeyRow> marked: KeyList.marked;
+    changed marked => { KeyList.marked-changed(); }
+    property <bool> fresh: calm.fresh;
+    changed fresh => { KeyList.fresh = root.fresh; }
+    init => { KeyList.fresh = calm.fresh; }
 
     background: Theme.surface;
 
@@ -296,7 +302,7 @@ export component KeysScreen inherits Rectangle {
             root.go(0);
         } else if Keys.alone(event) && event.text == Key.End {
             root.go(root.count - 1);
-        } else if Keys.remove(event) && root.can-remove {
+        } else if Keys.remove(event) && KeyList.can-remove {
             if !event.repeat {
                 calm.restart();
                 KeyList.remove(row.id, row.key);
