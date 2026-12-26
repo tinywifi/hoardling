@@ -6,7 +6,7 @@ use hoardling::data_folder::HISTORY;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
 use hoardling::settings::{self, Settings};
-use hoardling::startup::{self, first_or_sent, open_history};
+use hoardling::startup::{self, Rights, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
 use hoardling_core::{Error, Opened};
 use hoardling_sys::{autostart, notice, rights};
@@ -55,8 +55,12 @@ fn main() -> ExitCode {
         }
         _ => first_or_sent(&dir, &command),
     };
+    let ((first, notice), rights) = match &command {
+        Command::Start { .. } | Command::Show => startup::ask_for_rights((first, notice), hidden),
+        _ => ((first, notice), Rights::default()),
+    };
     let answer = match first {
-        Ok((server, dir)) if starts => return run(dir, server, hidden, notice),
+        Ok((server, dir)) if starts => return run(dir, server, hidden, notice, rights),
         Ok(_) if command == Command::Hide => Ok(Vec::new()),
         Ok(_) => Err("Hoardling is not running".into()),
         Err(answer) => answer,
@@ -78,7 +82,13 @@ fn together(why: Option<&String>, notice: Option<&String>) -> String {
 }
 
 /// `folder` is the one that `instance::claim` gave. Nothing may be read or written elsewhere.
-fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) -> ExitCode {
+fn run(
+    folder: PathBuf,
+    server: Server,
+    hidden: bool,
+    notice: Option<String>,
+    rights: Rights,
+) -> ExitCode {
     log::keep_in(&folder);
     // The system's icons and hotkeys need an event loop that is running.
     let started = slint::spawn_local(async move {
@@ -88,7 +98,7 @@ fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) ->
             folder.join(HISTORY),
             Instant::now() + patience,
             move |opened| {
-                let started = start(&folder, hidden, opened, notice.as_deref());
+                let started = start(&folder, hidden, opened, notice.as_deref(), rights);
                 // It may exist only this once.
                 follow(
                     started.map_err(|why| together(Some(&why), notice.as_ref())),
@@ -151,6 +161,7 @@ fn start(
     hidden: bool,
     opened: Result<Opened, Error>,
     notice: Option<&str>,
+    rights: Rights,
 ) -> Result<Arc<Gate>, String> {
     let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
     let loaded = Settings::load(dir);
@@ -164,6 +175,7 @@ fn start(
     if let Some(notice) = notice {
         view.tell(notice);
     }
+    view.on_rights(rights);
     if let Some(old) = opened.recovered_from {
         view.tell(&format!(
             "The history was damaged, so this is a new one. The damaged file is now {}.",

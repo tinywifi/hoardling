@@ -45,6 +45,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{io, mem};
+use system::System;
+
+mod system;
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -199,7 +202,8 @@ pub struct Gate {
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
     platform: Box<dyn Platform>,
-    post: Rc<dyn Fn(Call)>,
+    system: System,
+    post: Arc<dyn Fn(Call) + Send + Sync>,
     /// Where the settings are saved.
     dir: PathBuf,
     loaded: RefCell<Loaded>,
@@ -308,7 +312,7 @@ impl View {
         store: Store,
         loaded: Loaded,
         platform: Box<dyn Platform>,
-        post: impl Fn(Call) + Clone + Send + 'static,
+        post: impl Fn(Call) + Clone + Send + Sync + 'static,
     ) -> io::Result<Rc<View>> {
         let lang = language(&loaded.settings);
         let recording = Arc::new(Recording::new(&loaded, lang.clone()));
@@ -325,7 +329,8 @@ impl View {
         let clipboard = clipboard::spawn(platform.clipboard(), recording, jobs.clone(), done)?;
         let view = Rc::new(View {
             platform,
-            post: Rc::new(later),
+            system: System::default(),
+            post: Arc::new(later),
             dir: dir.to_path_buf(),
             gate: Arc::new(Gate {
                 control_on: AtomicBool::new(loaded.settings.command_line),
@@ -458,6 +463,7 @@ impl View {
             self.previewed.take();
             self.preview();
         }
+        self.follow_system(&old, &settings, saved.is_ok());
         self.send(Job::Settings(Box::new(settings)));
         self.follow(News::Settings);
         saved.is_ok()

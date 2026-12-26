@@ -1,9 +1,11 @@
 use crate::cli::Command;
 use crate::data_folder::HISTORY;
 use crate::instance::{self, Answer, Claim, Client, Server};
+use crate::log;
+use crate::settings::Settings;
 use crate::update::{Fetch, Update, UpdateError, latest};
 use hoardling_core::{Opened, Store};
-use hoardling_sys::rights::Starter;
+use hoardling_sys::rights::{self, Ended, Starter};
 use hoardling_sys::{Error, volume};
 use slint::Timer;
 use std::fs::{self, OpenOptions};
@@ -59,6 +61,78 @@ pub fn take_over(dir: &Path, old: impl Fn() -> Starter, limit: Duration) -> Firs
     // Another start may have been faster.
     let (first, told) = first_or_sent(dir, &Command::Start { hidden: false });
     (first, notice.or(told))
+}
+
+/// Asks for administrator rights at a start if the person wants them, before the history is opened.
+/// The answer is that of `take_over`: this copy goes on, or it ends because the new one has the place.
+pub fn ask_for_rights(first: First, hidden: bool) -> (First, Rights) {
+    // The person has to read that others could change the folder, before anything from it runs with
+    // these rights.
+    let (Ok((server, place)), None) = first else {
+        return (first, Rights::default());
+    };
+    let wanted = Settings::load(&place).settings.elevated_mode;
+    let can = rights::can_elevate();
+    let elevation = elevation(wanted, instance::elevated(), false, can, hidden);
+    let (first, prompt) = if elevation == Elevation::Restart {
+        let (first, prompt) = make_way(server, place, rights::start_elevated, WAIT_FOR_NEW);
+        (first, Some(prompt))
+    } else {
+        ((Ok((server, place)), None), None)
+    };
+    let elevation = Some(elevation);
+    (first, Rights { elevation, prompt })
+}
+
+/// Lets go of the place for the new copy, and ends only when somebody has it.
+fn make_way(
+    server: Server,
+    place: PathBuf,
+    ask: impl FnOnce(&[&str]) -> Result<Option<Ended>, Error>,
+    limit: Duration,
+) -> (First, Prompt) {
+    let ended = match ask_with_args(&place, ask) {
+        Ok(ended) => ended,
+        Err(prompt) => return ((Ok((server, place)), None), prompt),
+    };
+    drop(server);
+    let until = Instant::now() + limit;
+    let prompt = loop {
+        thread::sleep(LOOK);
+        if has_ended(&ended) {
+            break Prompt::Ended;
+        }
+        if matches!(instance::running(&place), Ok(Some(_))) {
+            return ((Err(Ok(Vec::new())), None), Prompt::Running);
+        }
+        if Instant::now() >= until {
+            break Prompt::Failed;
+        }
+    };
+    // Another start may have been faster, so there is no other way back to the history.
+    let first = first_or_sent(&place, &Command::Start { hidden: false });
+    (first, prompt)
+}
+
+/// `ask` is `rights::start_elevated`.
+pub(crate) fn ask_with_args(
+    data: &Path,
+    ask: impl FnOnce(&[&str]) -> Result<Option<Ended>, Error>,
+) -> Result<Ended, Prompt> {
+    let args = restart_args(data, std::process::id()).ok_or(Prompt::Failed)?;
+    match ask(&args.each_ref().map(String::as_str)) {
+        Ok(Some(ended)) => Ok(ended),
+        Ok(None) => Err(Prompt::Declined),
+        Err(e) => {
+            log::note("administrator", &e.to_string());
+            Err(Prompt::Failed)
+        }
+    }
+}
+
+/// Also when nobody can tell: this copy stays then.
+pub(crate) fn has_ended(new: &Ended) -> bool {
+    !matches!(new(), Ok(false))
 }
 
 /// `instance::claim` for a folder on a drive that is known to be here. The error is for the person.
@@ -403,11 +477,15 @@ pub fn restart_args(data: &Path, old: u32) -> Option<[String; 3]> {
     Some([RESTARTED.to_string(), data, old.to_string()])
 }
 
-/// How long the old copy watches the new one before it leaves.
+/// How long the old copy watches the new one before it leaves, when the switch was just turned on.
+/// Its history is open then, so the new one cannot have the place before that.
 pub const WATCH_NEW: Duration = Duration::from_secs(5);
 
 /// How long the new copy waits for the old one to leave.
 pub const WAIT_FOR_OLD: Duration = Duration::from_secs(60);
+
+/// How long the old copy waits at its start for the new one to take the place.
+const WAIT_FOR_NEW: Duration = Duration::from_secs(30);
 
 pub const OLD_STAYS: &str = "The Hoardling that was running does not close, so the administrator copy did not start. Quit it and start Hoardling again.";
 
@@ -416,14 +494,32 @@ pub const ELEVATED_UNTIL_QUIT: &str = "Hoardling keeps its administrator rights 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prompt {
-    /// Accepted, and the new copy is still there after `WATCH_NEW`, or Windows
-    /// gave no handle to watch it.
+    /// Accepted, and the new copy has the place, or is still there after `WATCH_NEW`,
+    /// also when Windows gave no handle to watch it.
     Running,
-    /// Accepted, but the new copy ended within `WATCH_NEW`, also because it
-    /// runs under another account.
+    /// Accepted, but the new copy ended before that, also because it runs under
+    /// another account.
     Ended,
     Declined,
     Failed,
+}
+
+/// What became of the wish for administrator rights, for the status screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rights {
+    pub elevation: Option<Elevation>,
+    pub prompt: Option<Prompt>,
+}
+
+impl Rights {
+    /// What the person reads after the start. That the mode is not offered is said beside its switch.
+    pub fn note(self) -> Option<&'static str> {
+        match (self.prompt, self.elevation) {
+            (Some(prompt), _) => after_prompt(prompt, false).note,
+            (None, Some(Elevation::NotAtLogin)) => Elevation::NotAtLogin.note(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -524,7 +620,7 @@ const UPDATE_FILE: &str = "update-check";
 
 pub const UPDATE_OLDER: &str = "The update server sent an older release than before, so it was not used. If this stays, look for a new version on the Hoardling project page.";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checked {
     UpToDate,
     Newer(Update),
@@ -534,8 +630,9 @@ pub enum Checked {
     Failed(String),
 }
 
-/// `None` when no check is due, and then nothing is fetched. Blocks, so call it
-/// from the worker when it is idle. It downloads only the release information.
+/// `None` when no check is due, and then nothing is fetched. Blocks for as long as
+/// the server takes, so call it from a thread of its own: the worker has the history
+/// to look after. It downloads only the release information.
 ///
 /// shortcut: one signed release with a date far ahead makes all later ones
 /// `Older`, and `Newer` is forgotten at a restart. Keep the newer version in the
@@ -671,6 +768,7 @@ mod tests {
     use crate::data_folder::tests::{not_tested, open_up};
     use minisign::{KeyAlgorithm, KeyPair};
     use std::cell::Cell;
+    use std::sync::{Arc, Mutex};
 
     fn os(text: &str) -> Error {
         Error::Os(text.into())
@@ -856,6 +954,102 @@ mod tests {
         assert_eq!(ends_with(refused), Some(Ok(Vec::new())));
         let alone = ends_with(take_over(dir.path(), || Starter::Ended, SOON));
         assert!(alone.unwrap().is_err());
+    }
+
+    fn held(dir: &Path) -> (Server, PathBuf) {
+        first_or_sent(dir, &Command::Show).0.unwrap()
+    }
+
+    #[test]
+    fn the_old_copy_ends_only_when_the_new_one_has_the_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, place) = held(dir.path());
+        let taken = Arc::new(Mutex::new(None));
+        let new = taken.clone();
+        let (first, prompt) = make_way(
+            server,
+            place,
+            |args| {
+                assert_eq!(args[0], RESTARTED);
+                assert_eq!(args[2], std::process::id().to_string());
+                let data = PathBuf::from(args[1]);
+                thread::spawn(move || {
+                    // Slow to start.
+                    thread::sleep(3 * LOOK);
+                    let first = take_over(&data, || Starter::StillRunning, SOON);
+                    new.lock().unwrap().replace(first.0.unwrap());
+                });
+                Ok(Some(Box::new(|| Ok(false))))
+            },
+            SOON,
+        );
+        assert_eq!(
+            (ends_with(first), prompt),
+            (Some(Ok(Vec::new())), Prompt::Running)
+        );
+        assert!(instance::running(dir.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_old_copy_goes_on_with_the_place_when_there_is_no_new_one() {
+        let gone: [(Result<Option<Ended>, Error>, Prompt); 5] = [
+            (Ok(None), Prompt::Declined),
+            (Err(os("no")), Prompt::Failed),
+            (Ok(Some(Box::new(|| Ok(true)))), Prompt::Ended),
+            (Ok(Some(Box::new(|| Err(os("no handle"))))), Prompt::Ended),
+            // It is there and never gets that far.
+            (Ok(Some(Box::new(|| Ok(false)))), Prompt::Failed),
+        ];
+        for (asked, want) in gone {
+            let dir = tempfile::tempdir().unwrap();
+            let (server, place) = held(dir.path());
+            let ((first, _), prompt) = make_way(server, place, |_| asked, Duration::ZERO);
+            assert_eq!(prompt, want);
+            let (_server, place) = first.unwrap();
+            let next = instance::claim(&place).unwrap().0;
+            assert!(matches!(next, Claim::Running(_)), "{want:?}");
+        }
+    }
+
+    #[test]
+    fn the_old_copy_hands_over_when_a_third_one_was_faster() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, place) = held(dir.path());
+        let third = dir.path().to_path_buf();
+        let ended = move || {
+            let (server, _) = held(&third);
+            let echo = |command: Command| Ok(command.name().into());
+            server.listen(|| false, echo).unwrap();
+            Ok(true)
+        };
+        let asked = |_: &[&str]| Ok(Some(Box::new(ended) as Ended));
+        let (first, prompt) = make_way(server, place, asked, SOON);
+        assert_eq!(prompt, Prompt::Ended);
+        assert_eq!(ends_with(first), Some(Ok(b"start".into())));
+    }
+
+    #[test]
+    fn a_folder_that_was_open_is_told_before_anything_runs_as_administrator() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = (Ok(held(dir.path())), Some("It was open.".to_string()));
+        let ((first, notice), rights) = ask_for_rights(first, false);
+        assert!(first.is_ok() && notice.is_some());
+        assert_eq!(rights, Rights::default());
+    }
+
+    #[test]
+    fn a_start_tells_what_became_of_the_rights() {
+        let after = |elevation, prompt| {
+            let elevation = Some(elevation);
+            Rights { elevation, prompt }.note()
+        };
+        assert_eq!(after(Elevation::GoOn, None), None);
+        assert_eq!(after(Elevation::NotOffered, None), None);
+        let at_login = after(Elevation::NotAtLogin, None).unwrap();
+        assert!(at_login.contains("at login"));
+        for prompt in [Prompt::Declined, Prompt::Ended, Prompt::Failed] {
+            assert!(after(Elevation::Restart, Some(prompt)).is_some());
+        }
     }
 
     // As one to a drive that is not connected.

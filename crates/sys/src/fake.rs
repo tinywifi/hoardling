@@ -3,6 +3,7 @@
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
 use crate::clipboard::{Taken, assemble, reads_for_all};
+use crate::rights::Ended;
 use crate::{
     Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
 };
@@ -59,6 +60,9 @@ struct State {
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
     calls: Vec<&'static str>,
+    /// The answer to the question for administrator rights, if this account can have them.
+    accepts: Option<bool>,
+    new_copy_ended: bool,
 }
 
 /// Nothing ever happens on this one, but the window can be tried.
@@ -109,6 +113,17 @@ impl Fake {
     /// Makes that many writes find the clipboard in use.
     pub fn keep_busy(&self, writes: u32) {
         self.state().busy = writes;
+    }
+
+    /// Makes this an account that can get administrator rights. This is what the person answers when
+    /// they are asked for them.
+    pub fn offer_rights(&self, accept: bool) {
+        self.state().accepts = Some(accept);
+    }
+
+    /// Stands in for the end of the copy that was started with these rights.
+    pub fn end_new_copy(&self) {
+        self.state().new_copy_ended = true;
     }
 
     /// Makes every call with this name fail.
@@ -217,6 +232,17 @@ impl Platform for Fake {
         } else {
             "stay out of login"
         })
+    }
+
+    fn can_elevate(&self) -> bool {
+        self.state().accepts.is_some()
+    }
+
+    fn start_elevated(&self, _: &[&str]) -> Result<Option<Ended>, Error> {
+        self.try_to("start_elevated")?;
+        let accepted = self.state().accepts == Some(true);
+        let fake = self.clone();
+        Ok(accepted.then(|| Box::new(move || Ok(fake.state().new_copy_ended)) as Ended))
     }
 
     fn release_memory(&self) {
