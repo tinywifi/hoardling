@@ -372,7 +372,6 @@ pub(super) fn begin_anew(view: &Rc<View>) {
     let Some(running) = Running::begin(view) else {
         return;
     };
-    view.held.borrow_mut().closed = true;
     tell(view, "running", &[]);
     let path = view.dir.join(HISTORY);
     view.send(Job::Reopen(Box::new(move || {

@@ -48,7 +48,7 @@ pub(crate) struct Held {
     pub recovers: bool,
     /// The end before this start cut off work on the history.
     pub ended_early: bool,
-    /// The history is closed for a moment, or for good.
+    /// The history is closed for good.
     pub closed: bool,
     pub rescued: Option<recovery::Rescued>,
 }
