@@ -587,13 +587,28 @@ impl Store {
         }
     }
 
-    /// For after [`Changed::closed`]. Does nothing if the history is open.
+    /// For after [`Changed::closed`]. Does nothing if the history is open. If
+    /// another Hoardling has changed the encryption in the meantime, this gives
+    /// [`Error::NeedsPassword`] or [`Error::NotEncrypted`]. Drop the store then,
+    /// and go on as after [`Store::open`].
     pub fn open_again(&mut self) -> Result<(), Error> {
         let Some(path) = self.conn.path().filter(|_| !self.conn.is_open()) else {
             return Ok(());
         };
         // Not with `open`: a history that was open a moment ago is not set aside.
-        let _alone = clean_up(path)?;
+        let (found, _alone) = clean_up(path)?;
+        // Another Hoardling can have changed the encryption since. That is no damage.
+        match (found, self.conn.key()) {
+            (Found::Encrypted, None) => {
+                return Err(Error::NeedsPassword {
+                    found,
+                    recovered_from: None,
+                    plain_copy: lock::plain_copy(path),
+                });
+            }
+            (Found::Plain, Some(_)) if has_content(path) => return Err(Error::NotEncrypted),
+            _ => {}
+        }
         self.conn.open_again().map_err(by_kind)?;
         if let Some(key) = self.conn.key() {
             lock::delete_copies(path, key);

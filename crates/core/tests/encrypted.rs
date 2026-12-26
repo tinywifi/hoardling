@@ -1251,6 +1251,42 @@ fn a_lock_file_that_cannot_be_opened_does_not_shut_the_history() {
     assert_eq!(store.recent(1000, None).unwrap().len() as i64, CLIPS);
 }
 
+// It was closed for a change that was refused, and then the other one made the change.
+#[test]
+fn a_store_that_is_closed_while_another_hoardling_changes_it_does_not_call_it_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    fs::write(&path, &sample().plain).unwrap();
+    let mut store = Store::open(&path).unwrap().store;
+    let lock_file = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("clips.db.lock"))
+        .unwrap();
+    let other = lock::hold_lock(lock_file).unwrap();
+    let done = store.encrypt(PASSWORD);
+    assert!(matches!(done.refused, Some(LockError::InUse)));
+    assert!(matches!(done.closed, Some(Error::Lock(LockError::InUse))));
+    drop(other);
+    let key = lock::encrypt(&path, PASSWORD).unwrap();
+
+    let said = store.open_again().err();
+    assert!(
+        matches!(said, Some(Error::NeedsPassword { .. })),
+        "{said:?}"
+    );
+
+    // The same the other way round.
+    drop(store);
+    let mut store = Store::open_with(&path, &key).unwrap().store;
+    let lock_file = fs::File::open(dir.path().join("clips.db.lock")).unwrap();
+    let other = lock::hold_lock(lock_file).unwrap();
+    assert!(store.decrypt().closed.is_some());
+    drop(other);
+    lock::decrypt(&path, &key).unwrap();
+    let said = store.open_again().err();
+    assert!(matches!(said, Some(Error::NotEncrypted)), "{said:?}");
+}
+
 // The limit does what a quota does: SQLite only says "disk I/O error" for it.
 #[cfg(unix)]
 #[test]
