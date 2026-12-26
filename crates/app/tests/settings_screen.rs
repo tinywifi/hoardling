@@ -186,10 +186,11 @@ impl Fixture {
     /// From now on no change of the settings can be saved, or it can again.
     fn hold_file(&self, held: bool) {
         let path = self.app.dir.path().join("settings.toml");
+        // It can be there or not, and be either of the two.
         let _ = fs::remove_file(&path);
-        match held {
-            true => fs::create_dir(path).unwrap(),
-            false => fs::remove_dir(path).unwrap(),
+        let _ = fs::remove_dir(&path);
+        if held {
+            fs::create_dir(path).unwrap();
         }
     }
 
@@ -1350,7 +1351,8 @@ fn the_next_number_answers_no_question() {
     assert_eq!(fixture.settings().max_clips, Some(60));
 
     // Tab and Shift+Tab pass over the one that deletes.
-    fixture.settle();
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
     fixture.enter("5");
     fixture.settle();
     fixture.press(Key::Tab);
