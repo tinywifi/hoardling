@@ -1358,10 +1358,19 @@ fn a_scrolled_list_stays_until_the_person_goes_on() {
 }
 
 #[test]
+fn sheet_keeps_the_scrolling_rows_clear_of_the_search_field() {
+    let fixture = Fixture::new(clips(100));
+    fixture.scroll(100.0, 200.0, -105.0);
+    let field = ElementHandle::find_by_element_id(&fixture.window, "SheetSearch::field")
+        .next()
+        .unwrap();
+    assert!(fixture.list().0 > field.absolute_position().y + field.size().height);
+}
+
+#[test]
 fn the_scroll_marks_can_be_dragged() {
     let fixture = Fixture::new(clips(1000));
-    // The open row lies over the mark.
-    fixture.window.set_selected(6);
+    fixture.window.set_selected(0);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     fixture.window.set_preview(PreviewData {
         kind: PreviewKind::Prose,
@@ -1405,13 +1414,15 @@ fn the_scroll_marks_can_be_dragged() {
 #[test]
 fn a_dragged_mark_stays_where_it_was_gripped() {
     let fixture = Fixture::new(clips(1000));
-    // The open row lies over the mark.
-    fixture.window.set_selected(6);
+    fixture.window.set_selected(0);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     let mut found = ElementHandle::find_by_element_id(&fixture.window, "ScrollMark::mark");
     let mark = found.next().unwrap();
     let from = mark.absolute_position();
     let middle = LogicalPosition::new(from.x + 1.0, from.y + mark.size().height / 2.0);
+    let open = &fixture.built_rows()[0];
+    let top = open.absolute_position().y;
+    assert!((top..top + open.size().height).contains(&middle.y));
     let to = LogicalPosition::new(middle.x, middle.y + 100.0);
     mark.mock_drag(to, PointerEventButton::Left);
     assert!((mark.absolute_position().y - from.y - 100.0).abs() < 1.0);
