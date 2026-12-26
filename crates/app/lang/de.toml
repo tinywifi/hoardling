@@ -621,15 +621,6 @@ text = "Trennt den Text dort, wo ein regulärer Ausdruck passt, entfernt den pas
 [help.text-chain]
 label = "Mehrere Schritte auf einmal"
 text = "Führt Textwerkzeuge nacheinander aus, in einer Reihenfolge, die Sie unter einem Namen speichern. Schlägt eines fehl, wird es genannt und nichts geändert."
-[help.text-strip-trackers]
-label = "Tracker aus Links entfernen"
-text = "Fügt den Text ohne die bekannten Tracking-Parameter in seinen Links ein. Der Eintrag bleibt, wie er ist."
-[help.text-split-lines]
-label = "In Zeilen teilen"
-text = "Macht aus jeder Zeile einen neuen Eintrag. Der alte bleibt, wie er ist."
-[help.text-split-pattern]
-label = "Mit einem Muster teilen"
-text = "Fragt nach einem regulären Ausdruck und macht aus jedem Teil zwischen seinen Treffern einen neuen Eintrag. Der alte bleibt, wie er ist."
 [help.insert-guid]
 label = "GUID einfügen"
 text = "Fügt eine neue zufällige Kennung ein."
