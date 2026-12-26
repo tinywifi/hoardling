@@ -9,7 +9,7 @@ use crate::view::View;
 use crate::worker::Job;
 use hoardling_core::clean::{Action, Cleaner, Rule};
 use hoardling_core::transform::{SplitError, guid, split_lines, split_pattern, timestamp};
-use hoardling_core::{App, Capture, Format, Kind, Origin, Row};
+use hoardling_core::{App, ClipId, Kind, Row};
 use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
@@ -79,8 +79,8 @@ const OTHERS: [Command; 6] = [
         id: "text-split-lines",
         applies: one_text,
         run: |view, here| {
-            with_text(view, here, |view, text| {
-                if let Err(e) = split(view, split_lines(&text)) {
+            with_text(view, here, |view, from, text| {
+                if let Err(e) = split(view, from, split_lines(&text)) {
                     view.tell(&e);
                 }
             });
@@ -153,7 +153,7 @@ fn stamp(format: &str, now: i64) -> String {
 }
 
 /// The plain text of the one clip, once the history has given it.
-fn with_text(view: &Rc<View>, here: &Here, then: fn(&Rc<View>, String)) {
+fn with_text(view: &Rc<View>, here: &Here, then: fn(&Rc<View>, ClipId, String)) {
     let Some(id) = here.clips.first().map(|row| row.id) else {
         return;
     };
@@ -162,7 +162,7 @@ fn with_text(view: &Rc<View>, here: &Here, then: fn(&Rc<View>, String)) {
         let plain = formats.into_iter().find(|f| f.name == "text/plain");
         let plain = plain.and_then(|f| String::from_utf8(f.data).ok());
         Box::new(move |view| match plain {
-            Some(text) => then(view, text),
+            Some(text) => then(view, id, text),
             None => view.tell(&view.lang().say("text-tools.no-text", &[])),
         })
     })));
@@ -172,46 +172,21 @@ pub(crate) fn paste_text(view: &Rc<View>, text: String) {
     view.paste_text(text);
 }
 
-/// New clips, the first one on top. Nothing that the rules leave out gets into the history.
-pub(crate) fn add_clips(view: &Rc<View>, texts: Vec<String>) {
+/// New clips of texts made from the clip `from`, the first one on top. Nothing that the rules
+/// leave out gets into the history.
+pub(crate) fn add_clips(view: &Rc<View>, from: ClipId, texts: Vec<String>) {
     if texts.is_empty() {
         return;
     }
-    let recording = Recording::new(&view.loaded(), view.lang());
-    let mut kept = Vec::new();
-    for text in texts.into_iter().rev() {
-        match recording.judge_text(&text) {
-            Ok(()) => kept.push(text),
-            Err(why) => why.iter().for_each(|why| view.tell(why)),
-        }
-    }
-    view.send(Job::With(Box::new(move |store| {
-        let at = now_ms();
-        let mut failed = None;
-        for (n, text) in kept.into_iter().enumerate() {
-            let added = store.add(&Capture {
-                formats: vec![Format {
-                    name: "text/plain".into(),
-                    data: text.into_bytes(),
-                }],
-                source_app: None,
-                // Apart, so that their order holds.
-                at: at + n as i64,
-                origin: Origin::default(),
-            });
-            failed = added.err().or(failed);
-        }
-        Box::new(move |view| {
-            if let Some(e) = failed {
-                let why = e.to_string();
-                view.tell(&view.lang().say("text-tools.not-saved", &[("why", &why)]));
-            }
-            view.follow(crate::screens::News::Clips);
-        })
-    })));
+    let recording = Arc::new(Recording::new(&view.loaded(), view.lang()));
+    view.send(Job::Make {
+        from,
+        texts,
+        recording,
+    });
 }
 
-fn strip_trackers(view: &Rc<View>, text: String) {
+fn strip_trackers(view: &Rc<View>, _: ClipId, text: String) {
     let rule = Rule {
         action: Action::StripTrackers,
         app: None,
@@ -223,16 +198,20 @@ fn strip_trackers(view: &Rc<View>, text: String) {
 }
 
 /// Makes a clip of each part. With the reason if the text cannot be split.
-fn split(view: &Rc<View>, parts: Result<Vec<&str>, SplitError>) -> Result<(), String> {
+fn split(
+    view: &Rc<View>,
+    from: ClipId,
+    parts: Result<Vec<&str>, SplitError>,
+) -> Result<(), String> {
     let parts = parts.map_err(|e| {
         let why = e.to_string();
         view.lang().say("text-tools.not-split", &[("why", &why)])
     })?;
-    add_clips(view, parts.into_iter().map(String::from).collect());
+    add_clips(view, from, parts.into_iter().map(String::from).collect());
     Ok(())
 }
 
-fn ask_for_pattern(view: &Rc<View>, text: String) {
+fn ask_for_pattern(view: &Rc<View>, from: ClipId, text: String) {
     let lang = view.lang();
     let label = lang.say("text-tools.split-here", &[]);
     view.choose(
@@ -241,6 +220,6 @@ fn ask_for_pattern(view: &Rc<View>, text: String) {
             true => Vec::new(),
             false => vec![answer("split", &label, "")],
         },
-        move |view, _, pattern| split(view, split_pattern(&text, pattern)),
+        move |view, _, pattern| split(view, from, split_pattern(&text, pattern)),
     );
 }

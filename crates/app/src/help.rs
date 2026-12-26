@@ -223,7 +223,7 @@ pub const ALL: &[Entry] = &[
     command(Area::TextTools, "text-base64-decode", "Decode base64", "Turns base64 back into text, or tells you that it is not valid base64 or does not hold text."),
     command(Area::TextTools, "text-url-encode", "Encode for a web address", "Encodes the text so that it can be one value inside a web address, with signs such as a slash or an ampersand encoded too."),
     command(Area::TextTools, "text-url-decode", "Decode a web address", "Turns codes such as %20 back into characters; a + stays a +."),
-    command(Area::TextTools, "text-strip-trackers", "Remove trackers from links", "Removes known tracking parameters such as utm_source from web addresses."),
+    command(Area::TextTools, "text-strip-trackers", "Remove trackers from links", "Pastes the text without known tracking parameters such as utm_source in its links. The clip is not changed, and formatting is not pasted."),
     command(Area::TextTools, "text-split-lines", "Split into lines", "Makes a separate clip of every line that holds more than spaces. If that would be more than 1,000 clips, nothing is made."),
     command(Area::TextTools, "text-split-pattern", "Split by a pattern", "Cuts the text where a regular expression matches, drops the matched text and makes a clip of each part that is not blank. If that would be more than 1,000 clips, nothing is made."),
     setting(Area::TextTools, "text-chain", "Several steps in one", "Runs text tools one after another, in an order you save under a name. If one of them fails, it is named and nothing changes.", Control::List),

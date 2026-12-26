@@ -4,7 +4,7 @@ mod desk;
 
 use desk::{App, HOTKEY, settle};
 use hoardling::settings::{PatternRule, Settings, TextChain};
-use hoardling::{Rules, Screen, TextTools};
+use hoardling::{RuleSpot, Rules, Screen, TextTools};
 use hoardling_core::Store;
 use hoardling_sys::fake::Fake;
 use i_slint_backend_testing::mock_elapsed_time;
@@ -195,6 +195,8 @@ fn leaving_the_screens_keeps_no_text_of_theirs() {
     });
     open(&app, Screen::Clips);
     assert_eq!(result(&app), "");
+    let window = app.window();
+    assert_eq!(window.global::<TextTools>().get_original().text, "");
     assert_eq!(
         app.window().global::<TextTools>().get_tools().row_count(),
         0
@@ -203,6 +205,7 @@ fn leaving_the_screens_keeps_no_text_of_theirs() {
     open(&app, Screen::Clips);
     let rules = app.window();
     assert_eq!(rules.global::<Rules>().get_kinds().row_count(), 0);
+    assert_eq!(rules.global::<Rules>().get_lists().row_count(), 0);
 }
 
 /// One for clean-up without its replacement would remove what it finds, so it waits.
@@ -318,4 +321,61 @@ fn removing_an_own_tool_is_saved() {
     let tools = window.global::<TextTools>();
     tools.invoke_removed("text-chain:Mine".into());
     assert_eq!(app.view.settings().text_chain, []);
+}
+
+/// The formats of the newest clip, by pasting it.
+fn formats_of_the_top_clip(app: &App) -> Vec<String> {
+    open(app, Screen::Clips);
+    hit(app, Key::Return);
+    app.until("the paste", |app| app.fake.calls().contains(&"paste"));
+    app.fake.written().into_iter().map(|f| f.name).collect()
+}
+
+#[test]
+fn a_new_clip_of_an_unchanged_result_keeps_the_formats_of_its_source() {
+    let app = App::open_with(&["abc"]);
+    tool(&app, "text-trim");
+    app.until("the result", |app| {
+        app.view.shown() == Screen::Text && result(app) == "abc"
+    });
+    hit_new_clip(&app);
+    app.wait();
+    assert_eq!(formats_of_the_top_clip(&app), ["text/plain", "text/html"]);
+}
+
+#[test]
+fn splitting_a_clip_of_one_line_keeps_its_formats() {
+    let app = App::open_with(&["abc"]);
+    tool(&app, "text-split-lines");
+    app.wait();
+    app.wait();
+    assert_eq!(formats_of_the_top_clip(&app), ["text/plain", "text/html"]);
+}
+
+#[test]
+fn a_tool_is_not_offered_for_several_clips() {
+    let app = App::open_with(&["a", "b"]);
+    let mut here = app.view.marked();
+    here.clips.push(here.clips[0].clone());
+    assert!(!app.view.run_on("text-upper", &here));
+}
+
+#[test]
+fn links_are_pasted_without_their_trackers() {
+    let app = App::open_with(&["https://a.org/?id=1&utm_source=news"]);
+    tool(&app, "text-strip-trackers");
+    app.until("the paste", |app| app.fake.calls().contains(&"paste"));
+    assert_eq!(app.fake.written()[0].data, b"https://a.org/?id=1");
+}
+
+#[test]
+fn a_rule_that_is_written_in_and_removed_elsewhere_is_closed() {
+    let app = with_rule("secret");
+    half_written(&app, "s");
+    let mut settings = app.view.settings();
+    settings.skip_patterns.clear();
+    app.view.change_settings(settings);
+    app.wait();
+    let window = app.window();
+    assert!(window.global::<Rules>().get_spot() == RuleSpot::Kind);
 }
