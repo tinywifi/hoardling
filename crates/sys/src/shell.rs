@@ -149,7 +149,12 @@ impl Shell {
     /// The hotkeys go on working without the icon. It stays hidden when the
     /// taskbar is made anew.
     pub fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
-        self.tray.set_visible(on).map_err(os_error)
+        self.tray.set_visible(on).map_err(os_error)?;
+        if on {
+            // Windows did not take a new picture while it was hidden.
+            self.draw_icon(self.pause_item.is_checked())?;
+        }
+        Ok(())
     }
 
     /// The caller never passes anything out of a clip.

@@ -28,6 +28,7 @@ pub mod open;
 mod origin;
 pub mod place;
 pub mod presence;
+pub mod rights;
 pub mod session_end;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shell;
@@ -156,6 +157,16 @@ pub trait Platform {
     /// shows which it is.
     fn set_paused(&self, on: bool) -> Result<(), Error>;
     fn set_autostart(&self, on: bool) -> Result<(), Error>;
+    /// The hotkeys work without the icon too.
+    fn set_tray_visible(&self, on: bool) -> Result<(), Error>;
+    /// Whether this account can get administrator rights as itself.
+    fn can_elevate(&self) -> bool {
+        rights::can_elevate()
+    }
+    /// As `rights::start_elevated`.
+    fn start_elevated(&self, args: &[&str]) -> Result<Option<rights::Ended>, Error> {
+        rights::start_elevated(args)
+    }
     /// Gives memory back that the program has let go of. Comes after the window is gone, and does
     /// nothing outside Windows.
     fn release_memory(&self);

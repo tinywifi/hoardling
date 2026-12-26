@@ -1063,6 +1063,7 @@ one = "{count} byte"
 other = "{count} bytes"
 
 [say.external]
+elevated = "Hoardling runs as administrator and does not open an outside editor. Edit the clip here, or quit Hoardling and start it without administrator rights."
 unsupported = "Only text and PNG images can be edited in another program, and only up to the maximum clip size."
 full = "The disk is full, so the clip was not opened. Free up space, then try again."
 not-private = "The drive cannot keep the file from other accounts, so the clip was not opened. That needs a drive with NTFS on Windows or APFS on macOS."
@@ -1566,6 +1567,35 @@ rename = "rename"
 make = "make"
 delete = "delete"
 back = "back"
+
+[say.images]
+title = "Text from image"
+reading = "Reading the text in the picture. Press Esc to stop."
+stopped = "The picture is not read any further."
+busy = "Another picture is still being read. Wait for it to finish, or press Esc to stop it."
+text-saved = "The text in the picture was saved as a clip."
+text-not-saved = "The text in the picture was not saved."
+no-text = "No text was found in the picture."
+not-fetched = "The picture could not be taken from the history: {reason}."
+not-chosen = "No file could be chosen for the picture: {reason}."
+no-picture = "This clip holds no picture. Choose an image clip."
+no-language = "No language for reading text is installed. Open the system settings and add the language of the text under Language & Region."
+no-language-windows = "Windows has no language installed for reading text. Open Settings, Time & language, Language & region, and add the language of the text with its text recognition feature."
+not-readable = "This picture could not be read, or it is too large. Open it in a picture program, make it smaller and copy the picture again."
+not-read = "The text could not be read: {reason}. Try again."
+saved = "The picture was saved."
+exists = "A file of that name is already there. Choose another name, or replace it."
+folder = "There is a folder of that name. Choose another name for the picture."
+not-replaced = "The file could not be replaced. Close the program that has it open, or choose another name."
+not-saved = "The picture was not saved: {reason}. Check the folder and its free space, then try again."
+
+[say.system]
+icon-not-hidden = "The tray icon could not be hidden: {reason}"
+icon-not-shown = "The tray icon could not be shown: {reason}"
+newer = "Hoardling {version} is out. You can download it on the screen “{screen}”."
+newer-portable = "Hoardling {version} is out. Extract the new portable zip over the folder of this copy."
+downloaded = "Hoardling {version} is among your downloads as {file}. Open that file to install it."
+not-downloaded = "Hoardling {version} could not be downloaded: {reason}"
 
 # The screen that says what works and what does not.
 [say.status]

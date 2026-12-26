@@ -40,6 +40,7 @@ use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, double_click_time, front, notice, session_end,
     utc_offset_minutes, wake,
 };
+use images::Images;
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::{Key, WindowEvent};
 use slint::{
@@ -55,6 +56,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 use std::{io, mem, thread};
+use system::System;
+
+mod images;
+mod system;
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -80,6 +85,9 @@ const TOO_LATE_TO_PASTE: &str =
     "The last clip was ready too late to be pasted, so it was only copied.";
 /// An import or a program that holds the clipboard does not keep Hoardling from ending.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
+/// The same while a picture is being saved, which takes long on a slow drive. A new copy of Hoardling
+/// waits longer than this for the old one.
+const PICTURE_WAIT: Duration = Duration::from_secs(30);
 /// Windows ends a program that keeps the end of the session waiting for 5 seconds, and `finish`
 /// waits up to twice as long as this.
 const FINISH_WAIT: Duration = Duration::from_secs(2);
@@ -213,6 +221,8 @@ pub struct Gate {
 pub struct View {
     first: Cell<bool>,
     platform: Box<dyn Platform>,
+    system: System,
+    images: Images,
     pub(crate) post: Arc<dyn Fn(Call) + Send + Sync>,
     /// Where the settings are saved.
     pub(crate) dir: PathBuf,
@@ -268,6 +278,8 @@ pub struct View {
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
+    /// Which history is open. Another one can have other clips under the same ids.
+    history_number: Cell<u64>,
     /// The moves, the paste and the command list since the search began. They are meant for its rows,
     /// not for the ones that happen to be there still.
     waiting: RefCell<Vec<SharedString>>,
@@ -343,8 +355,12 @@ impl View {
         let problem = recording.problem();
         let (answer, later) = (post.clone(), post.clone());
         let (end, ended) = mpsc::channel();
+        let images = Images::default();
+        let under_way = images.under_way.clone();
         let jobs = worker::spawn(store, &loaded.settings, move |reply| {
             if matches!(reply, Reply::Stopped) {
+                // The history is closed by now, so a slow drive holds up nothing but the end.
+                under_way.wait();
                 let _ = end.send(());
             }
             answer(Box::new(move |view| view.on_reply(reply)));
@@ -354,6 +370,8 @@ impl View {
         let pictures = Rc::new(Pictures::new(jobs.clone()));
         let view = Rc::new(View {
             platform,
+            system: System::default(),
+            images,
             post: Arc::new(later),
             dir: dir.to_path_buf(),
             gate: Arc::new(Gate {
@@ -392,6 +410,7 @@ impl View {
             searched_at: Cell::default(),
             ticket: Cell::default(),
             search: Cell::default(),
+            history_number: Cell::default(),
             waiting: RefCell::default(),
             held_back: RefCell::default(),
             pressed: RefCell::default(),
@@ -448,6 +467,9 @@ impl View {
         }
         if loaded.settings.win_v {
             keys.push(WIN_V);
+        }
+        if !loaded.settings.tray_icon {
+            self.show_tray_icon(false);
         }
         drop(loaded);
         self.tell_recording();
@@ -614,6 +636,7 @@ impl View {
                 self.refresh();
             }
         }
+        self.follow_system(&old, &settings, saved.is_ok());
         self.send(Job::Settings(Box::new(settings)));
         self.follow(News::Settings);
         saved.is_ok()
@@ -956,11 +979,13 @@ impl View {
     }
 
     /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
-    /// so, the icon in the tray has its mark, and the window tells the reason once it opens. `show`
-    /// is `notice::show`, which a Mac allows on no thread but the main one.
+    /// so, the icon in the tray has its mark, and the window tells the reason once it opens. Without
+    /// the icon it opens at once. `show` is `notice::show`, which a Mac allows on no thread but the
+    /// main one.
     pub fn start_hidden(self: &Rc<Self>, show: impl FnOnce(&str) -> Result<(), Error>) {
-        let is_told =
-            !self.is_paused() || show(&self.lang().say("screens.not-recording", &[])).is_ok();
+        let has_icon = self.settings().tray_icon;
+        let is_told = !self.is_paused()
+            || (has_icon && show(&self.lang().say("screens.not-recording", &[])).is_ok());
         if !is_told {
             self.open();
         }
@@ -1084,6 +1109,7 @@ impl View {
         self.saying.stop();
         // It can name a rule, and that can be a password.
         window.set_notice("".into());
+        self.tell_of_reading();
         let post = self.post.clone();
         self.put_away
             .start(TimerMode::SingleShot, PUT_AWAY, move || {
@@ -1594,6 +1620,12 @@ impl View {
     /// Copies that are already on their way are still saved.
     pub fn quit(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
+        self.stop_reading();
+        let wait = if self.images.under_way.is_empty() {
+            QUIT_WAIT
+        } else {
+            PICTURE_WAIT
+        };
         self.close();
         if self.going.borrow().is_some() {
             // Behind what the open screen saves when it is left. Two timers for the same moment do not
@@ -1607,7 +1639,7 @@ impl View {
             self.end_pages();
             self.clipboard.stop(false);
         }
-        Timer::single_shot(QUIT_WAIT, || {
+        Timer::single_shot(wait, || {
             log::note("history", ENDED_EARLY);
             let _ = slint::quit_event_loop();
         });
@@ -1628,6 +1660,7 @@ impl View {
     pub fn finish(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.end_pages();
+        self.images.cancel_reading();
         self.clipboard.stop(true);
         let mut ended = self.ended.recv_timeout(FINISH_WAIT);
         if ended.is_err() {
@@ -1959,6 +1992,10 @@ impl View {
         };
         let settling = self.is_too_soon() && id != "clear" && !MOVES.contains(&id);
         let Some(page) = self.page() else {
+            if id == "clear" && self.stop_reading() {
+                self.tell(&self.lang().say("images.stopped", &[]));
+                return true;
+            }
             return settling || self.run_in_list(&window, id) || self.run_on(id, &self.marked());
         };
         if id == "clear" {
@@ -2552,6 +2589,7 @@ impl View {
 
     // The rows go at once, so that the next Delete is for the clip that took their place.
     fn take_out(&self, ids: &[ClipId]) {
+        self.stop_reading_of(ids);
         let Some(window) = self.window() else { return };
         let Some(rows) = self.rows() else { return };
         let mut at = selected(&window);
@@ -2571,6 +2609,8 @@ impl View {
 
     /// Another history can follow, in which the numbers of these clips belong to others.
     fn forget_clips(&self) {
+        self.stop_reading();
+        self.history_number.set(self.history_number.get() + 1);
         let going = self.going.borrow().as_ref().map(|going| going.to);
         if going.unwrap_or(self.shown()) == Screen::Commands {
             // The command list or the question can be about such a clip. Nothing is chosen on the way.

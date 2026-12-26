@@ -11,7 +11,7 @@ use crate::keymap::readable;
 use crate::lang::Lang;
 use crate::log;
 use crate::notices::Notices;
-use crate::startup::{LoginCheck, LoginEntry, check_writable, start_problems};
+use crate::startup::{LoginCheck, LoginEntry, check_writable, is_portable, start_problems};
 use crate::status_view::{self, Act, Fact, Known, Point, Step, Words, copied, old_settings, steps};
 use crate::view::View;
 use crate::worker::ENDED_EARLY;
@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
-use std::{env, fs, io};
+use std::{fs, io};
 
 /// What this screen says and only the view hears, also while the screen is closed.
 #[derive(Default)]
@@ -176,12 +176,6 @@ fn size_of(history: &Path) -> u64 {
     size(history) + size(Path::new(&log))
 }
 
-fn is_portable() -> bool {
-    let program = env::current_exe().ok();
-    let folder = program.as_deref().and_then(Path::parent);
-    folder.is_some_and(|folder| folder.join("portable").is_file())
-}
-
 impl Status {
     /// Nothing in here may call `View::heard`, which leads back here.
     pub(crate) fn fill(&self, view: &View) {
@@ -224,8 +218,8 @@ impl Status {
             backups: settings.scheduled_backup.every,
             last_backup: found.last_backup,
             elevated: elevated(),
-            elevation: None,
-            prompt: None,
+            elevation: view.rights().elevation,
+            prompt: view.rights().prompt,
             removable: found.removable,
             portable: found.portable,
             history: found.history,
@@ -233,8 +227,8 @@ impl Status {
             never_send_is_cut: loaded.never_send().is_none(),
             sync_faults: Vec::new(),
             looks_for_updates: settings.update_check,
-            newer: None,
-            checked: None,
+            newer: view.newer().map(|newer| newer.version),
+            checked: view.checked(),
             has_log: found.has_log,
             ended_early: held.ended_early,
         }
@@ -347,8 +341,7 @@ impl Status {
                 view.pause(false);
                 true
             }
-            // Nothing looks for a newer version yet, so no button offers it.
-            Act::Download => false,
+            Act::Download => view.download_update(),
         };
         if !done {
             view.tell(&view.lang().say("status.not-done", &[]));

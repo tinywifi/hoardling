@@ -1,9 +1,13 @@
-use crate::cli::{Command, MAX_TEXT};
+use crate::cli::{self, Command, MAX_TEXT};
 use crate::data_folder::{self, told};
 use crate::health::OpenFolder;
+use crate::startup::acts_elevated;
+use std::env;
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,9 +50,16 @@ pub fn wait_for_the_end() -> ! {
     }
 }
 
-/// Whether this process has more rights than the person's other programs.
+/// Whether this process has more rights than the person's other programs. `acts_elevated` says what
+/// it does not do then. Windows is asked once, so that everybody hears the same.
 pub(crate) fn elevated() -> bool {
-    os::elevated()
+    static ELEVATED: OnceLock<bool> = OnceLock::new();
+    *ELEVATED.get_or_init(|| counts_as_elevated(os::elevated(), env::args_os()))
+}
+
+fn counts_as_elevated(windows_says: bool, args: impl Iterator<Item = OsString>) -> bool {
+    let restarted = matches!(cli::parse(args.skip(1)), Ok(Command::Elevated(..)));
+    acts_elevated(windows_says, restarted)
 }
 
 /// Finds out whether a Hoardling with this data folder is already running, and
@@ -97,7 +108,7 @@ impl Server {
         control_on: impl Fn() -> bool + Send + 'static,
         on: impl Fn(Command) -> Answer + Send + 'static,
     ) -> io::Result<()> {
-        let elevated = os::elevated();
+        let elevated = elevated();
         self.serve(move |command| {
             if allowed(&command, control_on(), elevated) {
                 on(command)
@@ -427,6 +438,20 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_copy_counts_as_elevated_whatever_windows_says() {
+        let folder = std::env::temp_dir().into_os_string();
+        let args = |args: &[&str]| {
+            let program = OsString::from("hoardling");
+            let args = args.iter().map(OsString::from);
+            [program].into_iter().chain(args).collect::<Vec<_>>()
+        };
+        let restarted = args(&["--elevated", folder.to_str().unwrap(), "42"]);
+        assert!(counts_as_elevated(false, restarted.into_iter()));
+        assert!(!counts_as_elevated(false, args(&["--hidden"]).into_iter()));
+        assert!(counts_as_elevated(true, args(&[]).into_iter()));
+    }
+
+    #[test]
     fn a_command_that_is_not_allowed_never_reaches_the_app() {
         let dir = tempfile::tempdir().unwrap();
         let (tell, told) = mpsc::channel();
@@ -449,7 +474,7 @@ mod tests {
         // is what the Windows runner tests.
         control.store(true, Relaxed);
         let answer = client.send(&Command::Paste(2)).unwrap();
-        assert_eq!(answer.is_err(), os::elevated());
+        assert_eq!(answer.is_err(), elevated());
 
         let mut want = vec![Command::Quit];
         want.extend(answer.is_ok().then_some(Command::Paste(2)));
