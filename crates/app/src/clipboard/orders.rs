@@ -953,6 +953,15 @@ mod tests {
     }
 
     #[test]
+    fn a_history_that_does_not_answer_is_given_up_soon() {
+        let thread = Thread::slow(vec![text("one")], Duration::from_secs(8));
+        let start = Instant::now();
+        let said = thread.carry_out(order(PASTE, &[1]));
+        assert_eq!(said, ["Not pasted: it took too long. Try again."]);
+        assert!(start.elapsed() < Duration::from_secs(6));
+    }
+
+    #[test]
     fn a_missing_clip_ends_a_paste_of_several_and_is_said() {
         let thread = Thread::new(vec![text("one"), gone(), text("three")]);
         let said = thread.carry_out(order(PASTE, &[1, 2, 3]));
@@ -1272,6 +1281,22 @@ mod tests {
     }
 
     #[test]
+    fn typing_for_a_window_that_is_not_in_front_any_more_does_not_bring_ours_back() {
+        let thread = Thread::slow(vec![text("one")], Duration::from_millis(600));
+        thread.begin(order(What::Type { agreed: true }, &[1]));
+        thread::sleep(Duration::from_millis(200));
+        thread.fake.put_in_front(Some(2));
+        thread.fake.remember_target();
+        let Ok(Done::Failed(said, chosen)) = thread.done.recv_timeout(PATIENCE) else {
+            panic!("something else was said");
+        };
+        let moved = "Nothing was typed: another window was chosen meanwhile. Try again.";
+        assert_eq!(said, moved);
+        assert!(!chosen.here);
+        assert_eq!(thread.fake.typed(), "");
+    }
+
+    #[test]
     fn copies_are_saved_while_a_clip_is_typed() {
         let long = "ab".repeat(100);
         let thread = Thread::new(vec![text(&long)]);
@@ -1357,6 +1382,15 @@ mod tests {
         let thread = Thread::new(clips);
         thread.carry_out(order(PASTE, &[1]));
         thread.requests.forget();
+        let said = thread.carry_out(order(PASTE, &[2]));
+        assert!(said[0].contains("could not be read"), "{said:?}");
+        // It goes with the next copy, too.
+        thread.carry_out(order(PASTE, &[1]));
+        thread.copy("theirs");
+        thread.requests.read();
+        assert_eq!(thread.saved.recv_timeout(PATIENCE).as_deref(), Ok("theirs"));
+        // Ours again, without a word to the thread.
+        thread.fake.write(&text("ours").formats).unwrap();
         let said = thread.carry_out(order(PASTE, &[2]));
         assert!(said[0].contains("could not be read"), "{said:?}");
         // The answers go with the last clip.

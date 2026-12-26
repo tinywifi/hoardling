@@ -666,6 +666,19 @@ fn a_clip_that_is_given_up_with_esc_is_told_as_that() {
 }
 
 #[test]
+fn what_goes_wrong_after_an_answer_brings_our_window_back() {
+    let app = open(Settings::default(), &["{=ask:Name}"]);
+    template(&app);
+    let here = app.view.marked();
+    app.view.close();
+    assert!(app.view.run_on("paste", &here));
+    app.asks("Name?");
+    app.fake.block(Blocked::NoTarget);
+    app.press(Key::Return);
+    app.says("there is no window to paste into");
+}
+
+#[test]
 fn a_question_for_a_command_without_our_window_opens_it() {
     let app = open(Settings::default(), &["{=ask:Name}"]);
     template(&app);
