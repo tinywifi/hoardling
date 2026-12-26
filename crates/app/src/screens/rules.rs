@@ -26,13 +26,13 @@ include!("rules_desk.rs");
 #[derive(Default)]
 pub struct RulesPage {
     desk: RefCell<Option<Rc<RefCell<Desk>>>>,
-    /// The clips that the rule test was asked for. The list is left by the time the screen shows.
-    about: RefCell<Here>,
+    /// The rule test was asked for, about these clips. The list is left by the time the screen shows.
+    about: RefCell<Option<Here>>,
 }
 
 impl RulesPage {
     pub(crate) fn about(&self, here: Here) {
-        self.about.replace(here);
+        self.about.replace(Some(here));
     }
 
     fn desk(&self) -> Option<Rc<RefCell<Desk>>> {
@@ -90,7 +90,11 @@ impl RulesPage {
 
     /// The clip that the test is about.
     fn look_at_the_clip(&self, view: &Rc<View>) {
-        let Some(row) = self.about.take().clips.into_iter().next() else {
+        let Some(row) = self
+            .about
+            .take()
+            .and_then(|here| here.clips.into_iter().next())
+        else {
             return;
         };
         let Some(desk) = self.desk() else {
@@ -160,7 +164,8 @@ impl Page for RulesPage {
         }
         self.desk.replace(Some(desk.clone()));
         let rules = window.global::<Rules>();
-        rules.set_kind(if at == "test" { TEST as i32 } else { 0 });
+        let test = at == "test" || self.about.borrow().is_some();
+        rules.set_kind(if test { TEST as i32 } else { 0 });
         let tested = Rc::new(Cell::new(desk.borrow().tests));
         let (weak, held) = (Rc::downgrade(view), Rc::downgrade(&desk));
         connect(
