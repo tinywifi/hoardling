@@ -1228,6 +1228,38 @@ fn a_key_does_what_is_printed_on_it() {
 }
 
 #[test]
+fn a_key_given_to_a_command_goes_before_the_field() {
+    let mac = cfg!(target_os = "macos");
+    let chord = if mac { "Cmd+Z" } else { "Ctrl+Z" };
+    let mut settings = Settings::default();
+    settings.keys.bind("delete", Some(chord)).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    app.copy("one");
+    app.copy("only");
+    app.until("the copies", |app| app.lines().len() == 2);
+    app.type_text("on");
+    app.until("the matches", |app| app.lines().len() == 2);
+    let press = Press {
+        typed: "z",
+        ctrl: !mac,
+        meta: mac,
+        ..plain("KeyZ")
+    };
+    for repeat in [false, true, true] {
+        assert!(app.view.on_press(press, repeat));
+    }
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
+    assert_eq!(app.window().get_query(), "on");
+
+    // Nothing can be deleted there, so its field gets the key.
+    app.go(Screen::Keys);
+    pause();
+    assert!(!app.view.on_press(press, false));
+}
+
+#[test]
 fn a_held_key_repeats_only_moves() {
     let app = App::open_with(&["one", "two", "three"]);
     let repeat = |key: Key| {

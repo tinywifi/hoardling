@@ -1286,9 +1286,10 @@ impl View {
 
     /// A key goes down, and nothing in the window has heard of it. `true` when nothing may.
     pub fn on_press(self: &Rc<Self>, press: Press, repeat: bool) -> bool {
-        let recorded = self.record(Stroke::Down { press, repeat });
-        self.pressed.replace((!recorded).then(|| press.into()));
-        recorded
+        let taken =
+            self.record(Stroke::Down { press, repeat }) || self.run_given_key(press, repeat);
+        self.pressed.replace((!taken).then(|| press.into()));
+        taken
     }
 
     /// The window has got all that belongs to the press. What did not come to `on_key` by now, such as

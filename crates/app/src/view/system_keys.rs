@@ -1,10 +1,12 @@
-//! The hotkeys that work in every app: what they should be, what does not work, and what they do.
+//! The hotkeys that work in every app: what they should be, what does not work, and what they do. And the
+//! keys of the window that a text field does not get.
 
-use super::{Call, View, WIN_V, sentence};
+use super::{Call, MOVES, View, WIN_V, sentence};
 use crate::Screen;
 use crate::commands::Here;
 use crate::health::{self, HotkeyFault, Unlogged, WhyNoHotkey};
-use crate::hotkeys::{self, Hotkeys, Problem, Refusal, Slot, System, Target};
+use crate::hotkeys::{self, Hotkeys, Press, Problem, Refusal, Slot, System, Target};
+use crate::keymap::window_warning;
 use crate::lang::Lang;
 use crate::screens::News;
 use crate::settings::{CommandHotkey, Settings};
@@ -410,6 +412,17 @@ impl View {
             }
             None => self.search_clips(&search),
         }
+    }
+
+    /// A key that text fields edit with goes to the command that a person gave it to, as its recorder has
+    /// said. The field gets it where that command means nothing.
+    pub(super) fn run_given_key(self: &Rc<Self>, press: Press, repeat: bool) -> bool {
+        let given = hotkeys::window_chord(press).and_then(|chord| {
+            let keys = &self.loaded.borrow().settings.keys;
+            let id = keys.command(&chord)?;
+            window_warning(id, &chord).map(|_| id.to_string())
+        });
+        given.is_some_and(|id| repeat && !MOVES.contains(&id.as_str()) || self.run(&id, repeat))
     }
 
     fn look_after_win_v(&self) {
