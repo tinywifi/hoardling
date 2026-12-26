@@ -162,8 +162,6 @@ impl NoticeQueue {
             Some(old) => *old = item,
             None => self.items.push(item),
         }
-        // An undo can be past its deadline already.
-        self.advance(now);
         true
     }
 
@@ -171,7 +169,6 @@ impl NoticeQueue {
     pub fn end(&mut self, cause: Cause, now: SystemTime) {
         self.advance(now);
         self.items.retain(|item| item.notice.cause != cause);
-        self.forget_step();
     }
 
     pub fn show(&mut self, now: SystemTime) -> Option<Shown<'_>> {
@@ -238,12 +235,6 @@ impl NoticeQueue {
         deadlines.chain(reading).min()
     }
 
-    /// For quitting and for locking the history.
-    pub fn clear(&mut self) {
-        self.items.clear();
-        self.stepped = None;
-    }
-
     fn current(&self) -> Option<usize> {
         let stepped = self
             .items
@@ -272,11 +263,7 @@ impl NoticeQueue {
         if self.items.is_empty() {
             self.held = false;
         }
-        self.forget_step();
-    }
-
-    /// The same cause may come again later, and it is not the one stepped to.
-    fn forget_step(&mut self) {
+        // The same cause may come again later, and it is not the one stepped to.
         if !self
             .items
             .iter()
@@ -599,13 +586,5 @@ mod tests {
         assert!(undone.show(at(0) - secs(1)).is_some());
         assert!(undone.show(at(0) - secs(600)).is_some());
         assert!(undone.show(at(0) - secs(601)).is_none());
-    }
-
-    #[test]
-    fn nothing_is_left_after_quitting() {
-        let mut queue = queue([undo(600), paused()]);
-        assert!(shown(&mut queue, 0).is_some());
-        queue.clear();
-        assert_eq!(shown(&mut queue, 0), None);
     }
 }
