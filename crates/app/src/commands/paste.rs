@@ -193,6 +193,7 @@ fn order(view: &View, clips: Vec<ClipId>, what: What) -> Order {
         settings: view.settings(),
         lang: view.lang(),
         own_keys: true,
+        scripts: Some(view.scripts.clone()),
     }
 }
 

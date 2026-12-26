@@ -1,7 +1,7 @@
 //! The person's scripts: files in the `scripts` folder inside the data folder.
 //!
-//! Nothing here starts a thread or a timer. The caller gives the time, and runs
-//! every call on one thread that does not own the database.
+//! Nothing here starts a thread or a timer. The caller gives the time. `script_thread` runs every
+//! call on one thread that does not own the database.
 
 use std::cell::RefCell;
 use std::fs;
@@ -13,12 +13,13 @@ use hoardling_core::script::{Outcome, Runner, Script, ScriptClip, ScriptError};
 
 use crate::lang::Lang;
 
+/// In the data folder.
+pub(crate) const FOLDER: &str = "scripts";
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 pub const MAX_SCRIPTS: usize = 32;
 /// For all the scripts of one copy or paste. A script that has started is not
 /// stopped, so the last one can go past this by its own limits.
 pub const TOTAL_TIME: Duration = Duration::from_secs(10);
-pub const IDLE: Duration = Duration::from_secs(2 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Use {
@@ -107,6 +108,10 @@ pub enum Said {
         why: Why,
     },
     Left,
+    /// The thread did not start, or it broke off.
+    NoAnswer,
+    /// A script took all the text out of a copy.
+    Emptied,
 }
 
 /// What a run has to tell, for the log and the person. It never holds clip text.
@@ -217,6 +222,8 @@ impl Said {
                 why,
             } => say("failed", &[("name", name), ("why", &why.sentence(lang))]),
             Said::Left => say("left", &[]),
+            Said::NoAnswer => say("no-answer", &[]),
+            Said::Emptied => say("emptied", &[]),
         }
     }
 }
@@ -242,7 +249,6 @@ pub struct Ran {
 pub struct Scripts {
     folder: PathBuf,
     loaded: Option<Loaded>,
-    last_used: Option<Instant>,
 }
 
 struct Loaded {
@@ -281,20 +287,26 @@ impl Item {
     }
 }
 
+/// Whether there is a script that is not off, without opening any. A folder that cannot be read counts,
+/// so that the run says it.
+pub(crate) fn has_any(data_folder: &Path, off: &[String]) -> bool {
+    look(&data_folder.join(FOLDER)).map_or(true, |seen| {
+        seen.iter().any(|entry| !off.contains(&entry.name))
+    })
+}
+
 impl Scripts {
     /// Reads nothing yet.
     pub fn new(data_folder: &Path) -> Scripts {
         Scripts {
-            folder: data_folder.join("scripts"),
+            folder: data_folder.join(FOLDER),
             loaded: None,
-            last_used: None,
         }
     }
 
     /// Reads the files now and gives them in the order in which they run.
-    pub fn list(&mut self, now: Instant, off: &[String]) -> Result<Vec<Listed>, Said> {
+    pub fn list(&mut self, off: &[String]) -> Result<Vec<Listed>, Said> {
         self.loaded = None;
-        self.last_used = Some(now);
         Ok(self
             .load(off)?
             .iter()
@@ -339,18 +351,6 @@ impl Scripts {
         self.run(Use::Demand, Some(name), clip, switches, runner, clock)
     }
 
-    /// When the caller should call [`Scripts::expire`], if at all.
-    pub fn expiry(&self) -> Option<Instant> {
-        self.loaded.as_ref()?;
-        Some(self.last_used? + IDLE)
-    }
-
-    pub fn expire(&mut self, now: Instant) {
-        if self.expiry().is_some_and(|at| now >= at) {
-            self.loaded = None;
-        }
-    }
-
     fn run(
         &mut self,
         used: Use,
@@ -366,7 +366,6 @@ impl Scripts {
             return unchanged(clip, error);
         }
         let start = clock();
-        self.last_used = Some(start);
         let items = match self.load(switches.off) {
             Ok(items) => items,
             Err(e) => {
@@ -460,7 +459,6 @@ impl Scripts {
                 }
             }
         }
-        self.last_used = Some(clock());
         if only.is_some() && !found {
             return unchanged(clip, Some(Report(vec![Said::NoneToRun])));
         }
@@ -780,12 +778,7 @@ mod tests {
         assert_eq!((text(&asked), asked.error.as_ref()), ("d", None));
         let asked = s.on_demand("10-A", clip(""), ON, &no_programs, &Instant::now);
         assert!(told(asked).unwrap().contains("no script with this name"));
-        let names: Vec<String> = s
-            .list(Instant::now(), &[])
-            .unwrap()
-            .into_iter()
-            .map(|l| l.name)
-            .collect();
+        let names: Vec<String> = s.list(&[]).unwrap().into_iter().map(|l| l.name).collect();
         assert_eq!(names, ["10-A", "15-p", "20-b", "30-d"]);
     }
 
@@ -807,7 +800,7 @@ mod tests {
     fn no_folder_is_no_scripts() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Scripts::new(dir.path());
-        assert_eq!(s.list(Instant::now(), &[]), Ok(Vec::new()));
+        assert_eq!(s.list(&[]), Ok(Vec::new()));
         assert_eq!(copy(&mut s, "a").error, None);
         assert!(!dir.path().join("scripts").exists());
     }
@@ -893,7 +886,7 @@ mod tests {
         )
         .unwrap();
         fs::create_dir(dir.path().join("scripts/folder.rhai")).unwrap();
-        let listed = s.list(Instant::now(), &[]).unwrap();
+        let listed = s.list(&[]).unwrap();
         let problems: Vec<(&str, Option<Use>, String)> = listed
             .iter()
             .map(|l| (l.name.as_str(), l.used, problem(l)))
@@ -916,7 +909,7 @@ mod tests {
             .map(|n| (n.as_str(), "// use: copy\n"))
             .collect();
         let (_dir, mut s) = folder(&files);
-        let listed = s.list(Instant::now(), &[]).unwrap();
+        let listed = s.list(&[]).unwrap();
         assert_eq!(listed.iter().filter(|l| l.problem.is_none()).count(), 32);
         assert!(problem(&listed[32]).contains("first 32"));
         assert!(copy(&mut s, "a").error.is_some());
@@ -930,9 +923,9 @@ mod tests {
             .map(|n| (n.as_str(), "// use: copy\n"))
             .collect();
         let (_dir, mut s) = folder(&files);
-        assert!(s.list(Instant::now(), &[]).unwrap()[32].problem.is_some());
+        assert!(s.list(&[]).unwrap()[32].problem.is_some());
         let off = ["000".to_string()];
-        let listed = s.list(Instant::now(), &off).unwrap();
+        let listed = s.list(&off).unwrap();
         assert_eq!(listed[32].problem, None);
         let switches = Switches { off: &off, ..ON };
         assert_eq!(
@@ -968,19 +961,6 @@ mod tests {
         let fails = |_: &str, _: &str| Err("the program failed with exit code 3".to_owned());
         let ran = s.on_copy(clip("a"), ON, &fails, &Instant::now);
         assert!(told(ran).unwrap().contains("exit code 3"));
-    }
-
-    #[test]
-    fn engine_is_gone_after_two_minutes() {
-        let (_dir, mut s) = folder(&[("a.rhai", "// use: copy\n")]);
-        assert_eq!(s.expiry(), None);
-        let start = Instant::now();
-        s.on_copy(clip("a"), ON, &no_programs, &|| start);
-        let at = s.expiry().unwrap();
-        s.expire(at - Duration::from_secs(1));
-        assert!(s.loaded.is_some());
-        s.expire(at);
-        assert!(s.loaded.is_none() && s.expiry().is_none());
     }
 
     #[test]
@@ -1070,7 +1050,7 @@ mod tests {
         let error = told(copy(&mut s, "a")).unwrap();
         assert!(error.contains("It has a mistake at line 2."), "{error}");
         assert!(!error.contains("hunter2"), "{error}");
-        let listed = s.list(Instant::now(), &[]).unwrap();
+        let listed = s.list(&[]).unwrap();
         assert!(problem(&listed[0]).contains("hunter2"));
     }
 
@@ -1212,7 +1192,7 @@ mod tests {
         let ran = copy(&mut s, "a");
         assert_eq!(text(&ran), "changed");
         assert!(told(ran).unwrap().contains("ends in .rhai, not .rhai.txt"));
-        let listed = s.list(Instant::now(), &[]).unwrap();
+        let listed = s.list(&[]).unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!((listed[1].used, listed[1].problem.is_some()), (None, true));
     }
@@ -1356,7 +1336,7 @@ mod tests {
         let off = ["a".to_string(), "broken".into(), "d".into()];
         let switches = Switches { off: &off, ..ON };
 
-        let listed = s.list(Instant::now(), &off).unwrap();
+        let listed = s.list(&off).unwrap();
         assert!(listed.iter().all(|l| !l.on));
         let copied = s.on_copy(clip("kept"), switches, &no_programs, &Instant::now);
         assert_eq!((text(&copied), copied.error.as_ref()), ("kept", None));
@@ -1432,6 +1412,8 @@ mod tests {
             failed(None),
             failed(line),
             Said::Left,
+            Said::NoAnswer,
+            Said::Emptied,
         ];
         // A new reason does not compile here until it has been put in a list above.
         for fault in &faults {
@@ -1480,7 +1462,9 @@ mod tests {
                 | Said::DidNotRun { .. }
                 | Said::Late(_)
                 | Said::Failed { .. }
-                | Said::Left => {}
+                | Said::Left
+                | Said::NoAnswer
+                | Said::Emptied => {}
             }
         }
         let german = Lang::new("de", &[]);

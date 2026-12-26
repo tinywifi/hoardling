@@ -1060,6 +1060,8 @@ late = "The scripts took more than {seconds} seconds together, so “{name}” a
 failed = "Script “{name}” failed: {why}."
 failed-at = "Script “{name}” failed at line {line}: {why}."
 left = "The clip was left unchanged."
+no-answer = "The scripts gave no answer."
+emptied = "A script took all the text out of the last copy, so it was not saved."
 
 [say.editor]
 text = "Text of the clip"
@@ -2135,6 +2137,8 @@ no-target = "there is no window for it"
 not-in-front = "that window was not in front"
 target-changed = "another window was chosen meanwhile"
 replaced = "something else was copied meanwhile"
+script = "one of your scripts keeps it back"
+scripts-late = "your scripts take too long. Try again"
 ended = "the line was replaced by another one"
 keys-held = "the keys were still held down"
 

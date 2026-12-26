@@ -23,7 +23,7 @@ const REGEX_MAX_REPLACEMENT: usize = 1024;
 const SKIP_TOKEN: &str = "hoardling:skip";
 const TIMEOUT_TOKEN: &str = "hoardling:timeout";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptClip {
     pub text: Option<String>,
     pub app: Option<String>,

@@ -225,7 +225,7 @@ impl App {
     }
 
     fn rows(&mut self) -> Result<Vec<ScriptRow>, Said> {
-        let listed = self.scripts.list(Instant::now(), &self.off)?;
+        let listed = self.scripts.list(&self.off)?;
         Ok(listed.into_iter().map(|listed| self.row(listed)).collect())
     }
 

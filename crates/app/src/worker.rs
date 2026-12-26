@@ -6,9 +6,12 @@ use crate::log;
 use crate::notice_queue::Cause;
 use crate::preview::{Picture, Preview, hidden_line};
 use crate::recording::{Judged, Recording};
+use crate::script_thread::{Asked, ScriptThread, no_answer, told};
+use crate::scripts::{Ran, Report, Said};
 use crate::settings::{Settings, replace_private};
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
+use hoardling_core::script::{Outcome, ScriptClip};
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Format, GroupId, Kind, Limits, Origin, Source, Store,
 };
@@ -35,6 +38,8 @@ const MOST_UNSAVED: usize = if cfg!(test) { 2 << 20 } else { 128 << 20 };
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// The end of the session leaves 4 seconds for everything.
 const CLEAR_WITHIN: Duration = Duration::from_secs(2);
+/// So much of it is for the scripts of the copies that are not saved yet.
+const SCRIPTS_WITHIN: Duration = Duration::from_secs(1);
 const STEP_PAUSE: Duration = Duration::from_millis(5);
 const NOT_OPEN: &str = "the history is not open";
 const LOCKED: &str = "This was not done, because another program locks the history. Try it again.";
@@ -136,6 +141,8 @@ pub enum Job {
     Settled(Box<Job>),
     /// The person has changed them.
     Settings(Box<Settings>),
+    /// From now on these are asked about each copy.
+    Scripts(Arc<ScriptThread>),
     /// Puts a small file with this text in the data folder. If that fails it only goes into the log.
     Write(PathBuf, String),
     /// The person quits or the session ends. Without it before `Stop` another copy of Hoardling goes on
@@ -240,6 +247,7 @@ fn spawn_with(
         pictures: Vec::new(),
         pace,
         settings: settings.clone(),
+        scripts: None,
         collects: None,
         quits: false,
     };
@@ -308,6 +316,7 @@ struct Worker<F> {
     pictures: Vec<WaitingPicture>,
     pace: Pace,
     settings: Settings,
+    scripts: Option<Arc<ScriptThread>>,
     /// New copies go into this group. It is kept by id, because two groups can have one path.
     collects: Option<GroupId>,
     /// See `Job::Quitting`.
@@ -350,9 +359,41 @@ impl Made {
 struct Unsaved {
     clip: Capture,
     made: Made,
+    /// Of the clip as it is saved. A script can have changed it since it was made.
+    hash: [u8; 32],
+    /// What the scripts are asked about it, until they have answered.
+    asked: Option<Asked>,
+    /// From a script.
+    title: Option<String>,
+    group: Option<String>,
     /// What to say once it is saved.
     remarks: Vec<String>,
     try_until: Instant,
+}
+
+impl Unsaved {
+    /// Goes by what the scripts said. `false` when it is not to be saved.
+    fn hear(&mut self, ran: Ran) -> (bool, Option<Report>) {
+        self.asked = None;
+        let clip = match ran.outcome {
+            Outcome::Skip => return (false, ran.error),
+            Outcome::Keep(_) if ran.failed => return (true, ran.error),
+            Outcome::Keep(clip) => clip,
+        };
+        let text = clip.text.unwrap_or_default();
+        if text != self.clip.text().unwrap_or_default() {
+            if text.is_empty() {
+                return (false, Some(Report(vec![Said::Emptied])));
+            }
+            self.clip.formats = vec![Format {
+                name: "text/plain".into(),
+                data: text.into(),
+            }];
+            self.hash = self.clip.hash();
+        }
+        (self.title, self.group) = (clip.title, clip.group);
+        (true, ran.error)
+    }
 }
 
 impl<F: Fn(Reply)> Worker<F> {
@@ -777,6 +818,10 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 Ok(())
             }
+            Job::Scripts(scripts) => {
+                self.scripts = Some(scripts);
+                Ok(())
+            }
             Job::Write(path, text) => {
                 if let Err(e) = replace_private(&path, text.as_bytes()) {
                     log::note("window", &format!("not written: {e}"));
@@ -894,12 +939,29 @@ impl<F: Fn(Reply)> Worker<F> {
                 self.not_kept += 1;
                 return;
             }
+            if self.unsaved.iter().any(|one| one.asked.is_some()) {
+                let problem = "The last copy was not saved: the scripts are still at work on the copies before it, and too much is waiting for them";
+                return (self.reply)(Reply::NotSaved(NotSaved::Other, problem.into()));
+            }
             let problem = "The last copy was not saved: another program locks the history, and too much is waiting for it";
             return (self.reply)(Reply::NotSaved(NotSaved::Locked, problem.into()));
         }
+        let scripts = self.scripts.as_ref().filter(|scripts| scripts.has_any());
+        let asked = scripts.map(|scripts| {
+            let about = ScriptClip {
+                text: clip.text().map(String::from),
+                app: clip.source_app.clone(),
+                ..ScriptClip::default()
+            };
+            scripts.on_copy(about, made.at + SETTLED)
+        });
         self.unsaved.push_back(Unsaved {
             clip,
+            hash: made.hash,
             made,
+            asked,
+            title: None,
+            group: None,
             remarks,
             try_until: Instant::now() + self.pace.keep_trying,
         });
@@ -969,7 +1031,7 @@ impl<F: Fn(Reply)> Worker<F> {
         if let (Some(store), Some(app), Some(name)) = (&mut self.store, app, name)
             && app != name
             // Nor would another program that locks the file let this in.
-            && self.unsaved.is_empty()
+            && self.unsaved.iter().all(|one| one.asked.is_some())
         {
             let _ = store.set_app_name(&app, &name);
         }
@@ -989,8 +1051,29 @@ impl<F: Fn(Reply)> Worker<F> {
             return;
         };
         let mut failed = false;
-        while let Some(next) = self.unsaved.pop_front() {
-            let added = add(store, &next.clip, &next.made.hash);
+        while let Some(mut next) = self.unsaved.pop_front() {
+            if let Some(asked) = &next.asked {
+                let now = Instant::now();
+                let ran = asked.answer(Duration::ZERO);
+                let Some(ran) = ran.or_else(|| (now >= next.try_until).then(no_answer)) else {
+                    self.try_at = Some(now + LOOK_AGAIN);
+                    self.unsaved.push_front(next);
+                    break;
+                };
+                // It is the turn of the next ones only now.
+                next.try_until = now + self.pace.keep_trying;
+                for one in &mut self.unsaved {
+                    one.try_until = next.try_until;
+                }
+                let (is_kept, said) = next.hear(ran);
+                if let Some(report) = said {
+                    (self.reply)(Reply::Then(told(report)));
+                }
+                if !is_kept {
+                    continue;
+                }
+            }
+            let added = add(store, &next.clip, &next.hash);
             if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
                 self.unsaved.push_front(next);
@@ -1013,7 +1096,8 @@ impl<F: Fn(Reply)> Worker<F> {
             }
             (self.reply)(match added {
                 Ok(Added::New(id) | Added::Moved(id) | Added::Restored(id)) => {
-                    if let Err(e) = collect(store, id, &mut self.collects) {
+                    let placed = place(store, id, next.title, next.group, &mut self.collects);
+                    if let Err(e) = placed {
                         let why =
                             format!("The last copy was saved, but not put into its group: {e}");
                         (self.reply)(Reply::Problem(Cause::HistoryTrouble, why));
@@ -1126,13 +1210,25 @@ impl<F: Fn(Reply)> Worker<F> {
         } else if !self.unwanted.is_empty() || !self.pasted.is_empty() {
             log::note("history", &format!("{left}: {NOT_OPEN}"));
         }
-        for next in &self.unsaved {
+        let until = Instant::now() + SCRIPTS_WITHIN;
+        for mut next in mem::take(&mut self.unsaved) {
+            if let Some(asked) = &next.asked {
+                let ran = asked.answer(until.saturating_duration_since(Instant::now()));
+                let ran = ran.unwrap_or_else(|| {
+                    let early = "Hoardling ended before the scripts had answered, so a copy was saved as it was";
+                    log::note("scripts", early);
+                    no_answer()
+                });
+                if !next.hear(ran).0 {
+                    continue;
+                }
+            }
             let saved = match &mut self.store {
                 Some(store) => store
                     .add(&next.clip)
                     .and_then(|added| match added {
                         Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
-                            collect(store, id, &mut self.collects)
+                            place(store, id, next.title, next.group, &mut self.collects)
                         }
                         Added::TooLarge => Ok(()),
                     })
@@ -1191,6 +1287,25 @@ impl<F: Fn(Reply)> Worker<F> {
             }),
             formats,
             template: details.is_some_and(|details| details.template),
+            about: self.about(store, id).map_err(text)?,
+        })
+    }
+
+    /// For the scripts, without the text.
+    fn about(&self, store: &Store, id: ClipId) -> Result<ScriptClip, Error> {
+        let row = match store.row(id)? {
+            Some(row) if self.settings.scripts => row,
+            _ => return Ok(ScriptClip::default()),
+        };
+        let group = match row.group {
+            Some(id) => store.groups()?.into_iter().find(|group| group.id == id),
+            None => None,
+        };
+        Ok(ScriptClip {
+            text: None,
+            app: row.source_app,
+            title: row.title,
+            group: group.map(|group| group.name),
         })
     }
 
@@ -1280,6 +1395,33 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Problem(Cause::HistoryTrouble, problem));
             }
         }
+    }
+}
+
+/// With what a script said of it. A clip that was there already keeps its title and its group.
+fn place(
+    store: &mut Store,
+    id: ClipId,
+    title: Option<String>,
+    group: Option<String>,
+    collects: &mut Option<GroupId>,
+) -> Result<(), Error> {
+    if title.is_none() && group.is_none() {
+        return collect(store, id, collects);
+    }
+    let Some(row) = store.row(id)? else {
+        return Ok(());
+    };
+    if row.title.is_none() && title.is_some() {
+        store.set_title(id, title.as_deref())?;
+    }
+    match group {
+        Some(name) if row.group.is_none() => {
+            let group = store.group_at(&[name])?;
+            store.set_group(&[id], group)
+        }
+        Some(_) => Ok(()),
+        None => collect(store, id, collects),
     }
 }
 
@@ -1448,6 +1590,7 @@ pub(crate) fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use crate::lang::Lang;
+    use crate::script_thread::tests::with_scripts;
     use crate::settings::PatternRule;
     use hoardling_core::{Origin, Source};
     use hoardling_sys::TooLarge;
@@ -1509,6 +1652,208 @@ mod tests {
             _ => panic!("nothing was said"),
         }
         assert!(start.elapsed() >= keep_trying);
+    }
+
+    /// A history with scripts, which are at work on something else until `free` is dropped.
+    struct Scripted {
+        dir: tempfile::TempDir,
+        scripts: Arc<ScriptThread>,
+        free: Option<Sender<()>>,
+        jobs: Sender<Job>,
+        replies: Receiver<Reply>,
+    }
+
+    impl Scripted {
+        fn new(script: &str, pace: Pace) -> Scripted {
+            let dir = tempfile::tempdir().unwrap();
+            let settings = Settings {
+                scripts: true,
+                ..Settings::default()
+            };
+            let files = [("a.rhai", script)];
+            let scripts = Arc::new(with_scripts(dir.path(), &files, &settings));
+            let (free, held) = mpsc::channel::<()>();
+            scripts
+                .give(move |_| {
+                    let _ = held.recv();
+                })
+                .unwrap();
+            let store = Store::open(&dir.path().join("clips.db")).unwrap().store;
+            let (send, replies) = mpsc::channel();
+            let reply = move |reply| {
+                let _ = send.send(reply);
+            };
+            let jobs = spawn_with(store, &settings, pace, reply).unwrap();
+            jobs.send(Job::Scripts(scripts.clone())).unwrap();
+            Scripted {
+                dir,
+                scripts,
+                free: Some(free),
+                jobs,
+                replies,
+            }
+        }
+
+        /// What the history has once everything before is settled, the newest first.
+        fn rows(&self) -> Vec<hoardling_core::Row> {
+            let (to, rows) = mpsc::channel();
+            let look = Job::Read(Box::new(move |store| {
+                to.send(store.unwrap().recent(100, None).unwrap()).unwrap();
+                Box::new(|_| {})
+            }));
+            self.jobs.send(Job::Settled(Box::new(look))).unwrap();
+            rows.recv_timeout(Duration::from_secs(20)).unwrap()
+        }
+
+        fn texts(&self) -> Vec<String> {
+            self.rows().into_iter().map(|row| row.preview).collect()
+        }
+
+        fn messages(&self) -> Vec<String> {
+            let said = self.scripts.messages().into_iter();
+            said.map(|(_, report)| report.sentence(&Lang::new("en", &[])))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn copies_keep_their_order_while_a_program_runs() {
+        let script = "// use: copy\nif clip.text == \"two\" { clip.text += \"!\"; }";
+        let mut history = Scripted::new(script, Pace::default());
+        for text in ["one", "two", "three"] {
+            history.jobs.send(copy(text)).unwrap();
+        }
+        let nothing = history.replies.recv_timeout(10 * LOOK_AGAIN);
+        assert!(nothing.is_err(), "a copy did not wait");
+        history.free = None;
+        assert_eq!(history.texts(), ["three", "two!", "one"]);
+    }
+
+    #[test]
+    fn failed_script_leaves_the_clip_unchanged() {
+        let script = "// use: copy\nclip.text = \"changed\";\nthrow clip.app;";
+        let mut history = Scripted::new(script, Pace::default());
+        history.free = None;
+        let Job::Capture(mut copied, recording, at) = copy("hunter2") else {
+            panic!("no copy");
+        };
+        let html = Format {
+            name: "text/html".into(),
+            data: "<b>hunter2</b>".into(),
+        };
+        copied.capture.formats.push(html);
+        let formats = copied.capture.formats.clone();
+        history
+            .jobs
+            .send(Job::Capture(copied, recording, at))
+            .unwrap();
+        let next = || history.replies.recv_timeout(Duration::from_secs(20));
+        assert!(matches!(next(), Ok(Reply::Then(_))));
+        assert!(matches!(next(), Ok(Reply::Saved)));
+        let id = history.rows()[0].id;
+        let store = Store::open(&history.dir.path().join("clips.db"));
+        assert_eq!(store.unwrap().store.formats(id).unwrap(), formats);
+        let said = history.messages();
+        assert!(said[0].contains("“a” failed at line 3"), "{said:?}");
+        assert!(!said[0].contains("hunter2"), "{said:?}");
+    }
+
+    #[test]
+    fn a_script_drops_changes_or_files_a_copy() {
+        let script = "// use: copy\nswitch clip.text {
+            \"drop\" => skip(),
+            \"empty\" => clip.text = \"\",
+            \"file\" => { clip.group = \"links\"; clip.title = \"a title\"; clip.text = \"filed\"; }
+        }";
+        let mut history = Scripted::new(script, Pace::default());
+        history.free = None;
+        for text in ["drop", "empty", "file", "kept"] {
+            history.jobs.send(copy(text)).unwrap();
+        }
+        let rows = history.rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((&*rows[1].preview, &*rows[0].preview), ("filed", "kept"));
+        assert_eq!(rows[1].title.as_deref(), Some("a title"));
+        let id = rows[1].id;
+        let (to, group) = mpsc::channel();
+        let work = Job::With(Box::new(move |store| {
+            let groups = store.groups().unwrap();
+            to.send(groups[0].name.clone()).unwrap();
+            store.set_title(id, Some("mine")).unwrap();
+            store.set_group(&[id], None).unwrap();
+            Box::new(|_| {})
+        }));
+        history.jobs.send(work).unwrap();
+        assert_eq!(group.recv().unwrap(), "links");
+        // The title of the person stays when it is copied again.
+        history.jobs.send(copy("file")).unwrap();
+        let rows = history.rows();
+        assert_eq!((rows[0].id, rows[0].title.as_deref()), (id, Some("mine")));
+        assert!(rows[0].group.is_some());
+        assert!(history.messages().is_empty());
+    }
+
+    #[test]
+    fn a_copy_that_is_left_out_or_private_never_reaches_a_script() {
+        let script = "// use: copy\nif clip.text != \"one\" { throw \"seen\"; }";
+        let mut history = Scripted::new(script, Pace::default());
+        let mut loaded = Settings::load(Path::new("no such folder"));
+        loaded.settings.skip_patterns = vec![PatternRule {
+            pattern: "secret".into(),
+            app: None,
+        }];
+        let rules = Recording::new(&loaded, Arc::new(Lang::new("en", &[])));
+        let Job::Capture(copied, _, at) = copy("a secret") else {
+            panic!("no copy");
+        };
+        let left_out = Job::Capture(copied, Arc::new(rules), at);
+        history.jobs.send(left_out).unwrap();
+        // It waits for the scripts when its program marks it.
+        history.jobs.send(copy("private")).unwrap();
+        let mark = Job::MarkedPrivate(Box::default(), Instant::now(), Some(0));
+        history.jobs.send(mark).unwrap();
+        history.jobs.send(copy("one")).unwrap();
+        let (to, reached) = mpsc::channel();
+        let here = Job::Read(Box::new(move |_| {
+            to.send(()).unwrap();
+            Box::new(|_| {})
+        }));
+        history.jobs.send(here).unwrap();
+        reached.recv().unwrap();
+        history.free = None;
+        assert_eq!(history.texts(), ["one"]);
+        assert!(history.messages().is_empty());
+    }
+
+    #[test]
+    fn a_copy_is_saved_as_it_was_when_the_scripts_do_not_answer() {
+        let script = "// use: copy\nclip.text = \"changed\";";
+        let pace = Pace {
+            keep_trying: Duration::from_millis(200),
+            ..Pace::default()
+        };
+        let history = Scripted::new(script, pace);
+        history.jobs.send(copy("one")).unwrap();
+        let next = || history.replies.recv_timeout(Duration::from_secs(20));
+        assert!(matches!(next(), Ok(Reply::Then(_))));
+        assert!(matches!(next(), Ok(Reply::Saved)));
+
+        // Hoardling ends while they are at work.
+        let history = Scripted::new(script, Pace::default());
+        history.jobs.send(copy("one")).unwrap();
+        history.jobs.send(copy("two")).unwrap();
+        history.jobs.send(Job::Stop).unwrap();
+        let start = Instant::now();
+        while !matches!(next_of(&history.replies), Reply::Stopped) {}
+        assert!(start.elapsed() < 2 * SCRIPTS_WITHIN);
+        let store = Store::open(&history.dir.path().join("clips.db")).unwrap();
+        let rows = store.store.recent(100, None).unwrap();
+        let texts: Vec<_> = rows.iter().map(|row| &*row.preview).collect();
+        assert_eq!(texts, ["two", "one"]);
+    }
+
+    fn next_of(replies: &Receiver<Reply>) -> Reply {
+        replies.recv_timeout(Duration::from_secs(20)).unwrap()
     }
 
     #[test]

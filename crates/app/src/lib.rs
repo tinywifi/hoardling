@@ -41,6 +41,7 @@ pub mod recording;
 pub mod rows;
 pub mod rules_view;
 pub mod screens;
+pub mod script_thread;
 pub mod scripts;
 pub mod settings;
 pub mod settings_file;

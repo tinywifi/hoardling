@@ -10,7 +10,7 @@ use crate::hands;
 use crate::health::{self, Action, Health, ListenerFault, NotSaved, OpenFolder, Problem};
 use crate::help;
 use crate::hotkeys::{Press, window_chord};
-use crate::instance::{Answer, wait_for_the_end};
+use crate::instance::{Answer, elevated, wait_for_the_end};
 use crate::keymap::{global_hotkey, readable};
 use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
@@ -30,6 +30,7 @@ use crate::screens::groups;
 use crate::screens::settings::{Lasting, count as count_limits, refresh as refresh_settings};
 use crate::screens::status::{Held, Status, ended_early, recovery};
 use crate::screens::{self, Head, News, Page};
+use crate::script_thread::ScriptThread;
 use crate::settings::{self, ClickDoes, HotkeyAgain, Loaded, OpenAt, OpenOn, Settings};
 use crate::settings_view::{State, Unsaved, keep_old_limits, section_of, sections};
 use crate::shape;
@@ -259,6 +260,7 @@ pub struct View {
     gate: Arc<Gate>,
     jobs: Sender<Job>,
     pub(crate) clipboard: Requests,
+    pub(crate) scripts: Arc<ScriptThread>,
     /// Gets something once the history is closed.
     ended: Receiver<()>,
     appearance: RefCell<Option<hoardling_sys::contrast::Watch>>,
@@ -412,6 +414,9 @@ impl View {
             }
             answer(Box::new(move |view| view.on_reply(reply)));
         })?;
+        let scripts = Arc::new(ScriptThread::new(dir, elevated()));
+        scripts.allow(&loaded.settings);
+        let _ = jobs.send(Job::Scripts(scripts.clone()));
         let done = move |done| post(Box::new(move |view| view.on_clipboard(done)));
         let clipboard = clipboard::spawn(platform.clipboard(), recording, jobs.clone(), done)?;
         let pictures = Rc::new(Pictures::new(jobs.clone()));
@@ -432,6 +437,7 @@ impl View {
             lang: RefCell::new(lang),
             jobs,
             clipboard,
+            scripts,
             ended,
             appearance: RefCell::default(),
             timers: RefCell::default(),
@@ -696,6 +702,7 @@ impl View {
         self.gate
             .control_on
             .store(takes_commands(&settings), Ordering::SeqCst);
+        self.scripts.allow(&settings);
         self.follow_rules();
         // Setup already owns the exact registration it is committing.
         if !self.first.get() {
