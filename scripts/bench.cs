@@ -310,8 +310,8 @@ public static class Bench {
     public sealed class Record {
         // Milliseconds from the start of the copy. Below zero: not within the time that was given.
         public double Part = -1, Whole = -1;
-        // The time of `Now` at which all of it was there.
-        public double At = -1;
+        // The time of `Now` at which the copy began.
+        public double Began;
         public string Problem;
         public int Unread;
         // Between two looks, on average.
@@ -336,7 +336,8 @@ public static class Bench {
         record.Unread = watch.Unread;
         record.Step = (watch.LastLook - watch.FirstLook) / Math.Max(1, watch.Looks - 1);
         if (watch.Part >= 0) record.Part = watch.Part - began;
-        if (watch.Whole >= 0) { record.Whole = watch.Whole - began; record.At = watch.Whole; }
+        if (watch.Whole >= 0) record.Whole = watch.Whole - began;
+        record.Began = began;
         return record;
     }
 

@@ -31,9 +31,9 @@ $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version 3
 
 $settleSeconds = 5
-$idleSeconds = 30
+$idleSeconds = 20
 # Longer than a program may wait before it gives back what its window used.
-$restSeconds = 70
+$restSeconds = 65
 $openings = 6
 # After each copy. Ditto leaves out copies that come much closer together.
 $gap = 700
@@ -68,7 +68,7 @@ $figures = [ordered]@{
     windowFirstMs = 'Hotkey to window shown, first time (ms)'
     windowLaterMs = "Hotkey to window shown, median of $($openings - 1) more times (ms)"
     windowRestedMs = "Hotkey to window shown, $restSeconds s after closing it (ms)"
-    startMs = 'Restart with 80 clips to first copy recorded (ms)'
+    startMs = 'Restart with 80 clips until it takes copies (ms)'
     idleCpuMs = "CPU time in $idleSeconds s idle (ms)"
     textCpuMs = 'CPU time per text copy (ms)'
     pictureCpuMs = 'CPU time per picture copy (ms)'
@@ -78,22 +78,22 @@ $figures = [ordered]@{
 }
 
 # The others come from their release pages, pinned by version and hash.
-# Rows: the tables that get a row with every clip. Alone: it keeps its data apart by itself, whatever
+# Db: the file of its history. Rows: the tables that get a row with every clip. Alone: it keeps its data apart by itself, whatever
 # folders Windows names. Real: where the installed program keeps the data of its owner.
 $all = @(
     @{
         Label = 'Hoardling'; Exe = 'hoardling.exe'; Arguments = '--hidden'; Hotkey = 0x12, 0x10, 0x56 # Alt+Shift+V
-        Db = '{home}/AppData/Roaming/Hoardling/hoardling.db'; Rows = 'clips', 'formats'; Alone = $true
+        Db = 'hoardling.db'; Rows = 'clips', 'formats'; Alone = $true
     }
     @{
         Label = 'Ditto'; Exe = 'Ditto/Ditto.exe'; Arguments = ''; Hotkey = 0x11, 0xC0 # Ctrl+`
-        Db = '{app}/Ditto/Ditto.db'; Rows = 'Main', 'Data'; Alone = $true
+        Db = 'Ditto.db'; Rows = 'Main', 'Data'; Alone = $true
         Url = 'https://github.com/sabrogden/Ditto/releases/download/3.25.113.0/DittoPortable_3_25_113_0.zip'
         Sha256 = 'c21dc05f27f744813e0f19d2d20842546baea160ab366382548aa283e2636216'
     }
     @{
         Label = 'SparkClip'; Exe = 'sparkclip.exe'; Arguments = '--minimized'; Hotkey = 0x5B, 0x56 # Win+V
-        Db = '{home}/AppData/Roaming/SparkClip/history.db'; Rows = @('clips'); Alone = $false
+        Db = 'history.db'; Rows = @('clips'); Alone = $false
         Url = 'https://github.com/rostikowb/sparkclip/releases/download/v0.1.4/sparkclip.exe'
         Sha256 = '1aecb2749dc3295acaf22300190b80f1715a02074e05f19d9bc2c6a8bc8c4763'
     }
@@ -262,6 +262,8 @@ $work = Join-Path $Out "work-$PID"
 foreach ($program in $measured) {
     $program.Source = (New-Item -ItemType Directory -Force (Join-Path $work "programs/$($program.Label)")).FullName
     $program.Reason = $null
+    # Where in its folder the history is. `Test-Program` finds it.
+    $program.DbPlace = ''
     if ($program.Label -eq 'Hoardling') { Copy-Item $Hoardling (Join-Path $program.Source $program.Exe) } else {
         $file = Join-Path $Out (Split-Path $program.Url -Leaf)
         if (-not (Test-Path $file)) { Invoke-WebRequest $program.Url -OutFile $file -UseBasicParsing }
@@ -304,7 +306,7 @@ function New-Place($Program, [string]$Name) {
     $place = @{
         Root = $root; App = $app
         Exe = [System.IO.Path]::GetFullPath((Join-Path $app $Program.Exe))
-        Db = [System.IO.Path]::GetFullPath($Program.Db.Replace('{app}', $app).Replace('{home}', $userProfile))
+        Db = $root + $Program.DbPlace
         Variables = @{
             USERPROFILE = $userProfile
             HOMEDRIVE = [System.IO.Path]::GetPathRoot($userProfile).TrimEnd('\')
@@ -316,9 +318,9 @@ function New-Place($Program, [string]$Name) {
     }
     $place.Variables.TMP = $place.Variables.TEMP
     if ($Program.Label -eq 'Hoardling') {
-        $place.Variables.HOARDLING_DATA = Split-Path $place.Db
+        $place.Variables.HOARDLING_DATA = Join-Path $place.Variables.APPDATA 'Hoardling'
         # A file of settings, here with nothing in it, stands for a first start that is over.
-        [void](New-Item -ItemType File -Force (Join-Path (Split-Path $place.Db) 'settings.toml'))
+        [void](New-Item -ItemType File -Force (Join-Path $place.Variables.HOARDLING_DATA 'settings.toml'))
     }
     $place
 }
@@ -465,10 +467,15 @@ function Test-Program($Program) {
     $texts = @()
     for ($i = 1; $i -le 8 -and -not $texts; $i++) {
         [void][Bench]::Copied('html-now', (Get-Mark 'Clip' "check $i") + 'text', (Get-Mark 'Html' "check $i") + 'text', $null, $null, 0, $script:place.Db, 'select 0, 0', 2000)
+        # It may come only with the first clip.
+        $db = Get-OwnFiles $Program | Where-Object { $_.Name -eq $Program.Db } | Select-Object -First 1
+        if (-not $db) { continue }
+        $script:place.Db = $db.FullName
+        $Program.DbPlace = $db.FullName.Substring($script:place.Root.Length)
         $texts = @(Find-Places (Get-Mark 'Clip' "check $i"))
         $htmls = @(Find-Places (Get-Mark 'Html' "check $i"))
     }
-    if (-not $texts) { throw 'a text that was copied did not come into its history' }
+    if (-not $texts) { throw "a text that was copied was not found in its history. Its files: $(@(Get-OwnFiles $Program | ForEach-Object { $_.FullName.Substring($script:place.Root.Length) }) -join ', ')" }
     $Program.Texts, $Program.Htmls = $texts, $htmls
     [void](Get-Usage)
     Stop-Program
@@ -483,6 +490,7 @@ function Test-Program($Program) {
         windowsNamesItsFolders = $follows
         textIn = @(& $names $texts)
         htmlIn = @(& $names $htmls)
+        historyIn = $Program.DbPlace
         firstFiles = $files
         runs = @()
     }
@@ -525,6 +533,25 @@ function Save-Window([string]$Name) {
     $picture.Save((Join-Path $Out "$Name.png"))
     $graphics.Dispose()
     $picture.Dispose()
+}
+
+# ---- The start
+
+# Milliseconds from the start until a copy is recorded that is made then, found by halving. Each try is a
+# start of its own with one copy, because Ditto leaves out copies that follow each other closely.
+function Measure-Restart($Program) {
+    $tooEarly, $enough = 0, $null
+    while ($null -eq $enough -or $enough - $tooEarly -gt 10) {
+        $wait = if ($null -eq $enough) { 2000 } else { ($tooEarly + $enough) / 2 }
+        [Bench]::Clear()
+        $newRow = Get-NewRowSql $Program
+        $began = Start-Program $Program
+        [Bench]::Pump($began + $wait - [Bench]::Now())
+        $copy = [Bench]::Copied('plain', "after $wait ms", '', $null, $null, 0, $script:place.Db, $newRow, 1000)
+        Stop-Program
+        if ($copy.Whole -ge 0) { $enough, $taken = $wait, ($copy.Began - $began) } elseif ($wait -eq 2000) { throw 'it recorded nothing 2 s after a restart' } else { $tooEarly = $wait }
+    }
+    $taken
 }
 
 # ---- One run
@@ -592,16 +619,7 @@ function Invoke-Run($Program, [int]$Round) {
     Close-Window $Program
 
     Stop-Program
-    [Bench]::Clear()
-    $newRow = Get-NewRowSql $Program
-    $began = Start-Program $Program
-    $try = 0
-    do {
-        if ([Bench]::Now() - $began -gt 30000) { throw 'nothing was recorded within 30 s of a restart' }
-        $try++
-        $again = [Bench]::Copied('plain', "again $try", '', $null, $null, 0, $script:place.Db, $newRow, 100)
-    } until ($again.Whole -ge 0)
-    Stop-Program
+    $restart = Measure-Restart $Program
 
     [ordered]@{
         round = $Round
@@ -618,7 +636,7 @@ function Invoke-Run($Program, [int]$Round) {
         windowFirstMs = $times[0]
         windowLaterMs = (Get-Spread $times[1..($times.Count - 1)]).median
         windowRestedMs = $reopened
-        startMs = $again.At - $began
+        startMs = $restart
         idleCpuMs = $after.Cpu - $quiet
         textCpuMs = $cpu.text
         pictureCpuMs = $cpu.picture
@@ -626,7 +644,6 @@ function Invoke-Run($Program, [int]$Round) {
         handles = $after.Handles
         historyMB = ($files | Measure-Object Length -Sum).Sum / 1MB
         processes = $after.Processes
-        startAttempts = $try
         lookEveryMs = (Get-Spread $steps).median
         clipboardInUse = [Bench]::Busy
         copies = $copies
