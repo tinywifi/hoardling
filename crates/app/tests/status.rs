@@ -167,6 +167,15 @@ fn everything_works_and_the_facts_are_those_of_this_app() {
 }
 
 #[test]
+fn the_command_list_leads_to_the_status_screen() {
+    let app = App::open_with(&["one"]);
+    app.type_text(">status");
+    app.arrived(Screen::Commands);
+    app.press(Key::Return);
+    app.arrived(Screen::Status);
+}
+
+#[test]
 fn a_pause_is_said_and_ends_with_its_button() {
     let app = app(Settings::default());
     app.view.pause(true);
