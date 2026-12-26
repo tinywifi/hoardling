@@ -93,7 +93,9 @@ component GlideRow inherits Rectangle {
             font-size: title.font-size;
             font-weight: title.font-weight;
             cut: title.preferred-width > title.width;
-            ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : Theme.found;
+            ink: Theme.match;
+            hit-ink: Theme.on-match;
+            z: 1;
         }
         title := Label {
             x: root.start;
@@ -165,7 +167,9 @@ component GlideRow inherits Rectangle {
             spans: root.data.source-matches;
             text: source.text;
             font-size: source.font-size;
-            ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : Theme.found;
+            ink: Theme.match;
+            hit-ink: Theme.on-match;
+            z: 1;
             cut: source.preferred-width > source.width;
         }
         source := QuietLabel {
