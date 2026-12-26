@@ -25,10 +25,14 @@ pub fn prepare(window: WindowHandle<'_>) -> Result<(), Error> {
     let hwnd = own_window(window)?;
     // SAFETY: the window belongs to this thread, and the function needs no data.
     unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        // Every opening asks for this, and all of it lasts as long as the window.
+        if style == out_of_the_taskbar(style) {
+            return Ok(());
+        }
         if !SetWindowSubclass(hwnd, Some(keep_style), SUBCLASS, 0).as_bool() {
             return Err(Error::Os("cannot follow the style of the window".into()));
         }
-        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongW(hwnd, GWL_EXSTYLE, out_of_the_taskbar(style) as i32);
         let round = DWMWCP_ROUND;
         // Windows 10 does not know it and leaves the corners as they are.
