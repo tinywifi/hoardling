@@ -598,8 +598,11 @@ pub fn plain_copy(db: &Path) -> Option<PathBuf> {
         .map(|suffix| beside(db, suffix))
         .into_iter()
         .find(|copy| is_plain(copy).unwrap_or(true))
-        // Without a key file nothing here is encrypted, or nobody can open it.
-        .or_else(|| readable_aside(db).filter(|_| KeyFile::read(db).is_ok()))
+        // Otherwise nothing here is encrypted, and nobody has to be told.
+        .or_else(|| {
+            readable_aside(db)
+                .filter(|_| is_there(&beside(db, ".key")) || is_encrypted(db).unwrap_or(true))
+        })
 }
 
 fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockError> {

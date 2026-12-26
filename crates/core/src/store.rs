@@ -2666,14 +2666,44 @@ mod tests {
         }
     }
 
+    // As `decrypt` leaves it.
+    fn a_finished_copy() -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&after_a_crash(false), dir.path());
+        drop(open_any(&path));
+        fs::read(&path).unwrap()
+    }
+
+    // The key file is lost, so the copy is all that anybody can still read.
+    #[test]
+    fn the_readable_copy_is_named_after_a_crash_while_it_is_set_aside() {
+        let readable = a_finished_copy();
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&after_a_crash(true), dir.path());
+        drop(open_any(&path));
+        fs::remove_file(with_ending(&path, ".key")).unwrap();
+        fs::write(with_ending(&path, ".new"), &readable).unwrap();
+        let steps = at_each_step(&path, || drop(Store::set_aside(&path).unwrap()));
+        let assert_named = |path: &Path, what: &str| match Store::open(path).err() {
+            Some(Error::NeedsPassword {
+                plain_copy: Some(copy),
+                ..
+            }) => assert!(fs::read(copy).unwrap() == readable, "{what}"),
+            said => panic!("{what}: {said:?}"),
+        };
+        assert!(steps.iter().any(|(step, _)| *step == 17));
+        for (step, files) in steps {
+            let dir = tempfile::tempdir().unwrap();
+            assert_named(&lay_out(&files, dir.path()), &format!("step {step}"));
+        }
+        // The key file goes last, and this one is damaged.
+        fs::write(with_ending(&path, ".key"), "rubbish").unwrap();
+        assert_named(&path, "only the key file is left");
+    }
+
     #[test]
     fn a_crash_while_a_history_is_set_aside_with_its_readable_copy_loses_neither() {
-        let readable = {
-            let dir = tempfile::tempdir().unwrap();
-            let path = lay_out(&after_a_crash(false), dir.path());
-            drop(open_any(&path));
-            fs::read(&path).unwrap()
-        };
+        let readable = a_finished_copy();
         for ending in [".new", ".old"] {
             for anew in [false, true] {
                 let dir = tempfile::tempdir().unwrap();
