@@ -181,10 +181,12 @@ component Entry inherits Rectangle {
         cut: line.preferred-width > line.width;
         ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : Theme.found;
     }
+    property <length> line-end: (selected ? self.width - 14px * s : min(app.x - 8px * s, self.width - 132px * s))
+        - (data.pinned ? 26px * s : 0px);
     line := Label {
         x: root.picture ? min(286px * root.s, parent.width * 0.6) : 44px * root.s;
         y: root.selected ? (root.picture ? 12px : 7px) * root.s : 0px;
-        width: max(0px, more.x - self.x - 6px * root.s);
+        width: max(0px, root.line-end - more.width - self.x - 6px * root.s);
         height: root.selected ? (root.picture || !Still.second.is-empty || Still.picked > 1 ? 20px : 39px) * root.s : parent.height;
         accessible-role: none;
         text: root.data.line;
@@ -196,7 +198,7 @@ component Entry inherits Rectangle {
         wrap: root.selected && self.height > 20px * root.s ? word-wrap : no-wrap;
     }
     more := QuietLabel {
-        x: (root.selected ? parent.width - 14px * root.s : min(app.x - 8px * root.s, parent.width - 132px * root.s)) - self.width - (root.data.pinned ? 26px * root.s : 0px);
+        x: min(root.line-end - self.width, line.x + line.preferred-width + 16px * root.s);
         y: line.y;
         height: line.height;
         text: root.data.more.is-empty || (root.selected && !Still.second.is-empty) ? "" : "+" + root.data.more;
@@ -204,14 +206,14 @@ component Entry inherits Rectangle {
         accessible-role: none;
     }
     if data.pinned: Knot {
-        x: more.x + more.width + 6px * root.s;
+        x: root.line-end + 6px * root.s;
         y: line.y + (line.height - self.height) / 2;
         ink: root.quiet;
         accessible-role: none;
     }
     app := QuietLabel {
         visible: !root.selected;
-        x: age.x - self.width - 10px * root.s;
+        x: age.x - self.width - 8px * root.s;
         width: min(110px * root.s, self.preferred-width);
         text: root.data.source;
         accessible-role: none;
@@ -219,6 +221,8 @@ component Entry inherits Rectangle {
     age := QuietLabel {
         visible: !root.selected;
         x: parent.width - self.width - 12px * root.s;
+        width: 30px * root.s;
+        horizontal-alignment: right;
         text: root.data.age + root.data.age-unit;
         accessible-role: none;
     }
@@ -646,7 +650,7 @@ export component StillSearch inherits Rectangle {
         height: field.height;
         ink: Theme.quiet;
         enabled: !root.searching && !Still.question;
-        hint: root.searching ? {action: Clips.count} : {key: ">", action: root.commands};
+        hint: root.searching ? {action: Clips.count} : {action: "> " + root.commands};
         run => { Clips.command("commands"); }
     }
     kept := TouchArea {
