@@ -1566,8 +1566,14 @@ impl View {
         window.set_keys(ModelRc::new(VecModel::from(hints)));
     }
 
-    /// Goes back to the clips with another search than they had.
+    /// Shows the clips with another search than they had.
     pub(crate) fn search_clips(self: &Rc<Self>, text: &str) {
+        let is_there = self.shown() == Screen::Clips && self.going.borrow().is_none();
+        if let Some(window) = self.window().filter(|_| is_there) {
+            window.invoke_write_query(text.into());
+            window.invoke_focus_search();
+            return self.on_search();
+        }
         self.searched.replace(text.into());
         self.search.set(Search::UnderWay);
         self.clicked.set(false);
@@ -2162,6 +2168,23 @@ mod tests {
         assert_eq!(*page.0.borrow(), [""; 0]);
         assert_eq!(view.window().unwrap().get_query(), "word");
         // So the rows start at the top, and their number is told.
+        assert!(view.search.get() == Search::UnderWay);
+    }
+
+    // As a command from the command list does it, which runs once the clips are back.
+    #[test]
+    fn a_search_that_starts_from_the_clips_is_made() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.open();
+        let before = view.ticket.get();
+        view.on_rows(before, Vec::new(), false, 0);
+        view.search_clips("word");
+        assert_eq!(view.window().unwrap().get_query(), "word");
+        assert!(view.ticket.get() > before);
         assert!(view.search.get() == Search::UnderWay);
     }
 
