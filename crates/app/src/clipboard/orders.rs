@@ -396,7 +396,8 @@ impl<F: Fn(Done)> Desk<'_, F> {
     }
 
     /// What `{=clipboard}` stands for. Our own copy cannot be read back, and after a template it is
-    /// the text from before it, or a second paste would hold the first one.
+    /// the text from before it, or a second paste would hold the first one. Also a copy that is marked
+    /// private or that a rule leaves out, so it goes nowhere but into what is written next.
     fn clipboard_text(&self) -> Result<String, Done> {
         let turn = self.turn;
         turn.read_what_nobody_has(false);
@@ -408,7 +409,11 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 judge: false,
             };
             let with = Fields {
+                // The person asks for what is there, as with the key for a paste.
+                private: true,
                 max_bytes: MAX_FILLED,
+                // The next copy is looked at like the last one, and a rule can need its title.
+                title: lock(&turn.shared.recording).fields().title,
                 ..Fields::default()
             };
             let read = turn.clipboard.read(&only_text, with);
@@ -587,7 +592,9 @@ impl<F: Fn(Done)> System for Desk<'_, F> {
             self.over.set(self.is_over().or_else(|| self.is_replaced()));
             self.over.get().is_none()
         };
-        self.turn.write(formats, is_wanted)?;
+        // That can hold a private copy, also one that is only marked in a moment.
+        let is_private = self.clipboard.borrow().is_some();
+        self.turn.write(formats, is_private, is_wanted)?;
         // Taken before the question, or a copy made in between would never be read.
         let number = self.turn.clipboard.number();
         if self.turn.clipboard.holds_own_copy() {
@@ -762,7 +769,9 @@ mod tests {
             let (tell_saved, saved) = mpsc::channel();
             thread::spawn(move || history(asked, clips, slow, (tell_used, tell_saved)));
             let (tell, done) = mpsc::channel();
-            let loaded = Settings::load(Path::new("no such folder"));
+            let mut loaded = Settings::load(Path::new("no such folder"));
+            loaded.settings.skip_apps = vec!["Vault".into()];
+            loaded.settings.skip_windows = vec!["Bank".into()];
             let lang = Arc::new(Lang::new("en", &[]));
             let recording = Arc::new(Recording::new(&loaded, lang));
             let done_with = move |done| {
@@ -819,17 +828,8 @@ mod tests {
         }
 
         fn copy(&self, text: &str) {
-            let capture = Capture {
-                formats: vec![format("text/plain", text)],
-                source_app: None,
-                at: 0,
-                origin: Origin::default(),
-            };
-            let source = Source {
-                program: Some("Mail".into()),
-                ..Source::default()
-            };
-            self.fake.copy(capture, vec![source]);
+            let (capture, sources) = copy_in("Mail", text);
+            self.fake.copy(capture, sources);
         }
 
         /// Waits for each of them, since the history does its work a moment later.
@@ -857,6 +857,20 @@ mod tests {
                 thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+
+    fn copy_in(program: &str, text: &str) -> (Capture, Vec<Source>) {
+        let capture = Capture {
+            formats: vec![format("text/plain", text)],
+            source_app: None,
+            at: 0,
+            origin: Origin::default(),
+        };
+        let source = Source {
+            program: Some(program.into()),
+            ..Source::default()
+        };
+        (capture, vec![source])
     }
 
     fn keys(names: &str) -> Vec<Keystroke> {
@@ -1143,6 +1157,69 @@ mod tests {
         }
         let all = ["<>", "<theirs>", "<theirs>", "ours", "<ours>", "<ours>"];
         assert_eq!(thread.sent(), all.map(pasted));
+    }
+
+    /// The person asks for it, and the key for a paste would give the same.
+    #[test]
+    fn a_copy_that_nobody_may_keep_goes_into_a_template_and_nowhere_else() {
+        for is_marked in [true, false] {
+            let ways = [
+                (PASTE, vec![1]),
+                (What::Joined, vec![2, 1]),
+                (What::Copy, vec![1]),
+                (line(&[1], &[]).0, vec![]),
+                (What::Type { agreed: true }, vec![1]),
+            ];
+            for (what, clips) in ways {
+                let thread = Thread::new(vec![template("<{=clipboard}>"), text("ours")]);
+                let (program, secret) = if is_marked {
+                    ("Mail", "s3cret")
+                } else {
+                    ("Vault", "hunter2")
+                };
+                let (capture, sources) = copy_in(program, secret);
+                if is_marked {
+                    thread.fake.copy_private(capture, sources);
+                } else {
+                    thread.fake.copy(capture, sources);
+                }
+                let mut said = thread.carry_out(order(what.clone(), &clips));
+                if !matches!(what, What::Type { .. }) {
+                    let written = thread.fake.written();
+                    let written = text_of(&written).unwrap_or_default();
+                    assert!(written.contains(&format!("<{secret}>")), "{written}");
+                    assert!(thread.fake.is_marked());
+                    // The same text again, which only this thread has by now.
+                    said.extend(thread.carry_out(order(PASTE, &[1])));
+                    assert_eq!(thread.sent().last(), Some(&pasted(&format!("<{secret}>"))));
+                    assert!(thread.fake.is_marked());
+                } else {
+                    assert_eq!(thread.fake.typed(), format!("<{secret}>"));
+                }
+                // What goes wrong is told without it.
+                thread.fake.keep_busy(20);
+                said.extend(thread.carry_out(order(PASTE, &[1])));
+                thread.fake.keep_busy(0);
+                thread.fake.block(Blocked::NoTarget);
+                said.extend(thread.carry_out(order(PASTE, &[1])));
+                assert!(said.iter().all(|said| !said.contains(secret)), "{said:?}");
+                // The event of our own copy is still to come.
+                thread.requests.read();
+                thread.requests.stop(false);
+                assert!(thread.saved.recv_timeout(PATIENCE).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_template_leaves_the_next_copy_its_title_and_other_clips_without_a_mark() {
+        let thread = Thread::new(vec![template("<{=clipboard}>"), text("ours")]);
+        thread.copy("theirs");
+        thread.carry_out(order(PASTE, &[1]));
+        // Without it the system looks at the next copy without its title, and a rule can need that.
+        assert!(thread.fake.asked().is_some_and(|asked| asked.title));
+        thread.carry_out(order(PASTE, &[2]));
+        assert!(!thread.fake.is_marked());
     }
 
     #[test]

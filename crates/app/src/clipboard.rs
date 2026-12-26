@@ -378,13 +378,22 @@ impl<F: Fn(Done)> Turn<F> {
     }
 
     /// `is_wanted` is asked right before each try.
-    fn write(&self, formats: &[Format], is_wanted: impl Fn() -> bool) -> Result<(), Error> {
+    fn write(
+        &self,
+        formats: &[Format],
+        is_private: bool,
+        is_wanted: impl Fn() -> bool,
+    ) -> Result<(), Error> {
         for _ in 0..=TRIES {
             if !is_wanted() {
                 return Err(Error::Busy);
             }
             let started = Instant::now();
-            match self.clipboard.write(formats) {
+            let written = match is_private {
+                true => self.clipboard.write_private(formats),
+                false => self.clipboard.write(formats),
+            };
+            match written {
                 Err(Error::Busy) if started.elapsed() < LONG => thread::sleep(PAUSE),
                 result => return result,
             }
@@ -841,6 +850,11 @@ mod tests {
         fn write(&self, formats: &[Format]) -> Result<(), Error> {
             self.2(&self.0)?;
             self.0.write(formats)
+        }
+
+        fn write_private(&self, formats: &[Format]) -> Result<(), Error> {
+            self.2(&self.0)?;
+            self.0.write_private(formats)
         }
 
         fn number(&self) -> i64 {
