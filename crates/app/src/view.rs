@@ -31,7 +31,7 @@ use crate::{
 use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
-    Blocked, Error, Event, Pasted, Platform, double_click_time, front, session_end,
+    Blocked, Error, Event, Pasted, Platform, double_click_time, front, notice, session_end,
     utc_offset_minutes, wake,
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
