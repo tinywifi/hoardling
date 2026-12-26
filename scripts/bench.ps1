@@ -226,7 +226,8 @@ function Get-Traces {
         }
     }
     foreach ($one in @("$explorer\Explorer\Advanced", 'DisabledHotkeys'), @('HKCU:\Software\Microsoft\Clipboard', 'EnableClipboardHistory')) {
-        if (Test-Path $one[0]) { "registry $($one[0])\$($one[1])|$((Get-Item $one[0]).GetValue($one[1]))" }
+        # Windows itself can make the key meanwhile, without the value.
+        "registry $($one[0])\$($one[1])|$(if (Test-Path $one[0]) { (Get-Item $one[0]).GetValue($one[1]) })"
     }
 }
 
