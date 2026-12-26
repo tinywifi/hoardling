@@ -210,7 +210,8 @@ fn split(
 ) -> Result<(), String> {
     let parts = parts.map_err(|e| {
         let why = e.to_string();
-        view.lang().say("text-tools.not-split", &[("why", &why)])
+        let lang = view.lang();
+        lang.say("text-tools.not-split", &[("why", &lang.english(&why))])
     })?;
     add_clips(view, from, parts.into_iter().map(String::from).collect());
     Ok(())

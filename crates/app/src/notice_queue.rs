@@ -70,6 +70,8 @@ pub enum Cause {
     /// A limit from the settings file waits for an answer.
     HeldLimit,
     CommandLine,
+    /// The colour file cannot be used. Ends when it can, or is not chosen any more.
+    ThemeFile,
     Deleted,
     Update,
 }

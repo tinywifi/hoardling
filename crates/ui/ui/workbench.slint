@@ -492,7 +492,9 @@ export component WorkbenchPage inherits Rectangle {
     }
     init => {
         root.align-search();
+        Clips.places-beside = root.wide;
     }
+    changed wide => { Clips.places-beside = root.wide; }
 
     property <length> unit: Workbench.pitch;
     property <length> head: Clips.search-height;
@@ -683,16 +685,17 @@ export component WorkbenchPage inherits Rectangle {
                     width: parent.width;
                     height: self.preferred-height;
                     Action {
-                        visible: Clips.question || (!root.message && !root.short) || Clips.action < 0;
+                        // It makes room for a marked action that has none.
+                        visible: Clips.question || (!root.message && !root.short && Clips.action < 3) || Clips.action < 0;
                         item: Clips.question ? Clips.answers[0] : Clips.primary;
                         answer: Clips.question ? 0 : -1;
                         current: Clips.question ? Clips.answer == 0 :
                             Clips.action < 0 && Clips.answer < 0 && Clips.keys-go-to != KeysGoTo.places;
                     }
                     for hint[i] in Clips.keys: Action {
-                        visible: !Clips.question && i < 3 && hint.id != "places" && hint.id != "commands"
+                        visible: !Clips.question && hint.id != "places" && hint.id != "commands"
                             && hint.id != "actions" && hint.id != "clear"
-                            && ((!root.message && !root.short) || i == Clips.action);
+                            && ((i < 3 && !root.message && !root.short) || i == Clips.action);
                         item: hint;
                         current: i == Clips.action;
                     }

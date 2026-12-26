@@ -515,7 +515,7 @@ component Body inherits Rectangle {
         height: parent.height - self.y - root.space;
     }
     if !Clips.nothing.is-empty: Rectangle {
-        height: 84px * Theme.scale;
+        height: 112px * Theme.scale;
         y: parent.height - self.height - root.space;
         Label {
             x: 20px * Theme.scale;
@@ -527,15 +527,17 @@ component Body inherits Rectangle {
         }
         if TextTools.typed.is-empty: Label {
             x: 20px * Theme.scale;
-            width: max(0px, action.x - self.x - Theme.gap);
-            y: action.y;
-            height: action.height;
+            // Room for a second line, which a longer language needs.
+            width: parent.width - 2 * self.x;
+            y: 38px * Theme.scale;
+            height: 44px * Theme.scale;
+            wrap: word-wrap;
             text: @tr("Copy text or a picture to see it here.");
             color: Theme.quiet;
         }
         action := Action {
             x: parent.width - self.width - 20px * Theme.scale;
-            y: 36px * Theme.scale;
+            y: 80px * Theme.scale;
             height: 32px * Theme.scale;
             visible: TextTools.typed.is-empty;
             hint: {id: "import-ditto", action: @tr("Import from Ditto")};
@@ -545,8 +547,8 @@ component Body inherits Rectangle {
         for cue in Clips.keys: Action {
             visible: !TextTools.typed.is-empty && cue.id == "clear";
             x: 16px * Theme.scale;
-            y: action.y;
-            height: action.height;
+            y: 36px * Theme.scale;
+            height: 32px * Theme.scale;
             hint: cue;
             ink: Theme.focus;
             run => { Clips.command(self.hint.id); }

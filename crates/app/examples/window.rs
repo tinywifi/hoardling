@@ -64,7 +64,7 @@ fn main() -> Result<(), slint::PlatformError> {
         look,
         ..Settings::default()
     };
-    themes::apply(&window, &settings);
+    themes::apply(&window, &settings, &hoardling::lang::Lang::new("en", &[]));
     window.set_notice(notice.into());
     window.set_row_keys(row_keys(&Keymap::default()));
     window.set_settings(key_hint("settings", "", &Keymap::default()));

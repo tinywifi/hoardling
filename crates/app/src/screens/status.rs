@@ -47,6 +47,8 @@ pub(crate) struct Held {
     pub damaged_now: bool,
     /// Clips are being copied out of a history that was set aside.
     pub recovers: bool,
+    /// A copy that was marked as private could not be removed.
+    pub private_stuck: bool,
     /// The end before this start cut off work on the history.
     pub ended_early: bool,
     /// The history is closed for good.

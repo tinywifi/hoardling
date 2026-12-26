@@ -50,7 +50,7 @@ cargo run -p hoardling
 A copy that you build uses the same history as an installed one. Set `HOARDLING_DATA` to an empty
 folder to give it a history of its own. The two then also run side by side.
 
-The crate with the window needs about 2 GB of memory to compile. If yours is short, add `-j 1`.
+The crate with the window needs about 4 GB of memory to compile. If yours is short, add `-j 1`.
 
 ## Test
 

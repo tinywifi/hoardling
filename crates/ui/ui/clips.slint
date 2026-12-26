@@ -52,7 +52,7 @@ export struct ClipRow {
     order: string,
     // In `source`.
     source-matches: [Span],
-    // When it was copied, by the clock of the system.
+    // When it was copied, by the clock of the system. Only Workbench shows it and gets it.
     time: string,
     // Its first lines as a small picture. Only the look that draws paper slips gets them.
     slips: [SlipLine],
@@ -150,6 +150,8 @@ export global Clips {
     // The one whose clips are shown, and the one that the arrow keys are at.
     in-out property <string> place: "all";
     in-out property <string> place-marked;
+    // What a place is called, for screen readers.
+    pure callback name-of-place(id: string) -> string;
     callback visit(id: string);
     in-out property <KeysGoTo> keys-go-to;
     // Glide, Still and Inset show the places only then. The model is always there.
@@ -178,9 +180,17 @@ export global Clips {
     in-out property <bool> preview-beside;
     // It takes the place of the rows.
     out property <bool> large: root.previewing && !root.preview-beside && root.rows.length > 0;
+    // Workbench has the places beside the rows while it is wide.
+    in-out property <bool> places-beside;
+    // Something stands over the rows, so their digits are out of sight.
+    out property <bool> covered: root.large
+        || (root.keys-go-to == KeysGoTo.places && (Theme.look == LookName.sheet || Theme.look == LookName.menu
+            || (Theme.look == LookName.workbench && !root.places-beside)))
+        || (root.keys-go-to == KeysGoTo.actions && (Theme.look == LookName.menu || Theme.look == LookName.still
+            || Theme.look == LookName.inset));
     in-out property <bool> pointer-down;
     // Rows keep their places while a hand is on them. The app holds new rows and sentences back.
-    out property <bool> held: root.control-held || root.pointer-down;
+    out property <bool> held: root.control-held || root.picking || root.pointer-down;
     callback released();
     changed held => {
         if !root.held {
@@ -211,6 +221,8 @@ export global Clips {
     in-out property <bool> follow: true;
     // Control went down (Cmd on macOS), and nothing else since.
     in-out property <bool> control-held;
+    // A clip was picked with Control or Cmd, which is still down for the next one. The digits stay away.
+    in-out property <bool> picking;
     in-out property <bool> numbered;
     // The rows that are wholly on screen.
     in-out property <int> first-row;
@@ -326,6 +338,7 @@ export global Clips {
         }
         root.go-to(KeysGoTo.clips);
         root.control-held = false;
+        root.picking = false;
         root.pointer-down = false;
         root.clicked-id = "";
     }
@@ -412,6 +425,8 @@ export global Clips {
     public function pick(index: int, modifiers: KeyboardModifiers) {
         // A click keeps the list in place even on a partly visible row.
         root.follow = false;
+        // The key may have come up before the button.
+        root.picking = modifiers.control && (root.control-held || root.picking);
         root.control-held = false;
         root.drop-status();
         root.go-to(KeysGoTo.clips);

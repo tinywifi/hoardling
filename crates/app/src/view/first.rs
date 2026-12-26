@@ -110,7 +110,8 @@ impl Setup {
         let result = if win {
             if let Err(e) = v.platform.take_win_v() {
                 s.set_takeover(false);
-                s.set_error(crate::startup::win_v_failed(&e).into());
+                let said = crate::startup::win_v_failed(&e);
+                s.set_error(v.lang().english(&said).as_ref().into());
                 return;
             }
             v.platform.set_hotkey(id, &chord).map_err(|e| {
@@ -234,7 +235,7 @@ impl Page for Setup {
     fn leave(&self, v: &Rc<View>, w: &MainWindow) {
         self.hide(v, w);
         if self.first.get() {
-            dress(w, &v.settings(), &v.lang());
+            v.theme_fault(dress(w, &v.settings(), &v.lang()));
         }
     }
     fn show(self: Rc<Self>, v: &Rc<View>, w: &MainWindow, _: &str) {
@@ -453,7 +454,7 @@ impl Setup {
         let settings = self.draft.borrow();
         let s = w.global::<Start>();
         if self.first.get() {
-            dress(w, &settings, &v.lang());
+            v.theme_fault(dress(w, &settings, &v.lang()));
         }
         let t = w.global::<Theme>();
         let index = LOOKS.iter().position(|&l| l == settings.look).unwrap();

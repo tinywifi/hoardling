@@ -3,7 +3,6 @@ use crate::clipboard::{self, Aim, Chosen, Done, Order, Requests, is_late};
 use crate::commands::paste::{Pastes, copy_and_stay, takes_found};
 use crate::commands::{self, Here};
 use crate::cues;
-use crate::data_folder::told;
 use crate::direction::is_rtl;
 use crate::groups_view::{self, Groups, Pick};
 use crate::hands;
@@ -33,7 +32,7 @@ use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, ClickDoes, HotkeyAgain, Loaded, OpenAt, OpenOn, Settings};
 use crate::settings_view::{State, Unsaved, keep_old_limits, section_of, sections};
 use crate::shape;
-use crate::startup::{LoginEntry, check_login_entry};
+use crate::startup::{LoginEntry, check_login_entry, is_portable};
 use crate::themes;
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
@@ -198,7 +197,9 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
         return None;
     };
     window.set_loading(true);
-    window.set_notice(sentence(why).into());
+    let lang = Lang::new("system", &ui_languages());
+    let _ = slint::select_bundled_translation(lang.code());
+    window.set_notice(lang.english(&sentence(why)).as_ref().into());
     let on_escape = quit.clone();
     window.on_key(move |text, _, _| {
         let is_escape = text == SharedString::from(Key::Escape);
@@ -266,6 +267,8 @@ pub struct View {
     coming: Cell<bool>,
     desk: Desk,
     resting: Timer,
+    theme_timer: Timer,
+    theme_stamp: Cell<Option<(SystemTime, u64)>>,
     /// The window is open and another app has the focus.
     behind: Cell<bool>,
     /// The screen in the place of the clips. This decides what is shown, and the window follows it.
@@ -429,6 +432,8 @@ impl View {
             coming: Cell::default(),
             desk: Desk::load(dir),
             resting: Timer::default(),
+            theme_timer: Timer::default(),
+            theme_stamp: Cell::default(),
             behind: Cell::default(),
             page: RefCell::default(),
             kept: RefCell::default(),
@@ -490,10 +495,10 @@ impl View {
     fn start(&self, rule_problem: Option<String>) {
         let loaded = self.loaded.borrow();
         if let Some(problem) = &loaded.problem {
-            self.tell(
-                Cause::SettingsProblem,
-                &sentence(&format!("About the settings: {problem}")),
-            );
+            let lang = self.lang();
+            let problems: Vec<_> = problem.split("; ").map(|one| lang.english(one)).collect();
+            let said = format!("About the settings: {}", problems.join("; "));
+            self.tell(Cause::SettingsProblem, &sentence(&said));
         }
         if loaded.pause_recording {
             let why = self.lang().say("screens.unread-settings", &[]);
@@ -544,7 +549,14 @@ impl View {
             self.tell(Cause::Started, &said);
         }
         if let Some(folder) = &folder {
-            self.tell(Cause::OpenFolder, &told(folder));
+            let lang = self.lang();
+            let (said, why) = (folder.sentence(&lang), folder.reason());
+            let mut said = format!("{said} {}", folder.todo(&lang, is_portable()));
+            if !why.is_empty() {
+                let why = lang.say("status.reason", &[("reason", &lang.english(why))]);
+                said = format!("{said} {why}");
+            }
+            self.tell(Cause::OpenFolder, &said);
         }
         self.held.borrow_mut().folder = folder;
         if let Some(old) = old {
@@ -621,7 +633,11 @@ impl View {
         let (old, saved) = {
             let mut loaded = self.loaded.borrow_mut();
             let old = mem::replace(&mut loaded.settings, settings.clone());
-            let saved = loaded.save(&self.dir);
+            let saved = if self.first.get() {
+                loaded.write(&self.dir)
+            } else {
+                loaded.save(&self.dir)
+            };
             if saved.is_err() {
                 unsaved = keep_old_limits(&old, &mut settings);
                 loaded.settings = settings.clone();
@@ -663,6 +679,7 @@ impl View {
         }
         if settings.language != old.language {
             self.lang.replace(language(&settings));
+            self.name_the_tray();
         }
         self.gate
             .control_on
@@ -676,6 +693,7 @@ impl View {
         if settings.autostart != old.autostart {
             self.switch_login_entry(settings.autostart);
         }
+        let mut fault = None;
         if let Some(window) = &*self.window.borrow() {
             let look = window.global::<Theme>().get_look();
             if settings.preview_width != old.preview_width {
@@ -683,11 +701,9 @@ impl View {
             }
             if settings.look != old.look {
                 shape::fold(window);
-                let clips = window.global::<Clips>();
-                clips.invoke_forget();
-                clips.set_away(!self.is_open());
+                window.global::<Clips>().invoke_forget();
             }
-            dress(window, &settings, &self.lang());
+            fault = Some(dress(window, &settings, &self.lang()));
             if settings.look != old.look {
                 let size = shape::change_look(window, look);
                 self.desk.dressed(&*self.platform, window, size);
@@ -703,7 +719,10 @@ impl View {
             self.previewed.take();
             self.preview();
             // Another look or language has other rows, and other names for the places.
-            window.global::<Clips>().set_places(ModelRc::default());
+            let clips = window.global::<Clips>();
+            clips.set_places(ModelRc::default());
+            // The old look went away with all it showed. The window is still open, for the new one.
+            clips.set_away(false);
             if self.page().is_none() {
                 self.refresh();
             }
@@ -711,6 +730,10 @@ impl View {
         self.follow_system(&old, &settings, saved.is_ok());
         self.send(Job::Settings(Box::new(settings)));
         self.follow(News::Settings);
+        if let Some(fault) = fault {
+            self.theme_fault(fault);
+            self.follow_theme();
+        }
         saved.is_ok()
     }
 
@@ -793,13 +816,12 @@ impl View {
     /// Asks the system to tell when the session ends and when the computer wakes up. Belongs to the main thread, and nothing is
     /// told any more once the view is gone.
     pub fn watch_the_session(self: &Rc<Self>) {
+        self.name_the_tray();
         let weak = Rc::downgrade(self);
         let changed = move |_| {
             if let Some(view) = weak.upgrade() {
                 (view.post)(Box::new(|view| {
-                    if let Some(window) = &*view.window.borrow() {
-                        themes::apply(window, &view.loaded.borrow().settings);
-                    }
+                    view.colour_again();
                 }));
             }
         };
@@ -1162,6 +1184,7 @@ impl View {
             self.coming.set(true);
         }
         self.draw_notice();
+        self.follow_theme();
         self.behind.set(false);
         let view = Rc::downgrade(self);
         opening::once_made(&window, move |window| {
@@ -1196,7 +1219,8 @@ impl View {
 
     fn build(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
         let window = MainWindow::new()?;
-        dress(&window, &self.loaded.borrow().settings, &self.lang());
+        let fault = dress(&window, &self.settings(), &self.lang());
+        self.theme_fault(fault);
         // Without an answer a preview of code stays empty.
         window.global::<Clips>().on_wrap_code(cues::wrap_code);
         let weak = Rc::downgrade(self);
@@ -1212,6 +1236,13 @@ impl View {
             }
         });
         window.global::<Clips>().on_backwards(shape::backwards);
+        let weak = window.as_weak();
+        window.global::<Clips>().on_name_of_place(move |id| {
+            let places = weak.upgrade().map(|w| w.global::<Clips>().get_places());
+            let mut places = places.iter().flat_map(|places| places.iter());
+            let place = places.find(|place| place.id == id);
+            place.map(|place| place.label).unwrap_or_default()
+        });
         let view = Rc::downgrade(self);
         let with = move |f: &dyn Fn(&Rc<View>)| {
             if let Some(view) = view.upgrade() {
@@ -1912,14 +1943,14 @@ impl View {
     pub(crate) fn tell_at_once(&self, text: &str) {
         if !self.is_open() {
             // It is gone after two seconds, so the window says it once more.
-            let _ = notice::show(text);
+            let _ = notice::show(&self.lang().english(text));
         }
         self.tell(Cause::NotPasted, text);
     }
 
     /// For what is worth a word and is old news when the window opens the next time.
     pub(crate) fn remark(&self, text: &str) {
-        if self.is_open() || notice::show(text).is_err() {
+        if self.is_open() || notice::show(&self.lang().english(text)).is_err() {
             self.tell(Cause::Done, text);
         }
     }
@@ -2045,8 +2076,16 @@ impl View {
                 self.show_status();
             }
             Reply::Then(call) => call(self),
-            Reply::Problem(cause, text) => self.tell(cause, &sentence(&text)),
-            Reply::PrivateRemoved => self.end_notice(Cause::PrivateNotRemoved),
+            Reply::Problem(cause, text) => {
+                if cause == Cause::PrivateNotRemoved {
+                    self.held.borrow_mut().private_stuck = true;
+                }
+                self.tell(cause, &sentence(&text));
+            }
+            Reply::PrivateRemoved => {
+                self.held.borrow_mut().private_stuck = false;
+                self.end_notice(Cause::PrivateNotRemoved);
+            }
             Reply::NotSaved(why, text) => self.not_saved(why, &text),
             // A locked history says so in the window, for as long as it is locked.
             Reply::NoHistory if self.no_history.get() => {}
@@ -2224,6 +2263,9 @@ impl View {
         let is_escape = text == SharedString::from(Key::Escape).as_str();
         let pressed = self.pressed.take();
         let on_clips = self.window().filter(|_| self.page().is_none());
+        // Before the key leads back to the rows.
+        let is_covered = |window: &MainWindow| window.global::<Clips>().get_covered();
+        let covered = on_clips.as_ref().is_some_and(is_covered);
         if on_clips.is_some_and(|window| hands::take(&window, text, held, repeated)) {
             return true;
         }
@@ -2241,6 +2283,10 @@ impl View {
             let back = pressed.is_some_and(|p| self.steps_back(p.press())) && self.step(false);
             return back || self.type_in_search(text, held);
         };
+        // Nobody has seen which clip that is.
+        if covered && id.starts_with("paste-row:") {
+            return true;
+        }
         repeated && !MOVES.contains(&id.as_str())
             || self.run(&id, repeated)
             || self.type_in_search(text, held)
@@ -2324,12 +2370,9 @@ impl View {
 
     /// Does a command of the table for these clips. `false` when it does not apply.
     pub fn run_on(self: &Rc<Self>, id: &str, here: &Here) -> bool {
-        match id {
-            "close" => {
-                self.close();
-                return true;
-            }
-            _ => {}
+        if id == "close" {
+            self.close();
+            return true;
         }
         let Some(command) = commands::find(id) else {
             return false;
@@ -2425,8 +2468,16 @@ impl View {
         self.clicked.set(true);
         self.saying.stop();
         if let (Some(window), Some(rows)) = (self.window(), self.rows()) {
+            // The keys follow from nothing else here, and it takes a while to look them all up.
+            let clips = || {
+                let open = rows.row_data(rows.opened());
+                (rows.picked(), open.map(|row| (row.kind, row.pinned)))
+            };
+            let before = clips();
             self.pick(&window, &rows, usize::try_from(index).unwrap_or(0), held);
-            self.show_keys(&window);
+            if clips() != before {
+                self.show_keys(&window);
+            }
         }
         self.preview();
     }
@@ -2607,7 +2658,11 @@ impl View {
             window.set_keys(hints);
         }
         let receiver = self.receiver.borrow();
-        clips.set_primary(cues::primary(receiver.as_deref(), &picked, settings, &lang));
+        clips.set_primary(if picked.is_empty() && !window.get_loading() {
+            cues::escape(0, searches, settings, &lang)
+        } else {
+            cues::primary(receiver.as_deref(), &picked, settings, &lang)
+        });
     }
 
     /// The list is for another group from now on, or for all clips again. It starts from its top.
@@ -2950,7 +3005,7 @@ impl View {
             return;
         };
         let back = self.source_of.get() == Some(row.id);
-        self.source_of.set(Some(row.id).filter(|_| !back));
+        self.source_of.set((!back).then_some(row.id));
         if !window.global::<Clips>().get_wants_preview() {
             shape::run(&window, "preview");
         } else if self.is_previewed(row.id) {
@@ -3259,14 +3314,17 @@ fn settling_time() -> Duration {
     SETTLING.max(double_click_time())
 }
 
-/// What the window shows of the settings whatever is in it.
-fn dress(window: &MainWindow, settings: &Settings, lang: &Lang) {
+/// What the window shows of the settings whatever is in it. Gives the sentence about a colour file
+/// that cannot be used.
+fn dress(window: &MainWindow, settings: &Settings, lang: &Lang) -> Option<String> {
+    // The words that stand in the .slint files follow at once.
+    let _ = slint::select_bundled_translation(lang.code());
     window.global::<Theme>().set_wanted(match settings.theme {
         settings::Theme::System => ColorScheme::Unknown,
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
-    themes::apply(window, settings);
+    let fault = themes::apply(window, settings, lang);
     window
         .global::<crate::Sheet>()
         .set_slips(settings.paper_slips);
@@ -3286,6 +3344,7 @@ fn dress(window: &MainWindow, settings: &Settings, lang: &Lang) {
     clips.set_staying(staying.unwrap_or_default());
     clips.set_lines(settings.row_height as i32);
     clips.set_preview_percent(settings.preview_width as i32);
+    fault
 }
 
 /// The window is about to get another shape.
@@ -3643,3 +3702,4 @@ mod tests {
 }
 
 pub(crate) mod first;
+mod theme;

@@ -3,7 +3,7 @@ import { Theme } from "theme.slint";
 // The two ends and tails of the tied cloth share one silhouette.
 export component Knot inherits Path {
     in property <color> ink: Theme.knot;
-    in property <string> label: "Kept";
+    in property <string> label: @tr("Kept");
     accessible-role: text; accessible-label: label;
     width: 14px * Theme.scale; height: self.width;
     viewbox-width: 14; viewbox-height: 14;
@@ -12,7 +12,7 @@ export component Knot inherits Path {
 }
 export component Pin inherits Path {
     in property <color> ink: Theme.text;
-    in property <string> label: "Pinned";
+    in property <string> label: @tr("Pinned");
     accessible-role: text; accessible-label: label;
     width: 14px * Theme.scale; height: self.width;
     viewbox-width: 14; viewbox-height: 14;
