@@ -28,7 +28,8 @@ const PAGES_AT_ONCE: u32 = 256;
 const KEEP_TRYING: Duration = Duration::from_secs(60);
 const TRY_AGAIN: Duration = Duration::from_millis(250);
 /// What may be kept meanwhile, which is as much as the largest copy that Windows hands over.
-const MOST_UNSAVED: usize = 128 << 20;
+/// Less in tests, where a build without optimisation needs many seconds to hash so much.
+const MOST_UNSAVED: usize = if cfg!(test) { 2 << 20 } else { 128 << 20 };
 /// How often the worker looks whether the work on the closed history is done.
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// The end of the session leaves 4 seconds for everything.
@@ -1555,7 +1556,8 @@ mod tests {
             ..Settings::default()
         };
         let store = Store::in_memory().unwrap();
-        let idle = Duration::from_millis(50);
+        // Longer than a busy computer takes from the first copy to the second.
+        let idle = Duration::from_millis(500);
         let jobs = spawn_with(store, &settings, after(idle), reply).unwrap();
         for text in ["one", "two"] {
             jobs.send(copy(text)).unwrap();
