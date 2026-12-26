@@ -898,10 +898,10 @@ fn esc_and_enter_are_named_for_what_they_do() {
         assert_eq!(clips.get_primary().action, "Close", "{look:?}");
         assert!(!offers("Paste"), "{look:?}");
 
-        for text in ["one", "two", "three"] {
+        for (n, text) in ["one", "two", "three"].iter().enumerate() {
             app.copy(text);
+            app.until("the copy", |app| app.lines().len() == n + 1);
         }
-        app.until("the copies", |app| app.lines().len() == 3);
         app.select(1);
         let esc = || clips.get_keys().iter().last().unwrap();
         assert_eq!((esc().key, esc().action), ("Esc".into(), "Close".into()));
