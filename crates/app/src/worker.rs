@@ -7,7 +7,8 @@ use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Format, Found, Limits, Query, Row, Source, Store,
+    Added, Capture, CleanUp, ClipId, Error, Format, Found, Limits, Origin, Query, Row, Source,
+    Store,
 };
 use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
@@ -43,6 +44,12 @@ pub type Look = Box<dyn FnOnce(Option<&Store>) -> Call + Send>;
 /// How long after its copy a program can copy it once more and mark it as private then.
 const MARK_WAIT: Duration = Duration::from_millis(500);
 
+/// What a clip held when it was read for a paste after which it goes for good.
+pub struct Wipe {
+    id: ClipId,
+    hash: [u8; 32],
+}
+
 pub enum Job {
     /// With the rules that it was read with, and when that was.
     Capture(Box<Copied>, Arc<Recording>, Instant),
@@ -66,6 +73,8 @@ pub enum Job {
         plain: bool,
         aim: Aim,
     },
+    /// A clip that goes after one paste was pasted.
+    Pasted(Wipe),
     Delete(Vec<ClipId>),
     /// Applies the limits now instead of at the next idle moment.
     Expire,
@@ -108,7 +117,7 @@ pub enum Reply {
     },
     Preview(ClipId, Preview),
     /// The clip to paste.
-    Ready(Vec<Format>, Aim),
+    Ready(Vec<Format>, Option<Wipe>, Aim),
     /// Comes in place of `Ready`, with the time when the clip was chosen.
     NotPasted(String, Instant),
     /// The history is not what the last rows showed.
@@ -171,6 +180,7 @@ fn spawn_with(
         fresh: Vec::new(),
         unwanted: Vec::new(),
         returned: Vec::new(),
+        pasted: Vec::new(),
         at_closing: Vec::new(),
         try_at: None,
         pace,
@@ -220,6 +230,8 @@ struct Worker<F> {
     /// Those that were, but that the person had deleted before the copy brought them back. They are
     /// deleted again, so an undo still finds them.
     returned: Vec<ClipId>,
+    /// Those that go because they were pasted, until they are removed.
+    pasted: Vec<Wipe>,
     /// When the new clips were last used, as the history was closed. In another history the same
     /// numbers stand for other clips.
     at_closing: Vec<(ClipId, i64)>,
@@ -363,15 +375,17 @@ impl<F: Fn(Reply)> Worker<F> {
         if self.at_work.is_some() {
             return Err(not_done());
         }
-        if let Some(e) = self.remove_unwanted() {
+        let unwanted = self.remove_unwanted().map(|e| (still_there(&e), e));
+        let pasted = self.remove_pasted().map(|e| (not_wiped(&e), e));
+        for (problem, e) in unwanted.into_iter().chain(pasted) {
             // The work would find the private copy, and a backup would keep it for good.
             if e.is_locked() {
                 // The window has already taken the clips away.
                 (self.reply)(Reply::Changed);
-                return Err("This was not done, because another program locks the history and a copy that was marked as private is still in it. Try it again.".into());
+                return Err("This was not done, because another program locks the history and a private copy is still in it. Try it again.".into());
             }
             // This can last until the next start, and no backup at all would be worse.
-            (self.reply)(still_there(&e));
+            (self.reply)(problem);
         }
         if let Some(store) = &self.store {
             let new = self.fresh.iter().map(|one| one.id);
@@ -490,6 +504,11 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(())
             }
             Job::Paste { id, plain, aim } => self.paste(id, plain, aim),
+            Job::Pasted(wipe) => {
+                self.pasted.push(wipe);
+                self.save();
+                Ok(())
+            }
             Job::Delete(ids) => {
                 let deleted = self.store.as_mut().map(|store| store.delete(&ids));
                 // Also when it failed: the window has already taken the rows away.
@@ -613,6 +632,7 @@ impl<F: Fn(Reply)> Worker<F> {
     fn save_by(&mut self, add: fn(&mut Store, &Capture, &[u8; 32]) -> Result<Added, Error>) {
         self.try_at = None;
         self.remove_unwanted();
+        self.remove_pasted();
         let Some(store) = &mut self.store else {
             return;
         };
@@ -623,6 +643,10 @@ impl<F: Fn(Reply)> Worker<F> {
                 return self.unsaved.push_front(next);
             }
             self.tidy.clip_added(Instant::now());
+            if let Ok(Added::Moved(id) | Added::Restored(id)) = added {
+                // This copy has not been pasted yet, and the clip still has its mark.
+                self.pasted.retain(|wipe| wipe.id != id);
+            }
             if let Ok(Added::New(id) | Added::Restored(id)) = added {
                 let now = next.made.at;
                 self.fresh
@@ -675,21 +699,47 @@ impl<F: Fn(Reply)> Worker<F> {
         None
     }
 
+    /// The same for the clips that go after one paste.
+    fn remove_pasted(&mut self) -> Option<Error> {
+        let store = self.store.as_mut().filter(|_| !self.pasted.is_empty())?;
+        let ids = still_as_pasted(store, &self.pasted);
+        let removed = ids.and_then(|ids| store.try_delete_now(&ids));
+        if removed.as_ref().is_err_and(Error::may_pass) {
+            self.try_at = Some(Instant::now() + TRY_AGAIN);
+            return removed.err();
+        }
+        self.pasted.clear();
+        match removed {
+            Ok(0) => {}
+            Ok(_) => {
+                self.tidy.clips_removed(Instant::now());
+                (self.reply)(Reply::Changed);
+            }
+            Err(e) => (self.reply)(not_wiped(&e)),
+        }
+        None
+    }
+
     // Nobody can be told any more.
     fn save_the_rest(&mut self) {
         // The next start brings nothing back.
         self.unwanted.append(&mut self.returned);
         let left = "a private copy was not removed before the end";
         if let Some(store) = &mut self.store {
-            let mut removed = store.delete_now(&self.unwanted);
+            let mut remove = || {
+                let mut ids = still_as_pasted(store, &self.pasted)?;
+                ids.extend(&self.unwanted);
+                store.delete_now(&ids)
+            };
+            let mut removed = remove();
             // For a password it is worth to wait longer than for a copy.
             if removed.as_ref().is_err_and(Error::may_pass) {
-                removed = store.delete_now(&self.unwanted);
+                removed = remove();
             }
             if let Err(e) = removed {
                 log::note("history", &format!("{left}: {e}"));
             }
-        } else if !self.unwanted.is_empty() {
+        } else if !self.unwanted.is_empty() || !self.pasted.is_empty() {
             log::note("history", &format!("{left}: {NOT_OPEN}"));
         }
         for next in &self.unsaved {
@@ -714,9 +764,13 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 
     fn paste(&mut self, id: ClipId, plain: bool, aim: Aim) -> Result<(), String> {
-        let formats = self.store.as_ref().ok_or_else(|| NOT_OPEN.to_string());
-        let mut formats = match formats.and_then(|store| store.formats(id).map_err(text)) {
-            Ok(formats) if !formats.is_empty() => formats,
+        let read = |store: &Store| {
+            let goes = store.details(id)?.is_some_and(|clip| clip.wipe_after_paste);
+            Ok((store.formats(id)?, goes))
+        };
+        let store = self.store.as_ref().ok_or_else(|| NOT_OPEN.to_string());
+        let (mut formats, goes) = match store.and_then(|store| read(store).map_err(text)) {
+            Ok((formats, goes)) if !formats.is_empty() => (formats, goes),
             missing => {
                 let why = missing.map_or_else(
                     |e| format!("Not pasted: {e}"),
@@ -726,11 +780,15 @@ impl<F: Fn(Reply)> Worker<F> {
                 return Ok(());
             }
         };
+        let wipe = goes.then(|| Wipe {
+            id,
+            hash: hash_of(&mut formats),
+        });
         let is_text = |f: &Format| f.name == "text/plain";
         if plain && formats.iter().any(is_text) {
             formats.retain(is_text);
         }
-        (self.reply)(Reply::Ready(formats, aim));
+        (self.reply)(Reply::Ready(formats, wipe, aim));
         if let Some(store) = self.store.as_mut().filter(|_| self.settings.paste_moves_up) {
             store.touch(id, now_ms()).map_err(text)?;
             (self.reply)(Reply::Changed);
@@ -822,6 +880,40 @@ fn still_there(e: &Error) -> Reply {
     ))
 }
 
+fn not_wiped(e: &Error) -> Reply {
+    let why = e.to_string();
+    Reply::Then(Box::new(move |view| {
+        view.tell(&view.lang().say("privacy.not-wiped", &[("why", &why)]));
+    }))
+}
+
+/// Without those that the person has changed, deleted or taken the mark from since.
+fn still_as_pasted(store: &Store, pasted: &[Wipe]) -> Result<Vec<ClipId>, Error> {
+    let mut ids = Vec::new();
+    for Wipe { id, hash } in pasted {
+        let goes = store
+            .details(*id)?
+            .is_some_and(|clip| clip.wipe_after_paste);
+        if goes && hash_of(&mut store.formats(*id)?) == *hash {
+            ids.push(*id);
+        }
+    }
+    Ok(ids)
+}
+
+/// The hash that a copy of them has. They are the same afterwards.
+fn hash_of(formats: &mut Vec<Format>) -> [u8; 32] {
+    let clip = Capture {
+        formats: mem::take(formats),
+        source_app: None,
+        at: 0,
+        origin: Origin::default(),
+    };
+    let hash = clip.hash();
+    *formats = clip.formats;
+    hash
+}
+
 fn not_done() -> String {
     format!("This was not done, because {NOT_OPEN}")
 }
@@ -843,7 +935,12 @@ fn is_missed(job: &Job) -> bool {
         Job::OrElse(job, _) => is_missed(job),
         job => matches!(
             job,
-            Job::Capture(..) | Job::Paste { .. } | Job::Delete(_) | Job::With(_) | Job::Reopen(_)
+            Job::Capture(..)
+                | Job::Paste { .. }
+                | Job::Pasted(_)
+                | Job::Delete(_)
+                | Job::With(_)
+                | Job::Reopen(_)
         ),
     }
 }

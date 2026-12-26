@@ -1300,6 +1300,20 @@ deep = "This JSON has more than {limit} levels inside each other."
 large = "The result would be larger than {limit} MB."
 unknown = "There is no tool called “{step}”."
 
+[say.privacy]
+stays = "The clip stays in the history until Hoardling has pasted it."
+not-wiped = "A clip that was to go after one paste is still in the history: {why}."
+gone = "That clip is no longer there."
+failed = "This was not done: {why}."
+
+[say.privacy.wipe-on]
+one = "The clip goes from the history for good once Hoardling has pasted it."
+other = "Each of the {count} clips goes from the history for good once Hoardling has pasted it."
+
+[say.privacy.wipe-off]
+one = "The clip stays in the history after a paste."
+other = "The {count} clips stay in the history after a paste."
+
 [say.screens]
 not-recording = "Nothing is recorded. The Hoardling icon says why."
 unread-settings = "Nothing is recorded until you correct the file settings.toml and start Hoardling again."

@@ -1,5 +1,5 @@
 use crate::recording::Recording;
-use crate::worker::Job;
+use crate::worker::{Job, Wipe};
 use hoardling_core::{Format, Source, Wanted};
 use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target};
 use std::cell::RefCell;
@@ -30,22 +30,28 @@ pub struct Aim {
     pub opening: u64,
 }
 
+/// When a clip was chosen, and whether it goes from the history once it was pasted.
+#[derive(Clone, Copy)]
+pub struct Chosen {
+    pub at: Instant,
+    pub goes: bool,
+}
+
 enum Request {
     /// With `Shared::pauses` at that time.
     Read(u64),
-    Paste(Vec<Format>, Aim),
+    Paste(Vec<Format>, Option<Wipe>, Aim),
     /// Whether the main thread waits for it.
     Stop(bool),
 }
 
 pub enum Done {
-    /// With the time when the clip was chosen, like `NotPasted`.
-    Pasted(Pasted, Instant),
+    Pasted(Pasted, Chosen),
     /// It took too long or another app is meant by now, and the clipboard was left as it is.
     TooLate,
     /// The same, but the clip was on the clipboard already.
-    TooLateToPaste,
-    NotPasted(Error, Instant),
+    TooLateToPaste(Chosen),
+    NotPasted(Error, Chosen),
     NotRead(Error),
     /// A change was looked at, and no copy came out of it.
     NoCopy {
@@ -135,8 +141,9 @@ impl Requests {
         }
     }
 
-    pub fn paste(&self, formats: Vec<Format>, aim: Aim) {
-        let _ = self.queue.send(Request::Paste(formats, aim));
+    /// The worker hears of `wipe` once the clip was pasted.
+    pub fn paste(&self, formats: Vec<Format>, wipe: Option<Wipe>, aim: Aim) {
+        let _ = self.queue.send(Request::Paste(formats, wipe, aim));
     }
 
     /// Ends this thread and then the worker, once both have done what they were given before.
@@ -204,9 +211,17 @@ impl<F: Fn(Done)> Turn<F> {
                     self.shared.read_waits.store(false, Ordering::SeqCst);
                     self.read(pauses, false);
                 }
-                Request::Paste(formats, aim) => {
-                    let pasted = self.paste(&formats, &aim);
-                    (self.done)(pasted.unwrap_or_else(|e| Done::NotPasted(e, aim.at)));
+                Request::Paste(formats, wipe, aim) => {
+                    let chosen = Chosen {
+                        at: aim.at,
+                        goes: wipe.is_some(),
+                    };
+                    let done = self.paste(&formats, &aim, chosen);
+                    if let (Ok(Done::Pasted(Pasted::Sent, _)), Some(wipe)) = (&done, wipe) {
+                        // From here it is ahead of `Job::Stop`.
+                        let _ = self.jobs.send(Job::Pasted(wipe));
+                    }
+                    (self.done)(done.unwrap_or_else(|e| Done::NotPasted(e, chosen)));
                 }
                 Request::Stop(main_waits) => {
                     self.read_what_nobody_has(main_waits);
@@ -354,7 +369,7 @@ impl<F: Fn(Done)> Turn<F> {
         }
     }
 
-    fn paste(&mut self, formats: &[Format], aim: &Aim) -> Result<Done, Error> {
+    fn paste(&mut self, formats: &[Format], aim: &Aim, chosen: Chosen) -> Result<Done, Error> {
         // The person may have copied something else since.
         if self.is_too_late(aim) {
             return Ok(Done::TooLate);
@@ -369,13 +384,13 @@ impl<F: Fn(Done)> Turn<F> {
             self.looked_at = number;
         }
         if self.is_too_late(aim) {
-            return Ok(Done::TooLateToPaste);
+            return Ok(Done::TooLateToPaste(chosen));
         }
         let pasted = match &aim.target {
             Some(target) => self.clipboard.paste(target)?,
             None => Pasted::OnlyCopied(Blocked::NoTarget),
         };
-        Ok(Done::Pasted(pasted, aim.at))
+        Ok(Done::Pasted(pasted, chosen))
     }
 
     fn is_too_late(&self, aim: &Aim) -> bool {
@@ -477,7 +492,7 @@ mod tests {
         fn paste_from(&self, seconds: u64) -> Done {
             let mut aim = self.requests.aim(Platform::target(&self.fake));
             aim.at -= Duration::from_secs(seconds);
-            self.requests.paste(clip("ours").to_vec(), aim);
+            self.requests.paste(clip("ours").to_vec(), None, aim);
             self.next()
         }
 
@@ -859,7 +874,7 @@ mod tests {
         copy(&desk.fake, "one", "Mail");
         let held = desk.fake.hold_reads();
         let aim = desk.requests.aim(Platform::target(&desk.fake));
-        desk.requests.paste(clip("ours").to_vec(), aim);
+        desk.requests.paste(clip("ours").to_vec(), None, aim);
         wait_for_a_read(&desk.fake);
         desk.fake.put_in_front(Some(2));
         desk.fake.remember_target();
@@ -917,7 +932,7 @@ mod tests {
         let fake = Fake::default();
         let restless = Restless(fake.clone(), mpsc::channel().0);
         let desk = Desk::new(fake.clone(), Box::new(restless));
-        assert!(matches!(desk.paste_from(0), Done::TooLateToPaste));
+        assert!(matches!(desk.paste_from(0), Done::TooLateToPaste(_)));
         assert_eq!(fake.written(), clip("ours"));
         assert!(!fake.calls().contains(&"paste"));
     }

@@ -1946,6 +1946,20 @@ deep = "Dieses JSON ist mehr als {limit} Ebenen tief verschachtelt."
 large = "Das Ergebnis wäre größer als {limit} MB."
 unknown = "Es gibt kein Werkzeug namens „{step}“."
 
+[say.privacy]
+stays = "Der Clip bleibt im Verlauf, bis Hoardling ihn eingefügt hat."
+not-wiped = "Ein Clip, der nach dem Einfügen gelöscht werden sollte, ist noch im Verlauf: {why}."
+gone = "Diesen Clip gibt es nicht mehr."
+failed = "Das wurde nicht ausgeführt: {why}."
+
+[say.privacy.wipe-on]
+one = "Der Clip wird endgültig aus dem Verlauf gelöscht, sobald Hoardling ihn eingefügt hat."
+other = "Jeder der {count} Clips wird endgültig aus dem Verlauf gelöscht, sobald Hoardling ihn eingefügt hat."
+
+[say.privacy.wipe-off]
+one = "Der Clip bleibt nach dem Einfügen im Verlauf."
+other = "Die {count} Clips bleiben nach dem Einfügen im Verlauf."
+
 [say.screens]
 not-recording = "Nichts wird aufgezeichnet. Das Hoardling-Symbol sagt, warum."
 unread-settings = "Es wird nichts aufgezeichnet, bis Sie die Datei settings.toml korrigieren und Hoardling neu starten."

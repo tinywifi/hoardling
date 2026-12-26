@@ -5,8 +5,6 @@
 //! sleeps. A clock set forward makes things due early. After a clock set back,
 //! nothing waits longer than its own delay again.
 
-use hoardling_core::ClipId;
-use hoardling_sys::Pasted;
 use std::time::{Duration, SystemTime};
 
 const SKIP_FOR: Duration = Duration::from_secs(60);
@@ -17,7 +15,6 @@ pub enum Due {
     ClearClipboard,
     /// `skip-next` gave up waiting for a copy.
     SkipEnded,
-    Wipe(ClipId),
     /// The feature with this id was idle long enough to be released.
     Release(&'static str),
 }
@@ -75,21 +72,6 @@ impl Timers {
         };
         // The timer may not have run yet, after sleep for one.
         !self.items.remove(place).wait(now).is_zero()
-    }
-
-    /// For clips marked to be wiped after one paste. Until the keystroke was
-    /// sent they stay.
-    pub fn pasted(
-        &mut self,
-        clips: impl IntoIterator<Item = ClipId>,
-        how: Pasted,
-        now: SystemTime,
-    ) {
-        if how == Pasted::Sent {
-            for clip in clips {
-                self.add(Due::Wipe(clip), 0, Duration::ZERO, now);
-            }
-        }
     }
 
     /// Call it when a feature has finished some work.
@@ -223,24 +205,6 @@ mod tests {
         timers.clear_clipboard(5, secs(30), at(0) + HOUR);
         assert_eq!(timers.next(at(0)), Some(secs(30)));
         assert_eq!(timers.next(at(20)), Some(secs(10)));
-    }
-
-    #[test]
-    fn only_copied_clip_is_not_wiped_yet() {
-        let mut timers = Timers::default();
-        let clips = [ClipId(1), ClipId(2)];
-        timers.pasted(
-            clips,
-            Pasted::OnlyCopied(hoardling_sys::Blocked::NoTarget),
-            at(0),
-        );
-        assert_eq!(timers.next(at(0)), None);
-        timers.pasted(clips, Pasted::Sent, at(0));
-        timers.pasted(clips, Pasted::Sent, at(0));
-        assert_eq!(timers.next(at(0)), Some(Duration::ZERO));
-        // Also when the clock went back in between.
-        let due = timers.take(at(0) - HOUR, 9);
-        assert_eq!(due, clips.map(Due::Wipe));
     }
 
     #[test]

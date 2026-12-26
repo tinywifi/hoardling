@@ -1,6 +1,7 @@
 //! The commands that work, whoever asks for them: a key, the command list, a click, a hotkey or the
 //! command line.
 
+mod privacy;
 mod window;
 
 use crate::keymap::split;
@@ -38,7 +39,7 @@ pub struct Command {
 }
 
 /// One line for each area.
-pub const LISTS: &[&[Command]] = &[window::COMMANDS];
+pub const LISTS: &[&[Command]] = &[window::COMMANDS, privacy::COMMANDS];
 
 pub fn find(id: &str) -> Option<&'static Command> {
     let (id, _) = split(id);

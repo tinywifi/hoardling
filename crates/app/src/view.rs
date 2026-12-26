@@ -1,5 +1,5 @@
 use crate::cli::Command;
-use crate::clipboard::{self, Done, Requests, is_late};
+use crate::clipboard::{self, Chosen, Done, Requests, is_late};
 use crate::commands::{self, Here};
 use crate::cues;
 use crate::direction::is_rtl;
@@ -1320,7 +1320,7 @@ impl View {
             } => self.on_rows(ticket, rows, cut_short, clips),
             Reply::NoRows { ticket, why } => self.on_no_rows(ticket, &why),
             Reply::Preview(id, preview) => self.on_preview(id, preview),
-            Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
+            Reply::Ready(formats, wipe, aim) => self.clipboard.paste(formats, wipe, aim),
             Reply::Changed => self.follow(News::Clips),
             Reply::Then(call) => call(self),
             Reply::NotPasted(why, chosen) => self.explain(&why, chosen, false),
@@ -1351,11 +1351,15 @@ impl View {
                 if why == Blocked::NeedsPermission && self.permission.get() != Permission::Asked {
                     self.permission.set(Permission::AskNext);
                 }
-                self.explain(only_copied(why), chosen, why == Blocked::NotInFront);
+                let text = self.with_stay(only_copied(why), chosen);
+                self.explain(&text, chosen.at, why == Blocked::NotInFront);
             }
             Done::TooLate => self.tell(TOO_LATE),
-            Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
-            Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen, false),
+            Done::TooLateToPaste(chosen) => self.tell(&self.with_stay(TOO_LATE_TO_PASTE, chosen)),
+            Done::NotPasted(e, chosen) => {
+                let text = self.with_stay(&format!("Not pasted: {e}"), chosen);
+                self.explain(&text, chosen.at, false);
+            }
             Done::NotRead(e) => self.tell(&not_read(&e)),
             Done::NoCopy { change, own, rule } => {
                 self.health.borrow_mut().handle(if own {
@@ -1368,6 +1372,15 @@ impl View {
                 }
             }
         }
+    }
+
+    /// Nobody knows whether the person pastes it by hand now, so it does not go after that.
+    fn with_stay(&self, text: &str, chosen: Chosen) -> String {
+        let text = sentence(text);
+        if chosen.goes {
+            return format!("{text} {}", self.lang().say("privacy.stays", &[]));
+        }
+        text
     }
 
     // A paste that did not work is told at once. The window was hidden for it, so it comes back,
@@ -2080,10 +2093,10 @@ mod tests {
         let platform = Box::new(Fake::default());
         let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
         let answers: [fn(&Rc<View>, Instant); 3] = [
-            |view, at| view.on_clipboard(Done::NotPasted(Error::Busy, at)),
+            |view, at| view.on_clipboard(Done::NotPasted(Error::Busy, Chosen { at, goes: false })),
             |view, at| {
                 let how = Pasted::OnlyCopied(Blocked::NoTarget);
-                view.on_clipboard(Done::Pasted(how, at));
+                view.on_clipboard(Done::Pasted(how, Chosen { at, goes: false }));
             },
             |view, at| view.on_reply(Reply::NotPasted("it is gone".into(), at)),
         ];

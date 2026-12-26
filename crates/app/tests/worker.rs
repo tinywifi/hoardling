@@ -212,7 +212,7 @@ fn plain_paste_keeps_only_text() {
         (false, vec!["text/plain", "text/html"]),
     ] {
         worker.send(paste(id, plain));
-        let Reply::Ready(formats, _) = worker.next() else {
+        let Reply::Ready(formats, ..) = worker.next() else {
             panic!("nothing to paste");
         };
         let names: Vec<_> = formats.iter().map(|f| f.name.as_str()).collect();
@@ -227,7 +227,7 @@ fn plain_paste_of_an_image_keeps_it() {
     worker.store(&[("image/png", b"png")]);
     let id = worker.list("")[0].id;
     worker.send(paste(id, true));
-    assert!(matches!(worker.next(), Reply::Ready(formats, _) if formats.len() == 1));
+    assert!(matches!(worker.next(), Reply::Ready(formats, ..) if formats.len() == 1));
 }
 
 #[test]
