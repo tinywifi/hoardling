@@ -1,8 +1,9 @@
 use super::{Command, Here, always};
-use crate::Screen;
 use crate::palette::Applies;
 use crate::screens::commands::Commands;
+use crate::settings::Look;
 use crate::view::View;
+use crate::{Screen, shape};
 use hoardling_core::Kind;
 use std::rc::Rc;
 
@@ -43,6 +44,15 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| view.reset_place(),
     },
     Command {
+        id: "preview",
+        applies: opens_a_preview,
+        run: |view, _| {
+            if let Some(window) = view.window() {
+                shape::run(&window, "preview");
+            }
+        },
+    },
+    Command {
         id: "image-zoom",
         applies: one_image,
         run: |view, _| view.zoom(),
@@ -71,6 +81,14 @@ fn one_clip(_: &View, here: &Here) -> Applies {
     match here.clips[..] {
         [_] => Applies::Yes,
         _ => Applies::No,
+    }
+}
+
+/// For the list of commands. In the list of clips the window knows this one by itself.
+fn opens_a_preview(view: &View, here: &Here) -> Applies {
+    match view.settings().look {
+        Look::Sheet | Look::Workbench => Applies::No,
+        _ => some_clip(view, here),
     }
 }
 

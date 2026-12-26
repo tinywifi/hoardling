@@ -5,7 +5,7 @@ mod desk;
 use desk::{App, HOTKEY, capture, format, settle, source};
 use hoardling::settings::{Look, Settings};
 use hoardling::shape::{self, Side};
-use hoardling::{ClipRow, Clips, KeyHint, KeysGoTo, Place, PreviewKind, Theme};
+use hoardling::{ClipRow, Clips, KeyHint, KeysGoTo, Place, PreviewKind, Screen, Theme};
 use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::Event;
 use i_slint_backend_testing::{
@@ -878,4 +878,25 @@ fn a_clip_without_html_says_so_and_keeps_its_preview() {
         app.window().get_notice() == "This clip has no HTML."
     });
     app.shows("two");
+}
+
+#[test]
+fn the_command_list_opens_the_preview_where_there_is_none() {
+    for look in Look::ALL {
+        let app = open(look, &["one"]);
+        app.press('>');
+        app.until("the commands", |app| app.view.shown() == Screen::Commands);
+        app.type_text("large prev");
+        app.wait();
+        let window = app.window();
+        let rows = window.global::<hoardling::Commands>().get_rows();
+        let is_there = rows.iter().any(|row| row.id == "preview");
+        assert_eq!(is_there, WITH_LARGE_PREVIEW.contains(&look), "{look:?}");
+        if is_there {
+            app.press(Key::Return);
+            app.until("the clips", |app| app.view.shown() == Screen::Clips);
+            app.shows("one");
+            assert!(window.global::<Clips>().get_previewing(), "{look:?}");
+        }
+    }
 }
