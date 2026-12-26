@@ -33,7 +33,7 @@ use hoardling_sys::{
     utc_offset_minutes, wake,
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
-use slint::platform::Key;
+use slint::platform::{Key, WindowEvent};
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
     SharedString, Timer, TimerMode, VecModel,
@@ -786,9 +786,11 @@ impl View {
             .global::<Clips>()
             .on_removed(move |index| view(&|view| view.on_removed(index)));
         let view = with.clone();
-        window
-            .global::<Clips>()
-            .on_command(move |id| view(&|view| drop(view.run(&id, false))));
+        window.global::<Clips>().on_command(move |id| {
+            view(&|view| match view.page() {
+                Some(_) if id == "clear" => view.press_escape(),
+                _ => drop(view.run(&id, false)),
+            });
         });
         let view = with.clone();
         window
@@ -1486,6 +1488,36 @@ impl View {
         repeated && !MOVES.contains(&id.as_str())
             || self.run(&id, repeated)
             || self.type_in_search(text, held)
+    }
+
+    /// The same as Esc, for a person who clicks on it in the footer of a screen: whatever has the focus gets
+    /// the key first.
+    fn press_escape(self: &Rc<Self>) {
+        let turn = self.turns.get();
+        // The click is still on its way through the window.
+        self.later(move |view| {
+            let Some(window) = view.window().filter(|_| turn == view.turns.get()) else {
+                return;
+            };
+            let code = "Escape";
+            let press = Press {
+                code,
+                ..Press::default()
+            };
+            let text = SharedString::from(Key::Escape);
+            if !view.on_press(press, false) {
+                let text = text.clone();
+                let _ = window
+                    .window()
+                    .dispatch_event_with_result(WindowEvent::KeyPressed { text });
+                view.forget_press();
+            }
+            if !view.on_release(code) {
+                let _ = window
+                    .window()
+                    .dispatch_event_with_result(WindowEvent::KeyReleased { text });
+            }
+        });
     }
 
     /// A letter that nothing on the screen had a use for goes into its search field.

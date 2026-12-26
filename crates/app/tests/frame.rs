@@ -1256,3 +1256,40 @@ fn on_a_screen_escape_always_goes_back() {
     app.press(Key::Escape);
     app.arrived(Screen::Clips);
 }
+
+#[test]
+fn a_click_on_the_way_back_does_what_escape_does() {
+    let app = App::open_with(&["one"]);
+    let way_back = || {
+        let window = app.window();
+        let mut found = ElementHandle::find_by_element_type_name(&window, "KeyButton");
+        found.next().expect("the way back")
+    };
+    let click = |found: ElementHandle| {
+        pause();
+        let (at, size) = (found.absolute_position(), found.size());
+        app.click(at.x + size.width / 2.0, at.y + size.height / 2.0);
+    };
+    for screen in SCREENS {
+        app.go(screen);
+        // There is room for it beside a sentence too, and in the smallest window.
+        app.view.tell("Something happened.");
+        app.resize(480, 260);
+        click(way_back());
+        app.arrived(Screen::Clips);
+        assert!(app.window().get_searching(), "{screen:?}");
+    }
+
+    // A search goes first, as it does for the key.
+    app.go(Screen::Commands);
+    app.type_text("x");
+    app.wait();
+    app.press(Key::Escape);
+    let after_the_key = (app.view.shown(), app.window().get_query());
+    app.go(Screen::Commands);
+    app.type_text("x");
+    app.wait();
+    click(way_back());
+    app.wait();
+    assert_eq!((app.view.shown(), app.window().get_query()), after_the_key);
+}

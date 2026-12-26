@@ -134,10 +134,12 @@ component Gear inherits Rectangle {
 
 component KeyHelp inherits Described {
     in property <KeyHint> hint;
+    in property <bool> leads;
+    out property <length> words: both.preferred-width;
 
     help: { label: root.hint.label, description: root.hint.description };
 
-    HorizontalLayout {
+    both := HorizontalLayout {
         spacing: 5px;
 
         QuietLabel {
@@ -147,9 +149,22 @@ component KeyHelp inherits Described {
 
         QuietLabel {
             text: root.hint.action;
+            color: root.leads && root.pointed ? Theme.text : Theme.quiet;
             accessible-description: root.hint.description;
         }
     }
+}
+
+// The way back for a person who has only a mouse.
+component KeyButton inherits KeyHelp {
+    min-width: root.words;
+    leads: true;
+    clicked => { Clips.command(root.hint.id); }
+
+    accessible-role: button;
+    accessible-label: root.hint.action;
+    accessible-description: root.hint.description;
+    accessible-action-default => { Clips.command(root.hint.id); }
 }
 
 export component MainWindow inherits Window {
@@ -724,9 +739,12 @@ export component MainWindow inherits Window {
                     background: Theme.line;
                 }
 
-                Rectangle {
+                footer := Rectangle {
                     min-height: 32px;
                     vertical-stretch: 0;
+
+                    // Without room for all of them this one stays, and it stays beside a notice.
+                    property <KeyHint> back: root.keys[root.keys.length - 1];
 
                     WindowMoveArea { }
 
@@ -734,25 +752,43 @@ export component MainWindow inherits Window {
                         padding-left: Theme.edge;
                         padding-right: 2 * Theme.gap;
 
-                        if !root.notice.is-empty: Label {
-                            text: root.notice;
-                            font-size: Theme.small;
-                            wrap: word-wrap;
-                            accessible-live-region: polite;
+                        if !root.notice.is-empty: HorizontalLayout {
+                            padding-right: 2 * Theme.gap;
+                            horizontal-stretch: 1;
+
+                            Label {
+                                text: root.notice;
+                                font-size: Theme.small;
+                                wrap: word-wrap;
+                                accessible-live-region: polite;
+                            }
                         }
 
                         if root.notice.is-empty: room := Rectangle {
-                            HorizontalLayout {
+                            horizontal-stretch: 0;
+                            min-width: 0px;
+                            preferred-width: hints.preferred-width;
+
+                            hints := HorizontalLayout {
                                 x: 0;
                                 width: self.preferred-width;
                                 spacing: 2 * Theme.gap;
 
-                                for shown in root.keys: KeyHelp {
-                                    hint: shown;
-                                    visible: self.x + self.width <= room.width;
+                                for shown in root.keys: HorizontalLayout {
+                                    visible: self.x + self.width + (footer.back.id == "clear" ? 2 * Theme.gap : 0px) <= room.width;
+
+                                    if shown.id != "clear": KeyHelp {
+                                        hint: shown;
+                                    }
                                 }
                             }
                         }
+
+                        if footer.back.id == "clear": KeyButton {
+                            hint: footer.back;
+                        }
+
+                        if root.notice.is-empty: Rectangle { }
                     }
                 }
             }
