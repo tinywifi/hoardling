@@ -1228,8 +1228,7 @@ fn changed_settings_count_at_once() {
 
     assert_eq!(app.window().get_settings().key, "F9");
     assert_eq!(app.window().get_row_keys().row_data(1).unwrap(), "");
-    // The command line can do no more yet, whatever the settings say.
-    assert!(!gate.control_on.load(Ordering::SeqCst));
+    assert!(gate.control_on.load(Ordering::SeqCst));
     assert_eq!(app.fake.hotkeys()[&1], "Ctrl+Alt+H");
     let window = app.window();
     let theme = window.global::<hoardling::Theme>();

@@ -143,15 +143,6 @@ const LATER: &[&str] = &[
     "peer-receive",
     "sync-every-copy",
     "never-send-apps",
-    "command-line",
-    "cli-pause",
-    "cli-resume",
-    "cli-list",
-    "cli-print",
-    "cli-search",
-    "cli-copy",
-    "cli-paste",
-    "cli-add",
     "cli-export",
     "cli-import",
     "cli-backup",
@@ -441,15 +432,8 @@ mod tests {
 
     #[test]
     fn no_description_names_what_a_later_version_brings() {
-        let english = ["sync", "script", "paired", "buffer", "command line", ".key"];
-        let german = [
-            "synchron",
-            "skript",
-            "gekoppelt",
-            "puffer",
-            "befehlszeile",
-            ".key",
-        ];
+        let english = ["sync", "script", "paired", "buffer", ".key"];
+        let german = ["synchron", "skript", "gekoppelt", "puffer", ".key"];
         for (code, words) in [("en", english), ("de", german)] {
             let lang = Lang::new(code, &[]);
             for entry in offered() {

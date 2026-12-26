@@ -3,6 +3,7 @@
 use super::{Command, Here};
 use crate::clipboard::{Aim, Line, Order, What, is_late};
 use crate::help;
+use crate::instance::Answer;
 use crate::notice_queue::Cause;
 use crate::palette::Applies;
 use crate::paste_run::{TypingQuestion, file_paths, questions, typing_question};
@@ -17,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -193,6 +195,7 @@ fn order(view: &View, clips: Vec<ClipId>, what: What) -> Order {
         settings: view.settings(),
         lang: view.lang(),
         own_keys: true,
+        report: None,
     }
 }
 
@@ -201,6 +204,14 @@ pub(crate) fn copy_and_stay(view: &Rc<View>, here: &Here) {
     if !here.clips.is_empty() {
         begin(view, here, What::Copy, Then::Stay);
     }
+}
+
+/// `copy-only` or `paste` for one clip, with the answer once the clipboard's thread is done.
+pub(crate) fn for_command_line(view: &Rc<View>, clip: ClipId, what: What, report: Sender<Answer>) {
+    let mut order = order(view, vec![clip], what);
+    order.report = Some(report);
+    let aim = view.aim();
+    send(view, order, aim);
 }
 
 /// What becomes of the clips once everything has been asked.
