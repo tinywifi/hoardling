@@ -283,6 +283,7 @@ component Description inherits Held {
 
 // The label on the left, what it is set to on the right, and sentences under both.
 component Line inherits VerticalLayout {
+    in property <bool> stacked;
     in property <Help> help;
     // Why the last value was not taken.
     in property <string> note;
@@ -298,18 +299,29 @@ component Line inherits VerticalLayout {
     // The description moves close to its label, without moving the label.
     property <length> low: Describe.in-place && !root.help.description.is-empty ? 0 : 4px;
 
+    if root.stacked: VerticalLayout {
+        padding-left: Theme.gap;
+        padding-right: Theme.gap;
+        padding-top: 4px;
+        Label {
+            accessible-role: none;
+            text: root.help.label;
+            wrap: word-wrap;
+        }
+    }
+
     row := HorizontalLayout {
         min-height: Theme.row - 4px + root.low;
         padding: 4px;
         padding-bottom: root.low;
         padding-left: Theme.gap;
         padding-right: Theme.gap;
-        spacing: 2 * Theme.gap;
+        spacing: root.stacked ? 0 : 2 * Theme.gap;
 
         label := Label {
             accessible-role: none;
             horizontal-stretch: 1;
-            text: root.help.label;
+            text: root.stacked ? "" : root.help.label;
             wrap: word-wrap;
         }
 
@@ -468,12 +480,13 @@ component Option inherits Press {
 
 // Every option is in sight. They stand beside the label, or below each other where that is too narrow.
 export component Choice inherits Part {
+    in property <bool> stacked;
     in property <[string]> options;
     in property <int> chosen;
     in property <bool> locked;
     callback edited(index: int);
 
-    property <bool> beside: label.preferred-width + all.preferred-width + (2 * root.options.length + 3) * Theme.gap <= root.width;
+    property <bool> beside: (root.stacked ? 0px : label.preferred-width) + all.preferred-width + (2 * root.options.length + 3) * Theme.gap <= root.width;
 
     // The width decides on the layout, so the layout must not ask for a width.
     min-width: 0;
@@ -540,14 +553,24 @@ export component Choice inherits Part {
         VerticalLayout {
             padding: 2px;
 
+            if root.stacked: VerticalLayout {
+                padding: Theme.gap - 2px;
+                padding-bottom: 0;
+                Label {
+                    text: root.help.label;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+            }
+
             HorizontalLayout {
-                min-height: Theme.row - 4px;
-                padding-left: Theme.gap - 2px;
+                min-height: root.stacked && !root.beside ? 0px : Theme.row - 4px;
+                padding-left: root.stacked ? 0 : Theme.gap - 2px;
 
                 label := Label {
                     accessible-role: none;
-                    horizontal-stretch: 1;
-                    text: root.help.label;
+                    horizontal-stretch: root.stacked ? 0 : 1;
+                    text: root.stacked ? "" : root.help.label;
                     wrap: word-wrap;
                 }
 
@@ -570,8 +593,7 @@ export component Choice inherits Part {
             }
 
             if !root.beside: VerticalLayout {
-                // As far in as the entries of a list.
-                padding-left: 2 * Theme.gap;
+                padding-left: root.stacked ? 0 : 2 * Theme.gap;
 
                 for option[index] in root.options: Option {
                     height: Theme.row - 4px;
@@ -872,6 +894,7 @@ component Field inherits Rectangle {
 }
 
 export component Number inherits Part {
+    in property <bool> stacked;
     in property <int> value;
     in property <int> minimum;
     // At most 10,000,000. Slint reads a number as a 32-bit float, which is exact up to 16,777,216.
@@ -887,6 +910,12 @@ export component Number inherits Part {
     // Not for a value from the settings, which nobody typed here.
     property <bool> too-large: field.changed-by-hand && field.draft.to-float() > root.maximum;
 
+    // A stacked field fills the available width, so it cannot set the width of the layout.
+    min-width: 0;
+    preferred-width: 0;
+    horizontal-stretch: 1;
+    min-height: line.preferred-height;
+    preferred-height: line.preferred-height;
     names-itself: true;
     focused: field.has-focus;
     forward-focus: field;
@@ -946,14 +975,17 @@ export component Number inherits Part {
         background: root.pointed ? Theme.hover : Theme.surface;
     }
 
-    Line {
+    line := Line {
+        x: 0;
+        width: root.width;
         padding-bottom: root.beneath;
         help: root.help;
+        stacked: root.stacked;
         note: field.complains || root.too-large ? root.limits : "";
         held: root.held;
 
         field := Field {
-            width: Theme.short-field;
+            width: root.stacked ? root.width - 2 * Theme.gap : Theme.short-field;
             input-type: number;
             horizontal-alignment: right;
             wrong: self.refused || root.too-large;
@@ -978,6 +1010,7 @@ export component Number inherits Part {
 }
 
 export component TextLine inherits Part {
+    in property <bool> stacked;
     in property <string> value;
     // Shows while there is no text.
     in property <string> hint;
@@ -1038,12 +1071,13 @@ export component TextLine inherits Part {
         width: root.width;
         padding-bottom: root.beneath;
         help: root.help;
+        stacked: root.stacked;
         note: field.complains ? root.said : "";
         held: root.held;
 
         field := Field {
             // The same for all of them, whatever their labels.
-            width: (root.width / 2).clamp(180px, 360px);
+            width: root.stacked ? root.width - 2 * Theme.gap : (root.width / 2).clamp(180px, 360px);
             behind: root.pointed ? Theme.hover : Theme.surface;
             stored: root.value;
             hint: root.hint;

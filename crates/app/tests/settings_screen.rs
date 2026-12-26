@@ -541,6 +541,10 @@ fn the_keyboard_reaches_every_control_and_keeps_it_in_view() {
         fixture.go_to("history");
         for (at, section) in all.iter().enumerate() {
             assert_eq!(fixture.kind(), SettingKind::Sections);
+            if width == 480.0 {
+                fixture.press(Key::Return);
+                fixture.settle();
+            }
             let page = fixture.page();
             for stop in stops(section) {
                 fixture.press(Key::Tab);
@@ -563,6 +567,10 @@ fn the_keyboard_reaches_every_control_and_keeps_it_in_view() {
             }
             fixture.press(Key::Backtab);
             assert_eq!(fixture.kind(), SettingKind::Sections);
+            if width == 480.0 {
+                fixture.press(Key::Escape);
+                fixture.settle();
+            }
             fixture.press(Key::DownArrow);
             let next = (at + 1).min(all.len() - 1);
             assert_eq!(fixture.section(), all[next].id);
@@ -571,7 +579,8 @@ fn the_keyboard_reaches_every_control_and_keeps_it_in_view() {
             let chosen = left
                 .iter()
                 .find(|e| e.accessible_item_selected() == Some(true));
-            assert!(page.holds(area(chosen.expect("a chosen section"))));
+            let list = area(&fixture.by_id("SettingsScreen::left")[0]);
+            assert!(list.holds(area(chosen.expect("a chosen section"))));
         }
     }
 }
@@ -945,8 +954,8 @@ fn rings_and_marked_rows_keep_the_same_distance_from_the_edges() {
     for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
         fixture.resize(width, height);
         fixture.go_to("history");
-        let page = fixture.page();
         fixture.tab_to("max-clips", "");
+        let page = fixture.page();
         let ring = fixture.spot();
         assert_eq!(ring.x, page.x + gap);
         assert_eq!(ring.x + ring.width, width - 12.0);
@@ -955,8 +964,13 @@ fn rings_and_marked_rows_keep_the_same_distance_from_the_edges() {
             let (left, right) = (mark.x, mark.x + mark.width);
             assert!(right < page.x && left > page.x - 1.0 - gap || left > ring.x + ring.width);
         }
+        if width == 480.0 {
+            fixture.press(Key::Escape);
+            fixture.settle();
+        }
         let row = area(&fixture.by_id("Sections::marked")[0]);
-        assert_eq!((row.x, row.x + row.width), (gap, page.x - 1.0 - gap));
+        let list = area(&fixture.by_id("SettingsScreen::left")[0]);
+        assert_eq!((row.x, row.x + row.width), (gap, list.width - gap));
     }
 }
 
@@ -966,11 +980,11 @@ fn it_opens_at_any_setting() {
     let all = fixture.all();
     for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
         fixture.resize(width, height);
-        let page = fixture.page();
         for section in all.iter().rev() {
             for item in section.groups.iter().flat_map(|g| &g.items) {
                 let id = item.entry.id;
                 fixture.open_at(id);
+                let page = fixture.page();
                 assert_eq!(fixture.section(), section.id);
                 let part = item.fields.first().map(|f| f.name.clone());
                 let part = part.filter(|_| item.widget == Widget::Table);
@@ -1137,6 +1151,8 @@ fn long_words_find_room_in_a_small_window() {
     let all = fixture.all();
     for section in &all {
         fixture.go_to(section.id);
+        fixture.press(Key::Return);
+        fixture.settle();
         fixture.change_rows(|row| {
             twice(&mut row.heading);
             twice(&mut row.note);
@@ -1146,10 +1162,7 @@ fn long_words_find_room_in_a_small_window() {
             twice(&mut row.line.text);
         });
         let page = fixture.page();
-        assert!(page.width > 280.0);
-        // The names on the left have the room that is there.
-        let names = fixture.by_role(AccessibleRole::ListItem);
-        assert!(names.iter().map(area).all(|n| n.x + n.width <= page.x));
+        assert_eq!(page.width, 480.0);
         let mut below = 0.0;
         let rows = fixture.by_id("SettingsScreen::shown");
         assert!(!rows.is_empty());
@@ -1220,8 +1233,12 @@ fn a_limit_that_deletes_clips_waits_for_a_yes() {
             }
             f.click_on(AccessibleRole::Spinbox, "Other clips, days");
         }),
-        ("a click on a section", |f| {
-            f.click_on(AccessibleRole::ListItem, "Privacy");
+        ("a click on a section or back", |f| {
+            if f.frame().global::<Settings>().get_detail() {
+                f.click_on(AccessibleRole::Button, "back, History");
+            } else {
+                f.click_on(AccessibleRole::ListItem, "Privacy");
+            }
         }),
         ("a screen reader", |f| {
             f.press(Key::Escape);
@@ -1236,6 +1253,7 @@ fn a_limit_that_deletes_clips_waits_for_a_yes() {
             fixture.resize(width, height);
             fixture.settle();
             fixture.tab_to("max-clips", "");
+            fixture.settle();
             fixture.type_text("5");
             assert_eq!(fixture.settings().max_clips, Some(60));
             leave(&fixture);
@@ -1642,6 +1660,8 @@ fn leaving_keeps_the_old_limit() {
         fixture.leave();
         assert_eq!(fixture.settings().max_clips, Some(60));
         fixture.open_at("");
+        fixture.resize(720.0, 440.0);
+        fixture.settle();
         is_old();
         // And it does not come back with the next key.
         fixture.press(Key::Tab);
@@ -1733,6 +1753,8 @@ fn paused_recording_is_said_above_the_rows() {
         ..stored::Settings::default()
     });
     fixture.resize(480.0, 260.0);
+    fixture.settle();
+    fixture.press(Key::Return);
     fixture.settle();
     let bar = "Recording is paused because of \u{201c}Apps to leave out\u{201d}.";
     let notice = || fixture.part(AccessibleRole::Button, &format!("{bar} Change"));
@@ -1834,7 +1856,15 @@ fn a_notice_leaves_the_control_in_focus_in_view() {
     fixture.set(|settings| settings.sound_on_copy = true);
     let page = fixture.page();
     assert!(page.height < before - 20.0, "{page:?}");
-    let field = area(&fixture.part(AccessibleRole::Spinbox, "Size of the history, MB"));
+    // The description can be taller than the space left under the notice.
+    let number = fixture.part(AccessibleRole::Spinbox, "Size of the history, MB");
+    let field = area(
+        &number
+            .query_descendants()
+            .match_id("Number::field")
+            .find_first()
+            .unwrap(),
+    );
     assert!(page.holds(field), "{field:?} in {page:?}");
 }
 
@@ -2766,6 +2796,133 @@ fn pictures() {
                     &screen,
                     folder.join(format!("{name}-{theme}-{scale}00.png")),
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_settings_open_search_and_go_back_one_step() {
+    let f = Fixture::new();
+    f.resize(380.0, 370.0);
+    f.settle();
+    assert_eq!(f.keys(), ["section", "open", "back"]);
+    f.press(Key::DownArrow);
+    assert_eq!(f.section(), "privacy");
+    f.press(Key::Return);
+    f.settle();
+    assert!(f.has(AccessibleRole::Button, "back, Privacy"));
+    assert_eq!(f.keys(), ["next setting", "back"]);
+    f.press(Key::Tab);
+    assert_ne!(f.kind(), SettingKind::Sections);
+    f.press(Key::Escape);
+    f.settle();
+    assert_eq!(f.kind(), SettingKind::Sections);
+    assert!(f.has(AccessibleRole::ListItem, "Privacy"));
+    f.search("images");
+    assert!(f.shown_ids().iter().any(|id| id == "kind-limits"));
+    f.press(Key::Escape);
+    f.settle();
+    assert_eq!(f.frame().get_query(), "");
+    f.click_on(AccessibleRole::ListItem, "Privacy");
+    f.settle();
+    f.search("images");
+    assert!(f.shown_ids().iter().any(|id| id == "kind-limits"));
+}
+
+// The accessibility label can cover several lines and controls. Measure each printed word
+// in the text item itself, with the renderer and font that draw the window.
+fn check_words(f: &Fixture, screen: &MinimalSoftwareWindow) {
+    use i_slint_core::items::{ComplexText, ItemRc, SimpleText};
+    use slint::private_unstable_api::re_exports::WindowInner;
+    let window = f.frame();
+    let tree = WindowInner::from_pub(window.window()).component();
+    let mut pending = vec![ItemRc::new(tree, 0)];
+    let probe = std::pin::pin!(SimpleText::default());
+    while let Some(item) = pending.pop() {
+        let mut child = item.first_child();
+        while let Some(next) = child {
+            child = next.next_sibling();
+            pending.push(next);
+        }
+        let text = if let Some(label) = item.downcast::<ComplexText>() {
+            let label = label.as_pin_ref();
+            probe.font_size.set(label.font_size());
+            probe.font_weight.set(label.font_weight());
+            label.text()
+        } else if let Some(label) = item.downcast::<SimpleText>() {
+            let label = label.as_pin_ref();
+            probe.font_size.set(label.font_size());
+            probe.font_weight.set(label.font_weight());
+            label.text()
+        } else {
+            continue;
+        };
+        if text.is_empty() || !item.is_visible() {
+            continue;
+        }
+        let width = item.geometry().width();
+        for word in text
+            .split_whitespace()
+            .flat_map(|word| word.split_inclusive(['/', '\\']))
+        {
+            probe.text.set(word.into());
+            let need = screen
+                .renderer()
+                .text_size(probe.as_ref(), &item, None, Default::default())
+                .width;
+            assert!(
+                width + 1. >= need,
+                "{word} needs {need} in {width} ({text})"
+            );
+        }
+    }
+}
+
+#[test]
+fn narrow_settings_fit_every_section() {
+    let screen = canvas();
+    for lang in ["en", "de"] {
+        for look in stored::Look::ALL {
+            let f = Fixture::in_language(
+                lang,
+                stored::Settings {
+                    look,
+                    ..Default::default()
+                },
+            );
+            for (height, scheme) in [(370, ColorScheme::Dark), (560, ColorScheme::Light)] {
+                f.frame().global::<Theme>().set_wanted(scheme);
+                screen.set_size(PhysicalSize::new(380, height));
+                f.settle();
+                for section in f.all() {
+                    f.go_to(section.id);
+                    draw(&screen);
+                    f.settle();
+                    f.press(Key::Return);
+                    f.settle();
+                    draw(&screen);
+                    let rows = f.by_id("SettingsScreen::rows").pop().unwrap();
+                    let page = f.page();
+                    loop {
+                        for part in f.elements() {
+                            let rect = area(&part);
+                            assert!(
+                                rect.x >= -0.5 && rect.x + rect.width <= 380.5,
+                                "{lang} {look:?} {} {:?} {rect:?}",
+                                section.id,
+                                part.id()
+                            );
+                        }
+                        check_words(&f, &screen);
+                        let before = area(&rows);
+                        if before.y + before.height <= page.y + page.height + 1.0 {
+                            break;
+                        }
+                        f.scroll(-0.8 * page.height);
+                        assert!(area(&rows).y < before.y, "cannot scroll {}", section.id);
+                    }
+                }
             }
         }
     }

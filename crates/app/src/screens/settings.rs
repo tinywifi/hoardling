@@ -205,6 +205,7 @@ impl Settings {
         screen.set_section(at as i32);
         screen.set_typed(typed.as_str().into());
         let say = |key| SharedString::from(lang.say(key, &[]));
+        screen.set_back_label(say("screens.back"));
         screen.set_sections_label(say("settings.sections"));
         screen.set_no_hits(say("settings.no-hits"));
         screen.set_remove(say("settings.remove"));
@@ -451,6 +452,15 @@ impl Page for Settings {
         screen.set_notice(SettingsNotice::default());
     }
 
+    fn escape(&self, window: &MainWindow) -> bool {
+        let screen = window.global::<crate::Settings>();
+        if !screen.get_detail() {
+            return false;
+        }
+        screen.set_back(screen.get_back() + 1);
+        true
+    }
+
     fn keys(&self, view: &View, window: &MainWindow) -> Vec<KeyHint> {
         let screen = window.global::<crate::Settings>();
         let (focused, lang) = (screen.get_focused(), view.lang());
@@ -465,6 +475,10 @@ impl Page for Settings {
             row.map_or(0, |row| row.line.entries.row_count())
         };
         let mut hints = match focused.kind {
+            SettingKind::Sections if screen.get_detail() => vec![],
+            SettingKind::Sections if screen.get_narrow() => {
+                return vec![hint("\u{2191}\u{2193}", "section"), enter("open")];
+            }
             SettingKind::Sections => vec![hint("\u{2191}\u{2193}", "section")],
             SettingKind::Switch => vec![hint(&readable("Space"), "switch")],
             SettingKind::Number => vec![hint("\u{2191}\u{2193}", "step"), enter("take")],
@@ -480,6 +494,12 @@ impl Page for Settings {
         hints.push(hint("Tab", "next"));
         if focused.open {
             hints.push(hint(&readable("Escape"), "keep"));
+        } else if screen.get_detail() {
+            hints.push(KeyHint {
+                key: readable("Escape").into(),
+                action: lang.say("screens.back", &[]).into(),
+                ..KeyHint::default()
+            });
         }
         hints
     }
