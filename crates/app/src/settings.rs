@@ -586,13 +586,18 @@ impl Loaded {
     /// Returns whether a new file took the place of a damaged one. Its problem is over then, and so
     /// `problem` and `cause` are empty.
     pub fn save(&mut self, dir: &Path) -> io::Result<bool> {
+        if self.is_saved() {
+            return Ok(false);
+        }
+        self.write(dir)
+    }
+
+    /// Finishing setup needs a file even when every choice matches the defaults.
+    pub(crate) fn write(&mut self, dir: &Path) -> io::Result<bool> {
         self.save_as(dir, crate::instance::elevated())
     }
 
     fn save_as(&mut self, dir: &Path, elevated: bool) -> io::Result<bool> {
-        if self.is_saved() {
-            return Ok(false);
-        }
         let path = dir.join(FILE);
         let mut was_damaged = false;
         let in_file = match fs::read(&path) {
