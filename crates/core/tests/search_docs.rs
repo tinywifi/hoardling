@@ -1,9 +1,7 @@
 //! Runs every example in docs/search.md. The page may show an example only in
 //! a table whose header is known here, so that none goes untested.
 
-use hoardling_core::{
-    Added, Capture, ClipId, Format, Found, Origin, Pin, Query, QueryError, Store,
-};
+use hoardling_core::{Added, Capture, ClipId, Format, Origin, Pin, Query, QueryError, Store};
 use std::collections::{BTreeMap, BTreeSet};
 
 const PAGE: &str = include_str!("../../../docs/search.md");
@@ -22,12 +20,13 @@ const CLIPS: &[&str] = &[
     "page address",
     "last used",
 ];
+const FILES: &[&str] = &["you type", "finds the file", "not the file"];
 const MESSAGE: &[&str] = &["you type", "gets a message about"];
 const TEXT_LIMIT: &[&str] = &["KB of text before the word", "found"];
 const SIZE_LIMIT: &[&str] = &["size of the copy in MB", "kept in the history"];
 
 // The only code a sentence may hold. Each must also be part of an example.
-const SIGNS: &[&str] = &["*", "?", "\\", "\\*", "\\?", "/", "^", "$", "⏎"];
+const SIGNS: &[&str] = &["*", "?", "\\", "\\*", "\\?", "\\\\", "/", "^", "$"];
 
 struct Table<'a> {
     line: usize,
@@ -163,17 +162,32 @@ fn add(store: &mut Store, capture: &Capture) -> ClipId {
 
 // Clips are told apart by id: two texts can look the same in the list.
 fn found(store: &Store, input: &str, line: usize) -> Vec<ClipId> {
-    let report = report(store, input, line);
+    let q = Query::parse(input, now(), 0).unwrap_or_else(|e| panic!("line {line}: {input:?}: {e}"));
+    let report = store.search_report(&q, 100).unwrap();
     assert!(!report.cut_short, "line {line}: {input:?} may miss a match");
     report.rows.into_iter().map(|r| r.id).collect()
 }
 
-fn report(store: &Store, input: &str, line: usize) -> Found {
-    let q = Query::parse(input, now(), 0).unwrap_or_else(|e| panic!("line {line}: {input:?}: {e}"));
-    store.search_report(&q, 100).unwrap()
+// The address under which a system copies a file.
+fn address(path: &str) -> Vec<u8> {
+    let encode = |b: u8| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'/' | b':' => char::from(b).to_string(),
+        b'\\' => "/".to_string(),
+        b => format!("%{b:02X}"),
+    };
+    let start = match path.as_bytes() {
+        [b'\\', b'\\', ..] => "file:",
+        [b'/', ..] => "file://",
+        _ => "file:///",
+    };
+    format!(
+        "{start}{}\r\n",
+        path.bytes().map(encode).collect::<String>()
+    )
+    .into_bytes()
 }
 
-fn run_search(row: &[String], line: usize) {
+fn run_search(row: &[String], line: usize, is_files: bool) {
     let input = one_span(&row[0], line);
     let finds = spans(&row[1], line);
     let misses = spans(&row[2], line);
@@ -182,10 +196,12 @@ fn run_search(row: &[String], line: usize) {
     store.set_search_budget(std::time::Duration::from_secs(60));
     let mut want = BTreeSet::new();
     for (i, text) in finds.iter().chain(&misses).enumerate() {
-        let id = add(
-            &mut store,
-            &copy("text/plain", text.clone().into_bytes(), i as i64),
-        );
+        let copied = if is_files {
+            copy("text/uri-list", address(text), i as i64)
+        } else {
+            copy("text/plain", text.clone().into_bytes(), i as i64)
+        };
+        let id = add(&mut store, &copied);
         if i < finds.len() {
             want.insert(id.0);
         }
@@ -211,7 +227,14 @@ fn example_clips(table: &Table) -> (Store, BTreeMap<i64, String>) {
             _ => copy("text/plain", text.clone().into_bytes(), at),
         };
         let given = |s: &String| (!s.is_empty()).then(|| s.clone());
-        capture.source_app = given(app);
+        let mac = app.strip_suffix(')').and_then(|app| app.split_once(" ("));
+        capture.source_app = Some(match mac {
+            Some((id, name)) => {
+                store.set_app_name(id, name).unwrap();
+                id.to_string()
+            }
+            None => app.clone(),
+        });
         capture.origin = Origin {
             window_title: given(window),
             page_address: given(page),
@@ -258,11 +281,11 @@ fn run_text_limit(row: &[String], line: usize) {
     let text = format!("{} needle", "x".repeat(kb * 1024));
     add(&mut store, &copy("text/plain", text.into_bytes(), 0));
     // Long words, short words and patterns take different ways through the search.
-    for input in ["needle", "ne", "need*e", "/needle/"] {
-        let report = report(&store, input, line);
+    for input in ["needle", "ne", "need*e", "/needle/", "/^x.*needle$/"] {
+        let q = Query::parse(input, now(), 0).unwrap();
+        let report = store.search_report(&q, 100).unwrap();
         let found = yes(&row[1], line);
         assert_eq!(!report.rows.is_empty(), found, "line {line}: {input}");
-        // The search does not keep it to itself that there is more text than it looked at.
         assert_eq!(report.cut_short, !found, "line {line}: {input}");
     }
 }
@@ -303,10 +326,12 @@ fn documented_examples_match() {
             );
             examples.extend(row.iter().map(String::as_str));
             if header == SEARCH {
-                run_search(row, line);
+                run_search(row, line, false);
+            } else if header == FILES {
+                run_search(row, line, true);
             } else if header == MEANING {
                 signs.extend(check_prose(&row[0], line));
-                run_search(&row[1..], line);
+                run_search(&row[1..], line, false);
             } else if header == FILTER {
                 signs.extend(check_prose(&row[0], line));
                 let (store, names) = clips.as_ref().expect("the clips come first");
@@ -328,7 +353,7 @@ fn documented_examples_match() {
                     input
                         .split_whitespace()
                         .filter_map(|word| word.split_once(':'))
-                        .map(|(name, _)| name.to_string()),
+                        .map(|(name, _)| name.to_lowercase()),
                 );
             } else if header == MESSAGE {
                 run_message(row, line);
