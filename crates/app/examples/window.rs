@@ -9,7 +9,10 @@ use std::time::Duration;
 use hoardling::cues::{file_row, hints, is_code, key_hint, row_keys, set_age, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
-use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Span, Theme};
+use hoardling::lang::Lang;
+use hoardling::{
+    ClipRow, LookName, MainWindow, PreviewData, PreviewFile, PreviewKind, Span, Theme,
+};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
     Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer,
@@ -231,7 +234,17 @@ impl Demo {
             preview.image = picture(wide.min(high).min(1.0));
         }
         window.set_preview(preview);
-        window.set_keys(hints(&window, &Keymap::default()));
+        let shown = self.shown.borrow();
+        let mut picked: Vec<ClipRow> = shown.iter().map(|clip| clip.row).collect();
+        picked.retain(|row| row.marked);
+        if picked.is_empty() {
+            let open = shown.row_data(window.get_selected() as usize);
+            picked.extend(open.map(|clip| clip.row));
+        }
+        let searches = !window.get_query().is_empty();
+        let (keys, english) = (Keymap::default(), Lang::new("en", &[]));
+        let hints = hints(&picked, searches, LookName::Sheet, &keys, &english);
+        window.set_keys(hints);
     }
 }
 
@@ -311,9 +324,10 @@ fn sample_clips(count: usize) -> Vec<Clip> {
     let kept_count = (count / 3).min(kept.len());
     let kept = kept.into_iter().take(kept_count).zip([5, 23, 58]);
     let mut clips = Vec::with_capacity(count);
+    let english = Lang::new("en", &[]);
     for (mut clip, days) in kept {
         clip.row.pinned = true;
-        clip.used(days * 1440 + 77);
+        clip.used(days * 1440 + 77, &english);
         clips.push(clip);
     }
 
@@ -323,7 +337,7 @@ fn sample_clips(count: usize) -> Vec<Clip> {
         .take(count - kept_count)
         .enumerate()
     {
-        clip.used(n * (n + 5) / 2);
+        clip.used(n * (n + 5) / 2, &english);
         clips.push(clip);
     }
     clips
@@ -363,9 +377,9 @@ impl Clip {
         (query.is_empty() || count > 0 || first.is_some()).then_some(clip)
     }
 
-    fn used(&mut self, minutes_ago: usize) {
+    fn used(&mut self, minutes_ago: usize, lang: &Lang) {
         let age = Duration::from_secs(minutes_ago as u64 * 60);
-        set_age(&mut self.row, age);
+        set_age(&mut self.row, age, lang);
         // It is always the same evening, so that pictures can be compared.
         let now = 21 * 60 + 40;
         let days = (minutes_ago + 1439 - now) / 1440;
