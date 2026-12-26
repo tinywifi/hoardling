@@ -1,9 +1,9 @@
 use super::paste::{self, Target};
-use super::{autostart, clipboard, keep};
+use super::{autostart, choose, clipboard, keep};
 use crate::keystroke::Keystroke;
 use crate::shell::Shell;
 use crate::type_text::{Typed, type_text};
-use crate::{Blocked, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
+use crate::{Blocked, Chosen, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
 use hoardling_core::{App, Format, Source, Wanted};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
@@ -114,6 +114,10 @@ impl Platform for Mac {
 
     fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
         self.shell.set_tray_visible(on)
+    }
+
+    fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
+        choose::file(new_name, then)
     }
 
     fn release_memory(&self) {}

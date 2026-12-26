@@ -241,6 +241,34 @@ impl BackupPlan {
         self.run_on(&RealDisk, settings, now, write, check)
     }
 
+    /// How many backups that exist the next one would remove if only `settings.keep` stay. To be asked
+    /// before the person keeps fewer, also while backups are off, because they can be switched on
+    /// again. `None` if nobody can tell, for example while the drive is away or a backup runs. `clips`
+    /// is how many the history holds, and `check` is the one of `run`. It is as slow as `run`, which
+    /// has to wait for it.
+    pub fn would_remove(
+        &self,
+        settings: &ScheduledBackup,
+        clips: u64,
+        check: impl Fn(&Path, Look) -> Option<u64>,
+    ) -> Option<u64> {
+        // Reading the list would make one.
+        if !self.data_dir.join(ID_FILE).exists() {
+            return Some(0);
+        }
+        let (_lock, tag, mut ours) = lock_and_read(&self.data_dir, &self.machine).ok()??;
+        ours.retain(|b| b.tag == tag);
+        if ours.is_empty() {
+            return Some(0);
+        }
+        let folder = Some(Path::new(&settings.folder)).filter(|folder| folder.is_absolute())?;
+        let names = RealDisk.list(folder).ok()?;
+        let at = |backup: &Backup| folder.join(backup.name());
+        ours.retain(|b| names.contains(&b.name()) && matches!(is_foreign(&at(b)), Ok(false)));
+        ours.sort_by_key(|b| std::cmp::Reverse(b.number));
+        Some(too_many(&ours, at, clips, settings.keep, &check).len() as u64)
+    }
+
     fn run_on(
         &mut self,
         disk: &impl Disk,
@@ -480,6 +508,25 @@ fn prune(
     keep: u32,
     check: &impl Fn(&Path, Look) -> Option<u64>,
 ) -> Vec<Backup> {
+    let mut removed = Vec::new();
+    for old in too_many(ours, &at, clips, keep, check) {
+        // One that stays now is tried again after the next backup.
+        if disk.remove(&at(old)).is_ok() {
+            remove_ours(disk, &key_file(&at(old)));
+            removed.push(old.clone());
+        }
+    }
+    removed
+}
+
+/// Which of them go for a new backup that holds `clips`.
+fn too_many<'a>(
+    ours: &'a [Backup],
+    at: impl Fn(&Backup) -> PathBuf,
+    clips: u64,
+    keep: u32,
+    check: &impl Fn(&Path, Look) -> Option<u64>,
+) -> Vec<&'a Backup> {
     let keep = match keep {
         n @ 1..=MOST_KEPT => n,
         _ => MOST_KEPT,
@@ -501,15 +548,10 @@ fn prune(
         .find(|(_, (b, _))| check(&at(b), Look::Whole).is_some())
         .or_else(|| from_before().next())
         .map(|(place, _)| place);
-    let mut removed = Vec::new();
-    for (place, (old, _)) in good.iter().enumerate().skip(keep as usize - 1) {
-        // One that stays now is tried again after the next backup.
-        if Some(place) != before_the_loss && disk.remove(&at(old)).is_ok() {
-            remove_ours(disk, &key_file(&at(old)));
-            removed.push((*old).clone());
-        }
-    }
-    removed
+    let old = good.iter().enumerate().skip(keep as usize - 1);
+    old.filter(|(place, _)| Some(*place) != before_the_loss)
+        .map(|(_, (backup, _))| *backup)
+        .collect()
 }
 
 /// The history on its way into a backup, alone with us in the data folder. It goes in the end, and
@@ -1058,6 +1100,68 @@ mod tests {
         let made: Vec<_> = (0..4).map(|day| s.made(day)).collect();
         assert!(!made[0].exists() && !made[1].exists());
         assert!(made[2].exists() && made[3].exists());
+    }
+
+    #[test]
+    fn the_number_of_backups_that_would_go_is_the_number_that_goes() {
+        let would_go = |s: &Setup, keep, clips| {
+            let settings = ScheduledBackup {
+                keep,
+                ..s.settings.clone()
+            };
+            s.plan.would_remove(&settings, clips, check)
+        };
+        // None were ever made, and asking leaves nothing behind.
+        let mut s = Setup::new(10);
+        assert_eq!(would_go(&s, 1, 0), Some(0));
+        assert!(s.kept_private().is_empty());
+
+        let first = s.holding(0, 500);
+        let damaged = s.holding(1, 3);
+        let gone = s.holding(2, 3);
+        for day in 3..6 {
+            s.holding(day, 3);
+        }
+        fs::write(damaged, "not ours").unwrap();
+        fs::remove_file(gone).unwrap();
+        // One of the four that are left holds what was lost, so it stays.
+        for (keep, go) in [(1, 3), (2, 2), (3, 1), (4, 0), (10, 0)] {
+            assert_eq!(would_go(&s, keep, 3), Some(go), "{keep}");
+        }
+        assert_eq!(would_go(&s, 1, 500), Some(4));
+        // They may be switched on again.
+        s.settings.every = Every::Off;
+        assert_eq!(would_go(&s, 2, 3), Some(2));
+        s.settings.every = Every::Day;
+
+        let before = s.names();
+        s.settings.keep = 2;
+        let new = s.holding(6, 3);
+        let new = new.file_name().unwrap().to_str().unwrap().to_string();
+        let after = s.names();
+        assert_eq!(
+            before.iter().filter(|name| !after.contains(name)).count(),
+            2
+        );
+        assert!(after.contains(&new) && first.exists());
+
+        // The drive is away, and a relative folder is none.
+        for folder in [
+            "",
+            "backups",
+            s.folder.path().join("away").to_str().unwrap(),
+        ] {
+            s.settings.folder = folder.to_string();
+            assert_eq!(would_go(&s, 1, 3), None, "{folder}");
+        }
+    }
+
+    #[test]
+    fn nobody_can_tell_what_would_go_while_a_backup_runs() {
+        let mut s = Setup::new(5);
+        s.made(0);
+        let _running = lock_and_read(s.data.path(), "this machine").unwrap();
+        assert_eq!(s.plan.would_remove(&s.settings, 0, check), None);
     }
 
     #[test]

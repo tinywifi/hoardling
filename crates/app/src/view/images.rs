@@ -8,7 +8,7 @@ use crate::screens::News;
 use crate::worker::{Job, now_ms};
 use hoardling_core::{Added, ClipId, Format, Incoming, Store};
 use hoardling_sys::ocr::OcrError;
-use hoardling_sys::{Error, utc_offset_minutes};
+use hoardling_sys::{Chosen, Error, utc_offset_minutes};
 use std::cell::{Cell, RefCell};
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -17,9 +17,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::{io, mem};
-
-/// Gets the file that the person picked, or `None` when they picked none.
-pub type Chosen = Box<dyn FnOnce(Result<Option<PathBuf>, Error>) + Send>;
 
 #[derive(Default)]
 pub(super) struct Images {
@@ -72,8 +69,8 @@ fn judge_text(view: &View, text: &str) -> Result<(), Option<String>> {
 
 impl View {
     /// The system asks for a new file with this name. When this fails, `then` never runs.
-    pub(crate) fn choose_file(&self, _new_name: &str, _then: Chosen) -> Result<(), Error> {
-        Err(Error::Os("Hoardling cannot ask for one yet".into()))
+    pub(crate) fn choose_file(&self, new_name: &str, then: Chosen) -> Result<(), Error> {
+        self.platform.choose_file(Some(new_name), then)
     }
 
     /// `read` is `reader::read_text`.

@@ -7,11 +7,6 @@ use std::rc::Rc;
 
 pub(super) const COMMANDS: &[Command] = &[
     Command {
-        id: "settings",
-        applies: always,
-        run: |view, _| view.go(Screen::Settings, ""),
-    },
-    Command {
         id: "delete",
         applies: some_clip,
         run: |view, here| view.delete(here),

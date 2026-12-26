@@ -14,6 +14,7 @@ use crate::instance::{Answer, wait_for_the_end};
 use crate::keymap::readable;
 use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
+use crate::limits;
 use crate::listing::{self, Listing, MOST_ROWS, Wanted};
 use crate::log;
 use crate::palette::{Applies, MOST_RECENT};
@@ -23,10 +24,11 @@ use crate::recording::Recording;
 use crate::rows::{Rows, Shows, Style, app_name, pixels, source_name, when};
 use crate::screens::commands::Choice;
 use crate::screens::groups;
+use crate::screens::settings::{Lasting, count as count_limits, refresh as refresh_settings};
 use crate::screens::status::{Held, Status, ended_early, recovery};
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, ClickDoes, Loaded, Settings};
-use crate::settings_view::{State, section_of, sections};
+use crate::settings_view::{State, Unsaved, keep_old_limits, section_of, sections};
 use crate::shape;
 use crate::startup::{LoginEntry, check_login_entry};
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
@@ -35,6 +37,7 @@ use crate::{
     PreviewKind, Screen, Theme,
 };
 use hoardling_core::{ClipId, Format, Group, GroupId, Kind, Row, Store};
+use hoardling_sys::autostart;
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, Target, double_click_time, front, notice, session_end,
@@ -217,13 +220,15 @@ pub struct Gate {
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
     first: Cell<bool>,
-    platform: Box<dyn Platform>,
+    pub(crate) platform: Box<dyn Platform>,
     system: System,
     images: Images,
     pub(crate) post: Arc<dyn Fn(Call) + Send + Sync>,
     /// Where the settings are saved.
     pub(crate) dir: PathBuf,
     pub(crate) loaded: RefCell<Loaded>,
+    unsaved: Cell<Unsaved>,
+    pub(crate) settings_screen: Lasting,
     lang: RefCell<Arc<Lang>>,
     gate: Arc<Gate>,
     jobs: Sender<Job>,
@@ -345,11 +350,13 @@ impl View {
     pub fn new(
         dir: &Path,
         store: Store,
-        loaded: Loaded,
+        mut loaded: Loaded,
         platform: Box<dyn Platform>,
         post: impl Fn(Call) + Clone + Send + Sync + 'static,
     ) -> io::Result<Rc<View>> {
         let lang = language(&loaded.settings);
+        let held = limits::check(dir, &mut loaded.settings, &lang);
+        limits::keep(dir, &loaded.settings);
         let recording = Arc::new(Recording::new(&loaded, lang.clone()));
         let problem = recording.problem();
         let (answer, later) = (post.clone(), post.clone());
@@ -379,6 +386,8 @@ impl View {
             }),
             first: Cell::new(false),
             loaded: RefCell::new(loaded),
+            unsaved: Cell::default(),
+            settings_screen: Lasting::with(held),
             lang: RefCell::new(lang),
             jobs,
             clipboard,
@@ -429,6 +438,7 @@ impl View {
         });
         view.slips.set(view.loaded.borrow().settings.paper_slips);
         view.start(problem);
+        count_limits(&view);
         Ok(view)
     }
 
@@ -551,22 +561,34 @@ impl View {
         self.loaded.borrow().pause_recording
     }
 
+    /// What the last change left unsaved, for the notice on the settings screen.
+    pub fn unsaved(&self) -> Unsaved {
+        self.unsaved.get()
+    }
+
     pub fn lang(&self) -> Arc<Lang> {
         self.lang.borrow().clone()
     }
 
     /// The way in for every change that the person makes to the settings. It is saved, and
     /// everything that has read them at the start goes by the new ones from now on. `false` when they
-    /// could not be saved, which is told here.
+    /// could not be saved, which is told here. Then the old limits stay in the place of stricter ones.
     pub fn change_settings(self: &Rc<Self>, settings: Settings) -> bool {
         !self.first.get() && self.save_settings(settings)
     }
 
-    fn save_settings(self: &Rc<Self>, settings: Settings) -> bool {
+    fn save_settings(self: &Rc<Self>, mut settings: Settings) -> bool {
+        let mut unsaved = Unsaved::default();
         let (old, saved) = {
             let mut loaded = self.loaded.borrow_mut();
             let old = mem::replace(&mut loaded.settings, settings.clone());
-            (old, loaded.save(&self.dir))
+            let saved = loaded.save(&self.dir);
+            if saved.is_err() {
+                unsaved = keep_old_limits(&old, &mut settings);
+                loaded.settings = settings.clone();
+                unsaved.others = !loaded.is_saved();
+            }
+            (old, saved)
         };
         if self.first.get() && saved.is_err() {
             self.loaded.borrow_mut().settings = old;
@@ -576,10 +598,11 @@ impl View {
             }
             return false;
         }
+        self.unsaved.set(unsaved);
+        limits::keep(&self.dir, &settings);
         if let Err(e) = &saved {
-            self.tell(&sentence(&format!(
-                "The settings could not be saved, so the change is gone after the next start: {e}"
-            )));
+            let said = unsaved.sentence(&self.lang()).unwrap_or_default();
+            self.tell(&format!("{said} {}", sentence(&e.to_string())));
         }
         self.heard(match &saved {
             Ok(damaged_one_is_aside) => {
@@ -607,12 +630,7 @@ impl View {
         }
         self.set_slips(settings.paper_slips);
         if settings.autostart != old.autostart {
-            // The person has decided, so it does not matter what is there, nor what to say of it.
-            self.check_login(Ok(if settings.autostart {
-                LoginEntry::Missing
-            } else {
-                LoginEntry::Current
-            }));
+            self.switch_login_entry(settings.autostart);
         }
         if let Some(window) = &*self.window.borrow() {
             let look = window.global::<Theme>().get_look();
@@ -777,17 +795,43 @@ impl View {
         }
     }
 
-    /// Puts the entry for the start at login right, once at each start. `found` is what
-    /// `autostart::current` answers, which can take long and so is asked on another thread. Not for
-    /// settings that could not be read.
-    pub fn on_login_entry(&self, found: Result<LoginEntry, Error>) {
-        if let Some(note) = self.check_login(found) {
+    /// The person has decided, so it does not matter what is there.
+    pub(crate) fn switch_login_entry(self: &Rc<Self>, on: bool) {
+        self.check_login(Ok(if on {
+            LoginEntry::Missing
+        } else {
+            LoginEntry::Current
+        }));
+    }
+
+    /// Puts the entry for the start at login right, once at each start and after it was switched on. Not
+    /// for settings that could not be read.
+    pub fn look_at_login_entry(&self) {
+        let post = self.post.clone();
+        // It can wait for a server that does not answer.
+        let asked = thread::Builder::new()
+            .name("login entry".into())
+            .spawn(move || {
+                let found = autostart::current();
+                post(Box::new(|view| view.on_login_entry(found)));
+            });
+        if let Err(e) = asked {
+            self.tell(&format!("The start at login could not be checked: {e}."));
+        }
+    }
+
+    /// `found` is what `autostart::current` answers.
+    pub fn on_login_entry(self: &Rc<Self>, found: Result<LoginEntry, Error>) {
+        // The settings say it beneath the switch.
+        if let Some(note) = self.check_login(found)
+            && self.shown() != Screen::Settings
+        {
             self.tell(note);
         }
     }
 
     /// Gives what can be said of it although nothing failed.
-    fn check_login(&self, found: Result<LoginEntry, Error>) -> Option<&'static str> {
+    fn check_login(self: &Rc<Self>, found: Result<LoginEntry, Error>) -> Option<&'static str> {
         let wanted = self.loaded.borrow().settings.autostart;
         let checked = check_login_entry(wanted, found, |on| self.platform.set_autostart(on));
         if let Some((what, why)) = &checked.failed {
@@ -796,6 +840,7 @@ impl View {
         let note = checked.note;
         self.held.borrow_mut().login = Some(checked);
         self.show_status();
+        refresh_settings(self);
         note
     }
 
@@ -805,7 +850,7 @@ impl View {
         if is_ours {
             return self.platform.set_hotkey(WIN_V, "Win+V");
         }
-        self.tell("Win+V opens Hoardling once you have signed in to Windows again.");
+        self.tell(&self.lang().say("note.win-v-waits", &[]));
         Ok(())
     }
 

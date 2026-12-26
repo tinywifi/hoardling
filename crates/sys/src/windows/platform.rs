@@ -1,9 +1,9 @@
 use super::paste::{self, Target};
-use super::{autostart, clipboard, keep, memory, win_v};
+use super::{autostart, choose, clipboard, keep, memory, win_v};
 use crate::keystroke::Keystroke;
 use crate::shell::Shell;
 use crate::type_text::{Typed, type_text};
-use crate::{Blocked, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
+use crate::{Blocked, Chosen, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
 use hoardling_core::{App, Format, Source, Wanted};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -96,6 +96,10 @@ impl Platform for Windows {
 
     fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
         self.shell.set_tray_visible(on)
+    }
+
+    fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
+        choose::file(new_name, then)
     }
 
     fn release_memory(&self) {

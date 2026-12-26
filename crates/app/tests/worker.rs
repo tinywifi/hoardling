@@ -4,9 +4,11 @@ use hoardling::listing::Wanted;
 use hoardling::log;
 use hoardling::preview::Content;
 use hoardling::recording::Recording;
-use hoardling::settings::Settings;
+use hoardling::settings::{KindLimits, Settings};
 use hoardling::worker::{self, Job, Reply};
-use hoardling_core::{Added, Capture, ClipId, Format, HotkeyTarget, Origin, Row, Source, Store};
+use hoardling_core::{
+    Added, Capture, ClipId, Format, HotkeyTarget, Kind, Origin, Row, Source, Store,
+};
 use hoardling_sys::Copied;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -264,17 +266,96 @@ fn too_large_a_copy_is_told() {
 }
 
 #[test]
-fn limits_are_applied() {
-    let worker = Worker::new(&Settings {
-        max_clips: Some(1),
+fn a_copy_must_fit_into_the_whole_history() {
+    let with = |max_history_mb| Settings {
+        max_clip_mb: 3,
+        max_history_mb,
         ..Settings::default()
-    });
-    worker.store(&[("text/plain", b"one")]);
-    worker.store(&[("text/plain", b"two")]);
-    assert_eq!(worker.lines(""), ["two", "one"]);
-    worker.send(Job::Expire);
-    assert!(matches!(worker.next(), Reply::Changed));
-    assert_eq!(worker.lines(""), ["two"]);
+    };
+    let large = vec![b'a'; (1 << 20) + 1];
+    let is_refused = |worker: &Worker| {
+        worker.send(copy(&[("text/plain", &large)]));
+        match worker.next() {
+            Reply::Problem(text) => {
+                assert!(text.contains("larger than 1 MB"), "{text}");
+                true
+            }
+            Reply::Changed => false,
+            _ => panic!("nothing was said"),
+        }
+    };
+    let worker = Worker::new(&with(Some(1)));
+    assert!(is_refused(&worker));
+    worker.send(Job::Settings(Box::new(with(None))));
+    assert!(!is_refused(&worker));
+    worker.send(Job::Settings(Box::new(with(Some(1)))));
+    assert!(is_refused(&worker));
+}
+
+#[test]
+fn limits_are_applied() {
+    let kinds = |image, files, other| KindLimits {
+        image,
+        files,
+        other,
+    };
+    let with = |max_clips, max_history_mb, max_age_days, kind_limits| Settings {
+        max_clips,
+        max_history_mb,
+        max_age_days,
+        kind_limits,
+        ..Settings::default()
+    };
+    let none = || kinds(None, None, None);
+    let all = ["text", "image", "files", "other"];
+    for (settings, left) in [
+        (with(None, None, None, none()), &all[..]),
+        (with(Some(2), None, None, none()), &["files", "other"]),
+        (with(None, Some(1), None, none()), &["files", "other"]),
+        (with(None, None, Some(2), none()), &[]),
+        (
+            with(None, None, Some(2), kinds(Some(9), None, None)),
+            &["image"],
+        ),
+        (
+            with(None, None, None, kinds(Some(2), None, None)),
+            &["text", "files", "other"],
+        ),
+        (
+            with(None, None, None, kinds(None, Some(2), None)),
+            &["text", "image", "other"],
+        ),
+        (
+            with(None, None, None, kinds(None, None, Some(2))),
+            &["text", "image", "files"],
+        ),
+    ] {
+        let mut store = Store::in_memory().unwrap();
+        let more_than_half = vec![b'a'; 600_000];
+        for (name, data) in [
+            ("text/plain", &more_than_half[..]),
+            ("image/png", &more_than_half),
+            ("text/uri-list", b"file:///work/plan.txt"),
+            ("application/x-drawing", &more_than_half),
+        ] {
+            let mut clip = capture(&[(name, data)]);
+            clip.at -= 3 * 86_400_000;
+            store.add(&clip).unwrap();
+        }
+        let worker = Worker::with(store, &settings);
+        assert_eq!(worker.list("").len(), all.len());
+        worker.send(Job::Expire);
+        assert!(matches!(worker.next(), Reply::Changed));
+        let kind = |row: &Row| match row.kind {
+            Kind::Text => "text",
+            Kind::Image => "image",
+            Kind::Files => "files",
+            Kind::Other => "other",
+        };
+        let mut found: Vec<_> = worker.list("").iter().map(kind).collect();
+        found.reverse();
+        assert_eq!(found, left);
+    }
 }
 
 #[test]
@@ -632,6 +713,50 @@ fn what_work_removes_for_good_leaves_the_file_at_once_if_it_asks_for_that() {
     worker.send(Job::Purge);
     assert!(matches!(worker.next(), Reply::Then(_)));
     wait_until_gone(dir.path());
+}
+
+#[test]
+fn the_end_of_a_clean_up_that_was_asked_for_is_told_when_the_file_is_small() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    for n in 0..20u8 {
+        worker.store(&[("image/png", &vec![n; 100_000])]);
+    }
+    let ids: Vec<ClipId> = worker.list("").iter().map(|row| row.id).collect();
+    let (tell, told) = mpsc::channel();
+    let look = move || {
+        let (tell, path) = (tell.clone(), path.clone());
+        let look: worker::Look = Box::new(move |store| {
+            // What was just stored can be only in the log.
+            let files = [path.clone(), path.with_extension("db-wal")];
+            let sizes = files.map(|file| fs::metadata(file).map_or(0, |file| file.len()));
+            tell.send((store.is_some(), sizes.iter().sum::<u64>()))
+                .unwrap();
+            nothing()
+        });
+        Job::Compact(look)
+    };
+    worker.send(look());
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    let (_, full) = told.recv().unwrap();
+    assert!(full > 1_900_000, "{full}");
+
+    worker.send(Job::With(Box::new(move |store| {
+        store.delete_now(&ids).unwrap();
+        nothing()
+    })));
+    worker.send(look());
+    for _ in 0..2 {
+        assert!(matches!(worker.next(), Reply::Then(_)));
+    }
+    let (is_open, small) = told.recv().unwrap();
+    assert!(is_open && small < 500_000, "{small}");
+
+    worker.send(Job::Reopen(Box::new(|| (None, nothing()))));
+    worker.send(look());
+    while !matches!(worker.next(), Reply::Problem(why) if why.contains("not done")) {}
+    assert!(told.try_recv().is_err());
 }
 
 fn nothing() -> hoardling::view::Call {

@@ -11,7 +11,7 @@ use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, Rights, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
 use hoardling_core::{Error, Opened};
-use hoardling_sys::{autostart, notice, rights};
+use hoardling_sys::{notice, rights};
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 fn main() -> ExitCode {
@@ -195,14 +194,7 @@ fn start(
     }
     // What stands in for settings that cannot be read is not what the person wants.
     if !paused && !first {
-        // It can wait for a server that does not answer.
-        let asked = thread::Builder::new().name("login entry".into()).spawn(|| {
-            let found = autostart::current();
-            view::post(Box::new(|view| view.on_login_entry(found)));
-        });
-        if let Err(e) = asked {
-            view.tell(&format!("The start at login could not be checked: {e}."));
-        }
+        view.look_at_login_entry();
     }
     if hidden && !first {
         view.start_hidden(notice::show);

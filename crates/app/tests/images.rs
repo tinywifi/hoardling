@@ -329,6 +329,17 @@ fn a_picture_is_saved_as_the_person_says() {
 }
 
 #[test]
+fn the_command_asks_the_system_for_the_file() {
+    let app = app();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.png");
+    app.fake.choose(Some(path.clone()));
+    assert!(app.view.run_on("save-image", &app.view.marked()));
+    until_told(&app, SAVED);
+    assert_eq!(fs::read(&path).unwrap(), BYTES);
+}
+
+#[test]
 fn the_person_is_asked_for_one_file_at_a_time() {
     let app = app();
     let dir = tempfile::tempdir().unwrap();

@@ -7,11 +7,13 @@ use crate::keystroke::Keystroke;
 use crate::rights::Ended;
 use crate::type_text::{Keys, Piece, Typed, drive};
 use crate::{
-    Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
+    Blocked, Chosen, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform,
+    TooLarge,
 };
 use hoardling_core::{App, Capture, Format, Seen, Source, Wanted};
 use std::collections::BTreeMap;
 use std::mem;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -87,6 +89,8 @@ struct State {
     busy: u32,
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
+    chosen: Option<PathBuf>,
+    win_v_waits: bool,
     calls: Vec<&'static str>,
     /// The answer to the question for administrator rights, if this account can have them.
     accepts: Option<bool>,
@@ -264,6 +268,16 @@ impl Fake {
         self.state().refused = None;
     }
 
+    /// Windows keeps Win+V until the next sign-in.
+    pub fn hold_win_v(&self) {
+        self.state().win_v_waits = true;
+    }
+
+    /// Makes the person pick this file, or none.
+    pub fn choose(&self, file: Option<PathBuf>) {
+        self.state().chosen = file;
+    }
+
     pub fn hotkeys(&self) -> BTreeMap<u32, String> {
         self.state().hotkeys.clone()
     }
@@ -379,6 +393,17 @@ impl Platform for Fake {
         let accepted = self.state().accepts == Some(true);
         let fake = self.clone();
         Ok(accepted.then(|| Box::new(move || Ok(fake.state().new_copy_ended)) as Ended))
+    }
+
+    fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
+        self.try_to(if new_name.is_some() {
+            "choose a new file"
+        } else {
+            "choose a file"
+        })?;
+        let chosen = self.state().chosen.clone();
+        then(Ok(chosen));
+        Ok(())
     }
 
     fn release_memory(&self) {

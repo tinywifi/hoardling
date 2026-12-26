@@ -22,6 +22,7 @@ pub mod instance;
 pub mod keymap;
 pub mod keys;
 pub mod lang;
+mod limits;
 pub mod listing;
 pub mod log;
 pub mod notice_queue;

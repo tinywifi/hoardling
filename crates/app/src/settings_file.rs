@@ -1,6 +1,7 @@
 use crate::help::{self, Control, Entry};
 use crate::keymap::{global_hotkey, normalize};
 use crate::settings::{Settings, replace};
+use crate::settings_view::stricter;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -215,6 +216,8 @@ pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
             plan.unknown.push(name.to_string());
         }
     }
+    // With everything taken so far, because a kind of clips can go by the limit for all of them.
+    let mut after = current.clone();
     for (entry, key, old) in settings_of(current) {
         let Some(Ok(mut value)) = doc.get(&key).cloned().map(Item::into_value) else {
             continue;
@@ -222,22 +225,26 @@ pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
         if key == "keys" {
             keep_known_keys(&mut value, current, &mut plan);
         }
-        let mut changed = current.clone();
+        let mut changed = after.clone();
         let fits = !too_long(&value) && changed.set(entry.id, value).is_ok();
         let new = changed.get(entry.id).filter(|_| fits);
         if new.as_ref().is_some_and(|new| same(new, &old)) {
             continue;
         }
-        match (refusal(&key, &old, new.as_ref()), new) {
-            (None, Some(value)) => plan.changes.push(Change {
-                id: entry.id,
-                label: entry.label,
-                old: words(&key, &old, &value),
-                new: words(&key, &value, &old),
-                warning: warning(&key, &old, &value),
-                was: old,
-                value,
-            }),
+        let deletes = stricter(current, &changed);
+        match (refusal(&key, new.as_ref(), deletes), new) {
+            (None, Some(value)) => {
+                plan.changes.push(Change {
+                    id: entry.id,
+                    label: entry.label,
+                    old: words(&key, &old, &value),
+                    new: words(&key, &value, &old),
+                    warning: warning(&key, &old, &value),
+                    was: old,
+                    value,
+                });
+                after = changed;
+            }
             (why, _) => plan.left_out.push(LeftOut {
                 label: entry.label,
                 why: why.unwrap_or(NOT_UNDERSTOOD),
@@ -251,17 +258,22 @@ pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
 }
 
 /// Changes what the plan lists and nothing else. A setting that was changed since `read` stays as
-/// it is, and its label is returned.
+/// it is, and so does a limit that would delete clips because of such a change. Their labels are
+/// returned.
 #[must_use]
 pub fn apply(plan: &Plan, settings: &mut Settings) -> Vec<&'static str> {
+    let before = settings.clone();
     let mut skipped = Vec::new();
     for change in &plan.changes {
-        if settings
+        let mut changed = settings.clone();
+        let is_as_it_was = settings
             .get(change.id)
-            .is_some_and(|v| same(&v, &change.was))
+            .is_some_and(|v| same(&v, &change.was));
+        if is_as_it_was
+            && changed.set(change.id, change.value.clone()).is_ok()
+            && !stricter(&before, &changed)
         {
-            // `read` has set each of these already, on a copy.
-            let _ = settings.set(change.id, change.value.clone());
+            *settings = changed;
         } else {
             skipped.push(change.label);
         }
@@ -272,8 +284,9 @@ pub fn apply(plan: &Plan, settings: &mut Settings) -> Vec<&'static str> {
 const NOT_UNDERSTOOD: &str =
     "The file holds something here that this version cannot use. Set it yourself if you need it.";
 
-// Why a value from a file is not taken over. `new` is `None` when it cannot be used at all.
-fn refusal(key: &str, old: &Value, new: Option<&Value>) -> Option<&'static str> {
+// Why a value from a file is not taken over. `new` is `None` when it cannot be used at all, and
+// `deletes` says that with it some clips are kept for a shorter time, or fewer of them.
+fn refusal(key: &str, new: Option<&Value>, deletes: bool) -> Option<&'static str> {
     // Turning this off is always safe.
     let off = key == "record_origin" && new.and_then(Value::as_bool) == Some(false);
     if OF_THIS_COMPUTER.contains(&key) {
@@ -292,8 +305,13 @@ fn refusal(key: &str, old: &Value, new: Option<&Value>) -> Option<&'static str> 
     }
     let new = new?;
     let text = new.as_str().unwrap_or("");
-    if LIMITS.contains(&key) && stricter(old, new) {
-        return Some("It could delete clips that you have now. Set the limit here if you want it.");
+    if deletes {
+        return Some(match key {
+            "kind_limits" => {
+                "It could delete clips that you have now. A kind without a limit of its own goes by “Keep history for”. Set the limits here if you want them."
+            }
+            _ => "It could delete clips that you have now. Set the limit here if you want it.",
+        });
     }
     let typed = match key {
         "paste_separator" => {
@@ -314,17 +332,6 @@ fn refusal(key: &str, old: &Value, new: Option<&Value>) -> Option<&'static str> 
         return Some("It would take a key away from other apps. Set it here if you want it.");
     }
     None
-}
-
-// A limit is a number where 0 means none, or a table of those.
-fn stricter(old: &Value, new: &Value) -> bool {
-    if let (Some(old), Some(new)) = (old.as_inline_table(), new.as_inline_table()) {
-        return new
-            .iter()
-            .any(|(key, new)| old.get(key).is_some_and(|old| stricter(old, new)));
-    }
-    let limit = |v: &Value| v.as_integer().filter(|&n| n > 0).unwrap_or(i64::MAX);
-    limit(new) < limit(old)
 }
 
 const WEAKER: &str =
@@ -353,6 +360,8 @@ fn weakens(key: &str, old: &Value, new: &Value) -> bool {
     };
     let (was, is) = (list(old), list(new));
     let lost = was.iter().any(|entry| !is.contains(entry));
+    // 0 means never.
+    let seconds = |v: &Value| v.as_integer().filter(|&n| n > 0).unwrap_or(i64::MAX);
     match key {
         "skip_apps" | "skip_windows" | "skip_pages" | "skip_patterns" | "never_send_apps" => lost,
         // An empty list records every app.
@@ -360,7 +369,7 @@ fn weakens(key: &str, old: &Value, new: &Value) -> bool {
         // The order can matter, so only adding at the end is known to be harmless.
         "app_formats" => !is.starts_with(&was),
         "hide_text" => old.as_bool() == Some(true) && new.as_bool() == Some(false),
-        "clear_clipboard_after" => stricter(new, old),
+        "clear_clipboard_after" => seconds(old) < seconds(new),
         _ => false,
     }
 }
@@ -425,23 +434,24 @@ fn keep_known_keys(value: &mut Value, current: &Settings, plan: &mut Plan) {
 // most lists what differs comes first.
 fn words(key: &str, value: &Value, other: &Value) -> String {
     let control = help::entry(&key.replace('_', "-")).map(|e| e.control);
-    let none_is_zero = matches!(
-        control,
+    let zero = match control {
         Some(Control::Number {
             zero_means_none: true,
             ..
-        })
-    ) || key == "kind_limits";
+        }) => Some("no limit"),
+        _ if key == "kind_limits" => Some("like all clips"),
+        _ => None,
+    };
     match value {
         Value::String(text) if matches!(control, Some(Control::Choice(_))) => shown(text.value()),
         Value::Array(list) if !list.is_empty() => {
-            let mut entries: Vec<String> = list.iter().map(|v| one(v, false)).collect();
+            let mut entries: Vec<String> = list.iter().map(|v| one(v, None)).collect();
             if !ORDERED.contains(&key) {
                 let had: Vec<String> = other
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|v| one(v, false))
+                    .map(|v| one(v, None))
                     .collect();
                 entries.sort_by_key(|entry| had.contains(entry));
             }
@@ -462,31 +472,34 @@ fn words(key: &str, value: &Value, other: &Value) -> String {
                     table.get(name).map(Value::to_string) != other.get(name).map(Value::to_string)
                 })
                 .map(|name| {
-                    let now = table.get(name).map(|v| one(v, none_is_zero));
+                    let now = table.get(name).map(|v| one(v, zero));
                     format!("{}: {}", shown(name), now.as_deref().unwrap_or("not set"))
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
         }
-        _ => one(value, none_is_zero),
+        _ => one(value, zero),
     }
 }
 
-fn one(value: &Value, none_is_zero: bool) -> String {
+// `zero` is what 0 reads as, if it is more than a number.
+fn one(value: &Value, zero: Option<&str>) -> String {
     match value {
         Value::Boolean(on) => if *on.value() { "on" } else { "off" }.to_string(),
-        Value::Integer(n) if none_is_zero && *n.value() == 0 => "no limit".to_string(),
-        Value::Integer(n) => n.value().to_string(),
+        Value::Integer(n) => match (n.value(), zero) {
+            (0, Some(zero)) => zero.to_string(),
+            (n, _) => n.to_string(),
+        },
         Value::String(text) if text.value().is_empty() => "not set".to_string(),
         Value::String(text) => format!("\"{}\"", shown(text.value())),
         Value::Array(list) if list.is_empty() => "none".to_string(),
         Value::Array(list) => {
-            let entries: Vec<String> = list.iter().map(|v| one(v, false)).collect();
+            let entries: Vec<String> = list.iter().map(|v| one(v, None)).collect();
             entries.join(", ")
         }
         Value::InlineTable(table) => table
             .iter()
-            .map(|(name, v)| format!("{} {}", shown(name), one(v, none_is_zero)))
+            .map(|(name, v)| format!("{} {}", shown(name), one(v, zero)))
             .filter(|part| !part.ends_with(" not set") && !part.ends_with(" none"))
             .collect::<Vec<_>>()
             .join(" "),
@@ -670,6 +683,50 @@ mod tests {
     }
 
     #[test]
+    fn a_file_never_makes_a_kind_go_by_a_stricter_limit() {
+        let with = |age, image| {
+            let mut settings = Settings::default();
+            settings.max_age_days = age;
+            settings.kind_limits.image = image;
+            settings
+        };
+        // The file has no limit for images, so the 30 days would hold for them too.
+        let mut now = with(Some(30), Some(365));
+        let file = "max_age_days = 30\nkind_limits = { image = 0 }\n";
+        let plan = plan_of(file, &now);
+        assert_eq!(ids(&plan), [""; 0]);
+        let [left] = &plan.left_out[..] else {
+            panic!("{}", plan.left_out.len());
+        };
+        assert_eq!(left.label, "Limits by kind");
+        assert!(left.why.contains("could delete clips"), "{}", left.why);
+        assert!(left.why.contains("Keep history for"), "{}", left.why);
+        assert!(apply(&plan, &mut now).is_empty());
+        assert_eq!(now.kind_limits.image, Some(365));
+
+        // Here they are kept longer than before, and the list says what holds for them.
+        let mut now = with(Some(30), Some(20));
+        let plan = plan_of(file, &now);
+        assert_eq!(plan.changes[0].new, "image: like all clips");
+        assert!(apply(&plan, &mut now).is_empty());
+        assert_eq!(now.kind_limits.image, None);
+
+        // Together with a longer time for all clips nothing goes sooner, and without it the images do.
+        let file = "max_age_days = 365\nkind_limits = { image = 0 }\n";
+        let mut now = with(Some(30), Some(365));
+        let plan = plan_of(file, &now);
+        assert_eq!(ids(&plan), ["max-age-days", "kind-limits"]);
+        let mut changed = with(Some(40), Some(365));
+        assert_eq!(
+            apply(&plan, &mut changed),
+            ["Keep history for", "Limits by kind"]
+        );
+        assert!(changed == with(Some(40), Some(365)));
+        assert!(apply(&plan, &mut now).is_empty());
+        assert!(now == with(Some(365), None));
+    }
+
+    #[test]
     fn import_lists_changes_first_and_applies_only_those() {
         let now = Settings::default();
         let plan = plan_of("theme = 'dark'\nocr = true\nmax_age_days = 0\n", &now);
@@ -843,7 +900,7 @@ mod tests {
         }
         assert_eq!(lists.iter().map(|list| list.len()).sum::<usize>(), count);
         let value = Value::from("x");
-        assert!(super::refusal("not_decided", &value, Some(&value)).is_some());
+        assert!(super::refusal("not_decided", Some(&value), false).is_some());
     }
 
     #[test]

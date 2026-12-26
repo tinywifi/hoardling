@@ -1,4 +1,5 @@
 pub mod autostart;
+pub(crate) mod choose;
 pub mod clipboard;
 pub mod contrast;
 pub mod front;

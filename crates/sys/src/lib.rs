@@ -1,6 +1,7 @@
 use hoardling_core::{App, Format, Source, Wanted};
 use keystroke::Keystroke;
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 use type_text::Typed;
 
@@ -136,6 +137,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Gets the file that the person picked, or `None` when they picked none. It can run on any thread.
+pub type Chosen = Box<dyn FnOnce(Result<Option<PathBuf>, Error>) + Send>;
+
 /// Belongs to the UI thread.
 pub trait Platform {
     fn clipboard(&self) -> Box<dyn Clipboard>;
@@ -182,6 +186,10 @@ pub trait Platform {
     fn start_elevated(&self, args: &[&str]) -> Result<Option<rights::Ended>, Error> {
         rights::start_elevated(args)
     }
+    /// Opens the system's window for a file: for a new one with this name, or for one that is there.
+    /// It returns at once. The system asks before an old file is written over. When this fails,
+    /// nobody was asked, and `then` never runs.
+    fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error>;
     /// Gives memory back that the program has let go of. Comes after the window is gone, and does
     /// nothing outside Windows.
     fn release_memory(&self);

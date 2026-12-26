@@ -566,6 +566,11 @@ impl Loaded {
         }
     }
 
+    /// Whether the file holds everything that counts.
+    pub fn is_saved(&self) -> bool {
+        self.settings == self.saved
+    }
+
     /// The list for `Peers::load` and `Peers::set_never_send`.
     pub fn never_send(&self) -> Option<&[String]> {
         (!self.never_send_is_cut).then_some(&self.settings.never_send_apps)
@@ -585,7 +590,7 @@ impl Loaded {
     }
 
     fn save_as(&mut self, dir: &Path, elevated: bool) -> io::Result<bool> {
-        if self.settings == self.saved {
+        if self.is_saved() {
             return Ok(false);
         }
         let path = dir.join(FILE);
