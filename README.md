@@ -10,8 +10,8 @@
   </picture>
 </p>
 
-Search text and pictures as you type, paste several clips one after another, and keep the ones you need
-in groups. You can also edit or compare clips, and read the text in a picture.
+Find a clip by typing a few letters, paste several clips one after another, and sort the ones you need
+into groups. You can also edit or compare clips, and read the text in a picture.
 
 ## Get Hoardling
 
