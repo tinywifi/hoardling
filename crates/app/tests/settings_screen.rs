@@ -12,9 +12,9 @@ use hoardling::lang::Lang;
 use hoardling::rules_view::{RuleProblem, compile};
 use hoardling::settings as stored;
 use hoardling::settings_view::{
-    Changed, Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, Widget,
-    change, change_or_ask, entry_problem, notice, only, own_separator, part_of, place, search,
-    section_of, sections,
+    Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, ToCount,
+    Unsaved, Widget, answer, change_or_ask, counted, entry_problem, forget_counts, notice, only,
+    own_separator, part_of, place, search, section_of, sections, to_count,
 };
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, ElementQuery, ElementRoot, mock_elapsed_time,
@@ -30,7 +30,7 @@ use slint::{
 slint::slint! {
     import { Theme } from "../../ui/ui/theme.slint";
     import { Describe, Described, Descriptions } from "../../ui/ui/describe.slint";
-    import { QuietLabel } from "../../ui/ui/parts.slint";
+    import { Calm, QuietLabel } from "../../ui/ui/parts.slint";
     import { Settings, SettingsScreen } from "../../ui/ui/settings.slint";
 
     export { Describe, Settings, Theme }
@@ -45,12 +45,21 @@ slint::slint! {
         in property <[FooterKey]> keys;
         // Whole pixels of the screen.
         property <length> stroke: floor(1.1px / 1phx) * 1phx;
+        in property <bool> shown: true;
+        // Where the screen opens, or empty, and a number that goes up when it is there already.
+        in-out property <string> section;
+        in-out property <string> at;
+        in-out property <int> asks;
         callback searched(typed: string);
         callback escaped();
 
-        public function open() { screen.open(); }
-        public function open-at(section: string, setting: string) { screen.open-at(section, setting); }
-        public function leave() { screen.leave(); }
+        public function focus-search() { input.focus(); }
+        public function open() { root.open-at("", ""); }
+        public function open-at(section: string, setting: string) {
+            root.section = section;
+            root.at = setting;
+            root.asks += 1;
+        }
 
         preferred-width: 720px;
         preferred-height: 440px;
@@ -132,7 +141,26 @@ slint::slint! {
                         background: Theme.line;
                     }
 
-                    screen := SettingsScreen { vertical-stretch: 1; }
+                    Rectangle {
+                        vertical-stretch: 1;
+
+                        // Nothing outside can call the functions of the screen.
+                        if root.shown: Calm {
+                            SettingsScreen {
+                                property <int> asks: root.asks;
+
+                                init => { self.come(); }
+                                changed asks => { self.come(); }
+
+                                function come() {
+                                    self.open();
+                                    if !root.at.is-empty {
+                                        self.open-at(root.section, root.at);
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     Rectangle {
                         height: 1px;
@@ -377,6 +405,12 @@ fn keep_texts(old: &SettingLine, new: &mut SettingLine) {
 
 const HISTORY: &str = "/Users/mira/Library/Application Support/Hoardling/history.db";
 
+const UNSAVED: Unsaved = Unsaved {
+    clips: false,
+    backups: false,
+    others: true,
+};
+
 /// What the app keeps while the screen is open.
 struct Keeper {
     loaded: stored::Loaded,
@@ -391,9 +425,14 @@ struct Keeper {
     separator: String,
     problems: Vec<RuleProblem>,
     faults: Vec<Fault>,
-    unsaved: bool,
+    unsaved: Unsaved,
     /// How many clips a clean-up with these limits would delete.
     clips: fn(&stored::Settings) -> Option<u64>,
+    /// How many backups there are.
+    backups: u64,
+    /// What the worker still has to count, and whether it takes its time.
+    to_count: Vec<ToCount>,
+    is_slow: bool,
     shown: Rc<VecModel<SettingRow>>,
     left: Rc<VecModel<SettingsSection>>,
     calls: Vec<String>,
@@ -406,7 +445,7 @@ struct Keeper {
 impl Keeper {
     fn state(&self) -> State<'_> {
         State {
-            // `Copier::elevated` in the app.
+            // `startup::acts_elevated` in the app.
             elevated: false,
             lends_rights: false,
             macos: self.macos,
@@ -489,24 +528,47 @@ impl Keeper {
         if let Some(settings) = self.intruder.take() {
             self.loaded.settings = settings;
         }
-        let part = new.part().to_string();
-        let old = &self.loaded.settings;
-        let taken = match change_or_ask(old, id, new.clone(), &self.lang, self.clips) {
-            Ok(Changed::Taken(settings)) => self.take(id, &new, *settings),
-            Ok(Changed::Asks(question)) => {
-                self.questions.retain(|q| !q.is(id, &part));
-                self.questions.push(question);
-                self.show(frame);
-                return false;
-            }
+        let (settings, questions) = (&self.loaded.settings, &mut self.questions);
+        let changed = change_or_ask(settings, questions, id, new.clone(), &self.lang);
+        let taken = match changed {
+            Ok(Some(settings)) => self.take(id, &new, settings).map(|()| true),
+            Ok(None) => Ok(false),
             Err(why) => Err(why),
         };
-        match &taken {
-            Ok(()) => self.questions.retain(|q| !q.is(id, &part)),
-            Err(why) => frame.global::<Settings>().set_refusal(why.into()),
+        if let Err(why) = &taken {
+            frame.global::<Settings>().set_refusal(why.into());
         }
+        self.count();
         self.show(frame);
-        taken.is_ok()
+        taken.unwrap_or(false)
+    }
+
+    /// Whenever a question or a setting is new. In the app the worker counts, and the answer comes later.
+    fn count(&mut self) {
+        let wanted = to_count(&self.loaded.settings, &mut self.questions, &self.lang);
+        self.to_count.extend(wanted);
+        if !self.is_slow {
+            self.counted();
+        }
+    }
+
+    /// The numbers arrive. The app saves the settings here too.
+    fn counted(&mut self) {
+        while let Some(wanted) = self.to_count.pop() {
+            let (wanted, lost) = match &wanted {
+                ToCount::Clips(with) => (with, (self.clips)(with)),
+                // `BackupPlan::would_remove` in the app. The next one takes a place too.
+                ToCount::Backups(with) => {
+                    let kept = u64::from(with.scheduled_backup.keep) - 1;
+                    (with, Some(self.backups.saturating_sub(kept)))
+                }
+            };
+            let (settings, questions) = (&self.loaded.settings, &mut self.questions);
+            if let Some(settings) = counted(settings, questions, wanted, lost, &self.lang) {
+                self.loaded.settings = settings;
+                self.count();
+            }
+        }
     }
 
     /// Unless it is an entry that would stop all recording. The app saves the settings here.
@@ -525,17 +587,12 @@ impl Keeper {
     }
 
     fn answer(&mut self, frame: &Frame, id: &str, part: &str, delete: bool) {
-        let asked = self.questions.iter().position(|q| q.is(id, part));
-        let Some(question) = asked.map(|at| self.questions.remove(at)) else {
-            return;
-        };
-        let new = question.new_value();
-        if delete
-            && let Ok(settings) = change(&self.loaded.settings, id, new.clone(), &self.lang)
-            && let Err(why) = self.take(id, &new, settings)
-        {
-            frame.global::<Settings>().set_refusal(why.into());
+        let (settings, questions) = (&self.loaded.settings, &mut self.questions);
+        // The app saves these like any others.
+        if let Some(settings) = answer(settings, questions, id, part, delete, &self.lang) {
+            self.loaded.settings = settings;
         }
+        self.count();
         self.show(frame);
     }
 }
@@ -581,8 +638,11 @@ impl Fixture {
             questions: Vec::new(),
             separator: String::new(),
             faults: Vec::new(),
-            unsaved: false,
+            unsaved: Unsaved::default(),
             clips: |_| Some(0),
+            backups: 0,
+            to_count: Vec::new(),
+            is_slow: false,
             shown: Rc::default(),
             left: Rc::default(),
             calls: Vec::new(),
@@ -649,13 +709,6 @@ impl Fixture {
                 _ => (),
             }
         });
-        on!(on_left, |keeper, frame| {
-            keeper.questions.clear();
-            // Builds every control anew, and with them goes what was refused.
-            keeper.shown.set_vec(Vec::new());
-            keeper.show(&frame);
-            keeper.calls.push("left".to_string());
-        });
         let (weak, shared) = (frame.as_weak(), keeper.clone());
         // A search that finds nearly everything takes a fifth of a second.
         let pause = Timer::default();
@@ -691,6 +744,7 @@ impl Fixture {
         let mut keeper = self.keeper.borrow_mut();
         change(&mut keeper.loaded.settings);
         keeper.problems = compile(&keeper.loaded, &keeper.lang).problems;
+        keeper.count();
         drop(keeper);
         self.show();
     }
@@ -770,6 +824,42 @@ impl Fixture {
         let found = open_at(&self.frame, &all, id);
         settle();
         found
+    }
+
+    /// What the frame does when the window hides. It is the same when another screen comes.
+    fn leave(&self) {
+        self.frame.invoke_focus_search();
+        self.frame.hide().unwrap();
+        wait(1);
+        self.frame.set_shown(false);
+        self.keeper.borrow_mut().questions.clear();
+        self.show();
+    }
+
+    /// Opens the window with this screen, at a setting if there is one.
+    fn come_back(&self, id: &str) {
+        let section = section_of(&self.keeper.borrow().all(), id);
+        self.frame.set_section(section.unwrap_or_default().into());
+        self.frame.set_at(id.into());
+        self.frame.set_shown(true);
+        self.frame.show().unwrap();
+        settle();
+    }
+
+    /// The worker has counted.
+    fn arrive(&self) {
+        self.keeper.borrow_mut().counted();
+        self.keeper.borrow().show(&self.frame);
+        wait(1);
+    }
+
+    /// What the app does with `News::Clips`.
+    fn change_history(&self, clips: fn(&stored::Settings) -> Option<u64>) {
+        let mut keeper = self.keeper.borrow_mut();
+        keeper.clips = clips;
+        forget_counts(&mut keeper.questions);
+        keeper.count();
+        keeper.show(&self.frame);
     }
 
     /// Goes to a control of the section with Tab.
@@ -1037,6 +1127,8 @@ fn every_kind_of_control_is_worked_by_keyboard_and_keeps_the_focus() {
     assert_eq!(fixture.settings().scheduled_backup.every.name(), "week");
     fixture.press(Key::Tab);
     fixture.type_text("D:\\Backup");
+    // Without a folder there was a sentence, which moved the rows.
+    settle();
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().scheduled_backup.folder, "D:\\Backup");
     stays("scheduled-backup", "folder");
@@ -1211,7 +1303,11 @@ fn typing_narrows_the_settings_and_says_where_they_belong() {
 
 #[test]
 fn a_click_on_a_section_first_hands_over_what_was_typed() {
-    let fixture = Fixture::new();
+    // More than that needs no question.
+    let fixture = Fixture::with(stored::Settings {
+        max_clips: Some(400),
+        ..stored::Settings::default()
+    });
     fixture.tab_to("max-clips", "");
     fixture.type_text("500");
     let privacy = area(&fixture.part(AccessibleRole::ListItem, "Privacy"));
@@ -1682,8 +1778,9 @@ fn a_question_is_answered_by_keyboard_but_not_by_chance() {
     fixture.type_text("5");
     fixture.press(Key::Return);
     assert!(fixture.is_open());
-    // Tab and Enter right after it were meant for something else.
+    // Keys right after it were meant for something else.
     fixture.press(Key::Tab);
+    fixture.press(Key::RightArrow);
     assert_eq!(fixture.kind(), SettingKind::Answer);
     fixture.press(Key::Return);
     fixture.press(" ");
@@ -1698,24 +1795,27 @@ fn a_question_is_answered_by_keyboard_but_not_by_chance() {
     assert_eq!(fixture.focus().0, "max-clips");
     assert!(!fixture.is_open());
 
-    // The second one keeps the old value, and so does Esc, also from the field.
+    // The first one keeps the old value, and so does Esc from anywhere.
     let fixture = hoarder();
-    for keep in 0..3 {
+    let (left, right) = (Key::LeftArrow, Key::RightArrow);
+    let ways: [&[Key]; 6] = [
+        &[Key::Tab, Key::Return],
+        &[Key::Tab, left, Key::Return],
+        &[Key::Tab, right, right, left, Key::Return],
+        &[Key::Tab, Key::Escape],
+        &[Key::Tab, right, Key::Escape],
+        &[Key::Escape],
+    ];
+    for way in ways {
         fixture.tab_to("max-clips", "");
         fixture.type_text("5");
         fixture.press(Key::Return);
         settle();
-        if keep < 2 {
-            fixture.press(Key::Tab);
-            fixture.press(Key::Tab);
-            assert_eq!(fixture.kind(), SettingKind::Answer);
-        }
-        match keep {
-            0 => fixture.press(Key::Return),
-            _ => fixture.press(Key::Escape),
+        for key in way {
+            fixture.press(*key);
         }
         assert_eq!(fixture.settings().max_clips, Some(5000));
-        assert!(!fixture.has(AccessibleRole::Text, LOST), "{keep}");
+        assert!(!fixture.has(AccessibleRole::Text, LOST));
         assert_eq!(fixture.focus().0, "max-clips");
         assert_eq!(fixture.calls(), [""; 0]);
         settle();
@@ -1749,6 +1849,254 @@ fn a_question_is_answered_by_keyboard_but_not_by_chance() {
     assert_eq!(fixture.focus(), ("kind-limits".into(), "image".into()));
 }
 
+/// With 150 ms between the keys, as somebody types who does not look up.
+#[test]
+fn the_next_number_answers_no_question() {
+    i_slint_backend_testing::init_no_event_loop();
+    let type_on = |fixture: &Fixture, keys: &[&str]| {
+        for key in keys {
+            wait(150);
+            fixture.press(*key);
+        }
+    };
+    let (tab, back) = (
+        SharedString::from(Key::Tab),
+        SharedString::from(Key::Backtab),
+    );
+
+    // On to the next limit.
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
+    type_on(&fixture, &["5", "0", "0", "\n", &tab, "2", "0", "0", "\n"]);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+
+    // On to the next field, where the question comes up, and back to put the slip right.
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
+    type_on(&fixture, &["5", &tab, &back, "5", "0", "0", "\n"]);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+
+    // Tab and Shift+Tab pass over the one that deletes.
+    settle();
+    fixture.enter("5");
+    settle();
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.kind(), SettingKind::Answer);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.focus().0, "max-history-mb");
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Backtab);
+    assert_eq!(fixture.focus().0, "max-clips");
+    assert_eq!(fixture.kind(), SettingKind::Number);
+}
+
+#[test]
+fn a_screen_reader_can_give_both_answers() {
+    i_slint_backend_testing::init_no_event_loop();
+    for (answer, limit) in [("Keep 5,000", 5000), ("Delete them", 5)] {
+        let fixture = hoarder();
+        fixture.tab_to("max-clips", "");
+        fixture.enter("5");
+        settle();
+        let answer = fixture.part(AccessibleRole::Button, answer);
+        // It says what is answered, wherever somebody comes from.
+        assert_eq!(answer.accessible_description().unwrap(), LOST);
+        answer.invoke_accessible_default_action();
+        wait(1);
+        assert_eq!(fixture.settings().max_clips, Some(limit));
+        assert!(!fixture.has(AccessibleRole::Text, LOST));
+        assert_eq!(fixture.focus().0, "max-clips");
+    }
+}
+
+#[test]
+fn a_question_that_ends_by_itself_leaves_the_keyboard_in_its_field() {
+    i_slint_backend_testing::init_no_event_loop();
+    type Way = (&'static str, fn(&Fixture));
+    let ways: [Way; 5] = [
+        ("Tab after the old number", |f| {
+            f.press(Key::Backspace);
+            f.type_text("5000");
+            f.press(Key::Tab);
+        }),
+        ("Keep after the old number", |f| {
+            f.press(Key::Backspace);
+            f.type_text("5000");
+            f.click_on(AccessibleRole::Button, "Keep 5,000");
+        }),
+        ("Delete after the old number", |f| {
+            f.press(Key::Backspace);
+            f.type_text("5000");
+            f.click_on(AccessibleRole::Button, "Delete them");
+        }),
+        ("a change from elsewhere", |f| {
+            f.press(Key::Tab);
+            f.keeper.borrow_mut().clips = |_| Some(0);
+            f.set(|settings| settings.max_age_days = Some(900));
+        }),
+        ("a yes", |f| {
+            f.press(Key::Tab);
+            f.press(Key::RightArrow);
+            f.press(Key::Return);
+        }),
+    ];
+    for (way, end) in ways {
+        let fixture = hoarder();
+        fixture.tab_to("max-clips", "");
+        fixture.enter("5");
+        settle();
+        end(&fixture);
+        settle();
+        assert!(!fixture.has(AccessibleRole::Text, LOST), "{way}");
+        assert_eq!(fixture.kind(), SettingKind::Number, "{way}");
+        assert_eq!(fixture.focus().0, "max-clips", "{way}");
+        fixture.press(Key::Escape);
+        assert_eq!(fixture.calls(), ["escaped"], "{way}");
+    }
+}
+
+#[test]
+fn a_yes_is_for_the_number_that_stands_there() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    // The sentence is the same for every number then.
+    fixture.keeper.borrow_mut().clips = |_| None;
+    fixture.tab_to("max-clips", "");
+    fixture.enter("500");
+    settle();
+    for _ in 0..3 {
+        fixture.press(Key::Backspace);
+    }
+    fixture.type_text("5");
+    fixture.press(Key::Tab);
+    fixture.press(Key::RightArrow);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+    settle();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5));
+}
+
+#[test]
+fn a_number_that_comes_later_is_read_before_it_is_answered() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.keeper.borrow_mut().is_slow = true;
+    fixture.tab_to("max-clips", "");
+    fixture.enter("5");
+    let uncounted = "Clips could be deleted for good.";
+    fixture.part(AccessibleRole::Text, uncounted);
+    fixture.press(Key::Tab);
+    fixture.press(Key::RightArrow);
+    settle();
+    fixture.arrive();
+    fixture.part(AccessibleRole::Text, LOST);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+    settle();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5));
+
+    // It is answered without a number too.
+    settle();
+    fixture.enter("4");
+    settle();
+    fixture.press(Key::Tab);
+    fixture.press(Key::RightArrow);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(4));
+    fixture.arrive();
+    assert!(!fixture.has(AccessibleRole::Text, uncounted));
+
+    // Nothing would be deleted, so nobody has to say yes.
+    settle();
+    fixture.keeper.borrow_mut().clips = |_| Some(0);
+    fixture.enter("3");
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.kind(), SettingKind::Answer);
+    fixture.arrive();
+    assert_eq!(fixture.settings().max_clips, Some(3));
+    assert!(!fixture.has(AccessibleRole::Text, uncounted));
+    assert_eq!(fixture.kind(), SettingKind::Number);
+
+    // It finds nobody any more.
+    settle();
+    fixture.enter("2");
+    fixture.leave();
+    fixture.arrive();
+    fixture.come_back("max-clips");
+    assert_eq!(fixture.settings().max_clips, Some(3));
+}
+
+#[test]
+fn a_changed_history_brings_a_new_number_and_a_new_pause() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.keeper.borrow_mut().is_slow = true;
+    let to_delete = |typed: &str| {
+        fixture.enter(typed);
+        fixture.arrive();
+        settle();
+        fixture.press(Key::Tab);
+        fixture.press(Key::RightArrow);
+    };
+    fixture.tab_to("max-clips", "");
+    to_delete("500");
+    fixture.change_history(|_| Some(4600));
+    fixture.part(
+        AccessibleRole::Text,
+        "4,500 clips would be deleted for good.",
+    );
+    fixture.arrive();
+    fixture.part(
+        AccessibleRole::Text,
+        "4,600 clips would be deleted for good.",
+    );
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+    settle();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(500));
+
+    // A copy that changes nothing about it holds nobody up.
+    settle();
+    to_delete("400");
+    fixture.change_history(|_| Some(4600));
+    fixture.arrive();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(400));
+}
+
+#[test]
+fn fewer_backups_ask_like_a_limit() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.keeper.borrow_mut().backups = 4;
+    let kept = || fixture.settings().scheduled_backup.keep;
+    fixture.tab_to("scheduled-backup", "keep");
+    for (keys, want) in [
+        (&[Key::Return][..], 5),
+        (&[Key::RightArrow, Key::Return], 2),
+    ] {
+        fixture.enter("2");
+        fixture.part(AccessibleRole::Text, "3 older backups would be deleted.");
+        fixture.part(AccessibleRole::Button, "Keep 5");
+        assert_eq!(kept(), 5);
+        settle();
+        fixture.press(Key::Tab);
+        for key in keys {
+            fixture.press(*key);
+        }
+        assert_eq!(kept(), want);
+        assert!(!fixture.has(AccessibleRole::Button, "Keep 5"));
+        settle();
+    }
+    // None would go.
+    fixture.keeper.borrow_mut().backups = 0;
+    fixture.enter("1");
+    assert_eq!(kept(), 1);
+}
+
 #[test]
 fn leaving_keeps_the_old_limit() {
     i_slint_backend_testing::init_no_event_loop();
@@ -1767,14 +2115,9 @@ fn leaving_keeps_the_old_limit() {
             fixture.press(Key::Return);
             fixture.part(AccessibleRole::Text, LOST);
         }
-        fixture.frame.invoke_leave();
-        fixture.frame.hide().unwrap();
-        settle();
-        assert_eq!(fixture.calls(), ["left"]);
+        fixture.leave();
         assert_eq!(fixture.settings().max_clips, Some(5000));
-        fixture.frame.show().unwrap();
-        fixture.frame.invoke_open();
-        settle();
+        fixture.come_back("");
         is_old();
         // And it does not come back with the next key.
         fixture.press(Key::Tab);
@@ -1809,14 +2152,11 @@ fn leaving_hands_over_what_is_finished() {
         }
         fixture.type_text(text);
         assert!(fixture.is_open());
-        fixture.frame.invoke_leave();
-        fixture.frame.hide().unwrap();
-        settle();
+        fixture.leave();
+        assert_eq!(fixture.kind(), SettingKind::Nothing);
         let after = fixture.settings();
         // Nothing of it is left to be handed over later.
-        fixture.frame.show().unwrap();
-        fixture.frame.invoke_open();
-        settle();
+        fixture.come_back("");
         assert!(!fixture.is_open());
         for _ in 0..12 {
             fixture.press(Key::Tab);
@@ -1833,8 +2173,22 @@ fn leaving_hands_over_what_is_finished() {
     assert!(after.timestamp_format.contains('x'));
     // These cannot be taken. The entry would stop all recording, and nobody would see it.
     let usual = stored::Settings::default();
-    assert!(typed("privacy", "skip-apps", true, "tools/a.exe") == usual);
+    assert!(typed("privacy", "skip-apps", true, "a.exe -x") == usual);
     assert!(typed("look", "row-height", false, "99") == usual);
+}
+
+#[test]
+fn the_screen_opens_at_a_setting_while_it_is_made() {
+    let fixture = Fixture::new();
+    for id in ["theme", "clear-on-quit", "import-settings", "theme"] {
+        fixture.leave();
+        fixture.come_back(id);
+        assert_eq!(fixture.focus().0, id);
+        assert!(fixture.page().holds(fixture.spot()), "{id}");
+    }
+    fixture.leave();
+    fixture.come_back("");
+    assert_eq!(fixture.kind(), SettingKind::Sections);
 }
 
 #[test]
@@ -1843,10 +2197,10 @@ fn an_entry_that_would_stop_recording_is_refused() {
     fixture.go_to("privacy");
     fixture.tab_to("skip-apps", "");
     fixture.press(Key::Return);
-    fixture.type_text("tools/a.exe");
+    fixture.type_text("a.exe -x");
     fixture.press(Key::Return);
     assert!(fixture.settings().skip_apps.is_empty());
-    let why = "Give the whole path, or only the name of the program.";
+    let why = "This never matches. Name only the program, with nothing after it.";
     fixture.part(AccessibleRole::Text, why);
     assert_eq!(fixture.frame.global::<Settings>().get_notice().text, "");
 }
@@ -1854,7 +2208,7 @@ fn an_entry_that_would_stop_recording_is_refused() {
 #[test]
 fn paused_recording_is_said_above_the_rows() {
     let fixture = Fixture::with(stored::Settings {
-        skip_apps: vec!["ok.exe".into(), "tools/a.exe".into()],
+        skip_apps: vec!["ok.exe".into(), "a.exe -x".into()],
         ..stored::Settings::default()
     });
     fixture.resize(480.0, 260.0);
@@ -1873,7 +2227,7 @@ fn paused_recording_is_said_above_the_rows() {
     assert_eq!(fixture.focus().0, "skip-apps");
     // The entry and the sentence together are higher than the small page.
     fixture.resize(720.0, 440.0);
-    let why = "tools/a.exe: Give the whole path, or only the name of the program. Recording is paused until you correct it.";
+    let why = "a.exe -x: This never matches. Name only the program, with nothing after it. Recording is paused until you correct it.";
     let said = fixture.part(AccessibleRole::Text, why);
     let polite = Some(slint::language::AccessibleLiveness::Polite);
     assert_eq!(said.accessible_live_region(), polite);
@@ -1888,7 +2242,10 @@ fn paused_recording_is_said_above_the_rows() {
         fixture.press(Key::Backspace);
     }
     fixture.press(Key::Return);
-    fixture.part(AccessibleRole::Text, "Press Delete to remove it.");
+    fixture.part(
+        AccessibleRole::Text,
+        "Press Esc and then Delete to remove it.",
+    );
     fixture.press(Key::Escape);
     settle();
     fixture.press(Key::UpArrow);
@@ -1911,9 +2268,10 @@ fn paused_recording_is_said_above_the_rows() {
     assert_eq!(fixture.calls(), ["open status"]);
 
     // The focus does not go with a notice.
-    fixture.keeper.borrow_mut().unsaved = true;
+    fixture.keeper.borrow_mut().unsaved = UNSAVED;
     fixture.show();
-    for (paused, unsaved) in [(false, true), (true, false), (false, false)] {
+    let saved = Unsaved::default();
+    for (paused, unsaved) in [(false, UNSAVED), (true, saved), (false, saved)] {
         fixture.frame.invoke_open();
         settle();
         if fixture.keeper.borrow().loaded.pause_recording {
@@ -1934,7 +2292,7 @@ fn paused_recording_is_said_above_the_rows() {
 
     // Without a word it leads nowhere and takes no focus.
     fixture.keeper.borrow_mut().loaded.pause_recording = false;
-    fixture.keeper.borrow_mut().unsaved = true;
+    fixture.keeper.borrow_mut().unsaved = UNSAVED;
     fixture.go_to("history");
     let bar = "The settings could not be saved, so the last changes are lost when Hoardling quits.";
     fixture.part(AccessibleRole::Text, bar);
@@ -2043,6 +2401,71 @@ fn a_double_click_starts_a_command_once() {
 }
 
 #[test]
+fn rows_that_move_up_wait_before_they_are_clicked() {
+    i_slint_backend_testing::init_no_event_loop();
+    let settings = stored::Settings {
+        skip_pages: vec!["https://bank.example/*".into()],
+        ..stored::Settings::default()
+    };
+    for down in [4.0, 10.0, 14.0, 20.0, 26.0] {
+        let fixture = Fixture::on_this_platform(settings.clone(), "en");
+        fixture.go_to("privacy");
+        fixture.tab_to("skip-pages", "");
+        fixture.press(Key::DownArrow);
+        settle();
+        // A double click. The list has one line less after the first.
+        let remove = area(&fixture.part(AccessibleRole::Button, "Remove"));
+        let (x, y) = (remove.x + remove.width - 12.0, remove.y + down);
+        fixture.click(x, y);
+        fixture.click(x, y);
+        assert_eq!(fixture.calls(), [""; 0], "{down}");
+        assert!(fixture.settings().skip_pages.is_empty() || down > remove.height);
+    }
+}
+
+#[test]
+fn rows_that_a_sentence_moves_wait_before_they_are_clicked() {
+    let fixture = Fixture::new();
+    fixture.resize(720.0, 1400.0);
+    settle();
+    let link = || area(&fixture.part(AccessibleRole::Button, "Group for new clips, none"));
+    fixture.tab_to("scheduled-backup", "every");
+    let before = link().y;
+    fixture.press(Key::RightArrow);
+    let after = link();
+    assert!(after.y > before + 10.0);
+    let (x, y) = (after.x + after.width - 14.0, after.y + 10.0);
+    fixture.click(x, y);
+    assert_eq!(fixture.calls(), [""; 0]);
+    settle();
+    fixture.click(x, y);
+    assert_eq!(fixture.calls(), ["open groups for active-group"]);
+
+    // The same for the notice above all rows.
+    fixture.tab_to("file-rules", "");
+    settle();
+    fixture.keeper.borrow_mut().loaded.pause_recording = true;
+    fixture.keeper.borrow().show(&fixture.frame);
+    wait(1);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [""; 0]);
+    settle();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["open rules for file-rules"]);
+}
+
+#[test]
+fn zero_stands_for_no_limit_and_keeps_no_page() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
+    fixture.type_text("0");
+    fixture.click_on(AccessibleRole::ListItem, "Privacy");
+    assert_eq!(fixture.keeper.borrow().section, "privacy");
+    assert_eq!(fixture.settings().max_clips, None);
+}
+
+#[test]
 fn a_search_keeps_its_rows_and_the_focus() {
     let fixture = Fixture::new();
     fixture.search("translations");
@@ -2061,8 +2484,22 @@ fn a_search_keeps_its_rows_and_the_focus() {
     fixture.frame.invoke_searched("".into());
     wait(100);
     settle();
-    assert_eq!(fixture.kind(), SettingKind::Nothing);
+    assert_eq!(fixture.kind(), SettingKind::Sections);
     assert_eq!(fixture.shown_ids()[0], "max-age-days");
+
+    // Typed, and on to a field of the page before the hits are there. The keyboard is still somewhere.
+    fixture.click(200.0, 24.0);
+    fixture.frame.invoke_searched("teapot".into());
+    fixture.frame.set_query("teapot".into());
+    fixture.click(300.0, 120.0);
+    assert_eq!(fixture.kind(), SettingKind::Number);
+    wait(100);
+    settle();
+    assert_eq!(fixture.shown_ids(), [""; 0]);
+    assert_eq!(fixture.kind(), SettingKind::Sections);
+    // Whoever still types in the search field stays there.
+    fixture.search("clip");
+    assert_eq!(fixture.kind(), SettingKind::Nothing);
 }
 
 #[test]
@@ -2370,6 +2807,13 @@ fn pictures() {
         settle();
         f.press(Key::Tab);
     };
+    let ask_backups = |f: &Fixture| {
+        f.keeper.borrow_mut().backups = 4;
+        f.tab_to("scheduled-backup", "keep");
+        f.enter("2");
+        settle();
+        f.press(Key::Tab);
+    };
     let pause = |f: &Fixture| {
         f.set(|settings| settings.skip_apps.push("tools/a.exe".into()));
         f.go_to("privacy");
@@ -2381,10 +2825,12 @@ fn pictures() {
     };
 
     type Set<'a> = &'a dyn Fn(&Fixture);
-    let states: [(&str, &str, (u32, u32), Set); 28] = [
+    let states: [(&str, &str, (u32, u32), Set); 30] = [
         ("question", "en", (720, 440), &ask),
         ("question-german", "de", (720, 440), &ask),
         ("question-small", "de", (480, 260), &ask),
+        ("question-backups", "en", (720, 440), &ask_backups),
+        ("question-backups-german", "de", (720, 440), &ask_backups),
         ("paused", "en", (720, 440), &pause),
         ("paused-german", "de", (720, 440), &pause),
         ("paused-small", "de", (480, 260), &pause),
@@ -2468,8 +2914,11 @@ fn pictures() {
                     }
                     SettingKind::Choice => &[("\u{2190}\u{2192}", "choose")],
                     SettingKind::List => &[("Enter", "change"), ("Delete", "remove")],
-                    SettingKind::Answer if german => &[("Enter", "w\u{e4}hlen")],
-                    SettingKind::Answer => &[("Enter", "choose")],
+                    SettingKind::Answer if german => &[
+                        ("\u{2190}\u{2192}", "w\u{e4}hlen"),
+                        ("Enter", "\u{fc}bernehmen"),
+                    ],
+                    SettingKind::Answer => &[("\u{2190}\u{2192}", "choose"), ("Enter", "take it")],
                     SettingKind::Sections if german => &[("\u{2191}\u{2193}", "Bereich")],
                     SettingKind::Sections => &[("\u{2191}\u{2193}", "section")],
                     _ => &[],
@@ -2482,5 +2931,56 @@ fn pictures() {
                 );
             }
         }
+    }
+}
+
+/// A click as a person makes it, with time between down and up.
+fn slow_click(fixture: &Fixture, label: &str) {
+    let at = area(&fixture.part(AccessibleRole::Button, label));
+    let position = LogicalPosition::new(at.x + 30.0, at.y + 12.0);
+    let button = PointerEventButton::Left;
+    send(&fixture.frame, WindowEvent::PointerMoved { position });
+    send(
+        &fixture.frame,
+        WindowEvent::PointerPressed { position, button },
+    );
+    wait(80);
+    send(
+        &fixture.frame,
+        WindowEvent::PointerReleased { position, button },
+    );
+    wait(2);
+}
+
+#[test]
+fn a_click_on_delete_says_no_yes_to_a_number_that_was_not_read() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
+    fixture.enter("500");
+    settle();
+    // Typed over, not handed over yet, and then the click on the answer to 500.
+    for _ in 0..3 {
+        fixture.press(Key::Backspace);
+    }
+    fixture.type_text("5");
+    slow_click(&fixture, "Delete them");
+    assert_ne!(fixture.settings().max_clips, Some(5));
+}
+
+#[test]
+fn a_limit_changed_elsewhere_ends_a_question_that_would_only_loosen_it() {
+    i_slint_backend_testing::init_no_event_loop();
+    for elsewhere in [100, 500] {
+        let fixture = hoarder();
+        fixture.tab_to("max-clips", "");
+        fixture.enter("500");
+        settle();
+        fixture.set(|settings| settings.max_clips = Some(elsewhere));
+        settle();
+        assert!(
+            !fixture.has(AccessibleRole::Button, "Delete them"),
+            "limit is {elsewhere} now, and the screen still asks"
+        );
     }
 }

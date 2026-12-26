@@ -200,19 +200,22 @@ add-app = "App hinzufügen"
 add-title = "Fenstertitel hinzufügen"
 add-page = "Adresse hinzufügen"
 remove = "Entfernen"
-emptied = "Drücken Sie Entf, um den Eintrag zu entfernen."
+emptied = "Drücken Sie Esc und dann Entf, um den Eintrag zu entfernen."
 on = "ein"
 off = "aus"
 no-key = "keine Taste"
 other-clips = "Clips anderer Art, also weder Text noch Bilder noch Dateien."
 lost-uncounted = "Clips könnten endgültig gelöscht werden."
+lost-backups-uncounted = "Ältere Sicherungen könnten gelöscht werden."
 keep = "{value} behalten"
-keep-all = "Behalten"
 paused = "Die Aufzeichnung ist angehalten. Der Grund ist „{setting}“."
 paused-until = "Die Aufzeichnung ist angehalten, bis Sie das korrigieren."
 all-paused = "Die Aufzeichnung ist angehalten, weil die Einstellungen nicht vollständig gelesen werden konnten."
 unread = "Einige Einstellungen konnten nicht gelesen werden, deshalb gelten dafür die üblichen."
 unsaved = "Die Einstellungen konnten nicht gespeichert werden. Die letzten Änderungen gehen verloren, wenn Hoardling beendet wird."
+old-limits-stay = "Die Einstellungen konnten nicht gespeichert werden. Deshalb bleiben die alten Grenzen, und es werden keine Clips gelöscht."
+old-backups-stay = "Die Einstellungen konnten nicht gespeichert werden. Deshalb bleibt die alte Zahl der Sicherungen, und es wird keine gelöscht."
+others-unsaved = "Die anderen Änderungen gehen verloren, wenn Hoardling beendet wird."
 change = "Ändern"
 details = "Einzelheiten"
 no-backup-folder = "Es entsteht keine Sicherung, bis Sie den vollständigen Pfad eines Ordners angeben."
@@ -255,9 +258,17 @@ more = "Weiteres"
 one = "{count} Clip würde endgültig gelöscht."
 other = "{count} Clips würden endgültig gelöscht."
 
+[say.settings.lost-backups]
+one = "{count} ältere Sicherung würde gelöscht."
+other = "{count} ältere Sicherungen würden gelöscht."
+
 [say.settings.delete]
 one = "Löschen"
 other = "Löschen"
+
+[say.settings.keep-all]
+one = "Behalten"
+other = "Behalten"
 
 [say.settings.hits]
 one = "{count} Einstellung passt."

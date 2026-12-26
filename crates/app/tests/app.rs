@@ -10,6 +10,7 @@ use hoardling::health::{self, Action, NotSaved, Problem};
 use hoardling::instance::Answer;
 use hoardling::log;
 use hoardling::settings::{PatternRule, Settings, Theme};
+use hoardling::settings_view::Unsaved;
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view;
 use hoardling::worker::Job;
@@ -1208,6 +1209,66 @@ fn settings_that_cannot_be_saved_count_until_the_end() {
     app.view.open();
     let notice = app.window().get_notice();
     assert!(notice.contains("could not be saved"), "{notice}");
+}
+
+#[test]
+fn a_stricter_limit_that_cannot_be_saved_deletes_nothing() {
+    let app = App::open_with(&["one", "two", "three"]);
+    let file = app.dir.path().join("settings.toml");
+    fs::create_dir(&file).unwrap();
+    let old = Settings::default;
+    let few = Settings {
+        max_clips: Some(1),
+        ..old()
+    };
+    let young = Settings {
+        max_age_days: Some(1),
+        ..old()
+    };
+    let small = Settings {
+        max_history_mb: Some(1),
+        ..old()
+    };
+    let mut young_images = old();
+    young_images.kind_limits.image = Some(1);
+    let mut one_backup = old();
+    one_backup.scheduled_backup.keep = 1;
+    for stricter in [one_backup, young, small, young_images, few.clone()] {
+        assert!(!app.view.change_settings(stricter));
+        assert!(app.view.settings() == old());
+    }
+    let stay = "The settings could not be saved, so the old limits stay and no clips are deleted.";
+    let notice = app.window().get_notice();
+    assert!(
+        notice.starts_with(stay) && !notice.contains("quits"),
+        "{notice}"
+    );
+    app.view.send(Job::Expire);
+    app.wait();
+    assert_eq!(app.lines(), ["three", "two", "one"]);
+
+    // Something else in the same go counts until the end.
+    let both = Settings {
+        theme: Theme::Dark,
+        ..few.clone()
+    };
+    assert!(!app.view.change_settings(both));
+    let dark = Settings {
+        theme: Theme::Dark,
+        ..old()
+    };
+    assert!(app.view.settings() == dark);
+    let others = "The other changes are lost when Hoardling quits.";
+    let notice = app.window().get_notice();
+    assert!(notice.starts_with(&format!("{stay} {others}")), "{notice}");
+    let unsaved = app.view.unsaved();
+    assert!(unsaved.clips && unsaved.others && !unsaved.backups);
+
+    fs::remove_dir(&file).unwrap();
+    assert!(app.view.change_settings(few));
+    assert_eq!(app.view.unsaved(), Unsaved::default());
+    app.view.send(Job::Expire);
+    app.until("the clean-up", |app| app.lines() == ["three"]);
 }
 
 #[test]
