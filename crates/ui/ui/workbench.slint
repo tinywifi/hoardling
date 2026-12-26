@@ -1,14 +1,655 @@
 import { Theme } from "theme.slint";
-import { Clips } from "clips.slint";
-import { ClipList } from "sheet.slint";
+import { Fade, ListView, ScrollMark } from "list.slint";
+import { Label, QuietLabel, Press } from "parts.slint";
+import { ClipRow, Clips, Found, KeyHint, Preview, PreviewKind } from "clips.slint";
+import { Groups } from "groups.slint";
+import { Knot } from "marks.slint";
+import { TextTools } from "text.slint";
 
-export component WorkbenchPage inherits ClipList {
-    extra: 2 * Theme.row;
+export struct BenchAction { id: string, hint: KeyHint }
+
+export global Workbench {
+    out property <length> pitch: floor((Theme.row - 4px * Theme.scale) / 1px) * 1px;
+    in-out property <string> active: "all";
+    in-out property <string> pending;
+    in-out property <string> kept-count;
+    in-out property <string> all-count;
+    in-out property <[string]> orders;
+    in-out property <[BenchAction]> actions: [
+        {id: "paste", hint: {label: @tr("Paste")}},
+    ];
+    in-out property <int> current;
+    in-out property <KeyHint> places: { label: @tr("Places") };
+    in-out property <KeyHint> commands: { label: @tr("Commands") };
+    in-out property <KeyHint> more: { label: @tr("Actions") };
+    in-out property <BenchAction> reply;
+    in-out property <bool> question;
+    in-out property <bool> preview-focus;
+    in-out property <[{id: string, title: string}]> filters: [
+        {id: "all", title: @tr("All")}, {id: "kept", title: @tr("Kept")},
+        {id: "text", title: @tr("Text")}, {id: "code", title: @tr("Code")},
+        {id: "link", title: @tr("Links")}, {id: "image", title: @tr("Pictures")},
+        {id: "files", title: @tr("Files")},
+    ];
+    callback visit(id: string);
+}
+
+// The same silhouettes in Places and in the list.
+component Symbol inherits Rectangle {
+    in property <string> kind;
+    in property <color> ink;
+    width: Theme.rail * Theme.scale;
+    height: self.width;
+    if kind == "kept": Knot { ink: root.ink; label: @tr("kept"); }
+    if kind != "kept": Path {
+        viewbox-width: 14;
+        viewbox-height: 14;
+        stroke: root.ink;
+        stroke-width: 1.3px;
+        commands: root.kind == "code" ? "M4.8 3 L1 7 L4.8 11 M9.2 3 L13 7 L9.2 11" :
+            root.kind == "link" ? "M5 2.5 H11.5 V9 M11.5 2.5 L2.5 11.5" :
+            root.kind == "image" ? "M1 2.5 H13 V11.5 H1 Z M1.5 10.5 L5 6.5 L7.5 9 L9.5 7 L12.5 10" :
+            root.kind == "files" ? "M4.5 1.5 H12 V9.5 H4.5 Z M2 4 V12 H9.5" :
+            root.kind == "settings" ? "M1 4 H13 M1 10 H13 M4.5 2 V6 M9.5 8 V12" :
+            root.kind == "all" ? "M2 1 H12 V10 H2 Z M1 13 H13" :
+            "M1.5 3.5 H12.5 M1.5 7 H12.5 M1.5 10.5 H8";
+    }
+}
+
+component Entry inherits Rectangle {
+    in property <ClipRow> data;
+    in property <bool> selected;
+    in property <string> number;
+    in property <string> order;
+    callback picked(KeyboardModifiers);
+    property <bool> lit: selected || data.marked;
+    property <color> ink: lit ? Theme.on-selected : Theme.text;
+    property <color> quiet: lit ? Theme.on-selected : Theme.quiet;
+    property <bool> code: data.kind == PreviewKind.code;
+    property <bool> sample: !Theme.hc && number.is-empty && order.is-empty && !data.pinned;
+    property <bool> photo: sample && data.kind == PreviewKind.image && data.thumbnail.width > 0;
+    property <bool> swatch: sample && data.kind == PreviewKind.colour;
+    property <bool> source: root.width > 320px && root.width >= Theme.rail + 168px + 130px * Theme.scale;
+
+    Rectangle {
+        x: Theme.gap + 2px;
+        width: parent.width - self.x;
+        border-top-left-radius: Theme.gap;
+        border-bottom-left-radius: Theme.gap;
+        background: root.lit ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+        border-width: root.selected && (Theme.outline || root.data.marked) ? Theme.stroke : 0;
+        border-color: root.data.marked ? Theme.on-selected : Theme.outline-ink;
+    }
+    mark := Rectangle {
+        x: Theme.rail;
+        width: (root.photo ? 24px : Theme.rail) * Theme.scale;
+        height: Theme.rail * Theme.scale;
+        if root.photo: Image { width: parent.width; height: parent.height; source: root.data.thumbnail; image-fit: cover; }
+        if root.swatch: Rectangle {
+            background: root.data.colour;
+            border-color: root.quiet;
+            border-width: Theme.stroke;
+            border-radius: 2px;
+        }
+        if !root.number.is-empty || !root.order.is-empty: Rectangle {
+            background: root.number.is-empty ? Theme.match : transparent;
+            border-radius: self.height / 2;
+            QuietLabel {
+                text: root.number.is-empty ? root.order : root.number;
+                color: root.number.is-empty ? Theme.on-match : root.ink;
+                horizontal-alignment: center;
+                font-weight: 600;
+            }
+        }
+        if root.number.is-empty && root.order.is-empty && !root.photo && !root.swatch: Symbol {
+            kind: root.data.pinned ? "kept" : root.code ? "code" :
+                root.data.kind == PreviewKind.files ? "files" :
+                root.data.kind == PreviewKind.image ? "image" :
+                root.data.line.starts-with("https://") || root.data.line.starts-with("http://") ? "link" : "text";
+            ink: root.quiet;
+        }
+    }
+    if root.data.matches.length > 0: Found {
+        x: line.x;
+        width: line.width;
+        text: line.text;
+        spans: root.data.matches;
+        font-family: line.font-family;
+        font-size: line.font-size;
+        cut: line.preferred-width > line.width;
+        ink: root.lit ? Theme.found-on-accent : Theme.found;
+    }
+    line := Label {
+        accessible-role: none;
+        x: mark.x + mark.width + Theme.gap + 2px;
+        width: max(0px, age.x - self.x - (root.source ? 80px * Theme.scale : 0px)
+            - (root.data.more.is-empty ? 0px : 36px * Theme.scale));
+        text: root.data.line;
+        font-family: root.code ? Theme.code-font : "";
+        font-size: root.code ? Theme.code * Theme.scale : Theme.body;
+        font-weight: root.lit && root.data.matches.length == 0 ? 600 : 400;
+        color: root.ink;
+    }
+    if !root.data.more.is-empty: QuietLabel {
+        x: line.x + line.width;
+        width: 36px * Theme.scale;
+        text: "+" + root.data.more;
+        color: root.quiet;
+    }
+    if root.source: QuietLabel {
+        x: age.x - self.width;
+        width: 76px * Theme.scale;
+        text: root.data.source;
+        color: root.quiet;
+    }
+    age := QuietLabel {
+        x: parent.width - Theme.rail - self.width;
+        width: 30px * Theme.scale;
+        text: root.data.age + root.data.age-unit;
+        horizontal-alignment: right;
+        color: root.quiet;
+    }
+    touch := TouchArea {
+        property <KeyboardModifiers> held;
+        pointer-event(event) => { self.held = event.modifiers; }
+        clicked => { root.picked(self.held); }
+    }
+}
+
+component BenchList inherits Rectangle {
+    in property <length> extra;
+    // How many rows the list has built so far, and the same once they have their place.
+    property <int> built;
+    property <int> placed;
+    changed built => {
+        root.placed = root.built;
+        Clips.asked += 1;
+    }
+
+    property <int> reveals: Clips.reveals;
+    property <int> page: max(1, floor((clips.height - root.extra) / Workbench.pitch) - 1);
+    changed page => { Clips.page = root.page; }
+    changed reveals => { root.show-selection(); }
     init => {
-        Clips.preview-width = 0phx;
-        Clips.preview-height = 0phx;
-        Clips.wants-preview = false;
-        Clips.search-left = Theme.edge;
-        Clips.search-right = Theme.gap;
+        Clips.page = root.page;
+        root.show-selection();
+    }
+
+    function show-selection() {
+        // The rows beside it stay in view too, so that the selection keeps clear of both edges.
+        clips.ensure-row-visible(max(Clips.selected - 1, 0), ScrollBehavior.instant);
+        clips.ensure-row-visible(min(Clips.selected + 1, Clips.rows.length - 1), ScrollBehavior.instant);
+        // An expanded row can leave too little room for its neighbours.
+        if root.extra > 0px {
+            clips.ensure-row-visible(Clips.selected, ScrollBehavior.instant);
+        }
+        Clips.asked += 1;
+    }
+
+    function note-edges(first: int, last: int) {
+        if first >= 0 {
+            Clips.first-row = first;
+        }
+        if last >= 0 {
+            Clips.last-row = last;
+        }
+    }
+
+    clips := ListView {
+        accessible-role: list;
+        accessible-label: @tr("Clips");
+        accessible-item-count: Clips.rows.length;
+        flicked => { Clips.follow = false; }
+
+        for clip[index] in Clips.rows: row := VerticalLayout {
+            // Counted from the upper edge of the list, where a new row is until the list has placed it.
+            property <length> top: self.y + clips.content-y;
+            property <length> end: self.top + self.height;
+            property <int> serial;
+            property <bool> placed: root.placed >= self.serial;
+            // The rows at both edges know whether they are cut there. A pixel does not count.
+            property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
+            property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == Clips.rows.length - 1) ? (self.top + entry.y + entry.height < clips.height + 1px ? index : index - 1) : -1;
+            width: clips.width;
+            init => {
+                root.built += 1;
+                self.serial = root.built;
+            }
+            changed first => { root.note-edges(self.first, self.last); }
+            changed last => { root.note-edges(self.first, self.last); }
+            // One that gives its place up later than the next one takes it leaves the old number.
+            property <int> asked: Clips.asked;
+            changed asked => { root.note-edges(self.first, self.last); }
+
+            // Inside the list, so that rows scroll out under the lines above and below it.
+            padding-top: clip.starts-section && !clip.pinned && index > 0 ? Theme.gap + 2px : 0px;
+            entry := Entry {
+                data: clip;
+                height: Workbench.pitch + (self.selected ? root.extra : 0px);
+                selected: index == Clips.selected;
+                number: Clips.control-held && Clips.numbered && index >= Clips.first-row && index <= Clips.last-row ? Clips.row-keys[index - Clips.first-row] : "";
+                order: clip.marked && index < Workbench.orders.length ? Workbench.orders[index] : "";
+                picked(modifiers) => {
+                    if !Workbench.question { Clips.click(index, modifiers); }
+                }
+
+                accessible-role: list-item;
+                accessible-label: clip.source.is-empty ? Clips.label-of(clip) : @tr("{}, {}", Clips.label-of(clip), clip.source);
+                accessible-description: self.order.is-empty ? "" : @tr("Picked number {}", self.order);
+                accessible-item-index: index;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.selected || clip.marked;
+                accessible-action-default => {
+                    if Workbench.question { return; }
+                    // Without the marks of other clips, like a double click.
+                    Clips.pick(index, { shift: false });
+                    Clips.chosen(index, false);
+                }
+            }
+        }
+    }
+
+    Fade {
+        content: clips.content-height;
+        offset: clips.content-y;
+    }
+
+    ScrollMark {
+        height: parent.height - 2 * Theme.gap;
+        inset: 2px;
+        view: clips.height;
+        content: clips.content-height;
+        offset <=> clips.content-y;
+        dragged => { Clips.follow = false; }
+    }
+}
+
+component Place inherits Press {
+    in property <string> title;
+    in property <string> count;
+    in property <int> depth;
+    in property <bool> group;
+    enabled: !Workbench.question;
+    property <bool> active: self.subject == Workbench.active;
+    property <bool> pending: self.subject == Workbench.pending;
+    property <color> ink: active || pending ? Theme.text : Theme.quiet;
+    height: Workbench.pitch;
+    accessible-role: button;
+    accessible-label: tally.text.is-empty ? title : @tr("{}, {}", title, tally.text);
+    accessible-action-default => { self.acts(); }
+    acts => {
+        if root.subject == "settings" || root.subject == "new-group" {
+            Clips.command(root.subject);
+        } else {
+            Workbench.visit(root.subject);
+        }
+    }
+    Rectangle {
+        x: Theme.gap + 2px;
+        width: parent.width - self.x;
+        border-radius: Theme.gap;
+        background: root.active ? Theme.sheet : root.has-hover ? Theme.hover : transparent;
+        border-color: Theme.focus;
+        border-width: root.pending ? 2px : root.active && (Theme.hc || Theme.file.active) ? 1px : 0px;
+    }
+    if !root.group: Symbol {
+        x: Theme.rail + 2px;
+        kind: root.subject;
+        ink: root.ink;
+    }
+    Label {
+        x: root.group ? min(parent.width / 2, Theme.rail * (1 + root.depth) + 2px) : 42px * Theme.scale;
+        width: max(0px, tally.x - self.x - Theme.gap);
+        text: root.title;
+        color: root.ink;
+        font-weight: root.active || root.pending ? 600 : 400;
+    }
+    tally := QuietLabel {
+        text: TextTools.typed.is-empty && (!root.group || Theme.scale <= 1) ? root.count : "";
+        width: self.text.is-empty ? 0px : 40px;
+        x: parent.width - self.width - Theme.gap - 2px;
+        color: root.ink;
+        horizontal-alignment: right;
+    }
+}
+
+component Shortcut inherits Press {
+    in property <KeyHint> hint;
+    in property <color> ink: Theme.quiet;
+    height: Workbench.pitch;
+    accessible-role: button;
+    accessible-label: word.text + " " + hint.key;
+    accessible-action-default => { self.acts(); }
+    acts => { Clips.command(root.subject); }
+    key := Rectangle {
+        x: Theme.gap;
+        width: root.hint.key.is-empty ? 0px : min(parent.width * 0.65, cap.preferred-width + Theme.double-gap);
+        height: parent.height - Theme.gap;
+        border-width: root.hint.key.is-empty ? 0 : Theme.stroke;
+        border-radius: Theme.field-radius;
+        border-color: root.ink;
+        cap := QuietLabel {
+            text: root.hint.key;
+            color: root.ink;
+            horizontal-alignment: center;
+        }
+    }
+    word := QuietLabel {
+        x: key.x + key.width + Theme.gap;
+        width: max(0px, parent.width - self.x);
+        text: root.hint.action.is-empty ? root.hint.label : root.hint.action;
+        color: root.ink;
+    }
+    if root.has-hover && root.enabled: Rectangle {
+        x: word.x;
+        width: min(word.width, word.preferred-width);
+        y: parent.height - 4px;
+        height: Theme.stroke;
+        background: root.ink;
+    }
+}
+
+component Places inherits Rectangle {
+    background: Theme.list;
+    property <length> unit: Workbench.pitch;
+    property <int> marked: Groups.marked;
+    changed marked => {
+        if !Workbench.pending.is-empty && root.marked >= 0 {
+            tree.ensure-row-visible(root.marked, ScrollBehavior.instant);
+        }
+    }
+    for item[i] in Workbench.filters: Place {
+        y: i == 0 ? 9px : i * root.unit + Theme.inset + (i >= 2 ? Theme.gap + 2px : 0px);
+        subject: item.id;
+        title: item.title;
+        count: i == 0 ? Workbench.all-count : i == 1 ? Workbench.kept-count : "";
+    }
+    property <length> start: 7 * root.unit + 2 * Theme.inset + 2px;
+    property <length> space: root.height - start - 2 * root.unit - Theme.rail;
+    property <bool> many: TextTools.typed.is-empty && space >= 3 * unit && Groups.rows.length * unit > space;
+    if root.many: QuietLabel {
+        x: Theme.rail + 2px;
+        y: root.start;
+        width: parent.width - self.x;
+        height: root.unit;
+        text: @tr("{} groups", Groups.rows.length);
+        font-weight: 600;
+        color: Theme.text;
+    }
+    tree := ListView {
+        y: root.start + (root.many ? root.unit : 0px);
+        height: max(0px, parent.height - self.y - 2 * root.unit - Theme.rail);
+        accessible-role: list;
+        accessible-label: @tr("Groups");
+        accessible-item-count: Groups.rows.length;
+        for item[i] in Groups.rows: Place {
+            width: tree.width;
+            subject: item.id;
+            title: item.label;
+            count: item.number;
+            group: true;
+            depth: item.depth;
+            accessible-item-index: i;
+        }
+    }
+    ScrollMark {
+        y: tree.y;
+        height: tree.height;
+        inset: 2px;
+        view: tree.height;
+        content: tree.content-height;
+        offset <=> tree.content-y;
+    }
+    if Groups.rows.length == 0 && Clips.rows.length > 0: Place {
+        y: tree.y;
+        subject: "new-group";
+        title: @tr("New group");
+        group: true;
+    }
+    Place {
+        y: parent.height - 2 * root.unit - Theme.rail;
+        subject: "settings";
+        title: Clips.settings.label;
+    }
+    Shortcut {
+        y: parent.height - root.unit - Theme.rail;
+        x: Theme.gap;
+        width: parent.width - self.x;
+        subject: "places";
+        hint: Workbench.places;
+    }
+}
+
+component Action inherits Press {
+    in property <BenchAction> item;
+    in property <bool> current;
+    subject: item.id;
+    height: self.visible ? max(Workbench.pitch, word.preferred-height + Theme.gap) : 0px;
+    accessible-role: button;
+    accessible-label: word.text + " " + key.text;
+    accessible-action-default => { self.acts(); }
+    acts => { Clips.command(root.subject); }
+    property <color> ink: !current ? Theme.on-accent : Theme.swap-enter || Theme.hc ? Theme.accent : Theme.on-match;
+    if root.current: Rectangle {
+        background: Theme.swap-enter || Theme.hc ? Theme.on-accent : Theme.match;
+    }
+    word := Label {
+        x: Theme.rail;
+        width: max(0px, key.x - self.x - Theme.gap);
+        wrap: word-wrap;
+        text: root.item.hint.action.is-empty ? root.item.hint.label : root.item.hint.action;
+        color: root.ink;
+        font-weight: root.current ? 600 : 400;
+    }
+    key := QuietLabel {
+        x: parent.width - self.width - Theme.gap;
+        width: min(self.preferred-width, parent.width * 0.45);
+        text: root.item.hint.key;
+        color: root.ink;
+        font-weight: root.current ? 600 : 400;
+    }
+    if root.has-hover && root.enabled: Rectangle {
+        x: word.x;
+        width: min(word.preferred-width, word.width);
+        y: parent.height - 4px;
+        height: Theme.stroke;
+        background: root.ink;
+    }
+}
+
+export component WorkbenchPage inherits Rectangle {
+    property <int> scrolls: Clips.scrolls;
+    changed scrolls => {
+        preview-pane.scroll-by(Clips.scroll-pages, Clips.scroll-lines);
+        Clips.scroll-pages = 0;
+        Clips.scroll-lines = 0;
+    }
+
+    property <physical-length> room-width: max(0px, preview-pane.image-width);
+    property <physical-length> room-height: max(0px, preview-pane.image-height);
+    changed room-width => { Clips.preview-width = root.room-width; }
+    changed room-height => { Clips.preview-height = root.room-height; }
+    init => {
+        Clips.scroll-pages = 0;
+        Clips.scroll-lines = 0;
+        Clips.preview-width = root.room-width;
+        Clips.preview-height = root.room-height;
+        Clips.wants-preview = true;
+        root.align-search();
+    }
+
+    property <length> unit: Workbench.pitch;
+    out property <length> head: root.unit + Theme.inset;
+    property <bool> empty: Clips.rows.length == 0 && !Clips.loading;
+    property <bool> wide: root.width >= 760px && root.height >= 11 * unit + 54px;
+    kept := Label {
+        visible: false;
+        text: Workbench.filters[1].title;
+    }
+    out property <length> left: wide ? min(root.width * 0.23, (kept.preferred-width > 48px * Theme.scale ? 190px : 164px) + (Theme.scale - 1) * 8px) : 0px;
+    out property <length> right: min(max((root.width - left) / 2, root.width - left - 320px), 336px + (Theme.scale - 1) * 112px);
+    property <length> middle: root.width - left - right;
+    property <length> footer: unit + Theme.rail;
+    property <bool> short: root.height < 9 * unit + Theme.rail && Clips.notice.is-empty;
+    property <length> tools: footer + max((short ? 1 : 4) * unit, options.preferred-height);
+    property <bool> message: !Clips.notice.is-empty;
+    property <KeyHint> back: Clips.keys.length > 0 ? Clips.keys[Clips.keys.length - 1] : { };
+    changed left => { root.align-search(); }
+    changed right => { root.align-search(); }
+    function align-search() {
+        Clips.search-left = root.left + 40px;
+        Clips.search-right = root.right + Theme.rail;
+    }
+    background: Theme.sheet;
+    if wide: Places {
+        x: 0;
+        width: root.left;
+    }
+    Rectangle {
+        x: root.left + Theme.gap + 2px;
+        y: Theme.gap;
+        width: root.middle - 2 * (Theme.gap + 2px);
+        height: root.head - Theme.double-gap;
+        background: Theme.list;
+        border-radius: Theme.gap;
+        border-color: Theme.control-line;
+        border-width: Theme.hc || Theme.file.active ? Theme.stroke : 0px;
+    }
+    list-pane := BenchList {
+        x: root.left;
+        y: root.head;
+        width: root.middle;
+        height: max(0px, parent.height - root.footer - root.head);
+    }
+    if !Clips.nothing.is-empty: Label {
+        x: root.left + Theme.rail;
+        width: parent.width - self.x - Theme.rail;
+        height: max(0px, parent.height - root.tools - root.head);
+        y: root.head;
+        text: Clips.nothing;
+        horizontal-alignment: center;
+    }
+    Rectangle {
+        x: root.left + Theme.gap;
+        y: parent.height - root.footer;
+        width: root.middle - Theme.double-gap;
+        height: root.unit;
+        property <bool> pair: !Workbench.question && TextTools.typed.is-empty && !Clips.rows[Clips.selected].marked;
+        Shortcut {
+            x: 0;
+            width: parent.width / 2;
+            visible: parent.pair;
+            subject: root.wide ? "commands" : "places";
+            hint: root.wide ? Workbench.commands : Workbench.places;
+        }
+        Shortcut {
+            x: parent.pair ? parent.width / 2 : 0px;
+            width: parent.width - self.x;
+            subject: "clear";
+            hint: root.back;
+        }
+    }
+    panel := Rectangle {
+        x: root.left + root.middle;
+        width: root.right;
+        visible: !root.empty || root.message;
+        background: root.empty ? Theme.sheet : Theme.accent;
+        Label {
+            x: Theme.rail;
+            y: Theme.gap;
+            width: max(0px, when.x - self.x - Theme.gap);
+            height: root.unit;
+            font-weight: 600;
+            font-size: Theme.body + 1px;
+            text: Clips.preview.source;
+            changed text => { }
+            color: Theme.on-accent;
+        }
+        when := QuietLabel {
+            x: parent.width - self.width - Theme.gap;
+            y: Theme.gap;
+            width: min(parent.width / 3, self.preferred-width);
+            height: root.unit;
+            text: Clips.rows[Clips.selected].marked ? "" : Clips.rows[Clips.selected].age + Clips.rows[Clips.selected].age-unit;
+            color: Theme.on-accent;
+        }
+        QuietLabel {
+            x: Theme.rail;
+            y: Theme.gap + root.unit;
+            width: parent.width - self.x - Theme.gap;
+            height: root.unit;
+            text: Clips.preview.detail;
+            changed text => { }
+            color: Theme.on-accent;
+        }
+        body := Rectangle {
+            visible: !root.empty && self.height > Theme.row;
+            x: Theme.gap;
+            y: 2 * root.unit + Theme.double-gap;
+            width: parent.width - 2 * self.x;
+            height: max(0px, parent.height - root.tools - self.y - Theme.gap);
+            background: Theme.sheet;
+            border-radius: Theme.row-radius;
+            border-width: Workbench.preview-focus ? 2px : 0px;
+            border-color: Theme.focus;
+            clip: true;
+            preview-pane := Preview {
+                x: Theme.rail - Theme.gap;
+                // The source and detail have their own two lines above the reading area.
+                y: -Theme.row - 4px;
+                width: parent.width - self.x;
+                height: parent.height - self.y;
+                data: Clips.preview;
+                wrap-code(text, matches, columns) => { return Clips.wrap-code(text, matches, columns); }
+            }
+        }
+        Rectangle {
+            y: parent.height - root.tools;
+            height: root.tools;
+            background: Theme.dyed || Theme.hc || Theme.file.active ? Theme.accent : Theme.accent.darker(15%);
+            options := VerticalLayout {
+                y: 0;
+                width: parent.width;
+                height: self.preferred-height;
+                for item[i] in Workbench.actions: Action {
+                    visible: i < 4 && (Workbench.question ? i == 0 : (!root.message && !root.short) || i == Workbench.current);
+                    item: Workbench.question ? {id: "clear", hint: item.hint} : item;
+                    current: i == Workbench.current && Workbench.pending.is-empty;
+                }
+                if root.message: Flickable {
+                    height: max((Workbench.reply.id.is-empty ? 3 : 2) * root.unit,
+                        min(3 * root.unit, notice.preferred-height));
+                    content-height: max(self.height, notice.preferred-height);
+                    notice := Label {
+                        y: 0;
+                        x: Theme.rail;
+                        width: parent.width - self.x - Theme.gap;
+                        height: max(parent.height, self.preferred-height);
+                        wrap: word-wrap;
+                        text: Clips.notice;
+                        color: Theme.on-accent;
+                        accessible-live-region: polite;
+                    }
+                }
+                if root.message && !Workbench.reply.id.is-empty: Action {
+                    item: Workbench.reply;
+                    current: Workbench.question && Workbench.current == 1;
+                }
+            }
+            Shortcut {
+                x: Theme.gap;
+                y: parent.height - root.footer;
+                width: parent.width - self.x;
+                hint: Workbench.more;
+                subject: "actions";
+                ink: Theme.on-accent;
+            }
+        }
+    }
+    if Workbench.question: TouchArea {
+        height: parent.height - root.footer;
+        y: 0;
+        width: parent.width - root.right;
+        x: 0;
     }
 }
