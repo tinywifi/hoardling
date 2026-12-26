@@ -589,7 +589,7 @@ pub struct View {
     pub forget: String,
 }
 
-/// What to say about a readable copy beside a history that is open and has its key file.
+/// What to say about a readable copy beside a history that opens without it.
 pub fn left_copy(lang: &Lang, copy: &Path) -> String {
     // Nobody tries to delete one that was set aside with its history.
     let key = if is_aside(copy) {
@@ -838,15 +838,22 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
     };
 
     // Then the copy may be the last thing that opens.
-    let is_lost = match state {
-        State::Failed(_, left) => !left.is_open || left.last_key,
-        State::AsideFailed { open } => !open,
-        _ => matches!(page, Page::Locked | Page::Shut | Page::KeyLost),
-    };
-    let copy = facts.plain_copy.and_then(|copy| match page {
-        _ if is_lost => Some(named("shut.plain-copy", copy)),
-        Page::Home | Page::Message => Some(left_copy(lang, copy)),
-        _ => None,
+    let is_lost = facts.password_damaged
+        || match state {
+            State::Failed(_, left) => !left.is_open || left.last_key,
+            State::AsideFailed { open } => !open,
+            _ => matches!(page, Page::Locked | Page::Shut | Page::KeyLost),
+        };
+    let names_copy = matches!(
+        page,
+        Page::Locked | Page::Shut | Page::KeyLost | Page::Home | Page::Message
+    );
+    let copy = facts.plain_copy.filter(|_| names_copy).map(|copy| {
+        if is_lost && !is_aside(copy) {
+            named("shut.plain-copy", copy)
+        } else {
+            left_copy(lang, copy)
+        }
     });
     let backups = (facts.backups > 0 && matches!(page, Page::Home | Page::On))
         .then(|| count("on.backups", facts.backups));
@@ -2023,9 +2030,22 @@ mod tests {
         let both = view(&lang, State::Home, &facts).notice;
         assert!(both.contains("/data/history.db.old") && both.ends_with(&backups));
         // On these pages it may be the last thing that opens.
-        for state in [State::Locked, State::KeyLost, State::Shut(Shut::KeyMissing)] {
+        let pages = [State::Locked, State::KeyLost, State::Shut(Shut::KeyMissing)];
+        for state in pages {
             let notice = view(&lang, state, &facts).notice;
             assert!(notice.contains("Do not delete it"), "{state:?}: {notice}");
+        }
+        // Nothing deletes it either before the password in the key file is whole again.
+        facts.password_damaged = true;
+        let notice = view(&lang, State::Home, &facts).notice;
+        assert!(notice.contains("Do not delete it"), "{notice}");
+
+        // It belongs to another history, whatever became of this one.
+        facts.plain_copy = Some(Path::new("/data/history.db.kept-1.readable"));
+        for state in pages.into_iter().chain([State::Home]) {
+            let notice = view(&lang, state, &facts).notice;
+            let is_named = notice.contains("set aside with an earlier history");
+            assert!(is_named, "{state:?}: {notice}");
         }
     }
 

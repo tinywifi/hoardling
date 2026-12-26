@@ -496,7 +496,11 @@ fn case(name: &str) -> (State, Facts<'static>) {
         }
         "aside-readable" => State::Aside(Old::Readable),
         "aside-same-key" => State::Aside(Old::SameKey),
-        "home" | "home-password-damaged" => State::Home,
+        "home" => State::Home,
+        "home-password-damaged" => {
+            facts.plain_copy = copy;
+            State::Home
+        }
         "home-copy" => {
             facts.plain_copy = copy;
             facts.backups = 5;
@@ -1543,7 +1547,12 @@ fn a_readable_copy_is_named_wherever_it_can_be_left() {
         );
     }
     // The encrypted history may never open again.
-    for state in ["login-refused", "key-missing-copy", "failed-still-lost"] {
+    for state in [
+        "login-refused",
+        "key-missing-copy",
+        "home-password-damaged",
+        "failed-still-lost",
+    ] {
         fixture.show(state);
         assert!(fixture.reads(&fixture.say("shut.plain-copy")), "{state}");
     }
