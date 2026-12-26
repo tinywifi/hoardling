@@ -586,6 +586,37 @@ fn a_copy_stays_until_its_clips_are_all_copied_back() {
     assert!(!old.exists());
 }
 
+// The history was gone. The person first takes the clips of an older one that lies there too.
+#[test]
+fn the_named_copy_stays_after_a_rescue_from_another_history() {
+    let (dir, path) = old_history();
+    let older = format!("clips.db.kept-{}", now() - 100 * DAY);
+    let older = dir.path().join(older);
+    fs::copy(&path, &older).unwrap();
+    let copy = format!("clips.db.before-update-{}", now() - 8 * DAY);
+    let copy = dir.path().join(copy);
+    fs::rename(&path, &copy).unwrap();
+
+    let mut store = Store::open(&path).unwrap().store;
+    let mut rescue = Rescue::open(&older, &store).unwrap();
+    while rescue.step(&mut store).unwrap() {}
+    drop((rescue, store));
+    start_and_check(&path);
+    assert_eq!(
+        Store::open(&path).unwrap().recovered_from.as_ref(),
+        Some(&copy)
+    );
+
+    // The next one takes its place for good if its files are gone by the end.
+    let mut store = Store::open(&path).unwrap().store;
+    let mut rescue = Rescue::open(&older, &store).unwrap();
+    Store::delete_set_aside(&copy).unwrap();
+    while rescue.step(&mut store).unwrap() {}
+    drop((rescue, store));
+    fs::write(&copy, "of another history").unwrap();
+    assert_eq!(Store::open(&path).unwrap().recovered_from, None);
+}
+
 #[test]
 fn what_a_crash_has_left_of_a_copy_goes_at_the_next_start() {
     let (dir, path) = old_history();
