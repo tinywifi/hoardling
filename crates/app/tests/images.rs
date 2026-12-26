@@ -320,7 +320,10 @@ fn a_picture_is_saved_as_the_person_says() {
     save_as(&app, Ok(Some(dir.path().join("gone").join("a.png"))));
     until_told(&app, "The picture was not saved");
     save_as(&app, Err(Error::Os("nobody was asked".into())));
-    until_told(&app, "Nobody was asked.");
+    until_told(
+        &app,
+        "No file could be chosen for the picture: nobody was asked.",
+    );
     save_as(&app, Ok(Some(path)));
     until_told(&app, SAVED);
 }

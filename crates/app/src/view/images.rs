@@ -10,6 +10,7 @@ use hoardling_core::{Added, App, ClipId, Format, Incoming, Store};
 use hoardling_sys::ocr::OcrError;
 use hoardling_sys::{Error, utc_offset_minutes};
 use std::cell::{Cell, RefCell};
+use std::fmt::Display;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
@@ -79,7 +80,7 @@ fn judge_text(view: &View, text: &str) -> Result<(), Option<String>> {
 impl View {
     /// The system asks for a new file with this name. When this fails, `then` never runs.
     pub(crate) fn choose_file(&self, _new_name: &str, _then: Chosen) -> Result<(), Error> {
-        Err(Error::Os("no file can be chosen here yet".into()))
+        Err(Error::Os("Hoardling cannot ask for one yet".into()))
     }
 
     /// `read` is `reader::read_text`.
@@ -105,7 +106,7 @@ impl View {
             };
             match view.images.under_way.start("picture text", work) {
                 Ok(()) => view.tell_of_reading(),
-                Err(e) => view.tell(&sentence(&e.to_string())),
+                Err(e) => view.tell_why("images.not-read", &e),
             }
         });
     }
@@ -122,9 +123,14 @@ impl View {
             let formats = store.formats(clip);
             Box::new(move |view| match formats {
                 Ok(formats) => then(view, formats),
-                Err(e) => view.tell(&sentence(&e.to_string())),
+                Err(e) => view.tell_why("images.not-fetched", &e),
             })
         })));
+    }
+
+    fn tell_why(&self, key: &str, why: &dyn Display) {
+        let reason = why.to_string();
+        self.tell(&self.lang().say(key, &[("reason", &reason)]));
     }
 
     pub(super) fn tell_of_reading(&self) {
@@ -178,7 +184,10 @@ impl View {
                     }
                     Ok(Some(Added::TooLarge)) => view.tell(&not_saved),
                     Ok(None) => {}
-                    Err(e) => view.tell(&format!("{not_saved} {}", sentence(&e.to_string()))),
+                    Err(e) => {
+                        let not_saved = not_saved.trim_end_matches('.');
+                        view.tell(&sentence(&format!("{not_saved}: {e}")));
+                    }
                 }
                 view.follow(News::Clips);
             })
@@ -216,7 +225,7 @@ impl View {
             // The system has asked before it gave the name of a file that is there.
             Ok(Some(path)) => self.write_picture(move || images::save(&path, &formats, true)),
             Ok(None) => {}
-            Err(e) => self.tell(&sentence(&e.to_string())),
+            Err(e) => self.tell_why("images.not-chosen", &e),
         }
     }
 
