@@ -108,6 +108,10 @@ impl Clipboard for System {
         clipboard::read(want, with)
     }
 
+    fn may_be_unfinished(&self) -> bool {
+        clipboard::may_be_unfinished()
+    }
+
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         clipboard::write(formats)
     }

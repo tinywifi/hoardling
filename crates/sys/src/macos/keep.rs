@@ -170,6 +170,9 @@ pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Err
     let first = RefCell::new(None);
     let is_wanted = Cell::new(false);
     let ask = |source: &Source| {
+        if source.private {
+            return want(source);
+        }
         first.borrow_mut().get_or_insert_with(|| source.clone());
         let wanted = want(source);
         is_wanted.set(!matches!(wanted, Wanted::Nothing { .. }));
@@ -184,7 +187,7 @@ pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Err
     };
     let program = match first.into_inner() {
         Some(source) => source.path,
-        // Nobody was asked about a private copy.
+        // A private copy, or none.
         None if clipboard::is_remote() => None,
         None => autoreleasepool(|_| {
             let sources = origin::sources_now(number, None, false);

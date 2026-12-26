@@ -597,12 +597,15 @@ component Preview inherits Rectangle {
             text: root.data.source;
             horizontal-stretch: 1;
             changed text => { }
+            // As in `FoundLabel`.
+            changed accessible-label => { }
         }
 
         if !root.data.detail.is-empty: QuietLabel {
             text: root.data.detail;
             horizontal-alignment: right;
             changed text => { }
+            changed accessible-label => { }
         }
     }
 
@@ -1643,6 +1646,8 @@ export component MainWindow inherits Window {
                         font-size: Theme.small;
                         wrap: word-wrap;
                         accessible-live-region: polite;
+                        // As in `FoundLabel`.
+                        changed accessible-label => { }
                     }
 
                     if root.notice.is-empty: room := Rectangle {

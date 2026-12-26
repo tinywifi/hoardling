@@ -92,6 +92,9 @@ pub struct Source {
     /// It was copied on another device of the person, which only macOS tells. The
     /// app in front has nothing to do with it then.
     pub remote: bool,
+    /// The program marks the copy as private, so nothing of it is read whatever the
+    /// rules say.
+    pub private: bool,
 }
 
 /// Everywhere but in patterns, `*` and `?` stand for any letters, case does not matter
