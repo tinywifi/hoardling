@@ -22,6 +22,7 @@ fn row(id: i64, kind: Kind, preview: &str, age_in_seconds: i64) -> Row {
         pin: None,
         title: None,
         hotkey: None,
+        template: false,
     }
 }
 

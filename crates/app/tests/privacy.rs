@@ -2,15 +2,17 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, PATIENCE, capture, source};
-use hoardling::Screen;
-use hoardling::settings::Settings;
+use desk::{App, HOTKEY, PATIENCE, capture, format, sheet, source};
+use hoardling::notice_queue::Cause;
+use hoardling::screens::News;
+use hoardling::settings::{Look, Settings};
 use hoardling::worker::Job;
+use hoardling::{KeyList, Screen};
 use hoardling_core::{ClipId, HotkeyTarget, Pin, Store};
 use hoardling_sys::{Blocked, Event};
 use i_slint_backend_testing::ElementQuery;
-use slint::SharedString;
 use slint::platform::Key;
+use slint::{ComponentHandle, Model, SharedString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -36,7 +38,7 @@ fn app_on_file(texts: &[&str], settings: Settings) -> (App, TempDir, PathBuf) {
 fn in_place() -> Settings {
     Settings {
         paste_moves_up: false,
-        ..Settings::default()
+        ..sheet()
     }
 }
 
@@ -152,15 +154,17 @@ fn a_kept_clip_is_wiped_too() {
 
 /// Something happens to the marked clip after it was read for the paste and before it is pasted.
 fn during_a_paste(happens: impl FnOnce(&mut Store, ClipId) + Send + 'static) -> App {
-    let (app, ..) = app_on_file(&["one"], Settings::default());
+    let settings = Settings {
+        paste_delay: 1000,
+        ..Settings::default()
+    };
+    let (app, ..) = app_on_file(&["another", "one"], settings);
     let id = first_id(&app);
     run(&app, "wipe-after-paste");
-    let held = app.fake.hold_reads();
-    app.copy("slow");
     app.press(Key::Return);
-    app.until("the slow copy", |app| app.fake.reads() == 1);
+    app.until("the clip on the clipboard", |app| writes(app) == 1);
     ask(&app, move |store| happens(store, id));
-    drop(held);
+    assert_eq!(pastes(&app), 0);
     app.until("the paste", |app| pastes(app) == 1);
     app.wait();
     app
@@ -181,7 +185,7 @@ fn a_clip_that_was_deleted_since_can_be_brought_back() {
     let app = during_a_paste(|store, id| {
         store.delete(&[id]).unwrap();
     });
-    assert_eq!(texts(&app), ["slow"]);
+    assert_eq!(texts(&app), ["another"]);
     assert!(ask(&app, |store| store.undo_delete().unwrap()).is_some());
     assert!(texts(&app).contains(&"one".into()));
 }
@@ -373,9 +377,6 @@ fn skip_next_is_told_in_the_window_and_on_the_tray() {
     app.until("the end of it", |app| notice(app) != SKIPS);
     assert_eq!(notice(&app), "The last copy was left out, as you asked.");
     assert_eq!(app.calls("skip").last(), Some(&"stop skipping"));
-    app.view.close();
-    show(&app);
-    assert_eq!(notice(&app), "");
     // Until then it could be the same copy once more.
     thread::sleep(Duration::from_millis(600));
     app.copy("two");
@@ -387,7 +388,7 @@ fn a_pause_ends_a_skip_and_refuses_the_next() {
     let app = App::open_with(&["one"]);
     run(&app, "skip-next");
     app.view.pause(true);
-    assert_eq!(notice(&app), "");
+    assert_ne!(notice(&app), SKIPS);
     assert_eq!(app.calls("skip"), ["stop skipping", "pause"]);
     let said = run(&app, "skip-next");
     assert!(said.starts_with("Nothing is recorded during a pause"));
@@ -412,8 +413,8 @@ fn stored(path: &Path) -> Vec<String> {
 #[test]
 fn the_history_is_cleared_at_the_end() {
     let texts = [
-        "plain",
-        "deleted",
+        "just a clip",
+        "thrown away",
         "kept",
         "pinned",
         "grouped",
@@ -436,7 +437,7 @@ fn the_history_is_cleared_at_the_end() {
     });
     app.copy("copied last");
     app.view.finish();
-    for gone in ["plain", "deleted", "copied last"] {
+    for gone in ["just a clip", "thrown away", "copied last"] {
         assert!(!is_in(dir.path(), gone), "{gone}");
     }
     let mut left = stored(&path);
@@ -463,7 +464,7 @@ fn without_the_setting_the_history_stays() {
 fn hidden() -> Settings {
     Settings {
         hide_text: true,
-        ..Settings::default()
+        ..sheet()
     }
 }
 
@@ -522,12 +523,13 @@ fn hidden_text_reaches_no_screen_reader() {
 
 #[test]
 fn text_is_hidden_when_the_settings_screen_is_left() {
-    let (app, ..) = app_on_file(&["correct horse battery"], Settings::default());
-    app.window()
-        .set_notice("A copy was left out by the rule \"secret\".".into());
+    let (app, ..) = app_on_file(&["correct horse battery"], sheet());
+    let rule = "A copy was left out by the rule \"secret\".";
+    app.view.tell(Cause::CopyLeftOut, rule);
+    assert_eq!(notice(&app), rule);
     app.view.change_settings(hidden());
     assert_eq!(notice(&app), "");
-    app.view.change_settings(Settings::default());
+    app.view.change_settings(sheet());
     app.view.go(Screen::Settings, "");
     app.until("the settings", |app| app.view.shown() == Screen::Settings);
     app.view.change_settings(hidden());

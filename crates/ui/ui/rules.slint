@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Calm, Dot, Keys, Label, Link, Notice, Press, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Button, Calm, Dot, Keys, Label, Link, Notice, Press, QuietLabel, Selection, Switch, Table, TextLine } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 // A line on the left: one of the kinds of rules, or the test of all of them.
@@ -29,6 +29,8 @@ export struct RuleRow {
     detail: string,
     // Why it cannot be used.
     problem: string,
+    // Says that something typed into it does not count yet, and what brings it into force.
+    pending: string,
 }
 
 export struct ReadyRule {
@@ -60,6 +62,8 @@ export struct RuleField {
     hint: string,
     // It is a pattern.
     code: bool,
+    // The value was typed before the window went away, and does not count yet.
+    pending: bool,
 }
 
 export struct RuleSwitch {
@@ -101,9 +105,11 @@ global State {
     // The control in focus, by a name of its own, and what its keys work on.
     in-out property <string> focused;
     in-out property <RuleSpot> spot;
-    // What was typed into the field in focus.
+    // The field of the open rule whose text was not handed over yet, or -1, and that text.
     in-out property <int> field;
     in-out property <string> draft;
+    // The rule whose last text was not taken. Its list may be another one by the time somebody looks.
+    in-out property <int> refused;
     // Goes up when something else stands under the pointer or the keys than a moment ago.
     out property <int> changes;
     // Open this one as soon as its list is there.
@@ -176,8 +182,16 @@ export global Rules {
     // True if the text is taken. The same text may come twice.
     callback edited(rule: int, field: int, text: string) -> bool;
     callback part-switched(rule: int, part: string, on: bool);
-    // Nobody writes in it any more. A new one that is still empty goes.
+    // The window went behind another one while this text stands in a field, where it stays. Only a new
+    // rule takes it now.
+    callback looked-away(rule: int, field: int, text: string);
+    // Esc gave up what was pending.
+    callback dropped(rule: int);
+    // Closed on purpose, with Enter, Esc or a click on its row. A new one that is still empty goes.
     callback closed(rule: int);
+    // The window hides, or the person went on to something else. The text of this field was not handed
+    // over. It is -1 if there is none. A rule without all that it needs stays out of force.
+    callback put-aside(rule: int, field: int, text: string);
     callback removed(rule: int);
     // Puts the rule back that was removed last.
     callback undone();
@@ -186,10 +200,17 @@ export global Rules {
 
     // What the keys work on, for the footer.
     out property <RuleSpot> spot: State.spot;
+    callback spot-changed();
+    // Goes up when the screen has to open again, because a rule that somebody wrote in is gone.
+    in-out property <int> reopens;
 
     // For another screen and for hiding the window. Nothing is left to do after it, so what was
     // written can be saved and the screen can go. A window that only stands behind another one keeps
-    // the rule open, since people look for names there.
+    // the rule open with what is typed in it, since people look for names there.
+    //
+    // A window that hides has to call it before anything else takes the focus. A field that loses the
+    // focus hands over its text, and half of a change would come into force. For another screen it is
+    // the other way round.
     public function leave() {
         self.close-rule();
         State.focused = "";
@@ -200,11 +221,8 @@ export global Rules {
     public function close-rule() {
         let open = State.rule;
         if open != 0 {
-            if State.spot == RuleSpot.draft {
-                self.edited(open, State.field, State.draft);
-            }
             State.rule = 0;
-            self.closed(open);
+            self.put-aside(open, State.field, State.draft);
         }
     }
 }
@@ -216,6 +234,8 @@ export component Marked inherits StyledText {
     in property <int> from;
     in property <int> to;
 
+    // A long word would be asked for in one piece.
+    min-width: 0;
     text: @markdown("\{root.plain}");
     default-color: Theme.text;
     default-font-size: Theme.body;
@@ -259,20 +279,20 @@ component Kind inherits Rectangle {
     callback picked();
 
     property <bool> strong: root.chosen && root.focused;
-    property <color> ink: root.strong ? Theme.on-accent : Theme.text;
-    property <color> small-ink: root.strong ? Theme.on-accent : root.chosen ? Theme.text : Theme.quiet;
+    property <color> ink: root.strong ? Theme.on-selected : Theme.text;
+    property <color> small-ink: root.strong ? Theme.on-selected : root.chosen ? Theme.text : Theme.quiet;
     property <int> small-weight: root.strong ? Theme.on-accent-weight : 400;
     // In a narrow window the name needs all of its line.
     property <bool> below: root.width < 240px;
 
     height: root.below && !root.data.note.is-empty ? Theme.row + 16px : Theme.row;
 
-    Rectangle {
+    Selection {
         x: Theme.gap;
         width: parent.width - Theme.gap - Theme.rail;
         height: parent.height - 2px;
-        border-radius: Theme.radius;
-        background: root.strong ? Theme.accent : root.chosen ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+        chosen: root.strong;
+        ground: root.chosen ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
     }
 
     // Where the clips have their age.
@@ -304,7 +324,7 @@ component Kind inherits Rectangle {
 
         if !root.below && !root.data.note.is-empty: Unused {
             text: root.data.note;
-            marked: root.strong;
+            marked: root.strong && !Theme.bookmark;
         }
     }
 
@@ -313,7 +333,7 @@ component Kind inherits Rectangle {
         y: Theme.row - 4px;
         height: 16px;
         text: root.data.note;
-        marked: root.strong;
+        marked: root.strong && !Theme.bookmark;
     }
 
     touch := TouchArea {
@@ -339,7 +359,7 @@ component Face inherits Press {
         height: parent.height - 2px;
         border-radius: Theme.radius;
         border-width: root.focused ? 2px : 0;
-        border-color: Theme.accent;
+        border-color: Theme.focus;
         background: root.wrong ? Theme.refused : root.open ? Theme.marked : root.has-hover ? Theme.hover : transparent;
     }
 
@@ -414,8 +434,6 @@ component RuleRows inherits Described {
     property <string> ready;
     // The rule that the keys are on, which another list from elsewhere may move.
     property <int> marked;
-    // The rule whose last text was not taken.
-    property <int> refused;
     // A key may still be meant for the text that was open.
     property <bool> just-closed;
 
@@ -458,7 +476,7 @@ component RuleRows inherits Described {
         scope.focus();
         root.then = what;
         root.rule = rule;
-        root.refused = 0;
+        State.refused = 0;
     }
 
     function act() {
@@ -469,8 +487,10 @@ component RuleRows inherits Described {
             root.just-closed = true;
             closing.restart();
             State.rule = 0;
-            if root.then != Then.remove || open != root.rule {
+            if root.then == Then.close {
                 Rules.closed(open);
+            } else if root.then != Then.remove || open != root.rule {
+                Rules.put-aside(open, -1, "");
             }
         }
         if root.then == Then.remove {
@@ -498,6 +518,7 @@ component RuleRows inherits Described {
 
     function begin(rule: int) {
         root.turn = -1;
+        State.field = -1;
         Rules.opened(rule);
         State.list = root.list.id;
         State.rule = rule;
@@ -558,7 +579,7 @@ component RuleRows inherits Described {
         // the keys would work on it.
         changed has-focus => {
             if self.has-focus && !later.running && State.rule != 0 && State.list == root.list.id {
-                root.plan(Then.close, 0);
+                root.plan(Then.nothing, 0);
             }
         }
         key-pressed(event) => {
@@ -575,7 +596,9 @@ component RuleRows inherits Described {
             } else if event.text == Key.End && Keys.alone(event) {
                 root.current = root.count - 1;
             } else if Keys.remove(event) {
-                if !event.repeat && root.spot == RuleSpot.rule && !(event.text == Key.Backspace && root.just-closed) {
+                // A second one would remove the next rule, and only that could be put back.
+                let meant = Describe.is-settled() && !(event.text == Key.Backspace && root.just-closed);
+                if !event.repeat && root.spot == RuleSpot.rule && meant {
                     root.plan(Then.remove, root.list.rules[root.current - 1].id);
                 }
             } else {
@@ -653,7 +676,7 @@ component RuleRows inherits Described {
 
                 accessible-role: list-item;
                 accessible-label: rule.detail.is-empty ? row.name : row.name + ", " + rule.detail;
-                accessible-description: rule.problem;
+                accessible-description: rule.problem.is-empty ? rule.pending : rule.problem;
                 accessible-item-index: row.place;
                 accessible-item-selectable: true;
                 accessible-item-selected: root.current == row.place;
@@ -684,37 +707,58 @@ component RuleRows inherits Described {
                 for field[place] in Rules.fields: TextLine {
                     property <bool> wanted: root.turn == place;
                     property <string> draft: self.accessible-value;
-                    property <RuleSpot> at: !self.focused ? RuleSpot.elsewhere : self.draft != field.value ? RuleSpot.draft : RuleSpot.inside;
+                    property <bool> waiting: self.draft != field.value || field.pending;
+                    property <RuleSpot> at: !self.focused ? RuleSpot.elsewhere : self.waiting ? RuleSpot.draft : RuleSpot.inside;
+                    property <int> moves: Describe.moves;
 
                     help: field.help;
                     value: field.value;
                     hint: field.hint;
                     refusal: Rules.refusal;
-                    preselected: true;
+                    preselected: !field.pending;
                     code: field.code;
                     function keep-draft() {
-                        if self.at == RuleSpot.draft {
+                        if self.waiting {
                             State.field = place;
                             State.draft = self.draft;
+                        } else if State.field == place {
+                            State.field = -1;
                         }
+                    }
+                    function take(text: string) -> bool {
+                        // The rule was closed in this turn, and what stands here was dealt with.
+                        if State.rule != rule.id {
+                            return true;
+                        }
+                        let taken = Rules.edited(rule.id, place, text);
+                        if !taken {
+                            State.refused = rule.id;
+                        }
+                        return taken;
                     }
                     changed draft => { self.keep-draft(); }
                     changed at => {
                         self.keep-draft();
                         State.stand("field " + place, self.at);
                     }
-                    // A field notices only a focus that moves on inside the window. When the window
-                    // loses it, the person may be gone for good.
+                    // A field notices only a focus that moves on inside the window.
                     changed focused => {
-                        if !self.focused && self.draft != field.value {
-                            Rules.edited(rule.id, place, self.draft);
+                        if !self.focused && self.draft != field.value && State.rule == rule.id {
+                            Rules.looked-away(rule.id, place, self.draft);
+                        }
+                    }
+                    // And it hands over only what was typed since it is there. Enter moves the focus too.
+                    changed moves => {
+                        if field.pending && !self.focused {
+                            self.take(self.draft);
                         }
                     }
                     init => {
-                        if place == 0 {
+                        if place == 0 || field.pending {
                             self.focus();
-                            State.stand("field 0", RuleSpot.inside);
+                            State.stand("field " + place, field.pending ? RuleSpot.draft : RuleSpot.inside);
                         }
+                        self.keep-draft();
                     }
                     changed wanted => {
                         if self.wanted {
@@ -722,13 +766,7 @@ component RuleRows inherits Described {
                             root.turn = -1;
                         }
                     }
-                    edited(text) => {
-                        let taken = Rules.edited(rule.id, place, text);
-                        if !taken {
-                            root.refused = rule.id;
-                        }
-                        return taken;
-                    }
+                    edited(text) => { return self.take(text); }
                     accepted => { root.go-to(place + 1); }
                 }
 
@@ -765,7 +803,9 @@ component RuleRows inherits Described {
             }
 
             // While the rule is open its field says so.
-            if root.refused == rule.id && !row.open: Wrong { text: Rules.refusal; }
+            if State.refused == rule.id && !row.open: Wrong { text: Rules.refusal; }
+
+            if !rule.pending.is-empty && !row.open: Wrong { text: rule.pending; }
 
             if row.replaced && !rule.problem.is-empty: Wrong { text: rule.problem; }
 
@@ -899,6 +939,7 @@ component TestPage inherits VerticalLayout {
         }
 
         Text {
+            min-width: 0;
             text: Rules.result;
             color: Theme.text;
             font-size: Theme.body;
@@ -933,6 +974,11 @@ export component RulesScreen inherits Rectangle {
     property <bool> turning;
     property <bool> entering;
     property <int> changes: State.changes;
+    property <RuleSpot> spot: Rules.spot;
+    property <int> reopens: Rules.reopens;
+
+    changed spot => { Rules.spot-changed(); }
+    changed reopens => { self.open(); }
 
     public function open() {
         Rules.leave();
@@ -1016,8 +1062,13 @@ export component RulesScreen inherits Rectangle {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(event) => {
+            // The field itself only gives up what was typed since it is there.
             if event.text == Key.Escape && State.rule != 0 {
-                State.close += 1;
+                if State.spot == RuleSpot.draft {
+                    Rules.dropped(State.rule);
+                } else {
+                    State.close += 1;
+                }
                 return accept;
             }
             let pages = event.text == Key.PageUp ? -1 : event.text == Key.PageDown ? 1 : 0;
@@ -1157,6 +1208,7 @@ export component RulesScreen inherits Rectangle {
         calm := Calm {
             x: line.x + line.width;
             width: parent.width - self.x;
+            keys-go-on: true;
 
             flick := Flickable {
                 // The labels are as far in as the text of a preview.

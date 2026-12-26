@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: test.sh VERSION
 #
-# Opens the finished disk image and checks the app in it.
+# Opens the finished disk image, checks the app in it, starts it and quits it.
 set -euo pipefail
 version=$1
 cd "$(dirname "$0")/../.."
@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.."
 mount=$PWD/target/packaging/mount
 mkdir -p "$mount"
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "target/dist/Hoardling-$version-macos.dmg"
-trap 'hdiutil detach -quiet "$mount"' EXIT
+trap 'kill "${started:-}" 2> /dev/null || true; hdiutil detach -quiet "$mount"' EXIT
 app=$mount/Hoardling.app
 program=$app/Contents/MacOS/hoardling
 
@@ -43,3 +43,15 @@ for arch in arm64 x86_64; do
 done
 
 codesign --verify --strict --verbose=2 "$app"
+
+# With a folder of its own for the clips, so it is not the Hoardling somebody uses here.
+HOARDLING_DATA=$(mktemp -d)
+export HOARDLING_DATA
+state() { if kill -0 "$started" 2> /dev/null; then echo running; else echo ended; fi; }
+"$program" --hidden &
+started=$!
+sleep 10
+check "the program after ten seconds" "$(state)" running
+"$program" quit
+for _ in {1..30}; do [ "$(state)" = ended ] || sleep 1; done
+check "the program after the command to quit" "$(state)" ended

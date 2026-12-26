@@ -286,9 +286,11 @@ component Running inherits Page {
         padding: Theme.gap;
 
         Rectangle {
-            height: 4px;
-            border-radius: 2px;
-            background: Theme.line;
+            height: Theme.space;
+            border-radius: Theme.field-radius;
+            border-color: Theme.control-line;
+            border-width: Theme.stroke;
+            background: Theme.sheet;
             accessible-role: progress-indicator;
             accessible-value: round(100 * Transfer.progress);
             accessible-value-minimum: 0;
@@ -298,7 +300,7 @@ component Running inherits Page {
                 x: 0;
                 width: parent.width * clamp(Transfer.progress, 0, 1);
                 border-radius: parent.border-radius;
-                background: Theme.accent;
+                background: Theme.outline ? Theme.focus : Theme.accent;
             }
         }
     }
@@ -513,6 +515,8 @@ component Backups inherits Described {
                     width: parent.width - Theme.gap - Theme.rail;
                     border-radius: Theme.radius;
                     background: line.lit ? Theme.accent : line.chosen ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+                    border-width: line.lit ? Theme.accent-border : 0px;
+                    border-color: Theme.outline-ink;
 
                     touch := TouchArea {
                         clicked => {
@@ -697,7 +701,7 @@ component Password inherits Described {
                 height: 22px;
                 border-radius: Theme.radius;
                 border-width: input.has-focus ? 2px : 0;
-                border-color: Theme.accent;
+                border-color: Theme.focus;
             }
 
             input := TextInput {

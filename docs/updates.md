@@ -6,7 +6,7 @@ key does not have it at all.
 
 A check makes two small requests to the releases page: one for the manifest,
 one for its signature. The download is a third request, made only when the user
-asks for it.
+asks for it. The file goes to the user's downloads folder.
 
 ## The manifest
 

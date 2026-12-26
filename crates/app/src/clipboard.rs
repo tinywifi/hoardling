@@ -1,7 +1,12 @@
+mod orders;
+
+pub use orders::{Line, Order, Stored, What};
+
 use crate::recording::Recording;
-use crate::worker::{Job, MARK_WAIT, Wipe};
+use crate::view::Call;
+use crate::worker::{Job, MARK_WAIT};
 use hoardling_core::{Format, Source, Wanted};
-use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target, may_be_same_program};
+use hoardling_sys::{Clipboard, Error, Pasted, Target, may_be_same_program};
 use std::cell::{Cell, RefCell};
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -22,25 +27,41 @@ const LONG: Duration = Duration::from_secs(1);
 // After this long the person has gone on to something else.
 const LATEST: Duration = Duration::from_secs(2);
 
+/// When a clip was chosen, and whether that was in our window, which hides for it.
+#[derive(Debug, Clone, Copy)]
+pub struct Chosen {
+    pub at: Instant,
+    pub here: bool,
+    /// One that goes after a paste is still in the history.
+    pub stays: bool,
+}
+
 /// The app that a clip was chosen for, and when.
+#[derive(Clone)]
 pub struct Aim {
     pub target: Option<Target>,
     pub at: Instant,
-    /// How often the window had been opened by then.
-    pub opening: u64,
+    /// Our window was in front. Otherwise the app itself was, and it is not brought back there.
+    pub here: bool,
+    /// `Shared::openings` by then.
+    opening: u64,
+    /// `Shared::histories` by then.
+    history: u64,
 }
 
-/// When a clip was chosen, and whether it goes from the history once it was pasted.
-#[derive(Clone, Copy)]
-pub struct Chosen {
-    pub at: Instant,
-    pub goes: bool,
-}
+/// Makes the answer out of what came of a request.
+type Then<T> = Box<dyn FnOnce(Result<T, Error>) -> Call + Send>;
 
 enum Request {
     /// With `Shared::pauses` at that time.
     Read(u64),
-    Paste(Vec<Format>, Option<Wipe>, Aim),
+    Paste(Box<Order>, Aim),
+    Forget,
+    /// Makes a text of our own and puts it there.
+    Write(Box<dyn FnOnce() -> String + Send>),
+    Copy(Vec<Format>, Then<()>),
+    /// With the most bytes that are of use.
+    Text(usize, Then<Option<String>>),
     /// Empties the clipboard if it still holds what it held at this number.
     Clear(i64),
     /// Whether the main thread waits for it.
@@ -49,11 +70,15 @@ enum Request {
 
 pub enum Done {
     Pasted(Pasted, Chosen),
-    /// It took too long or another app is meant by now, and the clipboard was left as it is.
-    TooLate,
-    /// The same, but the clip was on the clipboard already.
-    TooLateToPaste(Chosen),
-    NotPasted(Error, Chosen),
+    /// Nothing was typed, because that needs the permission that a paste needs, too. With a sentence
+    /// for the person.
+    NotAllowed(String, Chosen),
+    /// Not everything went as it should, for another reason. With a sentence for the person.
+    Failed(String, Chosen),
+    /// All went well, and this is worth a word.
+    Remark(String),
+    /// What came of `Requests::write`.
+    Written(Result<(), Error>),
     NotRead(Error),
     /// Something new is on the clipboard, with its number. It can be ours, or a copy that is not
     /// recorded.
@@ -62,6 +87,12 @@ pub enum Done {
     NotCleared(Error),
     /// The copy that `Requests::skip_next` was for has come.
     Skipped,
+    /// A copy went to the worker, or had gone there before.
+    Copied {
+        change: i64,
+        /// The lists whose rules did nothing for it, for want of a permission.
+        not_working: Vec<&'static str>,
+    },
     /// A change was looked at, and no copy came out of it.
     NoCopy {
         /// Its number, from before the read.
@@ -71,6 +102,8 @@ pub enum Done {
         /// What to say if a rule kept the copy from being read.
         rule: Option<String>,
     },
+    /// What `copy` and `text` came to.
+    Then(Call),
 }
 
 /// The thread that reads and writes the system clipboard. It is apart from the history, so that
@@ -85,7 +118,10 @@ struct Shared {
     read_waits: AtomicBool,
     /// How often a pause has begun or ended, so an odd number means that recording is paused.
     pauses: AtomicU64,
+    /// How often the window has been opened.
     openings: AtomicU64,
+    /// How often another history has taken the place of the one before.
+    histories: AtomicU64,
     recording: Mutex<Arc<Recording>>,
     /// The number of the last copy that is done with. Two reads can find the same one, and only the
     /// first of them counts.
@@ -100,6 +136,20 @@ struct Skip {
     until: SystemTime,
     /// The number of what was there when they said so.
     before: i64,
+}
+
+impl Shared {
+    /// The key of the reason if what was chosen is not wanted there any more. A copy still is when
+    /// the window has been opened again.
+    fn gone_on(&self, aim: &Aim, copies: bool) -> Option<&'static str> {
+        if self.histories.load(Ordering::SeqCst) != aim.history {
+            Some("other-history")
+        } else if !copies && self.openings.load(Ordering::SeqCst) != aim.opening {
+            Some("moved")
+        } else {
+            None
+        }
+    }
 }
 
 impl Requests {
@@ -138,6 +188,10 @@ impl Requests {
         }
     }
 
+    pub(crate) fn recording(&self) -> Arc<Recording> {
+        lock(&self.shared.recording).clone()
+    }
+
     /// Also for a read that is under way.
     pub fn set_recording(&self, recording: Arc<Recording>) {
         *lock(&self.shared.recording) = recording;
@@ -167,18 +221,64 @@ impl Requests {
         self.shared.openings.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Comes when another history takes the place of this one, before anything is read from it. The
+    /// orders that are under way have the numbers of clips, which are other clips there.
+    pub fn forget(&self) {
+        self.shared.histories.fetch_add(1, Ordering::SeqCst);
+        let _ = self.queue.send(Request::Forget);
+    }
+
     /// For a clip that is chosen now.
-    pub fn aim(&self, target: Option<Target>) -> Aim {
+    pub fn aim(&self, target: Option<Target>, here: bool) -> Aim {
         Aim {
             target,
             at: Instant::now(),
+            here,
             opening: self.shared.openings.load(Ordering::SeqCst),
+            history: self.shared.histories.load(Ordering::SeqCst),
         }
     }
 
-    /// The worker hears of `wipe` once the clip was pasted.
-    pub fn paste(&self, formats: Vec<Format>, wipe: Option<Wipe>, aim: Aim) {
-        let _ = self.queue.send(Request::Paste(formats, wipe, aim));
+    /// The window was opened to ask something about this clip.
+    pub fn opened_for(&self, aim: &mut Aim) {
+        aim.opening = self.shared.openings.load(Ordering::SeqCst);
+    }
+
+    /// The key of the reason if the window was opened again since, or another history.
+    pub fn gone_on(&self, aim: &Aim) -> Option<&'static str> {
+        self.shared.gone_on(aim, false)
+    }
+
+    pub fn paste(&self, order: Order, aim: Aim) {
+        let _ = self.queue.send(Request::Paste(Box::new(order), aim));
+    }
+
+    /// `text` is called on this thread, so it may ask the drive.
+    pub fn write(&self, text: impl FnOnce() -> String + Send + 'static) {
+        let _ = self.queue.send(Request::Write(Box::new(text)));
+    }
+
+    /// For a field of ours. It counts as our own copy, so it is not recorded. `then` is not called any more
+    /// once this thread has ended.
+    pub fn copy(
+        &self,
+        text: String,
+        then: impl FnOnce(Result<(), Error>) -> Call + Send + 'static,
+    ) {
+        let text = Format {
+            name: "text/plain".into(),
+            data: text.into(),
+        };
+        let _ = self.queue.send(Request::Copy(vec![text], Box::new(then)));
+    }
+
+    /// What somebody pastes into a field of ours, up to that many bytes. See `Clipboard::text`.
+    pub fn text(
+        &self,
+        most: usize,
+        then: impl FnOnce(Result<Option<String>, Error>) -> Call + Send + 'static,
+    ) {
+        let _ = self.queue.send(Request::Text(most, Box::new(then)));
     }
 
     /// Not during a pause. Then it comes back as `Done::Filled`.
@@ -186,9 +286,11 @@ impl Requests {
         let _ = self.queue.send(Request::Clear(number));
     }
 
-    /// Ends this thread and then the worker, once both have done what they were given before.
+    /// Ends this thread and then the worker, once both have done what they were given before. Only a
+    /// paste ends on its way, since it can take minutes and types into another program.
     /// `main_waits` says that the main thread does nothing else until then.
     pub fn stop(&self, main_waits: bool) {
+        self.opened();
         let _ = self.queue.send(Request::Stop(main_waits));
     }
 }
@@ -205,6 +307,7 @@ pub fn spawn(
         read_waits: AtomicBool::default(),
         pauses: AtomicU64::default(),
         openings: AtomicU64::default(),
+        histories: AtomicU64::default(),
         recording: Mutex::new(recording),
         handled: Mutex::default(),
         left_out: AtomicI64::default(),
@@ -215,9 +318,11 @@ pub fn spawn(
         shared: shared.clone(),
         jobs,
         done,
-        looked_at: 0,
-        incomplete: 0,
-        skipped: None,
+        looked_at: Cell::default(),
+        text: RefCell::default(),
+        taken: Cell::default(),
+        incomplete: Cell::default(),
+        skipped: RefCell::default(),
     };
     thread::Builder::new()
         .name("clipboard".into())
@@ -236,18 +341,23 @@ struct Turn<F> {
     done: F,
     /// The number of a change that has been looked at without getting a copy out of it, or that we
     /// made ourselves. An event can still come for it.
-    looked_at: i64,
+    looked_at: Cell<i64>,
     /// The number of a copy that could not be read, or not as a whole. If its program delivers it
     /// later, that is a second chance.
-    incomplete: i64,
+    incomplete: Cell<i64>,
+    /// What a template puts in for the clipboard while that holds our own copy. `None` when there is
+    /// too much of it.
+    text: RefCell<Option<String>>,
+    /// When the program that got the last paste has had its time to take it.
+    taken: Cell<Option<Instant>>,
     /// When a copy was skipped last, and an app that can have made it.
-    skipped: Option<(Instant, Source)>,
+    skipped: RefCell<Option<(Instant, Source)>>,
 }
 
 impl<F: Fn(Done)> Turn<F> {
-    fn run(mut self, queue: &Receiver<Request>) {
+    fn run(self, queue: &Receiver<Request>) {
         // What was there before us is not ours to record.
-        self.looked_at = self.clipboard.number();
+        self.looked_at.set(self.clipboard.number());
         for request in queue {
             match request {
                 Request::Read(pauses) => {
@@ -255,17 +365,28 @@ impl<F: Fn(Done)> Turn<F> {
                     self.shared.read_waits.store(false, Ordering::SeqCst);
                     self.read(pauses, false);
                 }
-                Request::Paste(formats, wipe, aim) => {
-                    let chosen = Chosen {
-                        at: aim.at,
-                        goes: wipe.is_some(),
+                Request::Paste(order, aim) => {
+                    let done = self.carry_out(&order, &aim);
+                    (self.done)(done);
+                }
+                Request::Forget => {
+                    self.text.take();
+                }
+                Request::Write(text) => {
+                    let text = Format {
+                        name: "text/plain".into(),
+                        data: text().into(),
                     };
-                    let done = self.paste(&formats, &aim, chosen);
-                    if let (Ok(Done::Pasted(Pasted::Sent, _)), Some(wipe)) = (&done, wipe) {
-                        // From here it is ahead of `Job::Stop`.
-                        let _ = self.jobs.send(Job::Pasted(wipe));
-                    }
-                    (self.done)(done.unwrap_or_else(|e| Done::NotPasted(e, chosen)));
+                    let written = self.put(&[text], None, || true);
+                    (self.done)(Done::Written(written));
+                }
+                Request::Copy(formats, then) => {
+                    let copied = self.put(&formats, None, || true);
+                    (self.done)(Done::Then(then(copied)));
+                }
+                Request::Text(most, then) => {
+                    let text = patiently(|| self.clipboard.text(most));
+                    (self.done)(Done::Then(then(text)));
                 }
                 Request::Clear(number) => self.clear(number),
                 Request::Stop(main_waits) => {
@@ -285,7 +406,7 @@ impl<F: Fn(Done)> Turn<F> {
     }
 
     /// `pauses` is `Shared::pauses` when the read was asked for.
-    fn read(&mut self, pauses: u64, main_waits: bool) {
+    fn read(&self, pauses: u64, main_waits: bool) {
         let change = self.clipboard.number();
         if self.stays_left_out() || self.is_only_delivered() {
             return self.no_copy(change, None);
@@ -311,7 +432,7 @@ impl<F: Fn(Done)> Turn<F> {
             if source.private {
                 refused.take();
                 // On macOS a mark does not raise the number, so it belongs to what we have seen already.
-                let seen = self.looked_at.max(*lock(&self.shared.handled));
+                let seen = self.looked_at.get().max(*lock(&self.shared.handled));
                 let number = (seen != 0 && self.clipboard.number() == seen).then_some(seen);
                 let marked = Job::MarkedPrivate(Box::new(source.clone()), began, number);
                 let _ = self.jobs.send(marked);
@@ -339,6 +460,10 @@ impl<F: Fn(Done)> Turn<F> {
         } else {
             self.clipboard.read(&want, recording.fields())
         };
+        // Somebody else has copied since our last paste.
+        if !self.clipboard.holds_own_copy() {
+            self.text.take();
+        }
         // `resume` waits for it, so the pause cannot come to its end in between.
         let mut handled = lock(&self.shared.handled);
         if paused_since() {
@@ -351,31 +476,34 @@ impl<F: Fn(Done)> Turn<F> {
         }
         match read {
             Ok(Some(copied)) => {
-                let number = copied.number;
-                if number != 0 && mem::replace(&mut *handled, number) == number {
-                    return;
+                let (change, not_working) = (copied.number, recording.not_working(&copied.source));
+                if change == 0 || mem::replace(&mut *handled, change) != change {
+                    // Its number can come again if the system starts over.
+                    self.shared.left_out.store(0, Ordering::SeqCst);
+                    // What is only for programs of the same maker often never comes.
+                    if copied.missing.iter().any(|name| !name.starts_with("win:")) {
+                        self.incomplete.set(change);
+                    }
+                    let copy = Job::Capture(Box::new(copied), recording, Instant::now());
+                    let _ = self.jobs.send(copy);
+                    (self.done)(Done::Filled(change));
                 }
-                // Its number can come again if the system starts over.
-                self.shared.left_out.store(0, Ordering::SeqCst);
-                // What is only for programs of the same maker often never comes.
-                if copied.missing.iter().any(|name| !name.starts_with("win:")) {
-                    self.incomplete = number;
-                }
-                let copy = Job::Capture(Box::new(copied), recording, Instant::now());
-                let _ = self.jobs.send(copy);
-                (self.done)(Done::Filled(number));
+                (self.done)(Done::Copied {
+                    change,
+                    not_working,
+                });
             }
             Ok(None) => {
-                self.looked_at = number;
+                self.looked_at.set(number);
                 let rule = refused.take();
                 let skipped = skipped.take();
                 if rule.is_some() || skipped.is_some() {
                     self.shared.left_out.store(number, Ordering::SeqCst);
-                    self.incomplete = 0;
+                    self.incomplete.set(0);
                 }
                 let used = skipped.filter(|_| lock(&self.shared.skip).take().is_some());
                 if let Some(source) = used {
-                    self.skipped = Some((began, source));
+                    self.skipped.replace(Some((began, source)));
                     (self.done)(Done::Skipped);
                 }
                 if is_filled.get() {
@@ -384,8 +512,8 @@ impl<F: Fn(Done)> Turn<F> {
                 self.no_copy(number, rule);
             }
             Err(e) => {
-                self.looked_at = number;
-                self.incomplete = number;
+                self.looked_at.set(number);
+                self.incomplete.set(number);
                 (self.done)(Done::Filled(number));
                 (self.done)(Done::NotRead(e));
             }
@@ -404,7 +532,7 @@ impl<F: Fn(Done)> Turn<F> {
     /// wants to keep something out is hurt more by a copy too many than by one too few.
     fn stays_left_out(&self) -> bool {
         self.is_there(self.shared.left_out.load(Ordering::SeqCst))
-            && !self.is_there(self.incomplete)
+            && !self.is_there(self.incomplete.get())
     }
 
     /// Whether the person does not want this copy. Some programs write one twice, and the second time
@@ -414,7 +542,7 @@ impl<F: Fn(Done)> Turn<F> {
             at.elapsed() <= MARK_WAIT && may_be_same_program(by, source)
         };
         let is_meant = |skip: &Skip| SystemTime::now() < skip.until && !self.is_there(skip.before);
-        self.skipped.as_ref().is_some_and(is_again)
+        self.skipped.borrow().as_ref().is_some_and(is_again)
             || lock(&self.shared.skip).as_ref().is_some_and(is_meant)
     }
 
@@ -433,16 +561,16 @@ impl<F: Fn(Done)> Turn<F> {
         };
         let numbers = [before, now];
         let handled = *lock(&self.shared.handled);
-        let is_done_with = |number| [handled, self.looked_at].contains(&number);
-        !numbers.contains(&self.incomplete) && numbers.into_iter().any(is_done_with)
+        let is_done_with = |number| [handled, self.looked_at.get()].contains(&number);
+        !numbers.contains(&self.incomplete.get()) && numbers.into_iter().any(is_done_with)
     }
 
     /// Saves a copy whose event has not come yet, before it is gone. Another program that takes the
     /// copy does not raise the number, even if it was only promised until then.
-    fn read_what_nobody_has(&mut self, main_waits: bool) {
+    fn read_what_nobody_has(&self, main_waits: bool) {
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
         let is_new = |number| {
-            number != 0 && number != self.looked_at && number != *lock(&self.shared.handled)
+            number != 0 && number != self.looked_at.get() && number != *lock(&self.shared.handled)
         };
         if pauses.is_multiple_of(2) && is_new(self.clipboard.number()) {
             self.settle();
@@ -450,38 +578,8 @@ impl<F: Fn(Done)> Turn<F> {
         }
     }
 
-    fn paste(&mut self, formats: &[Format], aim: &Aim, chosen: Chosen) -> Result<Done, Error> {
-        // The person may have copied something else since.
-        if self.is_too_late(aim) {
-            return Ok(Done::TooLate);
-        }
-        self.read_what_nobody_has(false);
-        if self.is_too_late(aim) {
-            return Ok(Done::TooLate);
-        }
-        self.insist(|clipboard| clipboard.write(formats))?;
-        let number = self.clipboard.number();
-        if self.clipboard.holds_own_copy() {
-            self.looked_at = number;
-            (self.done)(Done::Filled(number));
-        }
-        if self.is_too_late(aim) {
-            return Ok(Done::TooLateToPaste(chosen));
-        }
-        let pasted = match &aim.target {
-            Some(target) => self.clipboard.paste(target)?,
-            None => Pasted::OnlyCopied(Blocked::NoTarget),
-        };
-        Ok(Done::Pasted(pasted, chosen))
-    }
-
-    fn is_too_late(&self, aim: &Aim) -> bool {
-        is_late(aim.at)
-            || self.clipboard.target() != aim.target
-            || self.shared.openings.load(Ordering::SeqCst) != aim.opening
-    }
-
-    fn clear(&mut self, number: i64) {
+    fn clear(&self, number: i64) {
+        self.let_take();
         // The pause can have begun while this waited.
         if self.shared.pauses.load(Ordering::SeqCst) % 2 == 1 {
             if self.is_there(number) {
@@ -489,11 +587,13 @@ impl<F: Fn(Done)> Turn<F> {
             }
             return;
         }
-        match self.insist(|clipboard| clipboard.clear(number)) {
+        match patiently(|| self.clipboard.clear(number)) {
             Ok(true) => {
-                self.looked_at = self.clipboard.number();
+                let change = self.clipboard.number();
+                self.looked_at.set(change);
+                self.text.replace(Some(String::new()));
                 (self.done)(Done::NoCopy {
-                    change: self.looked_at,
+                    change,
                     own: true,
                     rule: None,
                 });
@@ -503,17 +603,43 @@ impl<F: Fn(Done)> Turn<F> {
         }
     }
 
-    /// Again and again while another program has the clipboard.
-    fn insist<T>(&self, work: impl Fn(&dyn Clipboard) -> Result<T, Error>) -> Result<T, Error> {
-        for _ in 0..TRIES {
+    /// `is_wanted` is asked right before each try.
+    fn write(
+        &self,
+        formats: &[Format],
+        is_private: bool,
+        is_wanted: impl Fn() -> bool,
+    ) -> Result<(), Error> {
+        for _ in 0..=TRIES {
+            if !is_wanted() {
+                return Err(Error::Busy);
+            }
             let started = Instant::now();
-            match work(&*self.clipboard) {
+            let written = match is_private {
+                true => self.clipboard.write_private(formats),
+                false => self.clipboard.write(formats),
+            };
+            match written {
                 Err(Error::Busy) if started.elapsed() < LONG => thread::sleep(PAUSE),
                 result => return result,
             }
+            // Whoever kept the clipboard busy may have put a copy there.
+            self.read_what_nobody_has(false);
         }
-        work(&*self.clipboard)
+        Err(Error::Busy)
     }
+}
+
+/// Tries again while another program has the clipboard open.
+fn patiently<T>(work: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
+    for _ in 0..TRIES {
+        let started = Instant::now();
+        match work() {
+            Err(Error::Busy) if started.elapsed() < LONG => thread::sleep(PAUSE),
+            result => return result,
+        }
+    }
+    work()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -529,11 +655,17 @@ mod tests {
     use super::*;
     use crate::lang::Lang;
     use crate::settings::Settings;
-    use hoardling_core::{Capture, Origin};
+    use hoardling_core::{App, Capture, ClipId, Origin};
     use hoardling_sys::fake::Fake;
-    use hoardling_sys::{Copied, Fields, Platform};
+    use hoardling_sys::keystroke::Keystroke;
+    use hoardling_sys::type_text::Typed;
+    use hoardling_sys::{Blocked, Copied, Fields, Platform};
     use std::path::Path;
 
+    const PASTE: What = What::Paste {
+        plain: false,
+        enter: false,
+    };
     const PATIENCE: Duration = Duration::from_secs(20);
 
     fn clip(text: &str) -> [Format; 1] {
@@ -567,6 +699,51 @@ mod tests {
         Arc::new(Recording::new(&loaded, Arc::new(Lang::new("en", &[]))))
     }
 
+    fn order(what: What) -> Order {
+        Order {
+            clips: vec![ClipId(1)],
+            what,
+            answers: Vec::new(),
+            settings: Settings::default(),
+            lang: Arc::new(Lang::new("en", &[])),
+            own_keys: true,
+        }
+    }
+
+    /// A history with one clip, which passes on everything else that it is asked.
+    fn history(asked: Receiver<Job>) -> Receiver<Job> {
+        let (pass_on, jobs) = mpsc::channel();
+        thread::spawn(move || {
+            for job in asked {
+                let _ = match job {
+                    Job::Fetch { to, .. } => {
+                        let formats = clip("ours").to_vec();
+                        let _ = to.send(Ok(Stored {
+                            formats,
+                            template: false,
+                            wipe: None,
+                        }));
+                        continue;
+                    }
+                    Job::Used(_) => continue,
+                    job => pass_on.send(job),
+                };
+            }
+        });
+        jobs
+    }
+
+    /// What is said without our window.
+    fn aside(done: Done) -> String {
+        match done {
+            Done::Failed(text, chosen) if !chosen.here => text,
+            _ => panic!("something else was said"),
+        }
+    }
+
+    const TOO_LATE: &str = "Not pasted: it took too long. Try again.";
+    const MOVED: &str = "Not pasted: another window was chosen meanwhile. Try again.";
+
     struct Desk {
         fake: Fake,
         requests: Requests,
@@ -580,7 +757,8 @@ mod tests {
         /// The thread has begun, so that what is copied from now on is new to it.
         fn new(fake: Fake, clipboard: Box<dyn Clipboard>) -> Desk {
             fake.remember_target();
-            let (send, jobs) = mpsc::channel();
+            let (send, asked) = mpsc::channel();
+            let jobs = history(asked);
             let (tell, done) = mpsc::channel();
             let (fill, filled) = mpsc::channel();
             let done_with = move |done| {
@@ -597,25 +775,36 @@ mod tests {
                 done,
                 filled,
             };
-            assert!(matches!(desk.paste_from(3), Done::TooLate));
+            assert_eq!(aside(desk.paste_from(3)), TOO_LATE);
             desk
         }
 
         fn paste_from(&self, seconds: u64) -> Done {
-            let mut aim = self.requests.aim(Platform::target(&self.fake));
+            let mut aim = self.requests.aim(Platform::target(&self.fake), true);
             aim.at -= Duration::from_secs(seconds);
-            self.requests.paste(clip("ours").to_vec(), None, aim);
+            self.requests.paste(order(PASTE), aim);
             self.next()
         }
 
+        /// Leaves out the copies, which `saved` tells, and what we wrote ourselves.
         fn next(&self) -> Done {
+            loop {
+                match self.next_of_all() {
+                    Done::Copied { .. } | Done::NoCopy { own: true, .. } => {}
+                    done => return done,
+                }
+            }
+        }
+
+        fn next_of_all(&self) -> Done {
             let done = self.done.recv_timeout(PATIENCE);
             done.expect("an answer")
         }
 
         /// Nothing that a person hears of.
         fn is_silent(&self) -> bool {
-            let quiet = |done| matches!(done, Done::NoCopy { rule: None, .. });
+            let quiet =
+                |done| matches!(done, Done::Copied { .. } | Done::NoCopy { rule: None, .. });
             self.done.try_iter().all(quiet)
         }
 
@@ -626,9 +815,15 @@ mod tests {
         }
 
         fn saved(&self) -> Option<String> {
-            match self.jobs.recv_timeout(Duration::from_millis(300)) {
-                Ok(Job::Capture(copied, ..)) => copied.capture.text().map(str::to_string),
-                _ => None,
+            // On a busy machine the thread can take a while.
+            loop {
+                match self.jobs.recv_timeout(Duration::from_secs(1)) {
+                    Ok(Job::Capture(copied, ..)) => {
+                        return copied.capture.text().map(str::to_string);
+                    }
+                    Ok(Job::MarkedPrivate(..)) => {}
+                    _ => return None,
+                }
             }
         }
     }
@@ -754,13 +949,50 @@ mod tests {
         for formats in [&[][..], &clip("ours")] {
             desk.fake.write(formats).unwrap();
             assert_eq!(desk.read(), None);
-            let Done::NoCopy { change, own, rule } = desk.next() else {
+            let Done::NoCopy { change, own, rule } = desk.next_of_all() else {
                 panic!("something else was said");
             };
             assert_eq!(change, desk.fake.number());
             assert_eq!(own, !formats.is_empty());
             assert_eq!(rule, None);
         }
+    }
+
+    #[test]
+    fn every_change_that_was_dealt_with_is_told() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Mail");
+        // The second one finds nothing new, and the change was not missed all the same.
+        for _ in 0..2 {
+            desk.requests.read();
+            let Done::Copied {
+                change,
+                not_working,
+            } = desk.next_of_all()
+            else {
+                panic!("something else was said");
+            };
+            assert_eq!((change, not_working), (desk.fake.number(), Vec::new()));
+        }
+        // Nobody may take what a paste puts there for a copy that was missed.
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved().as_deref(), Some("one"));
+        desk.requests.write(|| "the facts".into());
+        let Done::NoCopy { change, own, .. } = desk.next_of_all() else {
+            panic!("something else was said");
+        };
+        assert_eq!((change, own), (desk.fake.number(), true));
+        assert!(matches!(desk.next_of_all(), Done::Written(Ok(()))));
+        assert_eq!(desk.fake.written(), clip("the facts"));
+    }
+
+    #[test]
+    fn a_copy_without_its_event_is_saved_before_our_own_text_takes_its_place() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Mail");
+        desk.requests.write(|| "the facts".into());
+        assert!(matches!(desk.next(), Done::Written(Ok(()))));
+        assert_eq!(desk.saved().as_deref(), Some("one"));
     }
 
     #[test]
@@ -839,6 +1071,7 @@ mod tests {
                 assert_eq!(desk.read(), None);
             }
             assert_eq!(desk.fake.reads(), reads);
+            assert!(desk.is_silent());
         };
         copy(&desk.fake, "one", "Mail");
         assert_eq!(desk.read().as_deref(), Some("one"));
@@ -851,13 +1084,14 @@ mod tests {
         copy(&desk.fake, "secret", "Mail");
         desk.requests.resume(desk.fake.number(), recording());
         deliver();
-        assert!(desk.is_silent());
 
         copy(&desk.fake, "two", "Mail");
         assert_eq!(desk.read().as_deref(), Some("two"));
         // The event of the delivery is still on its way.
         desk.fake.deliver();
-        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        let first = desk.paste_from(0);
+        assert!(matches!(first, Done::NoCopy { rule: None, .. }));
+        assert!(matches!(desk.next(), Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.saved(), None);
     }
 
@@ -909,6 +1143,7 @@ mod tests {
         desk.fake.deliver();
         assert_eq!(desk.read().as_deref(), Some("one"));
         assert_eq!(desk.read(), None);
+        assert!(desk.is_silent());
         copy(&desk.fake, "two", "Mail");
         desk.fake.deliver();
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
@@ -964,6 +1199,43 @@ mod tests {
     }
 
     #[test]
+    fn a_field_of_ours_copies_and_pastes_without_a_new_clip() {
+        let desk = desk();
+        let next = || match desk.next() {
+            Done::Then(_) => {}
+            _ => panic!("something else was said"),
+        };
+        let (tell, told) = mpsc::channel();
+        let ask = |most| {
+            let tell = tell.clone();
+            desk.requests.text(most, move |text| {
+                let _ = tell.send(text.map_err(|e| e.to_string()));
+                Box::new(|_| {})
+            });
+            next();
+            told.recv().unwrap()
+        };
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(ask(3).unwrap().as_deref(), Some("one"));
+        assert!(ask(2).is_err());
+        assert_eq!(desk.saved(), None);
+
+        // The copy that nobody has seen yet is saved, and ours never is.
+        desk.fake.keep_busy(1);
+        desk.requests.copy("ours".into(), |copied| {
+            copied.unwrap();
+            Box::new(|_| {})
+        });
+        next();
+        assert_eq!(desk.saved().as_deref(), Some("one"));
+        assert_eq!(desk.fake.written(), clip("ours"));
+        assert_eq!(ask(9).unwrap().as_deref(), Some("ours"));
+        let reads = desk.fake.reads();
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.fake.reads(), reads);
+    }
+
+    #[test]
     fn what_was_there_at_the_start_is_not_saved() {
         let fake = Fake::default();
         copy(&fake, "old", "Mail");
@@ -976,27 +1248,67 @@ mod tests {
     fn a_late_paste_leaves_the_clipboard_alone() {
         let desk = desk();
         assert!(matches!(desk.paste_from(1), Done::Pasted(Pasted::Sent, _)));
-        assert!(matches!(desk.paste_from(3), Done::TooLate));
+        assert_eq!(aside(desk.paste_from(3)), TOO_LATE);
         assert_eq!(desk.fake.calls(), ["remember_target", "write", "paste"]);
     }
 
     #[test]
-    fn a_paste_that_gets_late_during_the_last_read_leaves_the_clipboard_alone() {
-        let desk = desk();
-        copy(&desk.fake, "one", "Mail");
-        let held = desk.fake.hold_reads();
-        let aim = desk.requests.aim(Platform::target(&desk.fake));
-        desk.requests.paste(clip("ours").to_vec(), None, aim);
-        wait_for_a_read(&desk.fake);
-        desk.fake.put_in_front(Some(2));
-        desk.fake.remember_target();
-        drop(held);
-        assert!(matches!(desk.next(), Done::TooLate));
-        assert_eq!(desk.fake.written(), []);
+    fn a_paste_that_is_not_wanted_any_more_after_the_last_read_leaves_the_clipboard_alone() {
+        type Happens = fn(&Desk);
+        let another_app = |desk: &Desk| {
+            desk.fake.put_in_front(Some(2));
+            desk.fake.remember_target();
+        };
+        let another_history = "Not pasted: another history was opened meanwhile.";
+        let cases: [(Happens, &str); 3] = [
+            (another_app, MOVED),
+            (|desk| desk.requests.opened(), MOVED),
+            (|desk| desk.requests.forget(), another_history),
+        ];
+        for (happens, said) in cases {
+            let desk = desk();
+            copy(&desk.fake, "one", "Mail");
+            let held = desk.fake.hold_reads();
+            let aim = desk.requests.aim(Platform::target(&desk.fake), true);
+            desk.requests.paste(order(PASTE), aim);
+            wait_for_a_read(&desk.fake);
+            happens(&desk);
+            drop(held);
+            assert_eq!(aside(desk.next()), said);
+            assert_eq!(desk.fake.written(), []);
+        }
     }
 
-    /// The person goes to another app during each write. Also tells what the reads are allowed.
-    struct Restless(Fake, Sender<Wanted>);
+    #[test]
+    fn a_copy_is_dropped_with_its_history_and_not_when_the_window_opens() {
+        let desk = desk();
+        let paste = |happens: &dyn Fn()| {
+            let aim = desk.requests.aim(Platform::target(&desk.fake), true);
+            happens();
+            desk.requests.paste(order(What::Copy), aim);
+            desk.next()
+        };
+        let done = paste(&|| desk.requests.forget());
+        let said = "Not copied: another history was opened meanwhile.";
+        assert_eq!(aside(done), said);
+        assert_eq!(desk.fake.written(), []);
+        assert!(matches!(paste(&|| desk.requests.opened()), Done::Remark(_)));
+        assert_eq!(desk.fake.written(), clip("ours"));
+    }
+
+    type Happens = fn(&Fake) -> Result<(), Error>;
+
+    /// Something happens before each write, which can also fail for it. Also tells what the reads are
+    /// allowed.
+    struct Restless(Fake, Sender<Wanted>, Happens);
+
+    impl Restless {
+        fn desk(happens: Happens) -> Desk {
+            let fake = Fake::default();
+            let restless = Restless(fake.clone(), mpsc::channel().0, happens);
+            Desk::new(fake, Box::new(restless))
+        }
+    }
 
     impl Clipboard for Restless {
         fn read(
@@ -1012,10 +1324,18 @@ mod tests {
             self.0.read(&asked, with)
         }
 
+        fn text(&self, most: usize) -> Result<Option<String>, Error> {
+            self.0.text(most)
+        }
+
         fn write(&self, formats: &[Format]) -> Result<(), Error> {
-            self.0.put_in_front(Some(2));
-            self.0.remember_target();
+            self.2(&self.0)?;
             self.0.write(formats)
+        }
+
+        fn write_private(&self, formats: &[Format]) -> Result<(), Error> {
+            self.2(&self.0)?;
+            self.0.write_private(formats)
         }
 
         fn number(&self) -> i64 {
@@ -1034,26 +1354,101 @@ mod tests {
             Clipboard::target(&self.0)
         }
 
-        fn paste(&self, target: &Target) -> Result<Pasted, Error> {
-            self.0.paste(target)
+        fn app_of(&self, target: &Target) -> Option<App> {
+            self.0.app_of(target)
+        }
+
+        fn bring_forward(&self, target: &Target) -> Result<(), Blocked> {
+            self.0.bring_forward(target)
+        }
+
+        fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error> {
+            self.0.paste_if_in_front(target, keys)
+        }
+
+        fn type_text(
+            &self,
+            target: &Target,
+            text: &str,
+            delay: Duration,
+            stop: &mut dyn FnMut() -> bool,
+        ) -> Result<Typed, Error> {
+            self.0.type_text(target, text, delay, stop)
+        }
+
+        fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
+            self.0.wait_for_modifiers_up(limit)
         }
     }
 
     #[test]
     fn a_paste_that_gets_late_during_the_write_is_only_copied() {
-        let fake = Fake::default();
-        let restless = Restless(fake.clone(), mpsc::channel().0);
-        let desk = Desk::new(fake.clone(), Box::new(restless));
-        assert!(matches!(desk.paste_from(0), Done::TooLateToPaste(_)));
-        assert_eq!(fake.written(), clip("ours"));
-        assert!(!fake.calls().contains(&"paste"));
+        let another_app = |fake: &Fake| {
+            fake.put_in_front(Some(2));
+            fake.remember_target();
+            Ok(())
+        };
+        let slow = |_: &Fake| {
+            thread::sleep(LATEST + Duration::from_millis(100));
+            Ok(())
+        };
+        let cases: [(Happens, &str); 2] = [
+            (another_app, "another window was chosen meanwhile"),
+            (slow, "it took too long"),
+        ];
+        for (happens, why) in cases {
+            let desk = Restless::desk(happens);
+            let said = format!("Copied, but not pasted: {why}. Try again.");
+            assert_eq!(aside(desk.paste_from(0)), said);
+            assert_eq!(desk.fake.written(), clip("ours"));
+            assert!(!desk.fake.calls().contains(&"paste"));
+        }
+    }
+
+    #[test]
+    fn a_copy_that_keeps_the_clipboard_busy_is_saved_before_the_next_try() {
+        let desk = Restless::desk(|fake| {
+            if fake.number() > 0 {
+                return Ok(());
+            }
+            copy(fake, "theirs", "Mail");
+            Err(Error::Busy)
+        });
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved().as_deref(), Some("theirs"));
+        assert_eq!(desk.fake.written(), clip("ours"));
+    }
+
+    #[test]
+    fn a_private_copy_between_two_tries_to_write_the_next_clip_stays() {
+        let desk = Restless::desk(|fake| {
+            if fake.sent().is_empty() {
+                return Ok(());
+            }
+            fake.set_clipboard_number(fake.number() + 1);
+            Err(Error::Busy)
+        });
+        let mut order = order(PASTE);
+        order.clips.push(ClipId(1));
+        let aim = desk.requests.aim(Platform::target(&desk.fake), true);
+        desk.requests.paste(order, aim);
+        let said = loop {
+            match desk.next() {
+                Done::Failed(text, _) if !text.starts_with("Pasted 1 of 2") => break text,
+                _ => {}
+            }
+        };
+        assert_eq!(said, "Not pasted: something else was copied meanwhile.");
+        let calls = desk.fake.calls();
+        assert_eq!(calls.iter().filter(|call| **call == "write").count(), 1);
     }
 
     #[test]
     fn a_read_that_is_under_way_takes_nothing_of_what_comes_during_a_pause() {
         let fake = Fake::default();
         let (send, asked) = mpsc::channel();
-        let desk = Desk::new(fake.clone(), Box::new(Restless(fake.clone(), send)));
+        let restless = Restless(fake.clone(), send, |_| Ok(()));
+        let desk = Desk::new(fake.clone(), Box::new(restless));
         let held = fake.hold_reads();
         copy(&fake, "one", "Mail");
         desk.requests.read();
@@ -1207,7 +1602,7 @@ mod tests {
         let desk = desk();
         let next = || desk.filled.recv_timeout(PATIENCE);
         copy(&desk.fake, "one", "Mail");
-        desk.requests.read();
+        assert_eq!(desk.read().as_deref(), Some("one"));
         assert_eq!(next(), Ok(desk.fake.number()));
         // A rule leaves this one out.
         copy(&desk.fake, "secret", "Vault");
@@ -1221,10 +1616,16 @@ mod tests {
         desk.requests.read();
         assert_eq!(next(), Ok(desk.fake.number()));
         desk.fake.refuse_nothing();
+        desk.fake.deliver();
         assert_eq!(desk.read().as_deref(), Some("two"));
         assert_eq!(next(), Ok(desk.fake.number()));
         // The one refused read and the two copies that nobody wanted.
-        assert_eq!(desk.done.try_iter().count(), 3);
+        let told = desk.done.try_iter();
+        assert_eq!(
+            told.filter(|done| !matches!(done, Done::Copied { .. }))
+                .count(),
+            3
+        );
         assert!(matches!(desk.paste_from(0), Done::Pasted(..)));
         assert_eq!(next(), Ok(desk.fake.number()));
 
@@ -1250,9 +1651,15 @@ mod tests {
         let number = desk.fake.number();
         desk.fake.keep_busy(3);
         desk.requests.clear(number);
-        assert!(
-            matches!(desk.next(), Done::NoCopy { own: true, change, .. } if change == number + 1)
-        );
+        let emptied = loop {
+            if let Done::NoCopy {
+                own: true, change, ..
+            } = desk.next_of_all()
+            {
+                break change;
+            }
+        };
+        assert_eq!(emptied, number + 1);
         copy(&desk.fake, "three", "Mail");
         desk.fake.keep_busy(100);
         desk.requests.clear(number + 2);
@@ -1360,7 +1767,6 @@ mod tests {
             desk.requests.read();
             assert!(matches!(desk.next(), Done::Skipped));
             assert!(matches!(desk.next(), Done::NoCopy { rule: None, .. }));
-            let _ = desk.jobs.try_iter().count();
             copy(&desk.fake, "one", "Mail");
             assert_eq!(desk.read().as_deref(), Some("one"));
         }

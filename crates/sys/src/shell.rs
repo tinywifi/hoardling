@@ -92,6 +92,8 @@ pub struct Shell {
     tray: TrayIcon,
     pause_item: CheckMenuItem,
     skipping: Cell<bool>,
+    open_item: MenuItem,
+    quit_item: MenuItem,
     _claim: Claim,
 }
 
@@ -134,6 +136,8 @@ impl Shell {
             tray,
             pause_item,
             skipping: Cell::default(),
+            open_item: open,
+            quit_item: quit,
             _claim: claim,
         })
     }
@@ -152,6 +156,13 @@ impl Shell {
         self.draw_icon(self.pause_item.is_checked())
     }
 
+    /// The three entries of the menu in the tray, which are in English until this is called.
+    pub fn set_words(&self, [open, pause, quit]: [&str; 3]) {
+        self.open_item.set_text(open);
+        self.pause_item.set_text(pause);
+        self.quit_item.set_text(quit);
+    }
+
     fn draw_icon(&self, paused: bool) -> Result<(), Error> {
         let icon = make_icon(paused || self.skipping.get())?;
         set_tray_icon(&self.tray, icon).map_err(os_error)
@@ -160,7 +171,12 @@ impl Shell {
     /// The hotkeys go on working without the icon. It stays hidden when the
     /// taskbar is made anew.
     pub fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
-        self.tray.set_visible(on).map_err(os_error)
+        self.tray.set_visible(on).map_err(os_error)?;
+        if on {
+            // Windows did not take a new picture while it was hidden.
+            self.draw_icon(self.pause_item.is_checked())?;
+        }
+        Ok(())
     }
 
     /// The caller never passes anything out of a clip.

@@ -2,14 +2,20 @@
 
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
-use crate::clipboard::{Taken, assemble, reads_for_all, tell_private};
+use crate::clipboard::{Taken, assemble, reads_for_all, tell_private, too_much_text};
+use crate::keystroke::Keystroke;
+use crate::rights::Ended;
+use crate::type_text::{Keys, Piece, Typed, drive};
 use crate::{
-    Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
+    Blocked, Chosen, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform,
+    TooLarge,
 };
-use hoardling_core::{Capture, Format, Seen, Source, Wanted};
+use hoardling_core::{App, Capture, Format, Seen, Source, Wanted};
 use std::collections::BTreeMap;
 use std::mem;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// What was in front, as a number.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -23,6 +29,14 @@ impl Target {
     }
 }
 
+/// Keys that arrived, with what the clipboard held at that moment.
+#[derive(Clone)]
+pub struct Sent {
+    pub to: Target,
+    pub keys: Vec<Keystroke>,
+    pub clipboard: Vec<Format>,
+}
+
 /// Clones share one clipboard.
 #[derive(Clone)]
 pub struct Fake {
@@ -33,7 +47,7 @@ pub struct Fake {
 impl Default for Fake {
     fn default() -> Self {
         let state = State {
-            front: Some(1),
+            front: Some(Target::made_up(1)),
             ..State::default()
         };
         Fake {
@@ -50,12 +64,20 @@ struct State {
     /// The apps that can have made a copy that is marked private.
     private: Vec<Source>,
     written: Vec<Format>,
+    /// What we wrote last has the marks of a private copy.
+    is_marked: bool,
+    tray_words: Vec<String>,
     number: i64,
     /// The number after our own last write.
     own: Option<i64>,
-    front: Option<u32>,
+    front: Option<Target>,
+    app: Option<App>,
+    keys_held: bool,
+    sent: Vec<Sent>,
+    typed: String,
     target: Option<Target>,
     reads: u32,
+    asked: Option<Fields>,
     unfinished: bool,
     delivered: Option<(i64, i64)>,
     /// The first number of the copy that is there, and the last.
@@ -63,10 +85,16 @@ struct State {
     /// The names of formats that do not come.
     lost: Vec<String>,
     blocked: Option<Blocked>,
+    may_use_apps: Option<bool>,
+    win_v_waits: bool,
     busy: u32,
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
+    chosen: Option<PathBuf>,
     calls: Vec<&'static str>,
+    /// The answer to the question for administrator rights, if this account can have them.
+    accepts: Option<bool>,
+    new_copy_ended: bool,
 }
 
 impl State {
@@ -111,6 +139,14 @@ impl Fake {
         self.state().number -= 1;
     }
 
+    /// `copy` of something that is marked as private from the start.
+    pub fn copy_private(&self, capture: Capture, sources: Vec<Source>) {
+        let mut state = self.state();
+        state.copied = Some((capture, sources.clone()));
+        state.private = sources;
+        state.number += 1;
+    }
+
     /// Stands in for changes that nobody has told us about.
     pub fn set_clipboard_number(&self, number: i64) {
         self.state().number = number;
@@ -120,9 +156,14 @@ impl Fake {
         self.state().written.clone()
     }
 
+    /// Whether that was marked as private.
+    pub fn is_marked(&self) -> bool {
+        self.state().is_marked
+    }
+
     /// Puts this app in front, or none, as when only the desktop is there.
     pub fn put_in_front(&self, app: Option<u32>) {
-        self.state().front = app;
+        self.state().front = app.map(Target::made_up);
     }
 
     /// Stands in for a program that is slow to hand over its copy. A read ends once this is
@@ -134,6 +175,30 @@ impl Fake {
     /// How many reads have begun.
     pub fn reads(&self) -> u32 {
         self.state().reads
+    }
+
+    /// What the last read asked for.
+    pub fn asked(&self) -> Option<Fields> {
+        self.state().asked
+    }
+
+    /// The program that every target belongs to.
+    pub fn set_app(&self, app: App) {
+        self.state().app = Some(app);
+    }
+
+    /// Stands in for somebody who does not let go of Shift, Ctrl, Alt or the system key.
+    pub fn hold_modifiers(&self, held: bool) {
+        self.state().keys_held = held;
+    }
+
+    /// What the apps in front got as keys, in order.
+    pub fn sent(&self) -> Vec<Sent> {
+        self.state().sent.clone()
+    }
+
+    pub fn typed(&self) -> String {
+        self.state().typed.clone()
     }
 
     /// Stands in for a program that has not put its whole copy there yet.
@@ -167,9 +232,30 @@ impl Fake {
         self.state().blocked = Some(why);
     }
 
+    /// Stands in for a system that asks for a permission, and for the person's answer.
+    pub fn let_use_apps(&self, may: bool) {
+        self.state().may_use_apps = Some(may);
+    }
+
+    /// Windows keeps Win+V until the next sign-in.
+    pub fn hold_win_v(&self) {
+        self.state().win_v_waits = true;
+    }
+
     /// Makes that many writes find the clipboard in use.
     pub fn keep_busy(&self, writes: u32) {
         self.state().busy = writes;
+    }
+
+    /// Makes this an account that can get administrator rights. This is what the person answers when
+    /// they are asked for them.
+    pub fn offer_rights(&self, accept: bool) {
+        self.state().accepts = Some(accept);
+    }
+
+    /// Stands in for the end of the copy that was started with these rights.
+    pub fn end_new_copy(&self) {
+        self.state().new_copy_ended = true;
     }
 
     /// Makes every call with this name fail.
@@ -182,6 +268,11 @@ impl Fake {
         self.state().refused = None;
     }
 
+    /// Makes the person pick this file, or none.
+    pub fn choose(&self, file: Option<PathBuf>) {
+        self.state().chosen = file;
+    }
+
     pub fn hotkeys(&self) -> BTreeMap<u32, String> {
         self.state().hotkeys.clone()
     }
@@ -189,6 +280,10 @@ impl Fake {
     /// The calls so far that change something outside, in order.
     pub fn calls(&self) -> Vec<&'static str> {
         self.state().calls.clone()
+    }
+
+    pub fn tray_words(&self) -> Vec<String> {
+        self.state().tray_words.clone()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -215,7 +310,7 @@ impl Platform for Fake {
 
     fn remember_target(&self) {
         let mut state = self.state();
-        state.target = state.front.map(Target::made_up);
+        state.target = state.front.clone();
         state.calls.push("remember_target");
     }
 
@@ -235,9 +330,13 @@ impl Platform for Fake {
         self.note("ask_to_paste");
     }
 
+    fn may_use_apps(&self) -> Option<bool> {
+        self.state().may_use_apps
+    }
+
     fn take_win_v(&self) -> Result<bool, Error> {
         self.try_to("take_win_v")?;
-        Ok(true)
+        Ok(!self.state().win_v_waits)
     }
 
     fn give_back_win_v(&self) -> Result<(), Error> {
@@ -268,6 +367,10 @@ impl Platform for Fake {
         hotkeys.map(|(id, keys)| (*id, taken(keys))).collect()
     }
 
+    fn set_tray_words(&self, words: [&str; 3]) {
+        self.state().tray_words = words.map(String::from).to_vec();
+    }
+
     fn set_paused(&self, on: bool) -> Result<(), Error> {
         self.try_to(if on { "pause" } else { "resume" })
     }
@@ -288,6 +391,32 @@ impl Platform for Fake {
         })
     }
 
+    fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
+        self.try_to(if on { "show icon" } else { "hide icon" })
+    }
+
+    fn can_elevate(&self) -> bool {
+        self.state().accepts.is_some()
+    }
+
+    fn start_elevated(&self, _: &[&str]) -> Result<Option<Ended>, Error> {
+        self.try_to("start_elevated")?;
+        let accepted = self.state().accepts == Some(true);
+        let fake = self.clone();
+        Ok(accepted.then(|| Box::new(move || Ok(fake.state().new_copy_ended)) as Ended))
+    }
+
+    fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
+        self.try_to(if new_name.is_some() {
+            "choose a new file"
+        } else {
+            "choose a file"
+        })?;
+        let chosen = self.state().chosen.clone();
+        then(Ok(chosen));
+        Ok(())
+    }
+
     fn release_memory(&self) {
         self.note("release_memory");
     }
@@ -300,6 +429,7 @@ impl Clipboard for Fake {
         with: Fields,
     ) -> Result<Option<Copied>, Error> {
         self.state().reads += 1;
+        self.state().asked = Some(with);
         let _slow = self.hold_reads();
         let state = self.state();
         if state.refused == Some("read") {
@@ -310,8 +440,11 @@ impl Clipboard for Fake {
         let lost = state.lost.clone();
         // `want` may ask us something.
         drop(state);
-        for source in private {
-            tell_private(want, source);
+        if !with.private && !private.is_empty() {
+            for source in private {
+                tell_private(want, source);
+            }
+            return Ok(None);
         }
         let Some((capture, mut sources)) = copied else {
             return Ok(None);
@@ -382,6 +515,19 @@ impl Clipboard for Fake {
         self.read(want, with)
     }
 
+    fn text(&self, most: usize) -> Result<Option<String>, Error> {
+        self.try_to("text")?;
+        let state = self.state();
+        let copied = state.copied.as_ref().map(|(capture, _)| &capture.formats);
+        let mut formats = copied.unwrap_or(&state.written).iter();
+        let text = formats.find(|format| format.name == "text/plain");
+        let text = text.map(|format| String::from_utf8_lossy(&format.data).into_owned());
+        if text.as_ref().is_some_and(|text| text.len() > most) {
+            return Err(too_much_text());
+        }
+        Ok(text)
+    }
+
     fn may_be_unfinished(&self) -> bool {
         self.state().unfinished
     }
@@ -403,10 +549,17 @@ impl Clipboard for Fake {
             return Err(Error::Busy);
         }
         state.written = formats.to_vec();
+        state.is_marked = false;
         state.copied = None;
         state.private.clear();
         state.number += 1;
         state.own = (!formats.is_empty()).then_some(state.number);
+        Ok(())
+    }
+
+    fn write_private(&self, formats: &[Format]) -> Result<(), Error> {
+        self.write(formats)?;
+        self.state().is_marked = true;
         Ok(())
     }
 
@@ -431,17 +584,82 @@ impl Clipboard for Fake {
         self.state().target.clone()
     }
 
-    fn paste(&self, _target: &Target) -> Result<Pasted, Error> {
+    fn app_of(&self, _target: &Target) -> Option<App> {
+        self.state().app.clone()
+    }
+
+    fn bring_forward(&self, target: &Target) -> Result<(), Blocked> {
+        let mut state = self.state();
+        if let Some(why) = state.blocked {
+            return Err(why);
+        }
+        state.front = Some(target.clone());
+        Ok(())
+    }
+
+    fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error> {
         self.note("paste");
-        let blocked = self.state().blocked;
-        Ok(blocked.map_or(Pasted::Sent, Pasted::OnlyCopied))
+        let mut state = self.state();
+        let is_in_front = state.front.as_ref() == Some(target);
+        let away = (!is_in_front).then_some(Blocked::NotInFront);
+        if let Some(why) = state.blocked.or(away) {
+            return Ok(Pasted::OnlyCopied(why));
+        }
+        let sent = Sent {
+            to: target.clone(),
+            keys: keys.to_vec(),
+            clipboard: state.written.clone(),
+        };
+        state.sent.push(sent);
+        Ok(Pasted::Sent)
+    }
+
+    fn type_text(
+        &self,
+        target: &Target,
+        text: &str,
+        delay: Duration,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<Typed, Error> {
+        self.note("type");
+        let mut keyboard = Keyboard { fake: self, target };
+        if !keyboard.may_go_on() {
+            let why = self.state().blocked.unwrap_or(Blocked::NotInFront);
+            return Err(Error::Blocked(why));
+        }
+        drive(text, delay, stop, &mut keyboard)
+    }
+
+    fn wait_for_modifiers_up(&self, _limit: Duration) -> bool {
+        !self.state().keys_held
+    }
+}
+
+struct Keyboard<'a> {
+    fake: &'a Fake,
+    target: &'a Target,
+}
+
+impl Keys for Keyboard<'_> {
+    fn may_go_on(&mut self) -> bool {
+        let state = self.fake.state();
+        state.blocked.is_none() && state.front.as_ref() == Some(self.target)
+    }
+
+    fn press(&mut self, piece: Piece) -> Result<(), Error> {
+        self.fake.state().typed.push(match piece {
+            Piece::Enter => '\n',
+            Piece::Tab => '\t',
+            Piece::Char(c) => c,
+        });
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hoardling_core::{App, Origin};
+    use hoardling_core::Origin;
     use std::cell::RefCell;
 
     fn text() -> Format {
@@ -658,6 +876,8 @@ mod tests {
         assert!(read(&fake).unwrap().is_some());
         fake.write(std::slice::from_ref(&text)).unwrap();
         assert!(read(&fake).unwrap().is_none());
+        assert_eq!(fake.text(100).unwrap().unwrap().as_bytes(), text.data);
         assert_eq!(fake.written(), vec![text]);
+        assert!(fake.text(0).is_err());
     }
 }

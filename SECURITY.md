@@ -9,16 +9,14 @@ need a GitHub account for that. Only you and the people who look after Hoardling
 Write down:
 
 - the version of Hoardling, and the version of Windows or macOS,
-- what somebody has to be able to do first, such as use your account, be in the same network or get
-  you to open a file,
+- what somebody has to be able to do first, such as use your account, or get you to open a file,
 - the steps that show the fault, and what happens then,
-- the settings that matter for it, such as sync, scripts or an encrypted history.
+- the settings that matter for it, such as recording rules or elevated mode.
 
-Do not put clips, passwords, codes for pairing or `.key` files into the report, and do not send your
+Do not put clips or passwords into the report, and do not send your
 history or the folder it is in. Show the fault with made-up texts and a new, empty history. The
 [page for people who want to help](CONTRIBUTING.md#build-and-try) says how to start Hoardling with
 one.
 
-[How sync works](docs/sync.md#what-this-does-not-protect-against) and
-[the data folder](docs/data-folder.md) say what Hoardling does not protect against. A report is still
-welcome if one of them is wrong or leaves something out.
+[The data folder](docs/data-folder.md) says what Hoardling does not protect against. A report is still
+welcome if it is wrong or leaves something out.

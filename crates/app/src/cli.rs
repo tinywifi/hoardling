@@ -1,3 +1,4 @@
+use crate::help;
 use hoardling_core::ClipId;
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = concat!("hoardling ", env!("CARGO_PKG_VERSION"));
 
-pub const HELP: &str = "\
+const HELP: &str = "\
 Hoardling keeps a history of what you copy.
 
 Usage: hoardling [command]
@@ -33,7 +34,9 @@ Without a command it starts, or shows the window if it is already running.
   --hidden        Start without showing the window
   --help          Show this help
   --version       Show the version
+";
 
+const HELP_ON_SECRETS: &str = "
 Other programs can see the words of a command, so give a secret to add as input.
 ";
 
@@ -206,7 +209,27 @@ impl fmt::Debug for Command {
 /// Takes the arguments after the program name. `add` without text reads it
 /// from standard input.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    if let Some(name) = args.first().and_then(|name| name.to_str())
+        && is_later(name)
+    {
+        return Err(unknown(name));
+    }
     parse_with(args, &mut io::stdin().lock())
+}
+
+fn is_later(name: &str) -> bool {
+    help::is_later(&format!("cli-{name}"))
+}
+
+/// What `--help` prints.
+pub fn help() -> String {
+    let is_offered = |line: &&str| !line.split_whitespace().next().is_some_and(is_later);
+    let mut help: String = HELP.split_inclusive('\n').filter(is_offered).collect();
+    if !is_later("add") {
+        help += HELP_ON_SECRETS;
+    }
+    help
 }
 
 /// Lets a program without a console of its own print to the one it was started
@@ -325,7 +348,8 @@ fn full_path(name: &str, path: &str) -> Result<String, String> {
 
 fn unknown(typed: &str) -> String {
     let word = typed.trim_start_matches('-').to_lowercase();
-    let mut names = NAMES;
+    let mut names = NAMES.to_vec();
+    names.retain(|name| !is_later(name));
     names.sort_by_key(|name| (!name.starts_with(&word), distance(&word, name)));
     format!(
         "unknown command \"{typed}\", the closest is \"{}\" (see hoardling --help)",
@@ -477,15 +501,30 @@ mod tests {
     }
 
     #[test]
+    fn a_command_of_a_later_version_is_neither_taken_nor_in_the_help() {
+        let help = help();
+        for name in NAMES {
+            let listed = help.contains(&format!("\n  {name} "));
+            assert_eq!(listed, !is_later(name), "{name}");
+            let taken = parse([name.into()]);
+            assert_eq!(taken.is_err_and(|why| why.contains("unknown")), !listed);
+        }
+        assert!(
+            ["show", "hide", "quit"]
+                .into_iter()
+                .all(|name| !is_later(name))
+        );
+        assert!(help.contains("--version"));
+    }
+
+    #[test]
     fn unknown_commands_name_the_closest() {
         for (typed, want) in [
             ("shwo", "show"),
-            ("pste", "paste"),
-            ("resme", "resume"),
-            ("sea", "search"),
+            ("hid", "hide"),
+            ("qiut", "quit"),
             ("SHOW", "show"),
             ("--quit", "quit"),
-            ("exprot", "export"),
         ] {
             let message = parsed(&[typed, "extra"]).unwrap_err();
             assert!(message.contains(&format!("\"{typed}\"")), "{message}");

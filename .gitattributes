@@ -1,0 +1,4 @@
+# Bash on Windows cannot run a script with other line ends, and these files are not text.
+*.sh text eol=lf
+*.sqlite binary
+*.bin binary

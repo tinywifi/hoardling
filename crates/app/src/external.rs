@@ -8,9 +8,10 @@
 //!   have handed the file to a program that was already running, so its end says
 //!   nothing.
 //! - The system reported that it could not open the file.
-//! - There is no process left to watch, and the file did not change for
-//!   `IDLE_LIMIT`.
+//! - The file did not change for `IDLE_LIMIT`, whatever the process does. That is
+//!   told, since the editor can still have the file open.
 
+use crate::instance::elevated;
 use crate::lang::Lang;
 use hoardling_core::{Kind, is_png};
 use hoardling_sys::volume::make_private;
@@ -55,6 +56,8 @@ pub enum Status {
 pub enum Error {
     /// Only text and PNG images can be edited, and only within the size limit.
     Unsupported,
+    /// An editor with administrator rights would lend them to whatever it opens.
+    Elevated,
     Folder(io::Error),
     Start(io::Error),
     /// The person saved something else than UTF-8. Their file stays here.
@@ -65,6 +68,8 @@ pub enum Error {
     TooLarge(PathBuf),
     /// The app could not store what the person saved. Their file stays here.
     NotStored(PathBuf),
+    /// Nothing was saved for `IDLE_LIMIT`.
+    GivenUp,
 }
 
 impl Error {
@@ -73,6 +78,7 @@ impl Error {
         use io::ErrorKind::{InvalidInput, QuotaExceeded, StorageFull, Unsupported};
         let (key, path) = match self {
             Error::Unsupported => ("external.unsupported", None),
+            Error::Elevated => ("external.elevated", None),
             Error::Folder(e) => match e.kind() {
                 StorageFull | QuotaExceeded => ("external.full", None),
                 Unsupported => ("external.not-private", None),
@@ -84,6 +90,7 @@ impl Error {
             Error::NotPng(path) => ("external.not-png", Some(path)),
             Error::TooLarge(path) => ("external.too-large", Some(path)),
             Error::NotStored(path) => ("external.not-stored", Some(path)),
+            Error::GivenUp => ("external.given-up", None),
         };
         let path = path.map_or(String::new(), |path| path.display().to_string());
         lang.say(key, &[("path", &path)])
@@ -97,12 +104,14 @@ impl fmt::Display for Error {
             Error::Unsupported => {
                 f.write_str("only text and images within the size limit can be edited")
             }
+            Error::Elevated => f.write_str("an administrator copy starts no editor"),
             Error::Folder(e) => write!(f, "cannot make a private file for editing: {e}"),
             Error::Start(e) => write!(f, "cannot start the editor: {e}"),
             Error::NotUtf8(_) => f.write_str("the text saved in the editor is not UTF-8"),
             Error::NotPng(_) => f.write_str("the image saved in the editor is not a PNG"),
             Error::TooLarge(_) => f.write_str("the file saved in the editor is too large"),
             Error::NotStored(_) => f.write_str("what the editor saved could not be stored"),
+            Error::GivenUp => f.write_str("the editor saved nothing for a long time"),
         }
     }
 }
@@ -146,7 +155,8 @@ pub struct Session {
 }
 
 /// Writes the clip to a private file below `dir` and starts `program`, or the
-/// system's default for the file type. A clip or a save over `max_bytes` is refused.
+/// system's default for the file type. A clip or a save over `max_bytes` is refused, and so is
+/// everything in a copy with administrator rights.
 ///
 /// On Windows, call it on the window's thread, since the default may be started
 /// through COM. There `dir` should also be outside AppData: Windows moves new files
@@ -159,9 +169,38 @@ pub fn open(
     program: Option<&Path>,
     max_bytes: u64,
 ) -> Result<Session, Error> {
+    open_as(elevated(), dir, bytes, kind, program, max_bytes)
+}
+
+fn open_as(
+    elevated: bool,
+    dir: &Path,
+    bytes: &[u8],
+    kind: Kind,
+    program: Option<&Path>,
+    max_bytes: u64,
+) -> Result<Session, Error> {
+    if elevated {
+        return Err(Error::Elevated);
+    }
     let mut session = Session::prepare(dir, bytes, kind, max_bytes)?;
     session.process = system::start(&session.file, program).map_err(Error::Start)?;
     Ok(session)
+}
+
+/// The `dir` for `open` and `sweep` of a Hoardling that has its history in `data`.
+pub fn folder(data: &Path) -> PathBuf {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    let app_data = var("APPDATA").filter(|_| cfg!(windows));
+    folder_beside(data, app_data, var("USERPROFILE"))
+}
+
+// The uninstaller knows this name too.
+fn folder_beside(data: &Path, app_data: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    match (app_data, home) {
+        (Some(app_data), Some(home)) if data.starts_with(&app_data) => home.join(".hoardling"),
+        _ => data.into(),
+    }
 }
 
 /// What the person reads about files that stay after `Finished` or `sweep`. It names them, so it
@@ -248,7 +287,7 @@ impl Session {
     /// Looks at the file and the process once. Every save is reported, but the next
     /// one only after `taken_over` or `refused`. An error is about one save: the session
     /// goes on, and the person can save again. Only `Start` ends it, when the system
-    /// turns out to have no program for the file.
+    /// turns out to have no program for the file, and `GivenUp`. `Finished` follows them.
     pub fn poll(&mut self) -> Result<Status, Error> {
         self.poll_at(Instant::now())
     }
@@ -311,7 +350,7 @@ impl Session {
         if self.waiting.is_some() || quiet < settle {
             return Ok(Status::Unchanged);
         }
-        let over = self.closed || self.process.is_none() && quiet >= IDLE_LIMIT;
+        let over = self.closed || quiet >= IDLE_LIMIT;
 
         if stamp.is_some() && stamp != self.read {
             match read_file(&self.file, self.max_bytes) {
@@ -330,7 +369,10 @@ impl Session {
         if !over {
             return Ok(Status::Unchanged);
         }
-        self.closed = true;
+        if !self.closed {
+            self.closed = true;
+            return Err(Error::GivenUp);
+        }
         Ok(Status::Finished(self.remove_files()))
     }
 
@@ -718,6 +760,30 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     const MOMENT: Duration = Duration::from_millis(100);
+
+    /// The runners of GitHub have administrator rights on Windows.
+    fn open(
+        dir: &Path,
+        bytes: &[u8],
+        kind: Kind,
+        program: Option<&Path>,
+        max_bytes: u64,
+    ) -> Result<Session, Error> {
+        open_as(false, dir, bytes, kind, program, max_bytes)
+    }
+
+    #[test]
+    fn an_administrator_copy_starts_no_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        for program in [None, Some(Path::new("no such editor"))] {
+            let result = open_as(true, dir.path(), b"one", Kind::Text, program, LIMIT);
+            let error = result.err().unwrap();
+            assert!(matches!(error, Error::Elevated));
+            let sentence = error.sentence(&Lang::new("en", &[]));
+            assert!(sentence.contains("administrator"), "{sentence}");
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
     const SECOND: Duration = Duration::from_secs(1);
     const LIMIT: u64 = 1000;
 
@@ -1007,6 +1073,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_files_are_never_in_app_data() {
+        let [apps, home] = ["/home/ada/AppData/Roaming", "/home/ada"].map(PathBuf::from);
+        let folder =
+            |data: &str| folder_beside(Path::new(data), Some(apps.clone()), Some(home.clone()));
+        assert_eq!(
+            folder("/home/ada/AppData/Roaming/Hoardling"),
+            Path::new("/home/ada/.hoardling")
+        );
+        let portable = "/stick/Hoardling/data";
+        assert_eq!(folder(portable), Path::new(portable));
+        let elsewhere = Path::new("/home/ada/.local/share/hoardling");
+        assert_eq!(folder_beside(elsewhere, None, None), elsewhere);
+    }
+
+    #[test]
     fn files_that_stay_are_named() {
         let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
         assert_eq!(left_sentence(&[], &en), None);
@@ -1229,17 +1310,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_session_without_a_process_ends_after_a_day_of_quiet() {
-        let mut desk = Desk::text("one");
-        desk.quiet(IDLE_LIMIT - SECOND);
-        desk.save("one two");
-        desk.takes("one two");
-        desk.quiet(IDLE_LIMIT - SECOND * 2);
-        assert!(finished(desk.after(SECOND * 2)).is_empty());
-
-        let mut desk = Desk::running("one");
-        desk.quiet(IDLE_LIMIT * 3);
-        desk.end_process();
+    fn a_session_ends_after_a_day_of_quiet_and_says_so() {
+        for runs in [false, true] {
+            let mut desk = if runs {
+                Desk::running("one")
+            } else {
+                Desk::text("one")
+            };
+            desk.quiet(IDLE_LIMIT - SECOND);
+            desk.save("one two");
+            desk.takes("one two");
+            desk.quiet(IDLE_LIMIT - SECOND * 2);
+            assert!(matches!(desk.after(SECOND * 2), Err(Error::GivenUp)));
+            assert!(finished(desk.after(SECOND)).is_empty());
+            assert!(desk.left_nothing());
+            if runs {
+                desk.end_process();
+            }
+        }
     }
 
     #[test]

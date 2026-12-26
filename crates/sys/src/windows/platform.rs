@@ -1,11 +1,13 @@
 use super::paste::{self, Target};
-use super::{autostart, clipboard, memory, win_v};
+use super::{autostart, choose, clipboard, keep, memory, win_v};
 use crate::keystroke::Keystroke;
 use crate::shell::Shell;
-use crate::{Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
-use hoardling_core::{Format, Source, Wanted};
+use crate::type_text::{Typed, type_text};
+use crate::{Blocked, Chosen, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
+use hoardling_core::{App, Format, Source, Wanted};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 struct Windows {
     shell: Shell,
@@ -92,8 +94,20 @@ impl Platform for Windows {
         self.shell.set_skipping(text)
     }
 
+    fn set_tray_words(&self, words: [&str; 3]) {
+        self.shell.set_words(words);
+    }
+
     fn set_autostart(&self, on: bool) -> Result<(), Error> {
         autostart::set(on)
+    }
+
+    fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
+        self.shell.set_tray_visible(on)
+    }
+
+    fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
+        choose::file(new_name, then)
     }
 
     fn release_memory(&self) {
@@ -112,6 +126,10 @@ impl Clipboard for System {
         clipboard::read(want, with)
     }
 
+    fn text(&self, most: usize) -> Result<Option<String>, Error> {
+        clipboard::text(most)
+    }
+
     fn may_be_unfinished(&self) -> bool {
         clipboard::may_be_unfinished()
     }
@@ -126,6 +144,10 @@ impl Clipboard for System {
 
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         clipboard::write(formats)
+    }
+
+    fn write_private(&self, formats: &[Format]) -> Result<(), Error> {
+        keep::write_private(formats).map(drop)
     }
 
     fn number(&self) -> i64 {
@@ -144,10 +166,29 @@ impl Clipboard for System {
         paste::target()
     }
 
-    fn paste(&self, target: &Target) -> Result<Pasted, Error> {
-        match paste::bring_forward(target) {
-            Ok(()) => paste::paste_if_in_front(target, &[Keystroke::PASTE]),
-            Err(why) => Ok(Pasted::OnlyCopied(why)),
-        }
+    fn app_of(&self, target: &Target) -> Option<App> {
+        paste::app_of(target)
+    }
+
+    fn bring_forward(&self, target: &Target) -> Result<(), Blocked> {
+        paste::bring_forward(target)
+    }
+
+    fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error> {
+        paste::paste_if_in_front(target, keys)
+    }
+
+    fn type_text(
+        &self,
+        target: &Target,
+        text: &str,
+        delay: Duration,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<Typed, Error> {
+        type_text(target, text, delay, stop)
+    }
+
+    fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
+        paste::wait_for_modifiers_up(limit)
     }
 }

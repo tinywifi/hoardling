@@ -1,7 +1,7 @@
 use crate::before_update;
 use crate::expire::Picked;
 use crate::lock::delete_readable_copies;
-use crate::search::{StopAt, one_i, read_head, searched_texts};
+use crate::search::{HEAD_BYTES, StopAt, one_i, read_head, searched_texts};
 use crate::seen::one_space;
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
@@ -318,6 +318,8 @@ pub struct Row {
     pub pin: Option<Pin>,
     pub title: Option<String>,
     pub hotkey: Option<String>,
+    /// Placeholders in the text are filled in when pasting.
+    pub template: bool,
 }
 
 /// What the preview shows about a clip and the list does not need.
@@ -385,8 +387,8 @@ pub struct Store {
     pub(crate) cleared: bool,
 }
 
-pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey";
-pub(crate) const ROW_WIDTH: usize = 12;
+pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey, c.template";
+pub(crate) const ROW_WIDTH: usize = 13;
 pub(crate) const TITLE_COLUMN: usize = 10;
 
 pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
@@ -403,6 +405,7 @@ pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         pin: r.get::<_, Option<i64>>(9)?.map(Pin::from_number),
         title: r.get(TITLE_COLUMN)?,
         hotkey: r.get(11)?,
+        template: r.get(12)?,
     })
 }
 
@@ -469,13 +472,20 @@ impl Store {
             }
             opened => opened?,
         };
-        let store = &opened.store;
-        // Damage to the notes is for `is_damaged` to say.
-        let noted = store.past(|_| true, recovered(&store.conn))?.flatten();
-        opened.recovered_from = noted
-            .map(|name| path.with_file_name(name))
-            .filter(|kept| kept.exists());
+        opened.recovered_from = opened.store.recovered_beside(path)?;
         Ok(opened)
+    }
+
+    /// What [`Store::open`] would say in `recovered_from` now.
+    pub fn recovered_from(&self) -> Result<Option<PathBuf>, Error> {
+        self.recovered_beside(Path::new(self.conn.path().unwrap_or_default()))
+    }
+
+    fn recovered_beside(&self, path: &Path) -> Result<Option<PathBuf>, Error> {
+        // Damage to the notes is for `is_damaged` to say.
+        let noted = self.past(|_| true, recovered(&self.conn))?.flatten();
+        let kept = noted.map(|name| path.with_file_name(name));
+        Ok(kept.filter(|kept| kept.exists()))
     }
 
     /// Ends what [`Store::open`] says in `recovered_from`, for when the person
@@ -578,6 +588,18 @@ impl Store {
     /// copied from, because a rule may forbid to send what that app copies.
     pub fn add_received(&mut self, c: &Capture, from: &str) -> Result<Added, Error> {
         self.put(c, &c.hash(), &[], Some(from))
+    }
+
+    /// Stores a text that a tool made. A clip with this text keeps all it has and
+    /// only moves to the top, or comes back if it was deleted.
+    pub fn add_made(&mut self, c: &Capture) -> Result<Added, Error> {
+        let hash = c.hash();
+        let known = self
+            .conn
+            .prepare_cached("SELECT 1 FROM clips WHERE hash = ?1")?
+            .exists([&hash[..]])?;
+        // With a sender a known clip is left as it is, and the sender is not stored.
+        self.put(c, &hash, &[], known.then_some(""))
     }
 
     /// Stores the cleaned text as the content of the clip and keeps the formats
@@ -752,6 +774,14 @@ impl Store {
             ))?
             .query_row([id.0], row_from)
             .optional()?)
+    }
+
+    /// Also while the clip is deleted and an undo could bring it back.
+    pub fn holds(&self, id: ClipId) -> Result<bool, Error> {
+        let mut find = self
+            .conn
+            .prepare_cached("SELECT 1 FROM clips WHERE id = ?1")?;
+        Ok(find.exists([id.0])?)
     }
 
     pub fn details(&self, id: ClipId) -> Result<Option<Details>, Error> {
@@ -1828,7 +1858,7 @@ fn searched_text(conn: &Connection, id: i64) -> rusqlite::Result<String> {
         let Some(format) = format else {
             continue;
         };
-        read_head(conn, &mut blob, format, &mut head)?;
+        read_head(conn, &mut blob, format, HEAD_BYTES, &mut head)?;
         add(&head, name == "text/uri-list");
     }
     Ok(texts.join("\n"))

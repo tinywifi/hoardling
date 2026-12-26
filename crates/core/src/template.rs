@@ -130,6 +130,13 @@ fn placeholder<'a>(body: &'a str, written: &'a str) -> Option<Part<'a>> {
 }
 
 impl Template<'_> {
+    /// Whether `Values::clipboard` is put in somewhere.
+    pub fn takes_clipboard(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, Part::Clipboard))
+    }
+
     /// Callers must not paste anything after an error.
     pub fn fill(&self, values: &Values) -> Result<Filled, TooLarge> {
         let answers: HashMap<_, _> = self.asks.iter().zip(values.answers).collect();

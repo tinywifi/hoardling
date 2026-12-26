@@ -4,7 +4,7 @@ use crate::windows::wake::{Callback, Window, post_woke, run_posted};
 use std::ffi::c_void;
 use std::rc::Rc;
 use windows::Foundation::TypedEventHandler;
-use windows::UI::ViewManagement::UISettings;
+use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW,
@@ -20,10 +20,14 @@ use windows::core::w;
 /// Any thread.
 pub fn read() -> Contrast {
     let high = high_contrast();
+    let settings = UISettings::new().ok();
     Contrast {
         high,
         colours: high.then(colours),
-        text_scale: text_scale(UISettings::new().ok().as_ref()),
+        text_scale: text_scale(settings.as_ref()),
+        accent: settings
+            .and_then(|s| s.GetColorValue(UIColorType::Accent).ok())
+            .map(|c| [c.R, c.G, c.B]),
     }
 }
 
@@ -70,6 +74,7 @@ fn text_scale(settings: Option<&UISettings>) -> f32 {
 /// Dropping it ends the watch.
 pub struct Watch {
     text_size: Option<(UISettings, i64)>,
+    accent: Option<(UISettings, i64)>,
     // Before the callback, which its messages lead to.
     _window: Window,
     _check: Rc<Callback>,
@@ -81,20 +86,22 @@ pub fn watch(on_change: Box<dyn Fn(Contrast)>) -> Result<Watch, Error> {
     let check: Rc<Callback> = Rc::new(Box::new(on_difference(read, on_change)));
     let window = Window::create(w!("HoardlingContrast"), window_proc, &check)
         .map_err(|e| Error::Os(format!("cannot watch the contrast setting: {e}")))?;
-    // The text size has an event of its own. Without it, a change is still seen
-    // with the next setting that changes.
-    // The handle goes along as a number: the system calls on a thread of its own.
+    // WinRT may call on another thread. Only pass the window handle to it.
     let target = window.0.0 as usize;
-    let text_size = UISettings::new().ok().and_then(|settings| {
-        let handler = TypedEventHandler::new(move |_, _| {
-            post_woke(HWND(target as *mut c_void));
-            Ok(())
-        });
-        let token = settings.TextScaleFactorChanged(&handler).ok()?;
-        Some((settings, token))
+    let handler = TypedEventHandler::new(move |_, _| {
+        post_woke(HWND(target as *mut c_void));
+        Ok(())
     });
+    let settings = UISettings::new().ok();
+    let text_size = settings.as_ref().and_then(|s| {
+        s.TextScaleFactorChanged(&handler)
+            .ok()
+            .map(|token| (s.clone(), token))
+    });
+    let accent = settings.and_then(|s| s.ColorValuesChanged(&handler).ok().map(|token| (s, token)));
     Ok(Watch {
         text_size,
+        accent,
         _window: window,
         _check: check,
     })
@@ -102,6 +109,9 @@ pub fn watch(on_change: Box<dyn Fn(Contrast)>) -> Result<Watch, Error> {
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        if let Some((settings, token)) = self.accent.take() {
+            let _ = settings.RemoveColorValuesChanged(token);
+        }
         if let Some((settings, token)) = self.text_size.take() {
             let _ = settings.RemoveTextScaleFactorChanged(token);
         }

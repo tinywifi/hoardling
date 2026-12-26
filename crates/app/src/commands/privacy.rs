@@ -1,6 +1,7 @@
 //! What keeps a copy out of the history, takes it from there again or hides it.
 
 use super::{Command, Here, always};
+use crate::notice_queue::Cause;
 use crate::palette::Applies;
 use crate::view::{Call, View};
 use crate::worker::Job;
@@ -35,7 +36,7 @@ fn switch_hiding(view: &Rc<View>) {
     };
     // It tells by itself when it could not be saved.
     if view.change_settings(settings) {
-        view.tell(&view.lang().say(key, &[]));
+        view.tell(Cause::Done, &view.lang().say(key, &[]));
     }
 }
 
@@ -61,12 +62,17 @@ fn wipe_after_paste(view: &Rc<View>, here: &Here) {
         let marked = switch_mark(store, &ids);
         Box::new(move |view| {
             let lang = view.lang();
-            view.tell(&match marked {
-                Ok((_, 0)) => lang.say("privacy.gone", &[]),
-                Ok((true, clips)) => lang.count("privacy.wipe-on", clips, &[]),
-                Ok((false, clips)) => lang.count("privacy.wipe-off", clips, &[]),
-                Err(e) => lang.say("privacy.failed", &[("why", &e.to_string())]),
-            });
+            let (cause, said) = match marked {
+                Ok((_, 0)) => (Cause::NotDone, lang.say("privacy.gone", &[])),
+                Ok((true, clips)) => (Cause::Done, lang.count("privacy.wipe-on", clips, &[])),
+                Ok((false, clips)) => (Cause::Done, lang.count("privacy.wipe-off", clips, &[])),
+                Err(e) => {
+                    let why = e.to_string();
+                    let said = lang.say("privacy.failed", &[("why", &why)]);
+                    (Cause::NotDone, said)
+                }
+            };
+            view.tell(cause, &said);
         })
     })));
 }

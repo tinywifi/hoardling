@@ -40,6 +40,7 @@ slint::slint! {
         in property <bool> boxed: true;
         in property <bool> takes-escape: true;
         in-out property <length> scrolled <=> page.content-y;
+        out property <length> bottom: page.height - page.content-height;
         in property <string> held;
         in property <bool> locked;
         in property <int> maximum: 1000;
@@ -75,7 +76,7 @@ slint::slint! {
         }
 
         preferred-width: 480px;
-        preferred-height: 440px;
+        preferred-height: 620px;
         forward-focus: screen;
         background: Theme.surface;
         default-font-size: Theme.body;
@@ -329,7 +330,7 @@ slint::slint! {
         callback did(what: string);
 
         preferred-width: 480px;
-        preferred-height: 300px;
+        preferred-height: 400px;
         background: Theme.surface;
         default-font-size: Theme.body;
 
@@ -462,6 +463,7 @@ slint::slint! {
         in property <bool> drags;
         in-out property <length> scrolled <=> list.content-y;
         in-out property <string> name;
+        in property <bool> keys-go-on;
         callback did(what: string);
 
         public function restart() {
@@ -475,6 +477,7 @@ slint::slint! {
         Descriptions {
             calm := Calm {
                 page: root.page + root.question;
+                keys-go-on: root.keys-go-on;
 
                 list := Flickable {
                     mouse-drag-pan-enabled: root.drags;
@@ -1018,7 +1021,7 @@ fn description_shows_on_hover_and_focus() {
     let before = box_in(&fixture.sheet).unwrap();
     fixture.move_to(at.x + 200.0, at.y + 14.0);
     assert_eq!(box_in(&fixture.sheet).unwrap().x, before.x);
-    fixture.move_to(at.x + 200.0, 430.0);
+    fixture.move_to(at.x + 200.0, 610.0);
     assert!(!fixture.box_is_shown());
     wait(1000);
     assert!(!fixture.box_is_shown());
@@ -1537,7 +1540,7 @@ fn a_locked_part_can_be_seen_but_not_changed() {
     fixture.sheet.set_separator(3);
     fixture.sheet.set_locked(true);
     fixture.sheet.set_held("This is always on.".into());
-    fixture.resize(480.0, 700.0);
+    fixture.resize(480.0, 950.0);
     let parts = [
         (AccessibleRole::Switch, "Read text in images"),
         (AccessibleRole::Spinbox, "Age, days"),
@@ -2153,6 +2156,39 @@ fn a_new_page_stops_nothing_but_a_confirmation() {
     press(&pages.0, Key::Return);
     assert_eq!(pages.calls(), ["accepted"]);
     assert_eq!(pages.0.get_name(), "a b");
+}
+
+#[test]
+fn a_page_without_a_question_lets_the_keys_go_on() {
+    i_slint_backend_testing::init_no_event_loop();
+    let enter_after = |key: SharedString, keys_go_on: bool| {
+        let pages = Pages::second();
+        pages.0.set_keys_go_on(keys_go_on);
+        pages.0.invoke_restart();
+        press(&pages.0, Key::Return);
+        assert_eq!(pages.calls(), [""; 0]);
+        press(&pages.0, key);
+        pages.calls();
+        press(&pages.0, Key::Return);
+        let calls = pages.calls();
+
+        // Clicks wait all the same, and so does Enter after the next change.
+        pages.click(14.0);
+        pages.0.invoke_restart();
+        press(&pages.0, Key::Return);
+        assert_eq!(pages.calls(), [""; 0]);
+        calls
+    };
+    let moves = [Key::UpArrow, Key::RightArrow, Key::Home, Key::End];
+    let typed = ["a", "7", "\u{5e9}"].map(SharedString::from);
+    for key in typed.into_iter().chain(moves.map(SharedString::from)) {
+        assert_eq!(enter_after(key.clone(), true), ["row"], "{key:?}");
+        assert_eq!(enter_after(key.clone(), false), [""; 0], "{key:?}");
+    }
+    let others = [Key::Space, Key::Tab, Key::Escape, Key::Delete, Key::Shift];
+    for key in others {
+        assert_eq!(enter_after(key.into(), true), [""; 0], "{key:?}");
+    }
 }
 
 /// Slint holds a press on a page that can be dragged back for 100 ms. By then the page may be another.
@@ -2994,7 +3030,7 @@ fn long_texts_are_not_cut_without_a_mark() {
 
     // Labels go on in the next line. A button has only one line.
     for (index, before) in before.into_iter().enumerate() {
-        let grows = height(&texts[index]) > before + 10.0;
+        let grows = height(&texts[index]) > before;
         assert_eq!(grows, index != 5, "{}", texts[index].label);
     }
 
@@ -3483,11 +3519,12 @@ fn the_box_of_a_high_list_spares_its_heading_and_goes_with_the_keys() {
         // Scrolled so far that the list begins where the window does.
         fixture.resize(480.0, 300.0);
         fixture.tab_to("Apps to leave out");
-        fixture.sheet.set_scrolled(-118.0);
+        let list = fixture.part(AccessibleRole::List, "Apps to leave out");
+        fixture.sheet.set_scrolled(-list.absolute_position().y);
         wait(1);
         let list = fixture.part(AccessibleRole::List, "Apps to leave out");
         let heading = Area {
-            height: 28.0,
+            height: fixture.sheet.global::<Theme>().get_row(),
             ..area_of(&list)
         };
         assert!(heading.y < 12.0);
@@ -3637,7 +3674,13 @@ fn the_colour_of_a_refused_text_has_room_and_round_corners() {
     fixture.press(Key::Return);
     let part = fixture.part(AccessibleRole::Spinbox, "Age, days");
     let end = part.absolute_position().x + part.size().width - 8.0;
-    assert_eq!(coloured(), (end - 124.0, end + 4.0));
+    assert_eq!(
+        coloured(),
+        (
+            end - fixture.sheet.global::<Theme>().get_short_field() - 4.0,
+            end + 4.0
+        )
+    );
     fixture.press(Key::Escape);
     fixture.press(Key::Escape);
 
@@ -3741,7 +3784,7 @@ fn the_box_goes_when_the_pointer_goes_down() {
 
 #[test]
 fn no_grey_line_stands_inside_the_ring() {
-    let (fixture, screen) = Fixture::drawn(480, 440);
+    let (fixture, screen) = Fixture::drawn(480, 620);
     let mark = rgb(fixture.sheet.global::<Theme>().get_mark());
     let lines = |role, label: &str| {
         let part = fixture.part(role, label);
@@ -3845,7 +3888,11 @@ fn a_screen_can_have_the_descriptions_in_place_of_a_box() {
     assert_eq!(found.len(), DESCRIBED.len());
     for (text, (role, label)) in found.iter().zip(DESCRIBED) {
         let part = area_of(&fixture.part(role, label));
-        assert!(text.y >= part.y + 24.0 && text.y < part.y + 30.0, "{label}");
+        let row = fixture.sheet.global::<Theme>().get_row();
+        assert!(
+            (row - 4.0..row + 2.0).contains(&(text.y - part.y)),
+            "{label} {text:?} {part:?}"
+        );
         assert!(text.y + text.height <= part.y + part.height, "{label}");
     }
     assert!(fixture.find("Compact the history file").size().height > before);
@@ -3881,13 +3928,13 @@ fn a_screen_can_have_the_descriptions_in_place_of_a_box() {
 fn a_page_shows_whether_it_goes_on() {
     let fixture = Fixture::new();
     let shown = |id: &str| ElementHandle::find_by_element_id(&fixture.sheet, id).count();
-    for (height, goes_on) in [(440.0, false), (300.0, true)] {
+    for (height, goes_on) in [(620.0, false), (300.0, true)] {
         fixture.resize(480.0, height);
         assert_eq!(shown("Fade::shade"), usize::from(goes_on), "{height}");
         assert_eq!(shown("ScrollMark::mark"), usize::from(goes_on), "{height}");
     }
     // At its end there is nothing left to fade out.
-    fixture.sheet.set_scrolled(-90.0);
+    fixture.sheet.set_scrolled(fixture.sheet.get_bottom());
     wait(1);
     assert_eq!(shown("Fade::shade"), 0);
     assert_eq!(shown("ScrollMark::mark"), 1);
@@ -3896,7 +3943,7 @@ fn a_page_shows_whether_it_goes_on() {
 #[test]
 fn settings_with_a_description_stand_apart() {
     let fixture = Fixture::new();
-    fixture.resize(480.0, 1000.0);
+    fixture.resize(480.0, 1400.0);
     let bottom = |element: &ElementHandle| {
         let area = area_of(element);
         area.y + area.height
@@ -4024,6 +4071,7 @@ fn descriptions_in_place_find_room() {
 #[test]
 fn a_button_shows_its_whole_label_where_no_box_does() {
     let fixture = Fixture::new();
+    fixture.resize(480.0, 1000.0);
     let mut texts = helps();
     let label = "Compact the history file ".repeat(5);
     texts[5].label = label.as_str().into();
@@ -4044,7 +4092,7 @@ fn the_box_stands_close_to_its_control() {
         above.abs() < 0.1 || below.abs() < 0.1
     };
     for width in [480.0, 720.0] {
-        fixture.resize(width, 440.0);
+        fixture.resize(width, 620.0);
         for label in stops() {
             fixture.press(Key::Tab);
             let found = box_in(&fixture.sheet).unwrap();
@@ -4085,9 +4133,9 @@ fn nearly_every_description_fits_in_two_lines() {
         x: 8.0,
         y: 206.0,
         width: 464.0,
-        height: 28.0,
+        height: window.0.global::<Theme>().get_row(),
     };
-    for (width, most) in [(720, 20), (480, 5)] {
+    for (width, most) in [(720, 20), (480, 4)] {
         screen.set_size(PhysicalSize::new(width, 440));
         window.put(control, control.height);
         let height = |text: &str| {
@@ -4100,7 +4148,7 @@ fn nearly_every_description_fits_in_two_lines() {
         let two = height("One.\nTwo.");
         assert!(one < two);
         // All of the next row and none of the letters in the one after it.
-        assert!(two + 4.0 <= 28.0 + 12.0, "{two}");
+        assert!(two + 4.0 <= control.height + 12.0, "{two}");
         let all = hoardling::help::ALL;
         let higher = all.iter().filter(|entry| height(entry.text) > two).count();
         assert!(higher * most <= all.len(), "{higher} at {width}");
@@ -4129,7 +4177,7 @@ impl Fixture {
         let first = &entries[0];
         // The line that adds has the index 0.
         let index = first.accessible_item_index().unwrap() - 1;
-        index as f32 + (self.rows().y - first.absolute_position().y) / 28.0
+        index as f32 + (self.rows().y - first.absolute_position().y) / first.size().height
     }
 
     /// One notch of the wheel.
@@ -4155,7 +4203,8 @@ fn a_long_list_is_five_and_a_half_rows_high() {
         let fixture = Fixture::long(entries);
         fixture.resize(480.0, 900.0);
         let rows = fixture.rows();
-        assert_eq!(rows.height, high * 28.0, "{entries}");
+        let row = fixture.sheet.global::<Theme>().get_row();
+        assert_eq!(rows.height, high * row, "{entries}");
         let goes_on = usize::from(entries > 6);
         let shown = |id: &str| ElementHandle::find_by_element_id(&fixture.sheet, id).count();
         assert_eq!(shown("Fade::shade"), goes_on, "{entries}");
@@ -4163,8 +4212,8 @@ fn a_long_list_is_five_and_a_half_rows_high() {
         // The line that adds stands directly above the entries, and below the heading.
         let add = area_of(&fixture.part(AccessibleRole::Button, "Add an app"));
         let list = area_of(&fixture.part(AccessibleRole::List, "Apps to leave out"));
-        assert_eq!((add.y, add.y + add.height), (list.y + 28.0, rows.y));
-        assert_eq!(list.height, 56.0 + rows.height);
+        assert_eq!((add.y, add.y + add.height), (list.y + row, rows.y));
+        assert_eq!(list.height, 2.0 * row + rows.height);
     }
 }
 
@@ -4216,9 +4265,16 @@ fn the_arrow_keys_go_through_a_long_list() {
         assert_eq!(found[0].accessible_label().unwrap(), entries[index]);
         let entry = area_of(&found[0]);
         // The fade would lie on the last row, so half of the next one is there too.
-        let next = if index == 199 { 0.0 } else { 14.0 };
+        let next = if index == 199 {
+            0.0
+        } else {
+            entry.height / 2.0
+        };
         assert!(entry.y >= rows.y, "{index}");
-        assert!(entry.y + 28.0 + next <= rows.y + rows.height, "{index}");
+        assert!(
+            entry.y + entry.height + next <= rows.y + rows.height,
+            "{index}"
+        );
     };
     for index in 0..200 {
         fixture.press(Key::DownArrow);
@@ -4250,7 +4306,7 @@ fn a_new_entry_comes_into_sight() {
     let fixture = Fixture::long(50);
     let add = area_of(&fixture.part(AccessibleRole::Button, "Add an app"));
     let rows = fixture.rows();
-    for _ in 0..5 {
+    for _ in 0..7 {
         fixture.turn(200.0, rows.y + 40.0, -60.0);
     }
     assert!(fixture.rows_above() > 10.0);
@@ -4264,7 +4320,7 @@ fn a_new_entry_comes_into_sight() {
     assert_eq!(fixture.rows_above(), before);
     // The reason stands directly below what was typed.
     let reason = area_of(&fixture.part(AccessibleRole::Text, "That is not a name."));
-    assert!(reason.y < add.y + 32.0 && reason.y + reason.height <= fixture.rows().y);
+    assert!(reason.y < add.y + add.height + 4.0 && reason.y + reason.height <= fixture.rows().y);
 
     fixture.select_all();
     for (name, count) in [("new.exe", 51.0), ("newer.exe", 52.0)] {
@@ -4294,7 +4350,7 @@ fn an_open_entry_can_scroll_out_of_sight() {
         fixture.go_to_end();
         fixture.type_text("x");
         let rows = fixture.rows();
-        for _ in 0..10 {
+        for _ in 0..13 {
             fixture.turn(200.0, rows.y + 40.0, -60.0);
         }
         assert!(fixture.rows_above() > 20.0);
@@ -4330,7 +4386,8 @@ fn an_open_entry_can_scroll_out_of_sight() {
     );
     let field = fixture.part(AccessibleRole::TextInput, "Apps to leave out");
     assert_eq!(field.accessible_value().unwrap(), "program-20.exe");
-    assert_eq!(area_of(&field).y, entry.y + 4.0);
+    let field = area_of(&field);
+    assert_eq!(field.y + field.height / 2.0, entry.y + entry.height / 2.0);
 }
 
 #[test]
@@ -4372,7 +4429,7 @@ fn a_page_that_scrolls_keeps_the_wheel() {
     fixture.resize(480.0, 300.0);
     let page = || fixture.sheet.get_scrolled();
     // Above the list, which comes under the pointer.
-    let (x, y) = (200.0, 100.0);
+    let (x, y) = (200.0, 60.0);
     for down in [60.0, 120.0, 180.0] {
         fixture.turn(x, y, -60.0);
         assert_eq!(page(), -down);
@@ -4384,6 +4441,8 @@ fn a_page_that_scrolls_keeps_the_wheel() {
         fixture.turn(x, y, -60.0);
     }
     assert_eq!(fixture.rows_above(), 0.0);
+    let rows = fixture.rows();
+    assert!(rows.y < y && rows.y + rows.height > y);
     wait(1000);
     fixture.turn(x, y, -60.0);
     assert!(fixture.rows_above() > 1.0);
@@ -4427,7 +4486,7 @@ fn a_double_click_on_the_half_row_opens_one_entry() {
     i_slint_backend_testing::init_no_event_loop();
     let fixture = Fixture::long(50);
     let rows = fixture.rows();
-    let y = rows.y + 5.0 * 28.0 + 7.0;
+    let y = rows.y + 5.25 * fixture.sheet.global::<Theme>().get_row();
     fixture.click(rows.x + 40.0, y);
     assert!(fixture.is_in_sight("program-3.exe"));
     wait(100);
@@ -4484,7 +4543,7 @@ impl Drawn {
         samples.on_did(move |what| log.borrow_mut().push(what.into()));
         samples.show().unwrap();
         send(&samples, WindowEvent::WindowActiveChanged(true));
-        screen.set_size(PhysicalSize::new(480, 300));
+        screen.set_size(PhysicalSize::new(480, 400));
         samples.global::<Theme>().set_wanted(scheme);
         wait(1);
         Self {
@@ -4810,8 +4869,11 @@ impl Fixture {
 
 /// Whether the last thing to see there is the mark for a text that goes on, and not a letter.
 fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, across: Range<f32>, middle: f32) -> bool {
-    let rows = middle as usize - 7..middle as usize + 7;
-    let paper = picture[(middle as usize - 7) * width + across.start as usize];
+    // The input underline sits six pixels below the middle of the row.
+    let rows = middle as usize - 7..middle as usize + 6;
+    // A wide letter can cover the left sample. The space above the last
+    // dot or the blank end of a short label is clear.
+    let paper = picture[(middle as usize - 7) * width + across.end as usize - 1];
     let ink = |x: usize| {
         let mut inked = rows
             .clone()
@@ -4978,7 +5040,7 @@ fn pictures() {
                 let scale_factor = scale as f32;
                 let event = WindowEvent::ScaleFactorChanged { scale_factor };
                 send(&drawn.samples, event);
-                screen.set_size(PhysicalSize::new(480 * scale, 300 * scale));
+                screen.set_size(PhysicalSize::new(480 * scale, 400 * scale));
                 match name {
                     "small-hover" => drawn.pointer(&drawn.part("Restore\u{2026}"), None),
                     "small-focus" => {

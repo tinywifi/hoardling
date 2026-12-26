@@ -1,0 +1,2 @@
+# Bash on Windows cannot run it with other line ends.
+run-tests.sh eol=lf

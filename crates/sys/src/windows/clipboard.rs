@@ -32,7 +32,9 @@ use windows::core::{PCWSTR, w};
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
 use super::wake::Callback;
-use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, tell_private, wait};
+use crate::clipboard::{
+    NoData, NotSaved, Raised, Taken, assemble, tell_private, too_much_text, wait,
+};
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
 
@@ -302,7 +304,8 @@ pub fn same_since() -> i64 {
 /// clipboard or renders slowly.
 ///
 /// `want` is asked before any data is. It does not know the address of a page yet,
-/// and it can be asked again. Of a copy that is marked private it only hears.
+/// and it can be asked again. Of a copy that is marked private it only hears, unless `with` asks
+/// for that, too.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
     find(want, with).map_err(Error::from)
 }
@@ -320,9 +323,9 @@ pub(super) fn find(
         let Some(private) = is_private(ids, sequence)? else {
             continue;
         };
-        if private {
-            // SAFETY: plain query.
-            let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+        // SAFETY: plain query.
+        let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+        if is_ours || private && !with.private {
             // A newer copy has an event of its own, and perhaps another program.
             if !is_ours && is_same_copy(sequence) {
                 tell_private(want, look.source(false));
@@ -395,6 +398,30 @@ pub(super) fn find(
             number: sequence.into(),
         };
         return assemble(taken, with, source, Vec::new());
+    }
+    Ok(None)
+}
+
+/// See `Clipboard::text`.
+pub fn text(most: usize) -> Result<Option<String>, Error> {
+    // Two bytes for every letter, and most letters are one byte for us.
+    let limit = most.saturating_mul(2);
+    for _ in 0..NEWER_COPIES {
+        let sequence = sequence();
+        // SAFETY: plain query.
+        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_err() {
+            return Ok(None);
+        }
+        let read = move |_: &AtomicBool| bytes_of(CF_UNICODETEXT, limit);
+        return match with_copy(sequence, read, || None)? {
+            None => continue,
+            Some(Ok(data)) => match convert::utf16_text(&data) {
+                text if text.len() > most => Err(too_much_text()),
+                text => Ok(Some(text)),
+            },
+            Some(Err(NoData::Missing)) => Ok(None),
+            Some(Err(NoData::TooLarge(_))) => Err(too_much_text()),
+        };
     }
     Ok(None)
 }

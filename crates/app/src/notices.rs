@@ -1,6 +1,7 @@
 //! When a notice or a sound on copy is due. Nothing here ever sees what was
 //! copied.
 
+use crate::lang::Lang;
 use hoardling_sys::{Error, notice};
 use std::time::{Duration, SystemTime};
 
@@ -22,7 +23,7 @@ pub struct Due {
 impl Notices {
     /// Call it once for each clip saved. Copies that follow each other closely
     /// share one notice, which counts them, and one sound.
-    pub fn copied(&mut self, show: bool, sound: bool, now: SystemTime) -> Due {
+    pub fn copied(&mut self, lang: &Lang, show: bool, sound: bool, now: SystemTime) -> Due {
         if !show && !sound {
             *self = Notices::default();
             return Due::default();
@@ -38,10 +39,7 @@ impl Notices {
             1
         };
         Due {
-            notice: show.then(|| match self.count {
-                1 => "1 clip saved".to_string(),
-                count => format!("{count} clips saved"),
-            }),
+            notice: show.then(|| lang.count("copy.saved", self.count.into(), &[])),
             sound: sound && !together,
         }
     }
@@ -66,6 +64,10 @@ mod tests {
         UNIX_EPOCH + Duration::from_millis(1_000_000 + millis)
     }
 
+    fn copied(notices: &mut Notices, show: bool, sound: bool, now: SystemTime) -> Due {
+        notices.copied(&Lang::new("en", &[]), show, sound, now)
+    }
+
     fn text(due: Due) -> String {
         due.notice.unwrap()
     }
@@ -74,35 +76,50 @@ mod tests {
     fn notices_are_off_and_start_nothing() {
         let mut notices = Notices::default();
         for millis in [0, 10, 20] {
-            assert_eq!(notices.copied(false, false, at(millis)), Due::default());
+            assert_eq!(
+                copied(&mut notices, false, false, at(millis)),
+                Due::default()
+            );
         }
         assert_eq!((notices.count, notices.last), (0, None));
-        assert_eq!(text(notices.copied(true, false, at(30))), "1 clip saved");
-        notices.copied(false, false, at(40));
-        assert_eq!(text(notices.copied(true, false, at(50))), "1 clip saved");
+        assert_eq!(
+            text(copied(&mut notices, true, false, at(30))),
+            "1 clip saved"
+        );
+        copied(&mut notices, false, false, at(40));
+        assert_eq!(
+            text(copied(&mut notices, true, false, at(50))),
+            "1 clip saved"
+        );
     }
 
     #[test]
     fn copies_close_together_share_one_notice_and_sound() {
         let mut notices = Notices::default();
-        assert!(notices.copied(true, true, at(0)).sound);
-        let second = notices.copied(true, true, at(1500));
+        assert!(copied(&mut notices, true, true, at(0)).sound);
+        let second = copied(&mut notices, true, true, at(1500));
         assert!(!second.sound);
         assert_eq!(text(second), "2 clips saved");
         // The time counts from the latest copy.
-        assert_eq!(text(notices.copied(true, true, at(3000))), "3 clips saved");
-        let later = notices.copied(true, true, at(5000));
+        assert_eq!(
+            text(copied(&mut notices, true, true, at(3000))),
+            "3 clips saved"
+        );
+        let later = copied(&mut notices, true, true, at(5000));
         assert!(later.sound);
         assert_eq!(text(later), "1 clip saved");
         // A clock set back starts anew.
-        assert_eq!(text(notices.copied(true, true, at(0))), "1 clip saved");
+        assert_eq!(
+            text(copied(&mut notices, true, true, at(0))),
+            "1 clip saved"
+        );
     }
 
     #[test]
     fn each_switch_works_alone() {
         let mut notices = Notices::default();
-        let sound = notices.copied(false, true, at(0));
+        let sound = copied(&mut notices, false, true, at(0));
         assert_eq!((sound.notice, sound.sound), (None, true));
-        assert!(!notices.copied(true, false, at(5000)).sound);
+        assert!(!copied(&mut notices, true, false, at(5000)).sound);
     }
 }

@@ -50,7 +50,7 @@ cargo run -p hoardling
 A copy that you build uses the same history as an installed one. Set `HOARDLING_DATA` to an empty
 folder to give it a history of its own. The two then also run side by side.
 
-The crate with the window needs about 2 GB of memory to compile. If yours is short, add `-j 1`.
+The crate with the window needs about 4 GB of memory to compile. If yours is short, add `-j 1`.
 
 ## Test
 
@@ -87,7 +87,7 @@ click on the administrator prompt. The mark says what. Some of them measure time
 a release build.
 
 Some pages are read by tests, so that they stay true: [search.md](docs/search.md),
-[scripts.md](docs/scripts.md), [cleaning.md](docs/cleaning.md) and [themes.md](docs/themes.md). If
+[cleaning.md](docs/cleaning.md) and [themes.md](docs/themes.md). If
 you change what one of them describes, change the page as well.
 
 What no test can see is in [Checks by hand](docs/manual-checks.md).
@@ -96,11 +96,11 @@ What no test can see is in [Checks by hand](docs/manual-checks.md).
 
 | Crate | What is in it |
 |---|---|
-| `crates/core` | Clips, storage, search, groups, text tools, rules, scripts and the import from Ditto. It knows nothing about the system or the window. |
-| `crates/sync` | Pairing and the encrypted exchange between two computers. It opens no connections itself. |
+| `crates/core` | Clips, storage, search, groups, text tools, rules and the import from Ditto. It knows nothing about the system or the window. |
+| `crates/sync` | Groundwork for a [planned feature](README.md#size-and-speed). |
 | `crates/sys` | Everything that asks the system: clipboard, hotkeys, pasting, tray, reading text in pictures. The trait `Platform` in `src/lib.rs` is implemented for Windows, for macOS and by the stand-in. |
 | `crates/ui` | The window, made with Slint. |
-| `crates/app` | The program `hoardling`: settings, commands, the command line, and what joins the others. |
+| `crates/app` | The program `hoardling`: settings, commands, and what joins the others. |
 
 Code that can be written without the system belongs in `core`, where it is tested on every machine.
 [Hoardling design](docs/design.md) gives the reasons and says which thread does what.
