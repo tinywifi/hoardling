@@ -214,7 +214,6 @@ impl Look {
         Self::Still,
         Self::Inset,
     ];
-    pub const AVAILABLE: &[&str] = &["sheet"];
 }
 
 // Where a choice is a command, its name is the id of that command.
@@ -434,7 +433,7 @@ parts! {
         /// Percent of the window.
         preview_width: u32 = 60,
         fixed_width: bool = false,
-        look: Look = Look::Sheet,
+        look: Look = Look::Menu,
         accent: Accent = Accent::Default,
         theme: Theme = Theme::System,
         /// `None` stands for the built-in colours.
@@ -563,7 +562,8 @@ impl Loaded {
     /// Writes what the app changed since the file was loaded or last saved. Everything else in the
     /// file stays as it is now: comments, order, unknown keys, values we could not read and edits
     /// made by hand in the meantime. Defaults are not written, so that a better one in a later
-    /// version reaches everybody. A damaged file is not replaced while recording is paused.
+    /// version reaches everybody. Only a new file always names the look, because without it `load`
+    /// takes the file for an older one. A damaged file is not replaced while recording is paused.
     pub fn save(&mut self, dir: &Path) -> io::Result<()> {
         self.save_as(dir, crate::instance::elevated())
     }
@@ -594,8 +594,12 @@ impl Loaded {
         };
         // A new file has to hold everything the app knows, not only the last change.
         let before = match in_file {
-            Some(_) => table_of(&self.saved),
-            None => table_of(&Settings::default()),
+            Some(ref doc) if !doc.is_empty() => table_of(&self.saved),
+            _ => {
+                let mut defaults = table_of(&Settings::default());
+                defaults.remove("look");
+                defaults
+            }
         };
         let mut doc = in_file.unwrap_or_default();
         write_changes(doc.as_table_mut(), &before, &table_of(&self.settings));
@@ -617,7 +621,15 @@ impl Settings {
             Err(err) => Err(err.to_string()),
         };
         match doc {
-            Ok(doc) => Settings::from_table(doc.as_table()),
+            Ok(doc) => {
+                let mut loaded = Settings::from_table(doc.as_table());
+                // Whoever has a file without a look has only ever seen the first one.
+                if !doc.is_empty() && !doc.contains_key("look") {
+                    loaded.settings.look = Look::Sheet;
+                    loaded.saved.look = Look::Sheet;
+                }
+                loaded
+            }
             Err(why) => {
                 // Nobody knows which limits were set, and a wrong one removes clips for good.
                 let settings = Settings {
@@ -1375,9 +1387,24 @@ mod tests {
     }
 
     #[test]
-    fn the_look_defaults_to_sheet_and_survives_a_restart() {
+    fn only_a_new_installation_gets_the_menu() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(Settings::default().look, Look::Sheet);
+        let look = |dir: &Path| Settings::load(dir).settings.look;
+        assert_eq!(look(dir.path()), Look::Menu);
+        // It keeps it, whatever else is saved first.
+        for before in [None, Some(""), Some("# mine\n")] {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(before) = before {
+                write(dir.path(), before);
+            }
+            change(dir.path(), |s| s.ocr = true);
+            assert_eq!(look(dir.path()), Look::Menu, "{before:?}");
+        }
+
+        write(dir.path(), "ocr = true\n");
+        assert_eq!(look(dir.path()), Look::Sheet);
+        change(dir.path(), |s| s.ocr = false);
+        assert_eq!(look(dir.path()), Look::Sheet);
         for look in Look::ALL {
             change(dir.path(), |s| s.look = look);
             assert_eq!(Settings::load(dir.path()).settings.look, look);
@@ -1391,6 +1418,7 @@ mod tests {
         let loaded = Settings::load(dir.path());
         assert!(loaded.problem.is_none());
         let expect = Settings {
+            look: Look::Sheet,
             theme: Theme::Dark,
             max_clips: Some(50),
             ..Settings::default()
@@ -1812,7 +1840,12 @@ mod tests {
         assert_eq!(file.settings.skip_patterns, [rule("a"), rule("b")]);
 
         change(dir.path(), |s| s.skip_patterns.clear());
-        assert_eq!(read(dir.path()), "", "an empty list would stand in the way");
+        let left = "look = \"menu\"\n";
+        assert_eq!(
+            read(dir.path()),
+            left,
+            "an empty list would stand in the way"
+        );
         write(dir.path(), by_hand);
         assert_eq!(Settings::load(dir.path()).problem, None);
     }
@@ -2223,7 +2256,8 @@ mod tests {
             s.kind_limits.image = Some(30);
         });
         let text = read(dir.path());
-        assert_eq!(text, "max_clips = 0\n\n[kind_limits]\nimage = 30\n");
+        let changed = "max_clips = 0\n\n[kind_limits]\nimage = 30\n";
+        assert_eq!(text, format!("look = \"menu\"\n{changed}"));
     }
 
     #[test]
@@ -2350,7 +2384,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "[keys]\npage-up = \"Ctrl+Up\"\n");
         let loaded = Settings::load(dir.path());
-        assert_eq!(loaded.settings, Settings::default());
+        let expect = Settings {
+            look: Look::Sheet,
+            ..Settings::default()
+        };
+        assert_eq!(loaded.settings, expect);
         assert!(loaded.problem.unwrap().contains("page_up"));
     }
 

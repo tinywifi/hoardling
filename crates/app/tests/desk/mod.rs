@@ -3,11 +3,11 @@
 // Each test program uses only some of it.
 #![allow(dead_code)]
 
-use hoardling::MainWindow;
 use hoardling::cli::Command;
 use hoardling::instance::Answer;
-use hoardling::settings::{Loaded, Settings};
+use hoardling::settings::{Loaded, Look, Settings};
 use hoardling::view::{self, Call, View};
+use hoardling::{Clips, MainWindow};
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::Event;
 use hoardling_sys::fake::Fake;
@@ -35,7 +35,7 @@ pub struct App {
 
 impl App {
     pub fn new() -> App {
-        App::with(Store::in_memory().unwrap(), Settings::default())
+        App::with(Store::in_memory().unwrap(), sheet())
     }
 
     pub fn with(store: Store, settings: Settings) -> App {
@@ -146,7 +146,9 @@ impl App {
     pub fn select(&self, index: i32) {
         let window = self.window();
         window.set_selected(index);
-        window.invoke_moved(index, KeyboardModifiers::default());
+        window
+            .global::<Clips>()
+            .invoke_moved(index, KeyboardModifiers::default());
         settle();
     }
 
@@ -193,6 +195,14 @@ impl App {
         let calls = self.fake.calls();
         let at = calls.iter().rposition(|call| *call == after).unwrap();
         calls[at + 1..].to_vec()
+    }
+}
+
+/// Most tests need a preview beside the rows.
+pub fn sheet() -> Settings {
+    Settings {
+        look: Look::Sheet,
+        ..Settings::default()
     }
 }
 
