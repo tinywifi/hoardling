@@ -723,7 +723,7 @@ fn a_key_that_waits_for_the_rows_is_for_the_app_that_was_in_front_then() {
 /// Also the key that a person has given to a command.
 #[test]
 fn every_command_that_sends_a_clip_waits_for_the_one_that_is_searched() {
-    for id in ["paste-enter", "copy-only", "type-out", "paste-joined"] {
+    for id in ["paste", "paste-enter", "copy-only", "type-out"] {
         let app = open(
             with(|s| s.keys.bind(id, Some("F6")).unwrap()),
             &["alpha", "beta"],
@@ -826,6 +826,21 @@ fn a_line_ends_when_another_takes_its_place_also_for_a_press_that_waits() {
     assert_eq!(app.pasted(), [""; 0]);
     assert!(app.view.run_on("paste-next", &Here::default()));
     app.pastes(&["three"]);
+}
+
+#[test]
+fn nothing_is_said_about_a_paste_that_ends_with_hoardling() {
+    let app = open(with(|s| s.paste_delay = 500), &["one"]);
+    app.press(Key::Return);
+    app.until("the clip", |app| !app.fake.written().is_empty());
+    app.view.quit();
+    for _ in 0..3 {
+        app.wait();
+    }
+    assert!(!app.view.is_open());
+    assert!(app.fake.sent().is_empty());
+    app.view.open();
+    assert_eq!(app.window().get_notice(), "");
 }
 
 #[test]
