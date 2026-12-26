@@ -879,10 +879,15 @@ pub(crate) mod tests {
         // What sleep or an update may do: the key is gone and we were not asked.
         fn lose(keys: &str) {
             let id = parse_hotkey(keys).unwrap().id() as i32;
-            unsafe {
-                let class = windows_sys::w!("global_hotkey_app");
-                let window = FindWindowW(class, std::ptr::null());
-                assert_ne!(UnregisterHotKey(window, id), 0, "{keys} was not held");
+            // Another program can have a window of this class too, and only ours gives the key up.
+            let (mut window, mut is_lost) = (std::ptr::null_mut(), false);
+            while !is_lost {
+                unsafe {
+                    let class = windows_sys::w!("global_hotkey_app");
+                    window = FindWindowExW(std::ptr::null_mut(), window, class, std::ptr::null());
+                    assert!(!window.is_null(), "{keys} was not held");
+                    is_lost = UnregisterHotKey(window, id) != 0;
+                }
             }
         }
 
