@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: scripts/run-tests.sh [AT_ONCE]
+# usage: .github/run-tests.sh [AT_ONCE]
 #
 # Runs all tests, up to AT_ONCE test programs at a time (4 if it is left out), and
 # in each program one test after the other. Tests that use the real clipboard, focus

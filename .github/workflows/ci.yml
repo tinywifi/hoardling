@@ -21,7 +21,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","windows-latest","macos-latest","macos-15-intel"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,7 +42,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: ${{ !cancelled() }}
-      - run: scripts/run-tests.sh ${{ runner.os == 'macOS' && 3 || 4 }}
+      - run: bash .github/run-tests.sh ${{ runner.os == 'macOS' && 3 || 4 }}
         if: ${{ !cancelled() }}
         shell: bash
         env:
