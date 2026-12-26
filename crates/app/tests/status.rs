@@ -853,3 +853,40 @@ fn a_history_that_cannot_be_set_aside_stays_in_use() {
     let saving = app.view.health.borrow().status().saving.clone();
     assert_ne!(saving, Some(Problem::NotSaved(NotSaved::Other)));
 }
+
+/// A copy turned out to be private, and another program does not let Hoardling remove it.
+#[test]
+fn a_new_history_that_may_not_begin_yet_is_said_and_can_be_tried_again() {
+    let old = Old::new();
+    old.add(&["one"]);
+    sql(
+        &old.path,
+        "INSERT INTO meta (key, value) VALUES ('damaged', 1)",
+    );
+    let other = rusqlite::Connection::open(&old.path).unwrap();
+    let app = old.start();
+    app.see();
+    app.until("the news", |app| app.points() == ["damaged-in-use"]);
+    let has = |app: &App, clips: &str| app.fact("history").starts_with(clips);
+    app.copy("secret");
+    app.until("the copy", |app| has(app, "2 clips"));
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    app.fake.add_mark(vec![source("notepad.exe")]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.click("Begin a new history");
+    let why = "This was not done, because another program locks the history";
+    app.until("the answer", |app| app.notice().starts_with(why));
+    app.until("the button", |app| app.points() == ["damaged-in-use"]);
+    other.execute_batch("COMMIT").unwrap();
+    // Windows renames no file that is open.
+    drop(other);
+    app.until("the removal", |app| has(app, "1 clip"));
+    app.click("Begin a new history");
+    app.question();
+    app.press(Key::Return);
+    app.arrived(Screen::Status);
+    app.until("the end of it", |app| app.headline() == WELL);
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    app.until("the other one", |app| app.lines() == ["one"]);
+}
