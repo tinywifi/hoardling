@@ -103,6 +103,9 @@ impl Keymap {
                     "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
                 ));
             }
+            Some(Bar::Editing) => {
+                return Err(format!("{chord} is needed for typing; choose another key"));
+            }
             Some(Bar::Enter) => return Err(format!("{chord} only pastes, copies or opens")),
             Some(Bar::Reserved) => return Err(format!("{chord} is reserved by the system")),
             None => {}
@@ -316,7 +319,7 @@ impl Warning {
             }
             Warning::Shortcut => "Other apps lose this shortcut while Hoardling runs.",
             Warning::Field => {
-                "The search field uses this key to edit, and will no longer get it in Hoardling."
+                "In a text field this key edits the text. Hoardling runs this command instead."
             }
         }
     }
@@ -399,39 +402,57 @@ fn can_be_registered(key: &str) -> bool {
 /// Why a chord cannot be a key of the window for one command.
 pub(crate) enum Bar {
     Typing,
+    /// Moves or removes in a text field.
+    Editing,
     Enter,
     Reserved,
 }
 
 pub(crate) fn bar(id: &str, chord: &str) -> Option<Bar> {
-    if is_typed(chord) {
+    let (held, key) = split_chord(chord);
+    let edits = ["Tab", "Backspace", "Left", "Right"].contains(&key);
+    if ["", "Shift+"].contains(&held) && edits {
+        Some(Bar::Editing)
+    } else if is_typed(chord) {
         Some(Bar::Typing)
-    } else if ["Alt+F4", "Cmd+Q"].contains(&chord) {
+    } else if is_the_systems(chord) {
         Some(Bar::Reserved)
-    } else if ["Enter", "Numenter"].contains(&split_chord(chord).1) && !suits_enter(id) {
+    } else if ["Enter", "Numenter"].contains(&key) && !suits_enter(id) {
         Some(Bar::Enter)
     } else {
         None
     }
 }
 
-/// What a key of the window takes from the search field, unless it is the command's own.
+// What the system or the menu of a Mac answers before the window sees it.
+fn is_the_systems(chord: &str) -> bool {
+    ["Alt+F4", "Cmd+Q"].contains(&chord)
+        || cfg!(target_os = "macos") && ["Cmd+H", "Alt+Cmd+H"].contains(&chord)
+        || cfg!(windows) && chord == "Alt+Space"
+}
+
+/// What a key of the window takes from a text field, unless it is the command's own.
 pub fn window_warning(id: &str, chord: &str) -> Option<Warning> {
-    let held = if cfg!(target_os = "macos") {
-        "Cmd+"
-    } else {
-        "Ctrl+"
-    };
+    let mac = cfg!(target_os = "macos");
+    let held = if mac { "Cmd+" } else { "Ctrl+" };
     let (holds, key) = split_chord(chord);
-    let edits = holds == held && ["A", "C", "V", "X", "Z"].contains(&key);
+    let bare = holds.replace("Shift+", "");
+    let moves = ["Left", "Right", "Home", "End", "Backspace", "Delete"].contains(&key);
+    // Option with a letter or digit types a character on a Mac.
+    let types = mac && bare == "Alt+" && key.chars().count() == 1;
+    let edits = holds == held && ["A", "C", "V", "X", "Y", "Z"].contains(&key)
+        || bare == held && (moves || key == "Z")
+        || mac && bare == "Alt+" && moves
+        || bare.is_empty() && moves
+        || types;
     (edits && default_chord(id) != Some(chord)).then_some(Warning::Field)
 }
 
-// Whatever types a character, moves the cursor or leaves the field belongs to the search field.
+// Whatever types a character belongs to the search field.
 fn is_typed(chord: &str) -> bool {
     let (held, key) = split_chord(chord);
     let on_number_pad = |rest: &str| !["enter", "lock"].contains(&rest);
-    let types = ["Space", "Tab", "Backspace", "Left", "Right"].contains(&key)
+    let types = key == "Space"
         || key.chars().count() == 1
         || key.strip_prefix("Num").is_some_and(on_number_pad);
     ["", "Shift+"].contains(&held) && types
@@ -769,6 +790,17 @@ mod tests {
         ] {
             assert!(keys.bind("delete", Some(chord)).is_err(), "{chord}");
         }
+        let system = [
+            ("Cmd+H", "macos"),
+            ("Alt+Cmd+H", "macos"),
+            ("Alt+Space", "windows"),
+        ];
+        for (chord, on) in system {
+            let taken = keys.bind("keep", Some(chord)).is_ok();
+            assert_eq!(taken, std::env::consts::OS != on, "{chord}");
+        }
+        let refused = keys.bind("delete", Some("Shift+Tab")).unwrap_err();
+        assert!(!refused.contains("Ctrl"), "{refused}");
         assert!(keys.bind("delete", Some("Ctrl+Backspace")).is_ok());
         let held = if cfg!(target_os = "macos") {
             "Cmd"
