@@ -139,8 +139,10 @@ pub struct NoticeQueue {
 }
 
 impl NoticeQueue {
-    /// A question that waits keeps its words and buttons, whatever comes for its cause.
-    pub fn put(&mut self, notice: Notice, now: SystemTime) {
+    /// A question that waits keeps its words and buttons, whatever comes for its cause. `false`
+    /// then: the notice was not taken, so do not remember what it asked about.
+    #[must_use]
+    pub fn put(&mut self, notice: Notice, now: SystemTime) -> bool {
         self.advance(now);
         let says_new = !self.items.iter().any(|item| item.notice == notice);
         let urgent = self
@@ -156,12 +158,13 @@ impl NoticeQueue {
         };
         let cause = item.notice.cause;
         match self.items.iter_mut().find(|old| old.notice.cause == cause) {
-            Some(old) if old.notice.kind == Kind::Question => {}
+            Some(old) if old.notice.kind == Kind::Question => return false,
             Some(old) => *old = item,
             None => self.items.push(item),
         }
         // An undo can be past its deadline already.
         self.advance(now);
+        true
     }
 
     /// The cause is over: solved, answered or used.
@@ -327,7 +330,7 @@ mod tests {
         let mut queue = NoticeQueue::default();
         queue.set_visible(true, at(0));
         for notice in notices {
-            queue.put(notice, at(0));
+            assert!(queue.put(notice, at(0)));
         }
         queue
     }
@@ -381,7 +384,7 @@ mod tests {
     #[test]
     fn the_same_cause_replaces_and_keeps_its_place() {
         let mut queue = queue([news(Cause::WinV), news(Cause::LoginEntry)]);
-        queue.put(notice(Cause::WinV, Kind::News, "again"), at(0));
+        assert!(queue.put(notice(Cause::WinV, Kind::News, "again"), at(0)));
         assert_eq!(more(&mut queue), (1, true));
         assert_eq!(queue.show(at(0)).unwrap().notice.sentence, "again");
     }
@@ -391,9 +394,9 @@ mod tests {
         let mut queue = queue([question()]);
         let mut other = question();
         other.sentence = "Delete 3 clips?".into();
-        queue.put(other, at(1));
+        assert!(!queue.put(other, at(1)));
         let failure = notice(Cause::NotSaved, Kind::Failure, "Not saved.");
-        queue.put(failure, at(1));
+        assert!(queue.put(failure, at(1)));
         assert_eq!(queue.show(at(9999)).unwrap().notice, &question());
     }
 
@@ -424,7 +427,7 @@ mod tests {
         queue.step(at(0));
         assert_eq!(shown(&mut queue, 0), Some(Cause::Paused));
         let failed = notice(Cause::NotPasted, Kind::FailedOperation, "Not pasted.");
-        queue.put(failed, at(0));
+        assert!(queue.put(failed, at(0)));
         assert_eq!(shown(&mut queue, 0), Some(Cause::NotPasted));
         assert_eq!(shown(&mut queue, 6), Some(Cause::WinV));
     }
@@ -433,7 +436,7 @@ mod tests {
     fn a_repeat_that_says_nothing_new_leaves_the_stepping_alone() {
         let mut queue = queue([failure(), news(Cause::WinV)]);
         queue.step(at(0));
-        queue.put(failure(), at(1));
+        assert!(queue.put(failure(), at(1)));
         assert_eq!(shown(&mut queue, 1), Some(Cause::WinV));
     }
 
@@ -484,7 +487,7 @@ mod tests {
     #[test]
     fn a_repeat_of_news_starts_its_time_again() {
         let mut queue = queue([news(Cause::WinV)]);
-        queue.put(news(Cause::WinV), at(4));
+        assert!(queue.put(news(Cause::WinV), at(4)));
         assert_eq!(queue.wait(at(4)), Some(secs(6)));
     }
 
@@ -566,7 +569,7 @@ mod tests {
     #[test]
     fn a_new_deletion_replaces_the_undo_and_its_deadline() {
         let mut queue = queue([undo(600)]);
-        queue.put(undo(700), at(100));
+        assert!(queue.put(undo(700), at(100)));
         assert_eq!(shown(&mut queue, 699), Some(Cause::Deleted));
         assert_eq!(queue.show(at(699)).unwrap().more, 0);
         assert_eq!(shown(&mut queue, 700), None);
