@@ -47,6 +47,14 @@ pub enum Cause {
     WinV,
     LoginEntry,
     SessionNotWatched,
+    FrontNotWatched,
+    /// Win+V could not be changed.
+    WinVNotChanged,
+    LoginNotChecked,
+    /// What the start of Hoardling has to say.
+    Started,
+    /// A clip was ready too late to be pasted.
+    TooLate,
     CommandLine,
     Deleted,
     Update,
@@ -215,6 +223,12 @@ impl NoticeQueue {
             self.held = false;
             self.stepped = None;
         }
+    }
+
+    /// For the first call after the computer slept: nobody read in that time.
+    pub fn woke(&mut self, now: SystemTime) {
+        self.counted = Some(now);
+        self.advance(now);
     }
 
     /// Whether the pointer or the focus is on the notice.
@@ -602,6 +616,13 @@ mod tests {
         let mut queue = queue([with_action]);
         queue.set_reading_time(secs(30));
         assert_eq!(queue.wait(at(0)), Some(secs(30)));
+    }
+
+    #[test]
+    fn time_asleep_is_not_reading_time() {
+        let mut queue = queue([news(Cause::WinV)]);
+        queue.woke(at(3600));
+        assert_eq!(queue.wait(at(3600)), Some(secs(6)));
     }
 
     #[test]
