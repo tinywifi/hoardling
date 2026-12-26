@@ -122,7 +122,7 @@ component Stage inherits Rectangle {
     clip: true;
     background: Theme.hc ? Theme.list : Start.dark ? #34443f : #dce6e2;
     in property <bool> settings;
-    property <float> fit: clamp(self.width / max(1px, Start.sizes[0].width), 0.7, 1);
+    property <float> fit: clamp(self.width / max(1px, Start.sizes[0].width), 0.65, 1);
     property <length> front: Start.sizes[0].width * fit;
     property <length> edge: (self.width - front) / 2;
     property <bool> neighbours: edge >= 100px && self.height >= 280px;
