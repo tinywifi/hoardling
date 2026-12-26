@@ -756,8 +756,22 @@ fn a_page_and_its_digits_allow_for_the_taller_selection() {
     assert_eq!(fixture.window.get_selected(), full - 1);
     fixture.window.invoke_run("last".into());
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(10));
+    let rows = fixture.built_rows();
+    let bottom = list.absolute_position().y + list.size().height;
+    let last = rows
+        .iter()
+        .find(|r| r.accessible_item_index() == Some(49))
+        .unwrap();
+    assert!(last.absolute_position().y + last.size().height <= bottom + 0.5);
+    let first = rows
+        .iter()
+        .filter(|r| r.absolute_position().y >= list.absolute_position().y - 0.5)
+        .filter_map(|r| r.accessible_item_index())
+        .min()
+        .unwrap() as i32;
+    assert_eq!(first, 50 - full);
     fixture.window.invoke_run("paste-row:1".into());
-    assert_eq!(fixture.calls(), [Call::Chosen(50 - full, false)]);
+    assert_eq!(fixture.calls(), [Call::Chosen(first, false)]);
 }
 
 #[test]
@@ -1034,6 +1048,8 @@ fn a_number_pastes_the_clip_in_that_row() {
         // These bring a row exactly to one of the edges.
         for command in ["last", "page-up", "page-up", "page-down", "first"] {
             fixture.window.invoke_run(command.into());
+            // The active arrangement follows a request at the next event loop turn.
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
             moves.take();
             check(height, command);
         }

@@ -8,7 +8,10 @@ export component ClipList inherits Rectangle {
     // How many rows the list has built so far, and the same once they have their place.
     property <int> built;
     property <int> placed;
-    changed built => { root.placed = root.built; }
+    changed built => {
+        root.placed = root.built;
+        Clips.asked += 1;
+    }
 
     property <int> reveals: Clips.reveals;
     property <int> page: max(1, floor((clips.height - root.extra) / Theme.row) - 1);
@@ -23,6 +26,11 @@ export component ClipList inherits Rectangle {
         // The rows beside it stay in view too, so that the selection keeps clear of both edges.
         clips.ensure-row-visible(max(Clips.selected - 1, 0), ScrollBehavior.instant);
         clips.ensure-row-visible(min(Clips.selected + 1, Clips.rows.length - 1), ScrollBehavior.instant);
+        // An expanded row can leave too little room for its neighbours.
+        if root.extra > 0px {
+            clips.ensure-row-visible(Clips.selected, ScrollBehavior.instant);
+        }
+        Clips.asked += 1;
     }
 
     function note-edges(first: int, last: int) {
