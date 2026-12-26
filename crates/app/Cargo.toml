@@ -74,3 +74,8 @@ harness = false
 [[test]]
 name = "console"
 harness = false
+
+# macOS has windows only on the main thread.
+[[test]]
+name = "real_window"
+harness = false
