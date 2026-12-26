@@ -555,6 +555,7 @@ fn files_are_pasted_as_paths_and_names() {
 }
 
 const MOVED: &str = "Not pasted: another window was chosen meanwhile. Try again.";
+const CLOSED: &str = "Not pasted: the window of Hoardling was closed meanwhile. Try again.";
 const TOO_LATE: &str = "Not pasted: it took too long. Try again.";
 
 #[test]
@@ -573,7 +574,7 @@ fn a_template_that_was_ready_late_goes_into_no_other_app() {
                 app.go_elsewhere();
             }
             drop(held);
-            app.says(MOVED);
+            app.says(if closes { CLOSED } else { MOVED });
             app.pastes_nothing();
             assert_eq!(app.view.shown(), Screen::Clips);
         }
@@ -644,6 +645,24 @@ fn a_question_does_not_come_late_over_something_else() {
     app.wait();
     assert_eq!(app.view.shown(), Screen::Clips);
     assert_eq!(app.window().get_query(), "abc");
+}
+
+#[test]
+fn a_clip_that_is_given_up_with_esc_is_told_as_that() {
+    for (id, said) in [("paste", "Not pasted"), ("copy-only", "Not copied")] {
+        let app = open(Settings::default(), &["{=ask:Name}"]);
+        template(&app);
+        let held = app.hold_history();
+        assert!(app.view.run_on(id, &app.view.marked()));
+        app.press(Key::Escape);
+        assert!(!app.view.is_open());
+        drop(held);
+        app.wait();
+        app.view.on_event(HOTKEY);
+        let why = CLOSED.trim_start_matches("Not pasted");
+        app.says(&format!("{said}{why}"));
+        app.pastes_nothing();
+    }
 }
 
 #[test]

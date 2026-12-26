@@ -1594,6 +1594,7 @@ not-in-front = "Copied, but not pasted, because that window was not in front. Pa
 [say.paste.why]
 late = "it took too long. Try again"
 moved = "another window was chosen meanwhile. Try again"
+closed = "the window of Hoardling was closed meanwhile. Try again"
 other-history = "another history was opened meanwhile"
 empty = "there is nothing in it"
 template-changed = "the template asks for something else by now. Try again"

@@ -2236,6 +2236,7 @@ not-in-front = "Kopiert, aber nicht eingefügt, weil dieses Fenster nicht im Vor
 [say.paste.why]
 late = "es hat zu lange gedauert. Versuchen Sie es noch einmal"
 moved = "inzwischen wurde ein anderes Fenster gewählt. Versuchen Sie es noch einmal"
+closed = "das Fenster von Hoardling wurde inzwischen geschlossen. Versuchen Sie es noch einmal"
 other-history = "inzwischen wurde ein anderer Verlauf geöffnet"
 empty = "darin ist nichts"
 template-changed = "die Vorlage fragt inzwischen nach etwas anderem. Versuchen Sie es noch einmal"

@@ -1854,9 +1854,15 @@ impl View {
     /// The key of the reason if the clips are not wanted there any more. With `anywhere` it does not
     /// matter which app is in front.
     pub(crate) fn gone_on(&self, aim: &Aim, anywhere: bool) -> Option<&'static str> {
-        let is_closed = aim.here && !self.is_open();
-        let is_moved = is_closed || !anywhere && self.paste_target() != aim.target;
         let since = self.clipboard.gone_on(aim);
+        if since == Some("other-history") {
+            return since;
+        }
+        // It opens again only after it was closed.
+        if aim.here && (since.is_some() || !self.is_open()) {
+            return Some("closed");
+        }
+        let is_moved = !anywhere && self.paste_target() != aim.target;
         since.or(is_moved.then_some("moved"))
     }
 
