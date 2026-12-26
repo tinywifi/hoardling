@@ -1306,6 +1306,11 @@ not-wiped = "A clip that was to go after one paste is still in the history: {why
 gone = "That clip is no longer there."
 failed = "This was not done: {why}."
 not-cleared = "The system clipboard was not emptied: {why}."
+skip-on = "The next copy is left out, if it comes within a minute."
+skipped = "The last copy was left out, as you asked."
+skip-ended = "The minute is over, so copies are recorded again."
+skip-paused = "Nothing is recorded during a pause, so there is no copy to leave out."
+skip-tray = "Hoardling: the next copy is left out"
 
 [say.privacy.wipe-on]
 one = "The clip goes from the history for good once Hoardling has pasted it."

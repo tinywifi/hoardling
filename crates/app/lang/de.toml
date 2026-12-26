@@ -1952,6 +1952,11 @@ not-wiped = "Ein Clip, der nach dem Einfügen gelöscht werden sollte, ist noch 
 gone = "Diesen Clip gibt es nicht mehr."
 failed = "Das wurde nicht ausgeführt: {why}."
 not-cleared = "Die Zwischenablage des Systems wurde nicht geleert: {why}."
+skip-on = "Die nächste Kopie wird ausgelassen, wenn sie innerhalb einer Minute kommt."
+skipped = "Die letzte Kopie wurde ausgelassen, wie Sie es wollten."
+skip-ended = "Die Minute ist um. Kopien werden wieder aufgezeichnet."
+skip-paused = "In der Pause wird nichts aufgezeichnet, also gibt es keine Kopie zum Auslassen."
+skip-tray = "Hoardling: Die nächste Kopie wird ausgelassen"
 
 [say.privacy.wipe-on]
 one = "Der Clip wird endgültig aus dem Verlauf gelöscht, sobald Hoardling ihn eingefügt hat."

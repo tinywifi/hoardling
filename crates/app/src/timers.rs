@@ -7,7 +7,8 @@
 
 use std::time::{Duration, SystemTime};
 
-const SKIP_FOR: Duration = Duration::from_secs(60);
+/// `skip-next` waits this long for a copy.
+pub const SKIP_FOR: Duration = Duration::from_secs(60);
 const IDLE_FOR: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,14 +77,8 @@ impl Timers {
         self.add(Due::SkipEnded, SKIP_FOR, now);
     }
 
-    /// Call it for each copy before it is recorded. True when this one is to be
-    /// left out.
-    pub fn skips_copy(&mut self, now: SystemTime) -> bool {
-        let Some(place) = self.items.iter().position(|i| i.what == Due::SkipEnded) else {
-            return false;
-        };
-        // The timer may not have run yet, after sleep for one.
-        !self.items.remove(place).wait(now).is_zero()
+    pub fn drop_skip(&mut self) {
+        self.items.retain(|item| item.what != Due::SkipEnded);
     }
 
     /// Call it when a feature has finished some work.
@@ -222,19 +217,14 @@ mod tests {
     }
 
     #[test]
-    fn skip_next_skips_one() {
+    fn a_skip_ends_after_a_minute() {
         let mut timers = Timers::default();
-        assert!(!timers.skips_copy(at(0)));
         timers.skip_next(at(0));
-        assert!(timers.skips_copy(at(59)));
-        assert!(!timers.skips_copy(at(59)));
-        assert_eq!(timers.next(at(59)), None);
-
+        timers.skip_next(at(30));
+        assert_eq!(timers.take(at(89)), []);
+        assert_eq!(timers.take(at(90)), [Due::SkipEnded]);
         timers.skip_next(at(100));
-        assert_eq!(timers.take(at(160)), [Due::SkipEnded]);
-        assert!(!timers.skips_copy(at(160)));
-
-        timers.skip_next(at(200));
-        assert!(!timers.skips_copy(at(260)));
+        timers.drop_skip();
+        assert_eq!(timers.next(at(100)), None);
     }
 }

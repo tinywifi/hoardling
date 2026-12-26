@@ -272,6 +272,14 @@ impl Platform for Fake {
         self.try_to(if on { "pause" } else { "resume" })
     }
 
+    fn set_skipping(&self, text: Option<&str>) -> Result<(), Error> {
+        self.try_to(if text.is_some() {
+            "skip"
+        } else {
+            "stop skipping"
+        })
+    }
+
     fn set_autostart(&self, on: bool) -> Result<(), Error> {
         self.try_to(if on {
             "start at login"

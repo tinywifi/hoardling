@@ -42,7 +42,7 @@ pub type Reopening = Box<dyn FnOnce() -> (Option<Store>, Call) + Send>;
 pub type Look = Box<dyn FnOnce(Option<&Store>) -> Call + Send>;
 
 /// How long after its copy a program can copy it once more and mark it as private then.
-const MARK_WAIT: Duration = Duration::from_millis(500);
+pub(crate) const MARK_WAIT: Duration = Duration::from_millis(500);
 
 /// What a clip held when it was read for a paste after which it goes for good.
 pub struct Wipe {

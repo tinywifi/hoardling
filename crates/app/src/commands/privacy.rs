@@ -7,11 +7,26 @@ use crate::worker::Job;
 use hoardling_core::{ClipId, Error, Store};
 use std::rc::Rc;
 
-pub(super) const COMMANDS: &[Command] = &[Command {
-    id: "wipe-after-paste",
-    applies: some_clip,
-    run: |view, here| wipe_after_paste(view, here),
-}];
+pub(super) const COMMANDS: &[Command] = &[
+    Command {
+        id: "wipe-after-paste",
+        applies: some_clip,
+        run: |view, here| wipe_after_paste(view, here),
+    },
+    Command {
+        id: "skip-next",
+        applies: while_recording,
+        run: |view, _| view.skip_next(),
+    },
+];
+
+fn while_recording(view: &View, _: &Here) -> Applies {
+    if view.is_paused() {
+        Applies::Because("privacy.skip-paused")
+    } else {
+        Applies::Yes
+    }
+}
 
 fn some_clip(_: &View, here: &Here) -> Applies {
     if here.clips.is_empty() {

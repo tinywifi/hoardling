@@ -19,7 +19,7 @@ use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
-use crate::timers::{Due, Timers};
+use crate::timers::{Due, SKIP_FOR, Timers};
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
     ClipRow, Describe, Frame, KeyHint, MainWindow, PickRow, PreviewData, PreviewFile, PreviewKind,
@@ -587,10 +587,53 @@ impl View {
         for what in due {
             match what {
                 Due::ClearClipboard(number) => self.clipboard.clear(number),
-                Due::SkipEnded | Due::Release(_) => {}
+                Due::SkipEnded => {
+                    self.end_skip();
+                    self.tell(&self.lang().say("privacy.skip-ended", &[]));
+                }
+                Due::Release(_) => {}
             }
         }
         self.set_timer();
+    }
+
+    /// Leaves out the next copy, if it comes within a minute from now.
+    pub fn skip_next(&self) {
+        let now = SystemTime::now();
+        let before = self.platform.clipboard().number();
+        self.clipboard.skip_next(before, now + SKIP_FOR);
+        self.timers.borrow_mut().skip_next(now);
+        self.set_timer();
+        let lang = self.lang();
+        // Without a taskbar there is no icon, and the window says it too.
+        let _ = self
+            .platform
+            .set_skipping(Some(&lang.say("privacy.skip-tray", &[])));
+        self.tell(&lang.say("privacy.skip-on", &[]));
+    }
+
+    fn end_skip(&self) {
+        self.clipboard.stop_skipping();
+        self.timers.borrow_mut().drop_skip();
+        self.set_timer();
+        let _ = self.platform.set_skipping(None);
+        self.take_back(&self.lang().say("privacy.skip-on", &[]));
+    }
+
+    fn on_skipped(&self) {
+        // The person can have asked again since.
+        if !self.clipboard.is_skipping() {
+            self.end_skip();
+        }
+        self.tell(&self.lang().say("privacy.skipped", &[]));
+    }
+
+    /// What the footer says while there is nothing else to say.
+    fn standing_notice(&self) -> SharedString {
+        if self.clipboard.is_skipping() {
+            return self.lang().say("privacy.skip-on", &[]).into();
+        }
+        SharedString::default()
     }
 
     /// Something new is on the clipboard, so what was to go before it is gone already.
@@ -775,6 +818,10 @@ impl View {
         if let Some(window) = window {
             if !window.window().is_visible() {
                 window.set_loading(true);
+                let standing = self.standing_notice();
+                if !standing.is_empty() {
+                    self.tell(&standing);
+                }
                 window.set_notice(self.notice.take().into());
             }
             let _ = window.show();
@@ -1252,6 +1299,9 @@ impl View {
         }
         self.clipboard.pause();
         self.keep_clipboard(true);
+        if self.clipboard.is_skipping() {
+            self.end_skip();
+        }
         // It always works: there is only something to stop.
         let _ = self.platform.set_paused(true);
     }
@@ -1412,6 +1462,7 @@ impl View {
                 self.explain(&text, chosen.at, false);
             }
             Done::NotRead(e) => self.tell(&not_read(&e)),
+            Done::Skipped => self.on_skipped(),
             Done::Filled(number) => self.clear_later(number),
             Done::NotCleared(e) => {
                 let why = e.to_string();
@@ -1667,7 +1718,7 @@ impl View {
         if let Some(window) = self.window() {
             let text = window.get_query();
             if let Some(page) = self.page() {
-                window.set_notice("".into());
+                window.set_notice(self.standing_notice());
                 page.typed(self, &window, &text);
                 return self.keys_changed();
             }
@@ -1684,7 +1735,7 @@ impl View {
         self.saying.stop();
         self.refresh();
         if let Some(window) = self.window() {
-            window.set_notice("".into());
+            window.set_notice(self.standing_notice());
             self.show_keys(&window);
         }
     }
@@ -1904,7 +1955,7 @@ impl View {
         self.ticket.set(self.ticket.get() + 1);
         self.saying.stop();
         window.set_selected(at.min(left.saturating_sub(1)) as i32);
-        window.set_notice("".into());
+        window.set_notice(self.standing_notice());
         self.show_keys(&window);
     }
 
@@ -2141,6 +2192,25 @@ mod tests {
     use super::*;
     use crate::settings::Settings;
     use hoardling_sys::fake::Fake;
+
+    #[test]
+    fn a_skip_that_no_copy_has_used_is_over_and_told() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let fake = Fake::default();
+        let view = View::new(Path::new(""), store, loaded, Box::new(fake.clone()), |_| {}).unwrap();
+        view.skip_next();
+        view.do_what_is_due();
+        assert!(view.clipboard.is_skipping());
+        let asked = SystemTime::now() - SKIP_FOR;
+        view.timers.borrow_mut().skip_next(asked);
+        view.do_what_is_due();
+        assert!(!view.clipboard.is_skipping());
+        assert!(fake.calls().ends_with(&["skip", "stop skipping"]));
+        let said = "The minute is over, so copies are recorded again.";
+        assert_eq!(*view.notice.borrow(), said);
+    }
 
     #[test]
     fn a_late_paste_that_fails_leaves_the_window_closed() {

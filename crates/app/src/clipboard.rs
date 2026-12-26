@@ -1,13 +1,13 @@
 use crate::recording::Recording;
-use crate::worker::{Job, Wipe};
+use crate::worker::{Job, MARK_WAIT, Wipe};
 use hoardling_core::{Format, Source, Wanted};
-use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target};
+use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target, may_be_same_program};
 use std::cell::{Cell, RefCell};
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{io, thread};
 
 const TRIES: u32 = 5;
@@ -60,6 +60,8 @@ pub enum Done {
     Filled(i64),
     /// What was to go from the clipboard is still there.
     NotCleared(Error),
+    /// The copy that `Requests::skip_next` was for has come.
+    Skipped,
     /// A change was looked at, and no copy came out of it.
     NoCopy {
         /// Its number, from before the read.
@@ -90,6 +92,14 @@ struct Shared {
     handled: Mutex<i64>,
     /// The number of the last copy that a rule or a pause has left out.
     left_out: AtomicI64,
+    skip: Mutex<Option<Skip>>,
+}
+
+/// The person does not want the next copy.
+struct Skip {
+    until: SystemTime,
+    /// The number of what was there when they said so.
+    before: i64,
 }
 
 impl Requests {
@@ -131,6 +141,24 @@ impl Requests {
     /// Also for a read that is under way.
     pub fn set_recording(&self, recording: Arc<Recording>) {
         *lock(&self.shared.recording) = recording;
+    }
+
+    /// Leaves out the copy that takes the place of the one with the number `before`, if it comes until
+    /// then.
+    pub fn skip_next(&self, before: i64, until: SystemTime) {
+        let mut skip = lock(&self.shared.skip);
+        // A copy that nobody has looked at yet can have come since they asked the last time.
+        let running = skip.take_if(|skip| SystemTime::now() < skip.until);
+        let before = running.map_or(before, |skip| skip.before);
+        *skip = Some(Skip { until, before });
+    }
+
+    pub fn stop_skipping(&self) {
+        lock(&self.shared.skip).take();
+    }
+
+    pub fn is_skipping(&self) -> bool {
+        lock(&self.shared.skip).is_some()
     }
 
     /// Comes when the window opens. A paste that is still on its way would take the keyboard from
@@ -180,6 +208,7 @@ pub fn spawn(
         recording: Mutex::new(recording),
         handled: Mutex::default(),
         left_out: AtomicI64::default(),
+        skip: Mutex::default(),
     });
     let turn = Turn {
         clipboard,
@@ -188,6 +217,7 @@ pub fn spawn(
         done,
         looked_at: 0,
         incomplete: 0,
+        skipped: None,
     };
     thread::Builder::new()
         .name("clipboard".into())
@@ -210,6 +240,8 @@ struct Turn<F> {
     /// The number of a copy that could not be read, or not as a whole. If its program delivers it
     /// later, that is a second chance.
     incomplete: i64,
+    /// When a copy was skipped last, and an app that can have made it.
+    skipped: Option<(Instant, Source)>,
 }
 
 impl<F: Fn(Done)> Turn<F> {
@@ -267,10 +299,15 @@ impl<F: Fn(Done)> Turn<F> {
         let recording = lock(&self.shared.recording).clone();
         let refused = RefCell::new(None);
         let is_filled = Cell::new(false);
+        let skipped = RefCell::new(None);
         // A read goes on to a newer copy if there is one, so this can be about another copy than at
         // first, and one that was made during a pause.
         let want = |source: &Source| {
             is_filled.set(true);
+            let skips = self.skips(source);
+            if skips {
+                skipped.replace(Some(source.clone()));
+            }
             if source.private {
                 refused.take();
                 // On macOS a mark does not raise the number, so it belongs to what we have seen already.
@@ -282,14 +319,16 @@ impl<F: Fn(Done)> Turn<F> {
                 return Wanted::Nothing { rule };
             }
             let is_paused = paused_since() || recording.is_paused();
-            let wanted = if is_paused {
+            let wanted = if is_paused || skips {
                 let rule = String::new();
                 Wanted::Nothing { rule }
             } else {
                 recording.rules().before_reading(source)
             };
             refused.replace(match &wanted {
-                Wanted::Nothing { rule } if !is_paused => Some(recording.left_out(rule, source)),
+                Wanted::Nothing { rule } if !is_paused && !skips => {
+                    Some(recording.left_out(rule, source))
+                }
                 _ => None,
             });
             wanted
@@ -329,9 +368,15 @@ impl<F: Fn(Done)> Turn<F> {
             Ok(None) => {
                 self.looked_at = number;
                 let rule = refused.take();
-                if rule.is_some() {
+                let skipped = skipped.take();
+                if rule.is_some() || skipped.is_some() {
                     self.shared.left_out.store(number, Ordering::SeqCst);
                     self.incomplete = 0;
+                }
+                let used = skipped.filter(|_| lock(&self.shared.skip).take().is_some());
+                if let Some(source) = used {
+                    self.skipped = Some((began, source));
+                    (self.done)(Done::Skipped);
                 }
                 if is_filled.get() {
                     (self.done)(Done::Filled(number));
@@ -360,6 +405,17 @@ impl<F: Fn(Done)> Turn<F> {
     fn stays_left_out(&self) -> bool {
         self.is_there(self.shared.left_out.load(Ordering::SeqCst))
             && !self.is_there(self.incomplete)
+    }
+
+    /// Whether the person does not want this copy. Some programs write one twice, and the second time
+    /// it is still the same.
+    fn skips(&self, source: &Source) -> bool {
+        let is_again = |(at, by): &(Instant, Source)| {
+            at.elapsed() <= MARK_WAIT && may_be_same_program(by, source)
+        };
+        let is_meant = |skip: &Skip| SystemTime::now() < skip.until && !self.is_there(skip.before);
+        self.skipped.as_ref().is_some_and(is_again)
+            || lock(&self.shared.skip).as_ref().is_some_and(is_meant)
     }
 
     /// Whether the clipboard still holds the copy with this number.
@@ -1223,5 +1279,120 @@ mod tests {
                 .recv_timeout(Duration::from_millis(300))
                 .is_err()
         );
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn skip(desk: &Desk) {
+        let until = SystemTime::now() + MINUTE;
+        desk.requests.skip_next(desk.fake.number(), until);
+    }
+
+    fn was_skipped(desk: &Desk) -> bool {
+        let done: Vec<Done> = desk.done.try_iter().collect();
+        done.iter().any(|done| matches!(done, Done::Skipped))
+    }
+
+    #[test]
+    fn skip_next_skips_one() {
+        let desk = desk();
+        // Its event comes only after the person has asked.
+        copy(&desk.fake, "one", "Mail");
+        skip(&desk);
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        // The same copy once more, however its number changes, and our own.
+        assert_eq!(desk.read(), None);
+        desk.fake.deliver();
+        assert_eq!(desk.read(), None);
+        assert!(!was_skipped(&desk) && desk.requests.is_skipping());
+
+        copy(&desk.fake, "secret", "Mail");
+        assert_eq!(desk.read(), None);
+        assert!(was_skipped(&desk) && !desk.requests.is_skipping());
+        // Its program has only delivered it now.
+        desk.fake.deliver();
+        assert_eq!(desk.read(), None);
+        copy(&desk.fake, "two", "Notes");
+        assert_eq!(desk.read().as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn our_own_copy_uses_up_no_skip() {
+        let desk = desk();
+        skip(&desk);
+        assert!(matches!(desk.paste_from(0), Done::Pasted(..)));
+        assert_eq!(desk.read(), None);
+        assert!(desk.requests.is_skipping());
+        copy(&desk.fake, "secret", "Mail");
+        assert_eq!(desk.read(), None);
+        assert!(was_skipped(&desk));
+    }
+
+    #[test]
+    fn a_copy_that_is_written_twice_is_skipped_as_one() {
+        let desk = desk();
+        skip(&desk);
+        copy(&desk.fake, "secret", "Mail");
+        desk.requests.read();
+        assert!(matches!(desk.next(), Done::Skipped));
+        assert!(matches!(desk.next(), Done::NoCopy { .. }));
+        copy(&desk.fake, "secret", "Mail");
+        desk.requests.read();
+        assert!(matches!(desk.next(), Done::NoCopy { rule: None, .. }));
+        // Another program does not take part in it.
+        copy(&desk.fake, "one", "Notes");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn a_copy_that_is_left_out_anyway_uses_up_the_skip() {
+        let vault = Source {
+            program: Some("Vault".into()),
+            ..Source::default()
+        };
+        let private = |desk: &Desk| desk.fake.mark_private(vec![vault.clone()]);
+        let by_a_rule = |desk: &Desk| copy(&desk.fake, "secret", "Vault");
+        let ways: [&dyn Fn(&Desk); 2] = [&private, &by_a_rule];
+        for copies in ways {
+            let desk = desk();
+            skip(&desk);
+            copies(&desk);
+            desk.requests.read();
+            assert!(matches!(desk.next(), Done::Skipped));
+            assert!(matches!(desk.next(), Done::NoCopy { rule: None, .. }));
+            let _ = desk.jobs.try_iter().count();
+            copy(&desk.fake, "one", "Mail");
+            assert_eq!(desk.read().as_deref(), Some("one"));
+        }
+    }
+
+    #[test]
+    fn a_skip_is_over_after_its_time_even_if_nobody_has_ended_it() {
+        let desk = desk();
+        desk.requests.skip_next(0, SystemTime::now());
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        skip(&desk);
+        desk.requests.stop_skipping();
+        copy(&desk.fake, "two", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn asking_again_does_not_let_a_copy_in_that_is_on_its_way() {
+        let desk = desk();
+        skip(&desk);
+        copy(&desk.fake, "secret", "Mail");
+        skip(&desk);
+        assert_eq!(desk.read(), None);
+        assert!(was_skipped(&desk) && !desk.requests.is_skipping());
+        // Over is over, whatever was copied since.
+        desk.requests
+            .skip_next(desk.fake.number(), SystemTime::now());
+        copy(&desk.fake, "one", "Notes");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        skip(&desk);
+        assert_eq!(desk.read(), None);
+        assert!(desk.requests.is_skipping());
     }
 }

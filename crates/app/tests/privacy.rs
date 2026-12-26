@@ -351,3 +351,44 @@ fn wipe_happens_after_sleep() {
     app.view.on_woke();
     app.until("the clearing", is_emptied);
 }
+
+const SKIPS: &str = "The next copy is left out, if it comes within a minute.";
+
+#[test]
+fn skip_next_is_told_in_the_window_and_on_the_tray() {
+    let app = App::open_with(&["one"]);
+    assert_eq!(run(&app, "skip-next"), SKIPS);
+    assert!(app.fake.calls().ends_with(&["skip"]));
+    // It goes on while the person looks for something.
+    app.press('o');
+    assert_eq!(notice(&app), SKIPS);
+    app.view.close();
+    show(&app);
+    assert_eq!(notice(&app), SKIPS);
+
+    app.copy("secret");
+    app.until("the end of it", |app| notice(app) != SKIPS);
+    assert_eq!(notice(&app), "The last copy was left out, as you asked.");
+    assert_eq!(app.calls("skip").last(), Some(&"stop skipping"));
+    app.view.close();
+    show(&app);
+    assert_eq!(notice(&app), "");
+    // Until then it could be the same copy once more.
+    thread::sleep(Duration::from_millis(600));
+    app.copy("two");
+    app.until("the next copy", |app| app.lines() == ["two", "one"]);
+}
+
+#[test]
+fn a_pause_ends_a_skip_and_refuses_the_next() {
+    let app = App::open_with(&["one"]);
+    run(&app, "skip-next");
+    app.view.pause(true);
+    assert_eq!(notice(&app), "");
+    assert_eq!(app.calls("skip"), ["stop skipping", "pause"]);
+    let said = run(&app, "skip-next");
+    assert!(said.starts_with("Nothing is recorded during a pause"));
+    app.resume();
+    app.copy("two");
+    app.until("the copy", |app| app.lines() == ["two", "one"]);
+}

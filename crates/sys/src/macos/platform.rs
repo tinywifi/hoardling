@@ -102,6 +102,10 @@ impl Platform for Mac {
         Ok(())
     }
 
+    fn set_skipping(&self, text: Option<&str>) -> Result<(), Error> {
+        self.shell.set_skipping(text)
+    }
+
     fn set_autostart(&self, on: bool) -> Result<(), Error> {
         autostart::set(on)
     }
