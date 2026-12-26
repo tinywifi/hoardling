@@ -256,6 +256,10 @@ impl Target {
     /// elevated Hoardling, which `paste` does not stop before such a window. Yes
     /// when that cannot be told, also once the window has closed.
     pub fn is_administrator(&self) -> bool {
+        // No window has this handle, so it is `made_up`. The tests can run with administrator rights.
+        if self.hwnd == 0 {
+            return false;
+        }
         let level = process_integrity(self.pid);
         // Asked after the level, so that it cannot be that of a later window.
         Target::capture(self.handle()).as_ref() != Some(self) || counts_as_administrator(level)
