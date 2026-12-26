@@ -1222,7 +1222,13 @@ fn the_selection_keeps_clear_of_both_edges() {
             .find(|row| row.accessible_item_selected() == Some(true));
         let row = row.unwrap_or_else(|| panic!("{index} is not built"));
         let at = row.absolute_position().y;
-        assert!(at >= top + 8.0, "{index} at {at}, the list at {top}");
+        // Sheet keeps the gap above the viewport so even a partial row clears search.
+        let field = ElementHandle::find_by_element_id(&fixture.window, "SheetSearch::field")
+            .next()
+            .unwrap();
+        assert!(at >= field.absolute_position().y + field.size().height + 4.0);
+        let inset = if index == 0 { 0.0 } else { 8.0 };
+        assert!(at >= top + inset, "{index} at {at}, the list at {top}");
         let end = at + row.size().height;
         assert!(
             end <= bottom - 8.0,
