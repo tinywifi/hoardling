@@ -66,7 +66,7 @@ fn until_told(app: &App, words: &str) {
 /// Reads the marked picture. The text in it is what is sent, and whether it was cancelled is what
 /// comes back.
 fn read_slowly(app: &App) -> (Sender<&'static str>, Receiver<bool>) {
-    let (tell, text) = mpsc::channel();
+    let (tell, text) = mpsc::channel::<&str>();
     let (say, cancelled) = mpsc::channel();
     app.view
         .read_picture(&app.view.marked(), move |png, cancel: &AtomicBool| {

@@ -167,7 +167,7 @@ impl View {
             let added = add_text(store, picture, &clip);
             Box::new(move |view| {
                 match added {
-                    Ok(Some(Added::New(_) | Added::Moved(_))) => {
+                    Ok(Some(Added::New(_) | Added::Moved(_) | Added::Restored(_))) => {
                         view.tell(&view.lang().say("images.text-saved", &[]));
                     }
                     Ok(Some(Added::TooLarge)) => view.tell(&not_saved),
@@ -246,7 +246,7 @@ fn add_text(
         return Ok(None);
     }
     let added = store.add(&clip.capture)?;
-    // A clip that was there already keeps the title that the person knows.
+    // A clip that was there already, or was deleted, keeps the title that the person knows.
     if let Added::New(id) = added {
         store.set_title(id, clip.title.as_deref())?;
     }
