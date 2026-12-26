@@ -696,6 +696,7 @@ impl View {
             if settings.hide_text {
                 self.take_text_away();
             }
+            self.name_owners_again();
         }
         if let Some(window) = self.window() {
             self.show_keys(&window);
@@ -2744,6 +2745,7 @@ impl View {
             lang: self.lang(),
             shows: Shows::of(self.loaded.borrow().settings.look),
             slips: self.shows_slips(),
+            hides: self.loaded.borrow().settings.hide_text,
             pictures: self.pictures.clone(),
         }
     }

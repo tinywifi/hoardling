@@ -599,3 +599,108 @@ fn text_is_hidden_when_the_settings_screen_is_left() {
     app.view.go(Screen::Clips, "");
     app.until("the hidden row", |app| app.lines() == ["corr…"]);
 }
+
+/// A picture without a single clear point.
+fn picture() -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, 40, 30);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[200; 40 * 30 * 3]).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
+#[test]
+fn no_look_shows_hidden_text_or_pictures() {
+    let secrets = ["horse", "tulip", "secret", "bank", "ff8800"];
+    for look in Look::ALL {
+        let mut store = Store::in_memory().unwrap();
+        for text in [
+            "correct horse battery\nthe secret second line",
+            "https://bank.example/tulip",
+            "#ff8800",
+        ] {
+            store.add(&capture(text)).unwrap();
+        }
+        let files = "file:///home/tulips.txt\r\nfile:///home/horses.txt";
+        for (name, data) in [
+            ("text/uri-list", files.as_bytes().to_vec()),
+            ("image/png", picture()),
+        ] {
+            let mut clip = capture("");
+            clip.formats = vec![format(name, "")];
+            clip.formats[0].data = data;
+            store.add(&clip).unwrap();
+        }
+        let settings = Settings {
+            look,
+            paper_slips: true,
+            ..hidden()
+        };
+        let app = App::with(store, settings.clone());
+        show(&app);
+        let check = |app: &App, hides: bool| {
+            app.until("the rows", |app| app.lines().len() == 5);
+            let mut has_picture = false;
+            let mut words = String::new();
+            for at in 0..5 {
+                app.select(at);
+                app.wait();
+                let rows = app.window().get_rows();
+                for row in rows.iter() {
+                    let line = [&row.line, &row.second, &row.host].map(SharedString::as_str);
+                    words += &line.join("\n");
+                    words += &row.files.iter().collect::<Vec<_>>().join("\n");
+                    let points = row.thumbnail.to_rgba8();
+                    has_picture |= points.is_some_and(|all| all.as_bytes().iter().any(|b| *b > 0));
+                    has_picture |= row.colour.alpha() > 0;
+                }
+                let preview = app.window().get_preview();
+                has_picture |= preview.image.size().width > 0;
+                words += &preview.text;
+                words += &spoken(app);
+            }
+            let seen = secrets.iter().filter(|secret| words.contains(**secret));
+            assert_eq!(seen.count() > 0, !hides, "{look:?}: {words}");
+            assert_eq!(has_picture, !hides, "{look:?}");
+        };
+        check(&app, true);
+        // A search tells nothing of it either.
+        app.type_text("second");
+        app.until("the match", |app| app.lines() == ["corr…"]);
+        let words = spoken(&app);
+        assert!(secrets.iter().all(|secret| !words.contains(secret)));
+        app.press(Key::Escape);
+        let shown = Settings {
+            hide_text: false,
+            ..settings
+        };
+        app.view.change_settings(shown);
+        check(&app, false);
+    }
+}
+
+#[test]
+fn a_clip_with_a_hotkey_is_named_without_its_text() {
+    let (app, ..) = app_on_file(&["correct horse battery"], hidden());
+    let id = first_id(&app);
+    ask(&app, move |store| {
+        let key = HotkeyTarget::Clip(id);
+        store.set_hotkey(key, Some("Ctrl+Alt+K")).unwrap();
+    });
+    app.view.go(Screen::Keys, "");
+    app.view.follow(News::Clips);
+    let is_named = |app: &App, name: &str| {
+        let window = app.window();
+        let rows = window.global::<KeyList>().get_rows();
+        rows.iter().any(|row| row.help.label.contains(name))
+    };
+    app.until("its name", |app| is_named(app, "corr…"));
+    assert!(!is_named(&app, "correct horse battery"));
+    app.view.change_settings(sheet());
+    app.until("its text", |app| is_named(app, "correct horse battery"));
+    app.view.change_settings(hidden());
+    assert!(!is_named(&app, "correct horse battery"));
+    app.until("its name", |app| is_named(app, "corr…"));
+}

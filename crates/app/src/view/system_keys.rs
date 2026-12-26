@@ -9,6 +9,7 @@ use crate::hotkeys::{self, Hotkeys, Press, Problem, Refusal, Slot, System, Targe
 use crate::keymap::window_warning;
 use crate::lang::Lang;
 use crate::notice_queue::Cause;
+use crate::preview::hidden_line;
 use crate::screens::News;
 use crate::screens::keys::Keys;
 use crate::settings::{CommandHotkey, Settings};
@@ -31,10 +32,10 @@ pub struct Owner {
 
 impl Owner {
     /// For a clip that is to get one.
-    pub(crate) fn of_clip(clip: &Row) -> Owner {
+    pub(crate) fn of_clip(clip: &Row, hides: bool) -> Owner {
         Owner {
             target: Target::Clip(clip.id),
-            title: title(clip),
+            title: title(clip, hides),
             keys: String::new(),
         }
     }
@@ -187,8 +188,9 @@ impl View {
             return;
         }
         let changes = self.system_keys.changes.get();
+        let hides = self.settings().hide_text;
         self.send(Job::Read(Box::new(move |store| {
-            let found = store.map(owners);
+            let found = store.map(|store| owners(store, hides));
             Box::new(move |view| {
                 let is_new = changes == view.system_keys.changes.get();
                 // A history that cannot be read is told of by the list.
@@ -215,6 +217,15 @@ impl View {
         if let Some(page) = self.find_page::<Keys>(|_| true) {
             page.forget(self);
         }
+    }
+
+    /// The clips are to be hidden or shown from now on.
+    pub(super) fn name_owners_again(&self) {
+        // What is on its way still has the names from before.
+        let changes = &self.system_keys.changes;
+        changes.set(changes.get() + 1);
+        self.forget_titles();
+        self.look_up_owners();
     }
 
     /// The clips and groups that have a hotkey.
@@ -499,7 +510,7 @@ impl View {
     }
 }
 
-fn owners(store: &Store) -> Result<Vec<Owner>, hoardling_core::Error> {
+fn owners(store: &Store, hides: bool) -> Result<Vec<Owner>, hoardling_core::Error> {
     let hotkeys = store.hotkeys()?;
     if hotkeys.is_empty() {
         return Ok(Vec::new());
@@ -508,7 +519,7 @@ fn owners(store: &Store) -> Result<Vec<Owner>, hoardling_core::Error> {
     let mut owners = Vec::new();
     for (keys, owner) in hotkeys {
         let title = match owner {
-            HotkeyTarget::Clip(id) => store.row(id)?.map(|row| title(&row)),
+            HotkeyTarget::Clip(id) => store.row(id)?.map(|row| title(&row, hides)),
             HotkeyTarget::Group(id) => {
                 let group = groups.iter().find(|group| group.id == id);
                 group.map(|group| group.name.clone())
@@ -541,8 +552,11 @@ fn set_command(hotkeys: &mut Vec<CommandHotkey>, id: &str, keys: Option<String>)
 }
 
 /// What a sentence calls a clip.
-fn title(row: &Row) -> String {
+fn title(row: &Row, hides: bool) -> String {
     const MOST: usize = 40;
+    if hides {
+        return hidden_line(row);
+    }
     if let Some(title) = &row.title {
         return title.clone();
     }
