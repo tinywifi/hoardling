@@ -736,8 +736,7 @@ fn typing_narrows_the_settings_and_says_where_they_belong() {
             .all(|e| e.accessible_item_selected() != Some(true))
     );
     let found = fixture.left();
-    let found: Vec<_> = found.iter().filter(|s| s.found).map(|s| s.id).collect();
-    assert_eq!(found.len(), {
+    assert_eq!(found.iter().filter(|s| s.found).count(), {
         let mut sections: Vec<_> = fixture.headings();
         sections
             .iter_mut()
