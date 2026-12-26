@@ -288,10 +288,12 @@ component Tool inherits Described {
                 // Where there is no room for all of them, the last one gives way.
                 min-width: self.last ? 0px : piece.preferred-width;
                 if part.found: Rectangle {
-                    height: 17px;
-                    border-radius: 2px;
+                    property <bool> underline: Theme.hc || (root.strong && Theme.underline-on-accent);
+                    y: self.underline ? (parent.height + piece.preferred-height) / 2 - 2px : (parent.height - self.height) / 2;
+                    height: self.underline ? 2px : 17px;
+                    border-radius: self.underline ? 0px : 2px;
                     // Away from the colour of the letters, light or dark.
-                    background: root.strong ? Theme.found-on-accent : root.chosen ? Theme.surface : Theme.marked;
+                    background: root.strong ? Theme.found-on-accent : Theme.hc ? Theme.found : root.chosen ? Theme.surface : Theme.marked;
                 }
 
                 piece := Text {

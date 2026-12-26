@@ -166,6 +166,7 @@ component Entry inherits Rectangle {
         font-size: line.font-size;
         font-weight: line.font-weight;
         cut: line.preferred-width > line.width;
+        on-accent: root.lit;
         ink: Theme.match;
         hit-ink: Theme.on-match;
         z: 1;
@@ -655,8 +656,8 @@ export component WorkbenchPage inherits Rectangle {
                 leading: self.reading-size * 1.2;
                 ink: Theme.on-accent;
                 ground: Theme.accent;
-                hit: Theme.match;
-                hit-ink: Theme.on-match;
+                hit: Theme.underline-on-accent ? Theme.found-on-accent : Theme.match;
+                hit-ink: Theme.underline-on-accent ? Theme.accent : Theme.on-match;
                 data: root.several ? {} : Clips.preview;
             }
         }

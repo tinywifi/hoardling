@@ -1584,6 +1584,34 @@ fn near(a: f32, b: f32) -> bool {
 }
 
 #[test]
+fn high_contrast_underlines_matches_in_every_list() {
+    let fixture = Fixture::new(clips(2));
+    let theme = fixture.window.global::<Theme>();
+    fixture.window.set_selected(0);
+    for look in hoardling::settings::Look::ALL {
+        hoardling::themes::apply(
+            &fixture.window,
+            &hoardling::settings::Settings {
+                look,
+                ..Default::default()
+            },
+        );
+        theme.set_hc(true);
+        let mut rows = clips(2);
+        for row in &mut rows {
+            row.matches = spans(&row.line, &[0..2, 3..4]);
+        }
+        fixture.set_rows(rows);
+        let marks: Vec<_> =
+            ElementHandle::find_by_element_id(&fixture.window, "Found::mark").collect();
+        assert!(!marks.is_empty(), "{look:?}");
+        for mark in marks {
+            assert_eq!(mark.size().height, 2.0, "{look:?}");
+        }
+    }
+}
+
+#[test]
 fn matches_are_marked_in_the_rows() {
     let fixture = Fixture::new(Vec::new());
     let of = |line: &str, part: &str| {
@@ -2121,12 +2149,18 @@ fn the_shared_parts_keep_their_contrast_in_every_look() {
                 for ground in [t.get_sheet(), t.get_list(), t.get_hover()] {
                     passes(t.get_danger(), ground, 4.5);
                 }
-                for ground in [t.get_found(), t.get_found_on_marked(), t.get_refused()] {
-                    passes(t.get_text(), ground, 4.5);
+                passes(t.get_text(), t.get_refused(), 4.5);
+                if high {
+                    passes(t.get_found(), t.get_sheet(), 4.5);
+                    passes(t.get_found_on_marked(), t.get_marked(), 4.5);
+                    passes(t.get_found_on_accent(), t.get_selected(), 4.5);
+                } else {
+                    passes(t.get_text(), t.get_found(), 4.5);
+                    passes(t.get_text(), t.get_found_on_marked(), 4.5);
+                    passes(t.get_on_accent(), t.get_found_on_accent(), 4.5);
                 }
                 passes(t.get_on_match(), t.get_match(), 4.5);
                 passes(t.get_on_accent(), t.get_accent(), 4.5);
-                passes(t.get_on_accent(), t.get_found_on_accent(), 4.5);
                 passes(t.get_on_selected(), t.get_selected(), 4.5);
                 passes(t.get_mark(), t.get_sheet(), 3.0);
                 passes(
@@ -2279,6 +2313,7 @@ fn version_one_files_keep_their_colours_over_each_look() {
             assert_ne!(t.get_accent(), t.get_dye());
             let row = t.get_row();
             assert_eq!(t.get_selected(), t.get_accent());
+            assert!(contrast(t.get_found_on_accent(), t.get_selected()) >= 4.5);
             assert!(!t.get_bookmark());
             if name == "night" {
                 assert_eq!(t.get_sheet(), Color::from_rgb_u8(16, 24, 32));

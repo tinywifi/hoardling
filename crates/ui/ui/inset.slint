@@ -133,6 +133,7 @@ export component InsetEntry inherits Rectangle {
             font-family: line.font-family;
             font-size: line.font-size;
             cut: line.preferred-width > line.width;
+            on-accent: root.selected;
             ink: root.selected ? Theme.found-on-accent : root.data.marked ? Theme.found-on-marked : Theme.found;
         }
         line := Label {
@@ -500,10 +501,11 @@ export component InsetBody inherits Rectangle {
             }
             for hit in i < Commands.rows.length && Commands.rows[i].label == item.action ? Commands.rows[i].hits : []: Rectangle {
                 x: name.x + upto.preferred-width - part.preferred-width;
-                y: (Theme.row - self.height) / 2;
+                property <bool> underline: Theme.hc || (option.active && Theme.underline-on-accent);
+                y: self.underline ? (Theme.row + part.preferred-height) / 2 - 2px : (Theme.row - self.height) / 2;
                 width: min(part.preferred-width, max(0px, name.x + name.width - self.x));
-                height: part.preferred-height;
-                border-radius: 2px;
+                height: self.underline ? 2px : part.preferred-height;
+                border-radius: self.underline ? 0px : 2px;
                 background: option.active ? Theme.found-on-accent : Theme.match;
                 upto := Label { visible: false; text: hit.upto; }
                 part := Label { visible: false; text: hit.text; }

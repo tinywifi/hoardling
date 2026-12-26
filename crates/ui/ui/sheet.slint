@@ -172,7 +172,8 @@ component SheetRow inherits Rectangle {
         font-family: title.font-family;
         spans: root.data.matches;
         cut: title.preferred-width > title.width;
-        ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : root.data.pinned ? Theme.found-on-marked : Theme.found;
+        on-accent: root.selected && !Theme.bookmark;
+        ink: self.on-accent ? Theme.found-on-accent : root.data.pinned ? Theme.found-on-marked : Theme.found;
     }
     title := Label {
         x: root.left + root.slot + 6px;

@@ -146,9 +146,11 @@ export global Theme {
     out property <color> surface: sheet;
     out property <color> wrong: danger;
     out property <color> refused: hc || custom ? marked : dark ? #6b2a30 : #f4c3c3;
-    out property <color> found: hc ? sheet : !custom && dark && (workbench || look == LookName.glide || look == LookName.still) ? marked : match;
+    // Use the known legible ink as an underline when there is no separate match pair.
+    out property <bool> underline-on-accent: hc || custom;
+    out property <color> found: hc ? text : !custom && dark && (workbench || look == LookName.glide || look == LookName.still) ? marked : match;
     out property <color> found-on-marked: custom ? file.found-on-marked : found;
-    out property <color> found-on-accent: hc || custom ? accent
+    out property <color> found-on-accent: underline-on-accent ? on-accent
         : accent.mix(on-accent.to-hsv().value > 0.5 ? #000000 : #ffffff, 70%);
     out property <int> on-accent-weight: dark && !menu && !workbench ? 400 : 600;
 
