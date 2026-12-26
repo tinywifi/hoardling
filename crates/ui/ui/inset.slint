@@ -615,8 +615,8 @@ export component InsetBar inherits Rectangle {
     property <length> unit: 1px * Theme.scale;
     property <length> room: main.x - 4 * unit;
     property <length> target: room < 174 * unit ? 28 * unit : 32 * unit;
-    property <bool> tools: !Clips.question && room >= field-x + 2 * target + (query.is-empty ? 4 : 36) * unit + total.width;
-    property <length> tools-x: min(max(128 * unit, field-x + 42 * unit + total.width), room - 2 * target);
+    property <bool> tools: !Clips.question && room >= field-x + 2 * target + (query.is-empty ? 4 : 82) * unit + total.width;
+    property <length> tools-x: min(max(field-x + 82 * unit + total.width, room - 2 * target - 12 * unit), room - 2 * target);
     out property <length> field-x: 38 * unit;
     out property <length> field-end: (tools ? tools-x : room) - total.width;
     property <length> extra: max(0, ceil((main.needed - 40 * unit) / Theme.row)) * Theme.row;
@@ -652,7 +652,7 @@ export component InsetBar inherits Rectangle {
     }
     total := QuietLabel {
         x: root.field-end;
-        width: self.text.is-empty ? 0px : min(self.preferred-width + 10 * root.unit, max(0px, root.room - root.field-x - 40 * root.unit));
+        width: self.text.is-empty ? 0px : min(self.preferred-width + 10 * root.unit, max(0px, root.room - root.field-x - 80 * root.unit));
         text: Clips.count;
         horizontal-alignment: right;
     }
