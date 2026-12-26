@@ -1254,6 +1254,8 @@ impl View {
         if was_open && self.page().is_none() {
             // It may have been open for hours, and the rows tell how old they are.
             self.refresh();
+            // On a page it can be the question of a paste that still has to come.
+            self.clipboard.opened();
         }
         if !was_open {
             self.settling.stop();
@@ -3280,8 +3282,9 @@ impl View {
         if since == Some("other-history") {
             return since;
         }
-        // It opens again only after it was closed.
-        if aim.here && (since.is_some() || !self.is_open()) {
+        // One that does not stay opens again only after it was closed.
+        let stays = self.loaded.borrow().settings.stay_open;
+        if aim.here && (since.is_some() && !stays || !self.is_open()) {
             return Some("closed");
         }
         let is_moved = !anywhere && self.paste_target() != aim.target;
