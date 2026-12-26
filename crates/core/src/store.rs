@@ -1003,6 +1003,8 @@ impl Store {
     /// says no. That is so once `compact` was [`CleanUp::Done`] or
     /// [`CleanUp::Damaged`], if nothing was deleted since. After an update that has
     /// changed the search index it says yes too, until `compact` has made that again.
+    /// In a history that [`Store::is_damaged`] it says no although pieces of deleted
+    /// text can still be in the search index that was given up.
     pub fn holds_deleted_text(&self) -> Result<bool, Error> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM clips WHERE deleted_at IS NOT NULL)

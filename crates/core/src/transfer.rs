@@ -243,7 +243,8 @@ impl Store {
     ///
     /// What a person has deleted must not stay in a backup for months. So this is
     /// refused with [`Error::HoldsDeletedText`] for as long as
-    /// [`Store::holds_deleted_text`] says yes.
+    /// [`Store::holds_deleted_text`] says yes. A backup of a history that
+    /// [`Store::is_damaged`] can still hold pieces of deleted text, so tell the person.
     ///
     /// After an error `to` is as it was before. A full disk is `StorageFull` once
     /// the error is made an [`io::Error`]. Two backups in this program wait for each
@@ -611,7 +612,9 @@ pub enum Unlock<'a> {
 /// The backup is copied first, and checked like [`check_backup`] does. After an
 /// error the history is still in its place, or [`Store::open`] puts one there. It can
 /// also be that the old one has its new name already: look for a `<name>.kept-<ms>`
-/// that was not there before, and tell the person.
+/// that was not there before, and tell the person. That goes for [`Error::StillOpen`]
+/// too: a start that looked for a restore just before this one began can have made a
+/// new, empty history meanwhile.
 ///
 /// An encrypted backup needs its key file beside it. What opens the backup opens the
 /// history from then on, so tell the person which password counts. A key file in
