@@ -410,6 +410,9 @@ impl View {
         if loaded.settings.win_v {
             keys.push(WIN_V);
         }
+        if !loaded.settings.tray_icon {
+            self.show_tray_icon(false);
+        }
         drop(loaded);
         self.missing_keys.replace(keys);
         self.set_missing_keys();
@@ -691,11 +694,13 @@ impl View {
     }
 
     /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
-    /// so, the icon in the tray has its mark, and the window tells the reason once it opens. `show`
-    /// is `notice::show`, which a Mac allows on no thread but the main one.
+    /// so, the icon in the tray has its mark, and the window tells the reason once it opens. Without
+    /// the icon it opens at once. `show` is `notice::show`, which a Mac allows on no thread but the
+    /// main one.
     pub fn start_hidden(self: &Rc<Self>, show: impl FnOnce(&str) -> Result<(), Error>) {
-        let is_told =
-            !self.is_paused() || show(&self.lang().say("screens.not-recording", &[])).is_ok();
+        let has_icon = self.settings().tray_icon;
+        let is_told = !self.is_paused()
+            || (has_icon && show(&self.lang().say("screens.not-recording", &[])).is_ok());
         if !is_told {
             self.open();
         }

@@ -2034,6 +2034,10 @@ make = "anlegen"
 delete = "löschen"
 back = "zurück"
 
+[say.system]
+icon-not-hidden = "Das Symbol im Infobereich ließ sich nicht ausblenden: {reason}"
+icon-not-shown = "Das Symbol im Infobereich ließ sich nicht einblenden: {reason}"
+
 [say.status]
 title = "Status"
 all-well = "Alles funktioniert."

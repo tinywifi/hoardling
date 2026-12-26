@@ -1388,6 +1388,10 @@ make = "make"
 delete = "delete"
 back = "back"
 
+[say.system]
+icon-not-hidden = "The tray icon could not be hidden: {reason}"
+icon-not-shown = "The tray icon could not be shown: {reason}"
+
 # The screen that says what works and what does not.
 [say.status]
 title = "Status"

@@ -1,4 +1,4 @@
-//! What the system has to follow when a setting changes: administrator rights.
+//! What the system has to follow when a setting changes: administrator rights and the tray icon.
 
 mod desk;
 
@@ -6,6 +6,7 @@ use desk::*;
 use hoardling::settings::Settings;
 use hoardling::startup::{Prompt, Rights, WATCH_NEW};
 use hoardling_core::Store;
+use hoardling_sys::fake::Fake;
 use i_slint_backend_testing::mock_elapsed_time;
 use std::fs;
 use std::time::Duration;
@@ -158,4 +159,43 @@ fn a_change_of_something_else_asks_for_no_rights() {
     assert!(app.view.change_settings(settings));
     app.wait();
     assert!(!asked(&app));
+}
+
+#[test]
+fn a_hidden_icon_is_hidden_from_the_start_and_comes_back() {
+    let settings = Settings {
+        tray_icon: false,
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings.clone());
+    assert_eq!(app.fake.calls(), ["hide icon", "set_hotkey"]);
+
+    let shown = Settings {
+        tray_icon: true,
+        ..settings.clone()
+    };
+    app.view.change_settings(shown);
+    assert_eq!(app.fake.calls().last(), Some(&"show icon"));
+
+    app.view.on_event(HOTKEY);
+    app.fake.refuse("hide icon");
+    app.view.change_settings(settings);
+    let notice = app.window().get_notice();
+    assert_eq!(
+        notice,
+        "The tray icon could not be hidden: refused for a test."
+    );
+}
+
+#[test]
+fn without_the_icon_the_window_says_that_nothing_is_recorded() {
+    let settings = Settings {
+        tray_icon: false,
+        ..Settings::default()
+    };
+    let app = App::on(Fake::default(), Store::in_memory().unwrap(), settings);
+    app.view.pause(true);
+    app.view
+        .start_hidden(|text| panic!("only the icon could say why: {text}"));
+    assert!(app.view.is_open());
 }

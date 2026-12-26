@@ -1,6 +1,6 @@
-//! The settings that the system has to follow: administrator rights.
+//! The settings that the system has to follow: administrator rights and the icon in the tray.
 
-use super::View;
+use super::{View, sentence};
 use crate::instance::elevated;
 use crate::settings::Settings;
 use crate::startup::{
@@ -34,8 +34,23 @@ impl View {
 
     /// `saved` is whether another copy would find the new settings in the file.
     pub(super) fn follow_system(self: &Rc<Self>, old: &Settings, new: &Settings, saved: bool) {
+        if new.tray_icon != old.tray_icon {
+            self.show_tray_icon(new.tray_icon);
+        }
         if saved && new.elevated_mode != old.elevated_mode {
             self.later(|view| view.follow_elevated_mode());
+        }
+    }
+
+    pub(super) fn show_tray_icon(&self, on: bool) {
+        if let Err(e) = self.platform.set_tray_visible(on) {
+            let key = if on {
+                "system.icon-not-shown"
+            } else {
+                "system.icon-not-hidden"
+            };
+            let reason = sentence(&e.to_string());
+            self.tell(&self.lang().say(key, &[("reason", &reason)]));
         }
     }
 

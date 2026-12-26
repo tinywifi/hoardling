@@ -234,6 +234,10 @@ impl Platform for Fake {
         })
     }
 
+    fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
+        self.try_to(if on { "show icon" } else { "hide icon" })
+    }
+
     fn can_elevate(&self) -> bool {
         self.state().accepts.is_some()
     }

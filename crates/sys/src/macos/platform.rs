@@ -106,6 +106,10 @@ impl Platform for Mac {
         autostart::set(on)
     }
 
+    fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
+        self.shell.set_tray_visible(on)
+    }
+
     fn release_memory(&self) {}
 }
 

@@ -151,6 +151,8 @@ pub trait Platform {
     /// shows which it is.
     fn set_paused(&self, on: bool) -> Result<(), Error>;
     fn set_autostart(&self, on: bool) -> Result<(), Error>;
+    /// The hotkeys work without the icon too.
+    fn set_tray_visible(&self, on: bool) -> Result<(), Error>;
     /// Whether this account can get administrator rights as itself.
     fn can_elevate(&self) -> bool {
         rights::can_elevate()
