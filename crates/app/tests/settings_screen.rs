@@ -268,7 +268,12 @@ impl Fixture {
 
     /// Whatever is shown now, and also if the window is closed.
     fn open_at(&self, id: &str) {
+        let was_closed = !self.app.view.is_open();
         self.app.view.go(Screen::Settings, id);
+        if was_closed {
+            // It comes back at the size of the look, since no person made this one larger.
+            self.resize(720.0, 440.0);
+        }
         self.arrive();
         self.send(WindowEvent::WindowActiveChanged(true));
         self.settle();
