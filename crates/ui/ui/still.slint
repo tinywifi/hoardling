@@ -150,6 +150,7 @@ component Entry inherits Rectangle {
     }
     Selection {
         chosen: root.selected;
+        stripe-height: self.height - 20px * root.s;
         ground: root.data.marked ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
     }
     if !picture || !number.is-empty: Symbol {
@@ -465,6 +466,7 @@ component LargePreview inherits Rectangle {
     }
     bar := Selection {
         chosen: true;
+        stripe-height: self.height - 20px * Theme.scale;
         x: 8px * Theme.scale;
         width: parent.width - 2 * self.x;
         height: 50px * Theme.scale;
