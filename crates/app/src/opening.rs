@@ -185,7 +185,11 @@ fn look_of(window: &MainWindow) -> (LookName, f64) {
 /// `None` where the system has no window yet, and while the window has a size that is not its own.
 pub(crate) fn rect_of(window: &slint::Window) -> Option<Rect<Native>> {
     let rect = window.with_winit_window(|window| {
-        let is_itself = !window.is_maximized() && window.is_minimized() != Some(true);
+        // To answer this on macOS, winit gives a window without a title bar one for a moment. That
+        // sends new events for its size, and whoever asks at such an event never comes to an end.
+        // Nobody can zoom a window like ours there.
+        let is_zoomed = !cfg!(target_os = "macos") && window.is_maximized();
+        let is_itself = !is_zoomed && window.is_minimized() != Some(true);
         let (at, size) = (window.outer_position().ok()?, window.outer_size());
         // winit counts in physical pixels everywhere.
         let scale = window.scale_factor();
