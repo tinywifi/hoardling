@@ -552,7 +552,7 @@ export component MainWindow inherits Window {
                     // Keeps the cursor off its first letter.
                     x: parent.left + (root.on-clips ? 5px : 0px);
                     width: max(0px, parent.right - self.x);
-                    text: !Frame.hint.is-empty ? Frame.hint : Theme.look != LookName.still || !root.on-clips ? @tr("Search")
+                    text: !Frame.hint.is-empty ? Frame.hint : Theme.look != LookName.still || !root.on-clips || self.width < 120px ? @tr("Search")
                         : Clips.place == "kept" ? @tr("Search kept clips") : Clips.total.is-empty || Clips.total == "0" ? @tr("Search") : @tr("Search {} clips", Clips.total);
                     font-size: parent.letters;
                     // Inset has a shorter one for a narrow strip.
@@ -808,11 +808,12 @@ export component MainWindow inherits Window {
 
                             hints := HorizontalLayout {
                                 x: 0;
-                                width: self.preferred-width;
+                                width: min(room.width, self.preferred-width);
                                 spacing: 2 * Theme.gap;
 
                                 for shown in root.keys: HorizontalLayout {
-                                    visible: self.x + self.width + (footer.back.id == "clear" ? 2 * Theme.gap : 0px) <= room.width;
+                                    min-width: self.preferred-width;
+                                    visible: shown.id != "clear" && self.x + self.width + (footer.back.id == "clear" ? 2 * Theme.gap : 0px) <= room.width;
 
                                     if shown.id != "clear": KeyHelp {
                                         hint: shown;

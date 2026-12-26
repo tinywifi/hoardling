@@ -363,6 +363,7 @@ component Entry inherits Rectangle {
 }
 
 component Notice inherits Rectangle {
+    out property <length> needed: message.preferred-height + 6px + (Clips.answers.length > 0 ? 31px * Theme.scale : 0px);
     background: Theme.list;
     TouchArea {
         changed has-hover => { Clips.notice-pointed = self.has-hover; }
@@ -405,13 +406,15 @@ component Notice inherits Rectangle {
 component MenuList inherits Rectangle {
     background: Theme.sheet;
     property <bool> reserved: !Clips.notice.is-empty;
+    property <length> needed;
+    property <length> message: root.width < 480px ? min(root.height / 2, max(2 * Theme.row, root.needed)) : 2 * Theme.row;
 
     clips := ListView {
         visible: !Clips.large;
         x: Menu.left;
         y: 0;
         width: parent.width - Menu.panel-width;
-        height: parent.height - (root.reserved ? 2 * Theme.row : 0px);
+        height: parent.height - (root.reserved ? root.message : 0px);
         extra: Menu.band - Theme.row;
         overlap: 0;
 
@@ -475,10 +478,12 @@ component MenuList inherits Rectangle {
     }
     if Clips.question: TouchArea { height: clips.height; }
     if root.reserved: Notice {
+        init => { root.needed = self.needed; }
+        changed needed => { root.needed = self.needed; }
         x: clips.x;
         y: clips.height;
         width: clips.width;
-        height: 2 * Theme.row;
+        height: root.message;
     }
     if Menu.panel-width > 0px || Clips.large: Rectangle {
         x: Clips.large ? clips.x : Menu.panel-left ? 0px : clips.width;

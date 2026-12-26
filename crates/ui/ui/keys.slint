@@ -79,6 +79,7 @@ component Line inherits VerticalLayout {
     // A word was clicked that moves what stands under the pointer.
     callback changing();
 
+    property <length> edge: root.width < 480px ? 2 * Theme.gap : Theme.edge;
     property <bool> selected: root.current && !root.recording;
     property <color> ink: root.selected ? Theme.on-accent : Theme.text;
     property <color> faint: root.selected ? Theme.on-accent : Theme.quiet;
@@ -87,7 +88,7 @@ component Line inherits VerticalLayout {
         height: Theme.row;
 
         QuietLabel {
-            x: Theme.edge;
+            x: root.edge;
             width: parent.width - self.x - Theme.rail;
             height: parent.height;
             text: root.data.section;
@@ -123,7 +124,7 @@ component Line inherits VerticalLayout {
                 VerticalLayout {
                     HorizontalLayout {
                         height: Theme.row - 2px;
-                        padding-left: Theme.edge - Theme.gap;
+                        padding-left: root.edge - Theme.gap;
                         padding-right: Theme.gap;
                         spacing: Theme.gap;
 
@@ -192,7 +193,7 @@ component Line inherits VerticalLayout {
                     }
 
                     if root.recording || !root.data.note.is-empty: VerticalLayout {
-                        padding-left: Theme.edge - Theme.gap;
+                        padding-left: root.edge - Theme.gap;
                         padding-right: Theme.gap;
                         padding-bottom: 6px;
 
