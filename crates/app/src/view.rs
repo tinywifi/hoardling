@@ -820,6 +820,7 @@ impl View {
         self.saying.stop();
         // It can name a rule, and that can be a password.
         window.set_notice("".into());
+        self.tell_of_reading();
         let post = self.post.clone();
         self.put_away
             .start(TimerMode::SingleShot, PUT_AWAY, move || {
@@ -1257,6 +1258,7 @@ impl View {
     /// Copies that are already on their way are still saved.
     pub fn quit(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
+        self.stop_reading();
         let wait = if self.images.under_way.is_empty() {
             QUIT_WAIT
         } else {
@@ -1283,6 +1285,7 @@ impl View {
     /// for this to return. It can come in the middle of anything else here, so it borrows nothing.
     pub fn finish(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
+        self.images.cancel_reading();
         self.clipboard.stop(true);
         let mut ended = self.ended.recv_timeout(FINISH_WAIT);
         if ended.is_err() {
@@ -1481,6 +1484,10 @@ impl View {
         };
         let settling = self.is_too_soon() && id != "clear" && !MOVES.contains(&id);
         let Some(page) = self.page() else {
+            if id == "clear" && self.stop_reading() {
+                self.tell(&self.lang().say("images.stopped", &[]));
+                return true;
+            }
             return settling || self.run_in_list(&window, id) || self.run_on(id, &self.marked());
         };
         if id == "clear" {
@@ -1830,6 +1837,7 @@ impl View {
 
     // The rows go at once, so that the next Delete is for the clip that took their place.
     fn take_out(&self, ids: &[ClipId]) {
+        self.stop_reading_of(ids);
         let Some(window) = self.window() else { return };
         let mut at = selected(&window);
         let left = {
@@ -1853,6 +1861,7 @@ impl View {
 
     /// Another history can follow, in which the numbers of these clips belong to others.
     fn forget_clips(&self) {
+        self.stop_reading();
         let going = self.going.borrow().as_ref().map(|going| going.to);
         if going.unwrap_or(self.shown()) == Screen::Commands {
             // The command list or the question can be about such a clip. Nothing is chosen on the way.
