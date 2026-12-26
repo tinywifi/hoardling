@@ -977,6 +977,7 @@ not-utf8 = "What you saved is not UTF-8 text, so the clip was not changed. Save 
 not-png = "What you saved is not a PNG image, so the clip was not changed. Save it again as PNG. Your file is still here: {path}"
 too-large = "What you saved is larger than the maximum clip size, so the clip was not changed. Make it smaller and save it again. Your file is still here: {path}"
 not-stored = "What you saved could not be stored, so the clip was not changed. Save it again. Your file is still here: {path}"
+given-up = "Nothing was saved in the other program for a day, so Hoardling no longer takes over what you save there. Open the clip in it again to go on."
 
 [say.external.left]
 one = "A file from editing in another program holds changes that the clip does not have, so it was not deleted. It is here: {files}"
