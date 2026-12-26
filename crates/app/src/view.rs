@@ -1221,9 +1221,11 @@ impl View {
             // run in their order.
             self.later(|view| {
                 view.arrive();
+                view.end_pages();
                 view.clipboard.stop(false);
             });
         } else {
+            self.end_pages();
             self.clipboard.stop(false);
         }
         Timer::single_shot(QUIT_WAIT, || {
@@ -1232,10 +1234,21 @@ impl View {
         });
     }
 
+    /// What they have not saved by now goes to the worker before it stops.
+    fn end_pages(&self) {
+        let (page, kept) = (self.page.try_borrow(), self.kept.try_borrow());
+        let page = page.iter().flat_map(|page| page.iter());
+        for open in page.chain(kept.iter().flat_map(|kept| kept.iter())) {
+            open.page.end(self);
+        }
+    }
+
     /// `quit` for the end of the session, when the event loop does not go on and the system waits
-    /// for this to return. It can come in the middle of anything else here, so it borrows nothing.
+    /// for this to return. It can come in the middle of anything else here, so it borrows nothing that
+    /// can be in use.
     pub fn finish(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
+        self.end_pages();
         self.clipboard.stop(true);
         let mut ended = self.ended.recv_timeout(FINISH_WAIT);
         if ended.is_err() {

@@ -73,6 +73,11 @@ pub trait Page: Any {
         false
     }
 
+    /// Hoardling ends. Comes for the pages that were kept, and at the end of the session also for the one
+    /// that is open, in place of `leave`. What has to be saved goes through `View::send`, and nobody can
+    /// be told any more. It can come in the middle of anything else, so borrow with `try_borrow` only.
+    fn end(&self, _: &View) {}
+
     fn typed(&self, _: &Rc<View>, _: &MainWindow, _: &str) {}
 
     /// A command of the key map. `false` when it has no place here.
