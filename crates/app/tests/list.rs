@@ -167,6 +167,32 @@ fn clips_are_picked_in_the_order_of_the_clicks() {
 }
 
 #[test]
+fn the_keys_follow_the_open_clip() {
+    let mut store = Store::in_memory().unwrap();
+    let files = Capture {
+        formats: vec![format("text/uri-list", "file:///home/mira/lease.pdf")],
+        ..capture("")
+    };
+    store.add(&files).unwrap();
+    add(&mut store, 1, "words");
+    let app = App::with(store, Settings::default());
+    app.view.open();
+    app.until("the rows", |app| app.lines().len() == 2);
+    let plain = || {
+        let keys = app.window().get_keys();
+        let hint = keys.iter().find(|hint| hint.id == "paste-plain");
+        hint.unwrap().action.to_string()
+    };
+    let at = |line: &str| app.lines().iter().position(|l| l == line).unwrap() as i32;
+    for _ in 0..2 {
+        click(&app, at("lease.pdf"), false, false);
+        assert_eq!(plain(), "Paste paths");
+        click(&app, at("words"), false, false);
+        assert_eq!(plain(), "Paste plain");
+    }
+}
+
+#[test]
 fn shift_picks_everything_between_and_a_plain_click_ends_it() {
     let app = App::open_with(&["one", "two", "three", "four"]);
     click(&app, 2, false, false);

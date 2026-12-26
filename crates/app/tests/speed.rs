@@ -210,19 +210,35 @@ fn measure(look: Look) {
         bench.rest();
     }
 
-    let rows = bench.window().get_rows();
-    let start = Instant::now();
-    let made = (0..rows.row_count()).filter_map(|at| rows.row_data(at));
-    let made = made.filter(|row| !row.line.is_empty()).count();
-    let row = start.elapsed().as_secs_f64() * 1e6 / made as f64;
+    let mut all_rows = Vec::new();
+    let mut made = 0;
+    for _ in 0..15 {
+        bench.view.close();
+        bench.rest();
+        bench.time(|| bench.view.open(), || bench.rows() > 0);
+        bench.rest();
+        let rows = bench.window().get_rows();
+        let start = Instant::now();
+        made = (0..rows.row_count())
+            .filter_map(|at| rows.row_data(at))
+            .count();
+        all_rows.push(start.elapsed());
+    }
+    bench.rest();
+    let row = middle(all_rows) * 1000.0 / made as f64;
 
+    // The newest clip is at the bottom there.
+    let (away, back) = match look {
+        Look::Still => ("up", "down"),
+        _ => ("down", "up"),
+    };
     let mut steps = Vec::new();
     let mut moved = Vec::new();
     for step in 0..300 {
         let window = bench.window();
         steps.push(bench.time(
             || {
-                window.invoke_run(if step < 250 { "down" } else { "up" }.into());
+                window.invoke_run(if step < 250 { away } else { back }.into());
                 while let Ok(call) = bench.calls.try_recv() {
                     bench.call(call);
                 }
