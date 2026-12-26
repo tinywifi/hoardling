@@ -105,7 +105,7 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
         Screen::Rules => Rc::new(rules::Rules),
         Screen::Keys => Rc::new(keys::Keys),
         Screen::Scripts => Rc::new(scripts::Scripts),
-        Screen::Editor => Rc::new(editor::Editor),
+        Screen::Editor => Rc::new(editor::NoClip),
         Screen::Compare => Rc::new(compare::Compare),
         Screen::Qr => Rc::new(qr::Qr),
         Screen::Status => Rc::new(status::Status),

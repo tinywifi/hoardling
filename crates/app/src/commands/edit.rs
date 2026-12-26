@@ -1,0 +1,92 @@
+use super::{Command, Here};
+use crate::Screen;
+use crate::instance::elevated;
+use crate::palette::Applies;
+use crate::screens::editor::{EditorPage, Found, Way};
+use crate::view::{View, sentence};
+use crate::worker::{GONE, Job};
+use hoardling_core::{ClipId, Error, Kind, Store};
+use std::rc::Rc;
+
+pub(super) const COMMANDS: &[Command] = &[
+    Command {
+        id: "edit",
+        applies: one_text,
+        run: |view, here| edit(view, here, Way::Text),
+    },
+    Command {
+        id: "edit-outside",
+        applies: outside,
+        run: |view, here| edit(view, here, Way::Outside),
+    },
+    Command {
+        id: "find-replace",
+        applies: |view, here| match open_editor(view) {
+            Some(_) => Applies::Yes,
+            None => one_text(view, here),
+        },
+        run: |view, here| edit(view, here, Way::Find),
+    },
+];
+
+fn one_text(_: &View, here: &Here) -> Applies {
+    match &here.clips[..] {
+        [clip] if clip.kind == Kind::Text => Applies::Yes,
+        _ => Applies::No,
+    }
+}
+
+fn outside(view: &View, here: &Here) -> Applies {
+    let is_one = matches!(&here.clips[..], [clip] if matches!(clip.kind, Kind::Text | Kind::Image));
+    match is_one || open_editor(view).is_some() {
+        true if elevated() => Applies::Because("external.elevated"),
+        true => Applies::Yes,
+        false => Applies::No,
+    }
+}
+
+/// With a text that can be changed.
+fn open_editor(view: &View) -> Option<Rc<EditorPage>> {
+    view.find_page(EditorPage::is_editable)
+}
+
+fn edit(view: &Rc<View>, here: &Here, way: Way) {
+    if let Some(page) = open_editor(view) {
+        return match way {
+            Way::Outside => page.go_outside(view),
+            _ => view.go(Screen::Editor, "find"),
+        };
+    }
+    let Some(clip) = here.clips.first().map(|clip| clip.id) else {
+        return;
+    };
+    // It has a text that could not be saved, or the clip is open in another program.
+    if let Some(page) = view.find_page::<EditorPage>(|page| page.is_about(clip)) {
+        return page.open(view, way);
+    }
+    look_up(
+        view,
+        move |store| Found::read(store, clip),
+        move |view, found| Rc::new(EditorPage::new(found, view.lang())).open(view, way),
+    );
+}
+
+/// Reads what a command needs of its clips, and goes on if the person is still at the list. `None` says
+/// that a clip is gone.
+fn look_up<T: Send + 'static>(
+    view: &View,
+    work: impl FnOnce(&Store) -> Result<Option<T>, Error> + Send + 'static,
+    then: impl FnOnce(&Rc<View>, T) + Send + 'static,
+) {
+    view.send(Job::Read(Box::new(move |store| {
+        let found = store.map(work);
+        Box::new(move |view| match found {
+            _ if !view.is_open() || view.shown() != Screen::Clips => {}
+            Some(Ok(Some(found))) => then(view, found),
+            Some(Ok(None)) => view.tell(GONE),
+            Some(Err(e)) => view.tell(&sentence(&e.to_string())),
+            // The person has heard that the history is not open.
+            None => {}
+        })
+    })));
+}
