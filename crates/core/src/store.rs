@@ -2033,7 +2033,7 @@ pub(crate) fn set_aside_with_key(path: &Path, why: &str) -> std::io::Result<Opti
 }
 
 // A second name does, and needs no space. Not every drive has that.
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     if std::fs::hard_link(from, to).is_err() {
         std::fs::copy(from, to)?;
         std::fs::OpenOptions::new()
@@ -2430,6 +2430,37 @@ mod tests {
             let long = store.add(&clip(&"x".repeat(5001))).unwrap();
             assert_eq!(long, Added::TooLarge);
         }
+    }
+
+    fn key_file_of_another_history() -> Vec<u8> {
+        after_a_crash(true).remove("clips.db.key").unwrap()
+    }
+
+    // On Windows a virus scanner can hold the unfinished copy.
+    #[test]
+    fn a_key_file_that_got_its_name_back_is_not_deleted_at_the_next_start() {
+        let other = key_file_of_another_history();
+        let mut files = after_a_crash(false);
+        files.insert("clips.db.key".into(), other.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&files, dir.path());
+        let new = with_ending(&path, ".new");
+        let held = new.clone();
+        lock::MEANWHILE.set(Box::new(move |step| {
+            if step == 1 {
+                // A folder cannot be deleted like a file.
+                fs::create_dir(&held).unwrap();
+            }
+        }));
+        let refused = lock::encrypt(&path, PASSWORD).err();
+        lock::MEANWHILE.set(Box::new(|_| {}));
+        assert!(refused.is_some());
+        assert!(files_in(dir.path())["clips.db.key"] == other);
+
+        let opened = Store::open(&path).err();
+        let kept = files_in(dir.path()).into_values().any(|file| file == other);
+        assert!(kept, "the only key of another history is gone");
+        assert!(matches!(opened, Some(Error::NotEncrypted)), "{opened:?}");
     }
 
     // An encrypted history that was started a moment ago, and in which clip 1 cannot be read.

@@ -1034,6 +1034,39 @@ fn an_unfinished_copy_gives_its_room_back_when_the_key_file_is_lost() {
     assert!(fs::read(dir.path().join(new)).unwrap() == sample().plain);
 }
 
+fn holds(dir: &Path, wanted: &[u8]) -> bool {
+    files_in(dir).values().any(|file| file == wanted)
+}
+
+// A readable backup was put in place of a history that was moved away without its key file, and
+// something from an earlier change could not be deleted before.
+#[test]
+fn opening_a_readable_history_never_deletes_the_key_file_of_another() {
+    for left in [".old", ".new"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        fs::write(&path, &sample().plain).unwrap();
+        fs::write(dir.path().join(format!("clips.db{left}")), &sample().plain).unwrap();
+        let said = Store::open(&path).err();
+        assert!(holds(dir.path(), &sample().key_file), "{left}: {said:?}");
+        assert!(
+            matches!(said, Some(Error::NotEncrypted)),
+            "{left}: {said:?}"
+        );
+    }
+}
+
+// The key file was lost while the history was open, and the one that was put back does not fit.
+#[test]
+fn turning_the_encryption_off_keeps_a_key_file_that_does_not_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let store = open(&path);
+    fs::write(dir.path().join("clips.db.key"), &other_key().0).unwrap();
+    drop(changed(store, Store::decrypt));
+    assert!(holds(dir.path(), &other_key().0), "{:?}", names(dir.path()));
+}
+
 // The limit does what a quota does: SQLite only says "disk I/O error" for it.
 #[cfg(unix)]
 #[test]

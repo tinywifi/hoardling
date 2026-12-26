@@ -5,7 +5,7 @@
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
-use crate::store::set_aside_with_key;
+use crate::store::{copy as copy_file, set_aside_with_key};
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -476,12 +476,31 @@ fn keep_old_key(db: &Path) -> io::Result<Option<PathBuf>> {
     if !present.try_exists()? {
         return Ok(None);
     }
+    let old = name_for_old_key(db);
+    fs::rename(present, &old)?;
+    Ok(Some(old))
+}
+
+// The key file stays where it is as well. Returns the name of the copy, if there is a key file.
+fn copy_key_file(db: &Path) -> io::Result<Option<PathBuf>> {
+    let present = beside(db, ".key");
+    if !present.try_exists()? {
+        return Ok(None);
+    }
+    let copied = name_for_old_key(db);
+    if let Err(e) = copy_file(&present, &copied) {
+        let _ = remove(&copied);
+        return Err(e);
+    }
+    settle_folder(&copied);
+    Ok(Some(copied))
+}
+
+fn name_for_old_key(db: &Path) -> PathBuf {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let old = beside(db, &format!(".key.old-{ms}"));
-    fs::rename(present, &old)?;
-    Ok(Some(old))
+    beside(db, &format!(".key.old-{ms}"))
 }
 
 /// Gives the key file beside a readable history another name, for a person who has been told that
@@ -500,7 +519,18 @@ pub fn stay_readable(db: &Path) -> Result<(), LockError> {
 pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
     let _alone = alone(db)?;
     finish_or_undo(db)?;
-    switch(db, Some(key), None)
+    // It would be deleted with the encryption, and can be the only one of another history.
+    let other = match KeyFile::read(db).and_then(|file| file.confirm(key)) {
+        Err(LockError::WrongKey) => copy_key_file(db)?,
+        _ => None,
+    };
+    let done = switch(db, Some(key), None);
+    if done.is_err()
+        && let Some(copy) = other
+    {
+        let _ = remove(&copy);
+    }
+    done
 }
 
 /// A readable copy beside the encrypted history that could not be deleted, for example because
@@ -630,7 +660,9 @@ fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
     if plain || encrypted {
         settle(db)?;
     }
-    if plain {
+    // Only a `decrypt` leaves these two beside each other. Any other key file can be the only one of a
+    // history that was moved away.
+    if plain && is_encrypted(old)? {
         remove(&beside(db, ".key"))?;
     }
     // Before the swap, `.old` is the live file under a second name. But then both are readable or
@@ -1216,9 +1248,8 @@ mod tests {
             };
             assert_eq!(clean_up(&db).unwrap(), found, "{case}");
             assert_whole(&db, now);
-            // A key file that was written before anything else is replaced the next time.
-            let stale = on && crash_at == 1;
-            let wanted: &[&str] = if now.is_some() || stale {
+            // Nobody can tell whether the key file is the new one or was there before.
+            let wanted: &[&str] = if on || now.is_some() {
                 &["h.db", "h.db.key"]
             } else {
                 &["h.db"]
