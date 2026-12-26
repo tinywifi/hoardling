@@ -10,7 +10,7 @@ use hoardling::lang::Lang;
 use hoardling::screens::editor::{self, EditorPage};
 use hoardling::settings::{OutsideEditor, Settings};
 use hoardling::worker::Job;
-use hoardling::{Editor, EditorAct, Frame, Screen};
+use hoardling::{Compare, Editor, EditorAct, Frame, Screen};
 use hoardling_core::{Capture, Row, Store};
 use i_slint_backend_testing::mock_elapsed_time;
 use slint::platform::{Key, WindowEvent};
@@ -495,6 +495,8 @@ fn the_commands_take_only_the_clips_that_they_can_use() {
         assert!(!app.run(id, &[]), "{id}");
         assert!(!app.run(id, &["one", "two"]), "{id}");
     }
+    assert!(!app.run("compare", &["one"]));
+    assert!(!app.run("compare", &["one", "two", "three"]));
     app.wait();
     assert_eq!(app.view.shown(), Screen::Clips);
 }
@@ -534,6 +536,45 @@ fn find_and_replace_opens_the_editor_or_goes_to_its_search() {
     app.press(Key::Escape);
     app.left();
     assert_eq!(app.saved(), clips(&[("one two", "")]));
+}
+
+#[test]
+fn two_clips_are_compared_with_the_older_one_on_the_left() {
+    let app = App::on_clips(&["same\nold", "same\nnew"], Settings::default());
+    let rows = app.read(|store| store.recent(9, None).unwrap());
+    let id = rows[1].id;
+    app.change(move |store| store.set_title(id, Some("Before")).unwrap());
+    let here = Here {
+        clips: app.read(|store| store.recent(9, None).unwrap()),
+        ..Here::default()
+    };
+    assert!(app.view.run_on("compare", &here));
+    app.arrived(Screen::Compare);
+    let window = app.window();
+    let compare = window.global::<Compare>();
+    app.until("the lines", |_| compare.get_rows().row_count() == 2);
+    assert_eq!(compare.get_sentence(), "");
+    assert_eq!(compare.get_changes().row_count(), 1);
+    assert_eq!(compare.get_left_name(), "Before");
+    let offset = hoardling_sys::utc_offset_minutes(rows[0].used_at);
+    let moment = Lang::new("en", &[]).moment(rows[0].used_at, offset);
+    assert_eq!(compare.get_right_name(), moment.as_str());
+    assert_eq!(
+        app.footer(),
+        ["Down next change", "Up previous change", "Esc back"]
+    );
+
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    assert_eq!(compare.get_rows().row_count(), 0);
+    assert_eq!(compare.get_left_name(), "");
+
+    // Without clips, as after a question.
+    app.view.go(Screen::Compare, "");
+    app.arrived(Screen::Compare);
+    let why = "Only text can be compared, and at least one of the two clips has none.";
+    assert_eq!(compare.get_sentence(), why);
+    assert_eq!(app.footer(), ["Esc back"]);
 }
 
 #[test]

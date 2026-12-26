@@ -917,6 +917,10 @@ added = "Added: {text}"
 changed = "Changed: {old}. Now: {new}"
 cut = "{text}, shortened"
 
+[say.compare.key]
+next = "next change"
+previous = "previous change"
+
 [say.qr]
 code = "QR code"
 hint = "Point the camera of your phone at it."

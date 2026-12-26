@@ -1563,6 +1563,10 @@ added = "Hinzugefügt: {text}"
 changed = "Geändert: {old}. Jetzt: {new}"
 cut = "{text}, gekürzt"
 
+[say.compare.key]
+next = "nächste Änderung"
+previous = "vorherige Änderung"
+
 [say.qr]
 code = "QR-Code"
 hint = "Richten Sie die Kamera Ihres Telefons darauf."

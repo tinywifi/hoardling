@@ -1,11 +1,14 @@
 use super::{Command, Here};
 use crate::Screen;
+use crate::cues::is_code;
 use crate::instance::elevated;
 use crate::palette::Applies;
-use crate::screens::editor::{EditorPage, Found, Way};
+use crate::screens::compare::{ComparePage, Side};
+use crate::screens::editor::{EditorPage, Found, Way, into_text};
 use crate::view::{View, sentence};
 use crate::worker::{GONE, Job};
 use hoardling_core::{ClipId, Error, Kind, Store};
+use hoardling_sys::utc_offset_minutes;
 use std::rc::Rc;
 
 pub(super) const COMMANDS: &[Command] = &[
@@ -26,6 +29,14 @@ pub(super) const COMMANDS: &[Command] = &[
             None => one_text(view, here),
         },
         run: |view, here| edit(view, here, Way::Find),
+    },
+    Command {
+        id: "compare",
+        applies: |_, here| match &here.clips[..] {
+            [a, b] if [a.kind, b.kind] == [Kind::Text; 2] => Applies::Yes,
+            _ => Applies::No,
+        },
+        run: compare,
     },
 ];
 
@@ -69,6 +80,39 @@ fn edit(view: &Rc<View>, here: &Here, way: Way) {
         move |store| Found::read(store, clip),
         move |view, found| Rc::new(EditorPage::new(found, view.lang())).open(view, way),
     );
+}
+
+/// The older clip is on the left.
+fn compare(view: &Rc<View>, here: &Here) {
+    let (lang, mut clips) = (view.lang(), here.clips.clone());
+    clips.sort_by_key(|clip| clip.used_at);
+    look_up(
+        view,
+        move |store| {
+            let mut sides = Vec::new();
+            for clip in clips {
+                let Some(text) = text(store, clip.id)? else {
+                    return Ok(None);
+                };
+                let at = clip.used_at;
+                sides.push(Side {
+                    name: (clip.title).unwrap_or_else(|| lang.moment(at, utc_offset_minutes(at))),
+                    is_code: is_code(&clip.preview),
+                    text,
+                });
+            }
+            Ok(sides.try_into().ok())
+        },
+        |view, sides: [Side; 2]| {
+            view.go_with(Screen::Compare, Rc::new(ComparePage::new(sides)));
+        },
+    );
+}
+
+fn text(store: &Store, clip: ClipId) -> Result<Option<String>, Error> {
+    let formats = store.formats(clip)?;
+    let text = formats.into_iter().find(|f| f.name == "text/plain");
+    Ok(text.map(|format| into_text(format.data)))
 }
 
 /// Reads what a command needs of its clips, and goes on if the person is still at the list. `None` says
