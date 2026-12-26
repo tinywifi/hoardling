@@ -215,10 +215,19 @@ pub fn wrap_code(text: SharedString, matches: ModelRc<Span>, columns: i32) -> Wr
 /// Whether a clip is shown in the fixed-width font, given its text on one line, which may be cut.
 /// Ask once and use the answer for the list and the preview.
 pub fn is_code(line: &str) -> bool {
-    let words: Vec<&str> = line.split_whitespace().filter(|w| !is_address(w)).collect();
+    // Without such a sign a line has no address and is code only by its first words. Most lines are like
+    // that, and every row asks.
+    let is_sign = |b: u8| b.is_ascii_punctuation() && !b".,-!?')".contains(&b);
+    let plain = !line.bytes().any(is_sign);
+    let is_word = |w: &&str| !w.starts_with("www.") && (plain || !is_address(w));
+    let words: Vec<&str> = line.split_whitespace().filter(is_word).collect();
     let Some((&first, rest)) = words.split_first() else {
         return false;
     };
+    let by_words = is_command(first, rest) || is_import(first, rest) || is_sql(first, rest);
+    if by_words || plain && first != "import" {
+        return by_words;
+    }
     let text = words.join(" ") + " ";
     let has = |parts: &[&str]| parts.iter().any(|part| text.contains(part));
     let any = |test: fn(&str) -> bool| words.iter().any(|word| test(word));
@@ -236,9 +245,6 @@ pub fn is_code(line: &str) -> bool {
         || text.starts_with(['{', '[']) && has(&["\":"])
         || first == "import" && has(&[" from '", " from \""])
         || joined_by_semicolons
-        || is_command(first, rest)
-        || is_import(first, rest)
-        || is_sql(first, rest)
     {
         return true;
     }
@@ -542,6 +548,7 @@ mod tests {
             "CREATE TABLE clips (id INTEGER PRIMARY KEY, seq INTEGER)",
             "curl -sSL https://example.org/install.sh | sh",
             "ssh -p 2222 mira@example.org",
+            "import React from 'react'",
             "ls -la",
             "java -jar server.jar",
             "SELECT name FROM users",
