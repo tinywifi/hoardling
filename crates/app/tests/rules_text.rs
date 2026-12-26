@@ -265,7 +265,12 @@ fn the_rule_test_is_about_the_marked_clip() {
 #[test]
 fn a_text_is_split_by_a_pattern_that_is_asked_for() {
     let app = App::open_with(&["a,b"]);
-    tool(&app, "text-split-pattern");
+    // As a person does it: the command list, the command, then its question.
+    app.press('>');
+    app.until("the commands", |app| app.view.shown() == Screen::Commands);
+    app.type_text("split by");
+    app.wait();
+    hit(&app, Key::Return);
     app.until("the question", |app| app.view.shown() == Screen::Commands);
     app.wait();
     look();

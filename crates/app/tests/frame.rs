@@ -17,9 +17,9 @@ use hoardling::{
     Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine, SettingRow,
 };
 use hoardling::{SettingsSection, help::Control};
-use hoardling_core::Store;
-use hoardling_sys::Event;
-use i_slint_backend_testing::mock_elapsed_time;
+use hoardling_core::{ClipId, Store};
+use hoardling_sys::{Event, Platform};
+use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
@@ -100,6 +100,13 @@ impl App {
         settle();
     }
 
+    /// As winit reports a key before Slint gets it.
+    fn strike(&self, code: &str, key: Key) {
+        assert!(!self.view.on_press(plain(code), false));
+        self.press(key);
+        self.view.on_release(code);
+    }
+
     fn pastes(&self) -> usize {
         let calls = self.fake.calls();
         calls.iter().filter(|call| **call == "write").count()
@@ -117,6 +124,7 @@ impl App {
 struct Probe {
     works: Cell<bool>,
     shown: Cell<u32>,
+    hidden: Cell<u32>,
     left: Cell<u32>,
     answers: RefCell<Vec<&'static str>>,
     news: RefCell<Vec<News>>,
@@ -133,6 +141,12 @@ impl Page for Probe {
 
     fn show(self: Rc<Self>, _: &Rc<View>, _: &MainWindow, _: &str) {
         self.shown.set(self.shown.get() + 1);
+    }
+
+    fn hide(&self, _: &Rc<View>, _: &MainWindow) {
+        self.hidden.set(self.hidden.get() + 1);
+        // The field hands over its text after this.
+        assert_eq!(self.left.get(), 0);
     }
 
     fn leave(&self, view: &Rc<View>, _: &MainWindow) {
@@ -194,9 +208,44 @@ fn the_first_enter_after_the_hotkey_pastes_also_after_a_screen() {
         app.go(screen);
         app.view.on_event(HOTKEY);
         app.view.on_event(HOTKEY);
+        app.until("the window", |app| app.view.is_open());
         app.press(Key::Return);
         app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
         assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+    }
+}
+
+// When the window gets the focus, winit makes up a press of every key that is down, and Slint takes those
+// of the modifiers. After a hotkey they are nearly always down.
+#[test]
+fn a_hotkey_pastes_nothing_because_of_an_older_enter() {
+    let settings_button = |app: &App| {
+        app.press(Key::Tab);
+        app.strike("Enter", Key::Return);
+        app.view.close();
+    };
+    let field_of_a_screen = |app: &App| {
+        app.go(Screen::Settings);
+        with_a_name(app);
+        settle();
+        app.press(Key::Tab);
+        app.type_text("ok");
+        app.strike("Enter", Key::Return);
+        app.go(Screen::Clips);
+        app.activate(false);
+        app.until("the window is closed", |app| !app.view.is_open());
+    };
+    let nothing = |app: &App| app.view.close();
+    let ways: [fn(&App); 3] = [settings_button, field_of_a_screen, nothing];
+    for (at, before) in ways.into_iter().enumerate() {
+        let app = App::open_with(&["one"]);
+        before(&app);
+        app.wait();
+        app.view.on_event(HOTKEY);
+        app.hold(Key::Control);
+        app.wait();
+        assert_eq!((app.view.is_open(), app.pastes()), (true, 0), "{at}");
+        assert_eq!(app.lines(), ["one"]);
     }
 }
 
@@ -216,6 +265,21 @@ fn letters_go_to_the_search_field_on_every_screen_that_has_one() {
         app.arrived(Screen::Clips);
         assert_eq!(app.window().get_query(), "", "{screen:?}");
     }
+}
+
+#[test]
+fn keys_on_the_way_to_a_screen_are_not_for_the_clips() {
+    let app = App::open_with(&["one"]);
+    app.type_text("o");
+    app.until("the match", |app| app.lines() == ["one"]);
+    app.view.go(Screen::Settings, "");
+    app.hold(Key::Return);
+    app.hold('t');
+    app.arrived(Screen::Settings);
+    app.wait();
+    assert_eq!(app.pastes(), 0);
+    app.go(Screen::Clips);
+    assert_eq!(app.window().get_query(), "o");
 }
 
 #[test]
@@ -298,6 +362,38 @@ fn the_command_list_works_with_the_clip_that_was_marked_when_it_opened() {
 }
 
 #[test]
+fn the_command_list_keeps_its_clip_when_its_key_is_pressed_again() {
+    let mut settings = Settings::default();
+    settings.keys.bind("commands", Some("F2")).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    app.copy("one");
+    app.until("the copy", |app| app.lines() == ["one"]);
+    app.select(0);
+    for _ in 0..2 {
+        pause();
+        app.press(Key::F2);
+        app.arrived(Screen::Commands);
+        assert!(app.offered().contains(&"paste".to_string()));
+    }
+}
+
+#[test]
+fn the_mark_in_the_command_list_stays_when_something_changes() {
+    let app = App::open_with(&["one"]);
+    app.type_text(">");
+    app.arrived(Screen::Commands);
+    app.press(Key::DownArrow);
+    app.press(Key::DownArrow);
+    let marked = |app: &App| app.window().global::<Commands>().get_marked_id();
+    let before = marked(&app);
+    assert_ne!(before, app.offered()[0]);
+    app.copy("two");
+    app.wait();
+    assert_eq!(marked(&app), before);
+}
+
+#[test]
 fn a_clip_command_does_nothing_on_a_screen() {
     let app = App::open_with(&["one", "two"]);
     for screen in SCREENS {
@@ -317,6 +413,14 @@ fn a_clip_command_does_nothing_on_a_screen() {
         assert_eq!(app.lines(), ["two", "one"], "{screen:?}");
         assert_eq!(app.pastes(), 0, "{screen:?}");
     }
+}
+
+#[test]
+fn no_clip_is_marked_while_a_screen_is_shown() {
+    let app = App::open_with(&["one"]);
+    assert_eq!(app.view.marked().clips.len(), 1);
+    app.go(Screen::Rules);
+    assert!(app.view.marked().clips.is_empty());
 }
 
 #[test]
@@ -431,13 +535,47 @@ fn hiding_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_question_leaves_no_word_behind() {
+    let app = App::open_with(&["one"]);
+    let rows = |_: &str| vec![answer("yes", "Yes", "")];
+    app.view
+        .choose("Delete \u{201c}secret\u{201d}?", rows, |_, _, _| Ok(()));
+    app.arrived(Screen::Commands);
+    let window = app.window();
+    app.view.on_event(HOTKEY);
+    app.until("the page is left", |app| app.view.shown() == Screen::Clips);
+    assert_eq!(window.global::<Commands>().get_name(), "");
+}
+
+#[test]
+fn after_a_search_without_a_match_the_next_opening_names_the_marked_clip() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.activate(true);
+    app.type_text("qqq");
+    app.until("no match", |app| app.lines().is_empty());
+    app.view.on_event(HOTKEY);
+    app.wait();
+    app.copy("plum");
+    app.wait();
+    app.view.on_event(HOTKEY);
+    app.until("the clips", |app| app.lines().len() == 3);
+    app.activate(true);
+    app.wait();
+    let window = app.window();
+    let mut found = ElementHandle::find_by_element_id(&window, "MainWindow::spoken");
+    let spoken = found.next().unwrap().accessible_label().unwrap();
+    assert!(spoken.starts_with("plum, "), "{spoken}");
+}
+
+#[test]
 fn a_page_is_left_once_and_gone_when_the_window_hides() {
     let app = App::open_with(&["one"]);
     let page = probe(&app);
     app.view.on_event(HOTKEY);
     app.until("the page is left", |_| page.left.get() == 1);
     app.wait();
-    assert_eq!((page.left.get(), Rc::strong_count(&page)), (1, 1));
+    assert_eq!((page.hidden.get(), page.left.get()), (1, 1));
+    assert_eq!(Rc::strong_count(&page), 1);
 }
 
 #[test]
@@ -513,20 +651,54 @@ fn a_text_typed_in_a_field_is_saved_when_the_window_hides_or_the_screen_is_left(
     }
 }
 
+// As from two quick hotkeys, or from a script.
+#[test]
+fn a_window_that_opens_again_at_once_loses_no_text() {
+    type Way = (fn(&App), Screen);
+    let ways: [Way; 2] = [
+        (|app| app.view.open(), Screen::Clips),
+        (|app| app.view.go(Screen::Rules, ""), Screen::Rules),
+    ];
+    for (open, shown) in ways {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        with_a_name(&app);
+        let saved = Rc::new(RefCell::new(None));
+        let (told, view) = (saved.clone(), Rc::downgrade(&app.view));
+        let settings = app.window();
+        let settings = settings.global::<hoardling::Settings>();
+        settings.on_written(move |_, _, text| {
+            let page = view.upgrade().map(|view| view.shown());
+            told.replace(Some((text.to_string(), page)));
+            true
+        });
+        settle();
+        app.press(Key::Tab);
+        app.type_text("ok");
+        app.view.close();
+        open(&app);
+        app.until("the window", |app| app.view.is_open());
+        app.arrived(shown);
+        let page_was_there = Some(("ok".to_string(), Some(Screen::Settings)));
+        assert_eq!(*saved.borrow(), page_was_there);
+    }
+}
+
 #[test]
 fn an_answer_for_a_screen_that_was_left_is_dropped() {
     let app = App::open_with(&["one"]);
-    let ask = |what: &'static str| {
-        app.view.ask::<Probe, _>(
+    let ask = |page: &Probe, what: &'static str| {
+        app.view.ask(
+            page,
             |store| store.recent(9, None).unwrap().len(),
             move |_, page, found| {
-                assert_eq!(found, 1);
+                assert_eq!(found, Some(1));
                 page.answers.borrow_mut().push(what);
             },
         );
     };
     let first = probe(&app);
-    ask("first");
+    ask(&first, "first");
     app.until("the answer", |_| *first.answers.borrow() == ["first"]);
 
     // The answer is on its way while the screen is left and opened again.
@@ -536,15 +708,123 @@ fn an_answer_for_a_screen_that_was_left_is_dropped() {
         held.wait();
         Box::new(|_| {})
     })));
-    ask("too late");
+    ask(&first, "too late");
     app.go(Screen::Clips);
     let second = probe(&app);
-    ask("second");
+    ask(&second, "second");
     gate.wait();
     app.until("the answer", |_| !second.answers.borrow().is_empty());
     app.wait();
     assert_eq!(*first.answers.borrow(), ["first"]);
     assert_eq!(*second.answers.borrow(), ["second"]);
+}
+
+// Such as a clip in an outside editor while another one is opened here.
+#[test]
+fn a_page_with_work_keeps_its_answers_when_its_screen_opens_with_another_page() {
+    let app = App::open_with(&["one"]);
+    let ask = |page: &Probe, what: &'static str| {
+        let then = move |_: &Rc<View>, page: &Probe, _| page.answers.borrow_mut().push(what);
+        app.view.ask(page, |_| (), then);
+    };
+    let first = probe(&app);
+    first.works.set(true);
+    ask(&first, "before");
+    app.go(Screen::Clips);
+    let second = probe(&app);
+    ask(&first, "after");
+    ask(&second, "its own");
+    app.wait();
+    assert_eq!(*first.answers.borrow(), ["before", "after"]);
+    assert_eq!(*second.answers.borrow(), ["its own"]);
+
+    // The last one comes back by itself, and any other one if it is looked for.
+    second.works.set(true);
+    app.go(Screen::Clips);
+    app.go(Screen::Status);
+    assert_eq!((first.shown.get(), second.shown.get()), (1, 2));
+    let found = app
+        .view
+        .find_page(|page: &Probe| page.answers.borrow().len() == 2);
+    ask(&first, "on the way");
+    app.view.go_with(Screen::Status, found.unwrap());
+    app.wait();
+    assert_eq!((first.shown.get(), second.shown.get()), (2, 2));
+    assert_eq!(first.answers.borrow().last(), Some(&"on the way"));
+}
+
+#[test]
+fn a_page_hears_that_its_work_was_refused() {
+    let app = App::open_with(&["one"]);
+    let page = probe(&app);
+    app.view
+        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+    app.wait();
+    app.window().set_notice("".into());
+    app.view.ask(
+        &*page,
+        |_| (),
+        |view, page, found| {
+            let told = !view.window().unwrap().get_notice().is_empty();
+            assert_eq!((found, told), (None, true));
+            page.answers.borrow_mut().push("the question");
+        },
+    );
+    let serial = app.view.serial(&*page).unwrap();
+    app.view.send(Job::OrElse(
+        Box::new(Job::With(Box::new(|_| panic!("there is no history")))),
+        Box::new(move |view| {
+            let page = view.still_open::<Probe>(serial).unwrap();
+            page.answers.borrow_mut().push("the change");
+        }),
+    ));
+    app.wait();
+    assert_eq!(*page.answers.borrow(), ["the question", "the change"]);
+}
+
+// Such as after a backup was restored: the first clip of both has the same number.
+#[test]
+fn nothing_meant_for_a_clip_of_the_old_history_reaches_the_new_one() {
+    let in_the_list = |_: &App| {};
+    let in_the_command_list = |app: &App| {
+        app.type_text(">delete");
+        app.arrived(Screen::Commands);
+    };
+    let in_a_question = |app: &App| {
+        app.go(Screen::Rules);
+        let rows = |_: &str| vec![answer("yes", "Yes", "")];
+        app.view.choose("Really?", rows, |view, _, _| {
+            view.send(Job::Delete(vec![ClipId(1)]));
+            Ok(())
+        });
+        app.arrived(Screen::Commands);
+    };
+    type Way = (fn(&App), Screen);
+    let ways: [Way; 3] = [
+        (in_the_list, Screen::Clips),
+        (in_the_command_list, Screen::Clips),
+        (in_a_question, Screen::Rules),
+    ];
+    for (at, (before, back_at)) in ways.into_iter().enumerate() {
+        let app = App::open_with(&["of the old one"]);
+        let previewed = |app: &App| app.window().get_preview().text;
+        app.until("the preview", |app| previewed(app) == "of the old one");
+        before(&app);
+        pause();
+        let mut other = Store::in_memory().unwrap();
+        other.add(&capture("of the new one")).unwrap();
+        let reopen = Job::Reopen(Box::new(move || (Some(other), Box::new(|_| {}))));
+        app.view
+            .send(Job::OrElse(Box::new(reopen), Box::new(|_| {})));
+        assert_eq!((app.lines(), previewed(&app)), (vec![], "".into()));
+        app.hold(Key::Return);
+        app.hold(Key::Delete);
+        app.wait();
+        assert_eq!((app.view.shown(), app.pastes()), (back_at, 0), "{at}");
+        app.go(Screen::Clips);
+        app.until("the new history", |app| app.lines() == ["of the new one"]);
+        app.until("its preview", |app| previewed(app) == "of the new one");
+    }
 }
 
 #[test]
@@ -566,6 +846,60 @@ fn losing_the_focus_closes_the_list_and_not_a_screen() {
         app.wait();
         assert_eq!(app.view.is_open(), screen != Screen::Commands, "{screen:?}");
     }
+}
+
+#[test]
+fn losing_the_focus_closes_a_question_only_over_the_clips() {
+    for (asked_from, stays) in [(Screen::Clips, false), (Screen::Rules, true)] {
+        let app = App::open_with(&["one"]);
+        if asked_from != Screen::Clips {
+            app.go(asked_from);
+        }
+        let rows = |_: &str| vec![answer("yes", "Yes", "")];
+        app.view.choose("Really?", rows, |_, _, _| Ok(()));
+        app.arrived(Screen::Commands);
+        app.activate(false);
+        app.wait();
+        assert_eq!(app.view.is_open(), stays);
+    }
+}
+
+#[test]
+fn the_hotkey_brings_a_screen_to_the_front_that_is_behind() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Settings);
+    app.activate(false);
+    app.view.on_focus(false);
+    app.fake.put_in_front(Some(2));
+    app.view.on_event(HOTKEY);
+    assert!(app.view.is_open());
+    assert_eq!(app.calls("remember_target"), ["come_forward"]);
+    app.view.on_event(HOTKEY);
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_clip_goes_into_the_app_that_was_used_last() {
+    let app = App::open_with(&["one"]);
+    let page = probe(&app);
+    // The person works in another app while the screen stays open behind it, and comes back.
+    app.activate(false);
+    app.fake.put_in_front(Some(2));
+    app.view.on_front();
+    assert_eq!(*page.news.borrow(), [News::Front]);
+    app.activate(true);
+    app.go(Screen::Clips);
+    pause();
+    app.press(Key::Return);
+    app.until("the paste", |app| app.pastes() == 1);
+    let used_last = app.fake.target();
+    app.fake.remember_target();
+    assert_eq!(used_last, app.fake.target());
+
+    // Nobody can come back to a window that is closed.
+    app.fake.put_in_front(Some(3));
+    app.view.on_front();
+    assert_eq!(app.fake.target(), used_last);
 }
 
 #[test]
@@ -615,6 +949,32 @@ fn a_setting_opens_in_its_section() {
 }
 
 #[test]
+fn a_screen_that_comes_in_its_own_place_has_the_focus() {
+    let ways: [fn(&App); 3] = [
+        // About something else.
+        |app| {
+            let page = Rc::new(Probe::default());
+            app.view.go_with(Screen::Settings, page);
+        },
+        // Asked for again on the way out.
+        |app| {
+            app.view.go(Screen::Rules, "");
+            app.view.go(Screen::Settings, "");
+        },
+        |app| app.view.go(Screen::Settings, "language"),
+    ];
+    for again in ways {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        assert!(!app.window().get_searching());
+        again(&app);
+        app.wait();
+        assert_eq!(app.view.shown(), Screen::Settings);
+        assert!(!app.window().get_searching());
+    }
+}
+
+#[test]
 fn a_detour_goes_back_to_where_it_came_from() {
     let app = App::open_with(&["one"]);
     app.go(Screen::Settings);
@@ -626,6 +986,32 @@ fn a_detour_goes_back_to_where_it_came_from() {
     assert_eq!(window.global::<Frame>().get_at(), "skip-apps");
     app.press(Key::Escape);
     app.arrived(Screen::Clips);
+}
+
+#[test]
+fn a_question_on_a_detour_keeps_the_way_back() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Settings);
+    app.view.go_and_back(Screen::Rules, "", "skip-apps");
+    app.arrived(Screen::Rules);
+    let rows = |_: &str| vec![answer("yes", "Yes", "")];
+    app.view.choose("Which one?", rows, move |view, _, _| {
+        view.choose("Really?", rows, |_, _, _| Ok(()));
+        Ok(())
+    });
+    for asked in ["Which one?", "Really?"] {
+        app.arrived(Screen::Commands);
+        let hint = |app: &App| app.window().global::<Frame>().get_hint();
+        app.until("the question", |app| hint(app) == asked);
+        pause();
+        app.press(Key::Return);
+    }
+    app.arrived(Screen::Rules);
+    for back in [Screen::Settings, Screen::Clips] {
+        pause();
+        app.press(Key::Escape);
+        app.arrived(back);
+    }
 }
 
 #[test]
@@ -648,13 +1034,42 @@ fn a_question_takes_one_answer_and_stays_after_a_refusal() {
     pause();
     app.press(Key::DownArrow);
     app.press(Key::Return);
-    assert_eq!(app.window().get_notice(), "Not now.");
+    app.until("the reason", |app| app.window().get_notice() == "Not now.");
     assert_eq!(app.view.shown(), Screen::Commands);
     app.press(Key::Return);
     app.press(Key::Return);
     app.arrived(Screen::Clips);
     assert_eq!(*answers.borrow(), ["yes", "yes"]);
     assert_eq!(app.pastes(), 0);
+}
+
+// Both are in the place of the command list, with the same callback.
+#[test]
+fn an_answer_can_ask_the_next_question() {
+    let app = App::open_with(&["one"]);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let given = answers.clone();
+    let rows = |_: &str| vec![answer("yes", "Yes", "")];
+    app.view.choose("Which one?", rows, move |view, _, typed| {
+        given.borrow_mut().push(typed.to_string());
+        let given = given.clone();
+        view.choose("Really?", rows, move |_, _, typed| {
+            given.borrow_mut().push(typed.to_string());
+            Ok(())
+        });
+        Ok(())
+    });
+    app.arrived(Screen::Commands);
+    for typed in ["first", "second"] {
+        app.type_text(typed);
+        pause();
+        app.press(Key::Return);
+        // Too late for the answer.
+        app.type_text("!");
+        app.wait();
+    }
+    assert_eq!(*answers.borrow(), ["first", "second"]);
+    assert_eq!(app.view.shown(), Screen::Clips);
 }
 
 #[test]
@@ -676,6 +1091,26 @@ fn a_question_goes_back_to_the_screen_that_asked() {
     app.press(Key::Return);
     app.arrived(Screen::Rules);
     assert_eq!(*told.borrow(), "Blue pen by pen bl");
+}
+
+#[test]
+fn a_question_of_a_screen_takes_one_answer() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Rules);
+    let given = Rc::new(Cell::new(0));
+    let count = given.clone();
+    let rows = |_: &str| vec![answer("yes", "Yes", "")];
+    app.view.choose("Delete it?", rows, move |_, _, _| {
+        count.set(count.get() + 1);
+        Ok(())
+    });
+    app.arrived(Screen::Commands);
+    pause();
+    app.hold(Key::Return);
+    app.hold(Key::Return);
+    app.arrived(Screen::Rules);
+    app.wait();
+    assert_eq!(given.get(), 1);
 }
 
 fn plain(code: &str) -> Press<'_> {
@@ -763,6 +1198,27 @@ fn the_window_knows_every_key_that_the_recorder_takes() {
         app.wait();
         assert_eq!(app.pastes(), 0);
     }
+}
+
+// The key with a Y on it on a German keyboard, where a Mac has no other name for it than its place.
+#[test]
+fn a_key_does_what_is_printed_on_it() {
+    let mut settings = Settings::default();
+    settings.keys.bind("delete", Some("Ctrl+Z")).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    app.copy("one");
+    app.until("the copy", |app| app.lines() == ["one"]);
+    let press = Press {
+        typed: "y",
+        ctrl: true,
+        ..plain("KeyZ")
+    };
+    app.hold(Key::Control);
+    app.view.on_press(press, false);
+    app.press("y");
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
 }
 
 #[test]

@@ -41,10 +41,16 @@ impl RulesPage {
             };
             (desk.tests, tested, desk.loaded.clone(), view.lang())
         };
-        view.ask::<RulesPage, _>(
+        let is_mine = |page: &RulesPage| page.desk().is_some_and(|d| Rc::ptr_eq(&d, desk));
+        let Some(page) = view.find_page(is_mine) else {
+            return;
+        };
+        view.ask(
+            &*page,
             move |_| compile(&loaded, &lang).test(tested.capture, &tested.source, &lang),
-            move |view, page, found| {
-                let (Some(desk), Some(window)) = (page.desk(), view.window()) else {
+            move |view, page: &RulesPage, found| {
+                let (Some(desk), Some(window), Some(found)) = (page.desk(), view.window(), found)
+                else {
                     return;
                 };
                 let desk = desk.borrow();
@@ -85,13 +91,14 @@ impl RulesPage {
         };
         desk.borrow_mut().loading = true;
         let (id, source) = (row.id, row.source_app);
-        view.ask::<RulesPage, _>(
+        view.ask(
+            self,
             move |store| store.formats(id),
-            move |view, page, found| {
+            move |view, page: &RulesPage, found| {
                 let (Some(desk), Some(window)) = (page.desk(), view.window()) else {
                     return;
                 };
-                let Ok(formats) = found else { return };
+                let Some(Ok(formats)) = found else { return };
                 let rules = window.global::<Rules>();
                 {
                     let mut desk = desk.borrow_mut();

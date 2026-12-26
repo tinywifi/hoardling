@@ -1,5 +1,6 @@
 //! `quit` with a real event loop, which there can be only one of in a process.
 
+use hoardling::log;
 use hoardling::settings::Settings;
 use hoardling::view::{self, View};
 use hoardling_core::{Capture, Format, Origin, Source, Store};
@@ -35,6 +36,13 @@ fn copy_and_quit(fake: &Fake, history: &Path) -> Duration {
     took
 }
 
+/// How often the end was noted as too early.
+fn noted() -> usize {
+    let lines = log::recent();
+    let is_one = |line: &&String| line.contains("may be lost");
+    lines.iter().filter(is_one).count()
+}
+
 fn saved(history: &Path) -> usize {
     let store = Store::open(history).unwrap().store;
     store.recent(10, None).unwrap().len()
@@ -55,6 +63,7 @@ fn quit_waits_for_the_last_copy_but_not_for_ever() {
     let took = copy_and_quit(&fake, &history);
     assert!(took >= most && took < 2 * most, "{took:?}");
     assert_eq!(saved(&history), 0);
+    assert_eq!(noted(), 1);
 
     let history = dir.path().join("slow.db");
     let fake = Fake::default();
@@ -67,5 +76,6 @@ fn quit_waits_for_the_last_copy_but_not_for_ever() {
         copy_and_quit(&fake, &history)
     });
     assert_eq!(saved(&history), 1);
+    assert_eq!(noted(), 1);
     assert!(took < most, "{took:?}");
 }

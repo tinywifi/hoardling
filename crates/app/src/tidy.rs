@@ -34,7 +34,8 @@ struct UnderWay {
 }
 
 /// Which clean-up step the history needs next, and when. A chore that has begun is finished before
-/// the next one begins, except that a clip's own time does not wait for `Compact`.
+/// the next one begins, except that a clip's own time does not wait for `Compact`, nor anything for a
+/// `Purge` that was put off.
 pub struct Tidy {
     idle: Duration,
     undo: Duration,
@@ -238,9 +239,17 @@ impl Tidy {
 
     /// For a file that another program has locked.
     pub fn try_later(&mut self, now: Instant) {
-        if let Some(at_work) = &mut self.under_way {
-            at_work.step_at = now + LATER;
-            at_work.since = at_work.step_at;
+        let at = now + LATER;
+        match &mut self.under_way {
+            Some(work) if work.chore == Chore::Purge => {
+                self.under_way = None;
+                self.purge_at = Some(at);
+            }
+            Some(work) => {
+                work.step_at = at;
+                work.since = at;
+            }
+            None => {}
         }
     }
 
@@ -411,6 +420,24 @@ mod tests {
         step(&mut tidy, start + MINUTE, Done);
         tidy.expires_next(None, false);
         assert_eq!(next(&tidy, start), Some((Chore::Compact, MINUTE)));
+    }
+
+    #[test]
+    fn a_clips_own_time_does_not_wait_for_a_purge_that_was_put_off() {
+        let start = Instant::now();
+        let mut tidy = Tidy::new(IDLE, UNDO, false, start);
+        step(&mut tidy, start, More);
+        // The lock is gone after a minute.
+        step(&mut tidy, start + PATIENCE, Locked);
+        step(&mut tidy, start + PATIENCE, Done);
+        tidy.expires_next(Some(start + 2 * MINUTE), false);
+        for chore in [Chore::Expire, Chore::Compact] {
+            assert_eq!(next(&tidy, start), Some((chore, 2 * MINUTE)));
+            step(&mut tidy, start + 2 * MINUTE, Done);
+        }
+        tidy.expires_next(None, false);
+        let later = PATIENCE + LATER;
+        assert_eq!(next(&tidy, start), Some((Chore::Purge, later)));
     }
 
     #[test]

@@ -64,13 +64,14 @@ impl TextPage {
 
     fn read(&self, view: &Rc<View>, id: ClipId) {
         let tool = self.asked.as_ref().map(|(_, tool)| *tool);
-        view.ask::<TextPage, _>(
+        view.ask(
+            self,
             move |store| store.formats(id),
-            move |view, page, formats| {
+            move |view, page: &TextPage, formats| {
                 let (Some(bench), Some(window)) = (page.bench(), view.window()) else {
                     return;
                 };
-                let plain = formats.ok().and_then(|formats| {
+                let plain = formats.and_then(Result::ok).and_then(|formats| {
                     let plain = formats.into_iter().find(|f| f.name == "text/plain")?;
                     String::from_utf8(plain.data).ok()
                 });
