@@ -11,6 +11,9 @@ impl Store {
     /// Takes the clips out of every list and search. For `UNDO_MS` they stay in
     /// the file and `undo_delete` brings them back.
     pub fn delete(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
         let (tx, step) = self.begin_delete()?;
         let mut deleted = 0;
         {

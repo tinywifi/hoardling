@@ -816,6 +816,11 @@ impl Store {
         self.at_once(|store| store.delete_now(ids))
     }
 
+    /// Like `delete`, but fails at once while another program writes, as `try_add` does.
+    pub fn try_delete(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+        self.at_once(|store| store.delete(ids))
+    }
+
     /// Does one short step of the clean-up that `delete_now`, `purge_deleted`,
     /// `expire` and a change of a stored clip leave for idle time. Call it again
     /// until it is [`CleanUp::Done`] or [`CleanUp::Damaged`].

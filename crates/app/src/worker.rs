@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use std::{io, thread};
+use std::{io, mem, thread};
 
 /// The worker tidies up after this long without a job.
 const IDLE: Duration = Duration::from_secs(30);
@@ -131,6 +131,7 @@ fn spawn_with(
         unsaved: VecDeque::new(),
         fresh: Vec::new(),
         unwanted: Vec::new(),
+        returned: Vec::new(),
         try_at: None,
         keep_trying: pace.keep_trying,
         settings: settings.clone(),
@@ -150,12 +151,21 @@ struct Worker<F> {
     /// The copies that are not in the history yet.
     unsaved: VecDeque<Unsaved>,
     /// The new clips that can still be marked as private.
-    fresh: Vec<(ClipId, Made)>,
+    fresh: Vec<Fresh>,
     /// Those that were, until they are removed.
     unwanted: Vec<ClipId>,
+    /// Those that were, but that the person had deleted before the copy brought them back. They are
+    /// deleted again, so an undo still finds them.
+    returned: Vec<ClipId>,
     try_at: Option<Instant>,
     keep_trying: Duration,
     settings: Settings,
+}
+
+struct Fresh {
+    id: ClipId,
+    was_deleted: bool,
+    made: Made,
 }
 
 /// The programs that can have made a copy, and when we read it.
@@ -253,8 +263,13 @@ impl<F: Fn(Reply)> Worker<F> {
                     None => made.is_right_before(&source, at),
                 };
                 self.unsaved.retain(|one| !is_it(&one.made));
-                let marked = self.fresh.extract_if(.., |(_, made)| is_it(made));
-                self.unwanted.extend(marked.map(|(id, _)| id));
+                for one in self.fresh.extract_if(.., |one| is_it(&one.made)) {
+                    if one.was_deleted {
+                        self.returned.push(one.id);
+                    } else {
+                        self.unwanted.push(one.id);
+                    }
+                }
                 self.save();
                 Ok(())
             }
@@ -349,13 +364,18 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(Added::New(id) | Added::Restored(id)) => {
                     let now = next.made.at;
                     self.fresh
-                        .retain(|(_, made)| now.saturating_duration_since(made.at) <= MARK_WAIT);
-                    self.fresh.push((id, next.made));
+                        .retain(|one| now.saturating_duration_since(one.made.at) <= MARK_WAIT);
+                    self.fresh.push(Fresh {
+                        id,
+                        was_deleted: matches!(added, Ok(Added::Restored(_))),
+                        made: next.made,
+                    });
                 }
                 Ok(Added::Moved(id)) => {
                     // A program can take several steps for one copy.
                     let Made { by, at, number } = &next.made;
-                    for (_, made) in self.fresh.iter_mut().filter(|(one, _)| *one == id) {
+                    for one in self.fresh.iter_mut().filter(|one| one.id == id) {
+                        let made = &mut one.made;
                         if by.iter().any(|source| made.is_right_before(source, *at)) {
                             made.at = *at;
                             made.number = *number;
@@ -380,16 +400,21 @@ impl<F: Fn(Reply)> Worker<F> {
 
     // They can be passwords, so it goes on for as long as another program locks the history.
     fn remove_unwanted(&mut self) {
-        if self.unwanted.is_empty() {
+        if self.unwanted.is_empty() && self.returned.is_empty() {
             return;
         }
         let removed = self.store.try_delete_now(&self.unwanted);
+        let removed = removed.and_then(|_| self.store.try_delete(&self.returned));
         if removed.as_ref().is_err_and(Error::may_pass) {
             self.try_at = Some(Instant::now() + TRY_AGAIN);
             return;
         }
-        self.unwanted.clear();
-        self.tidy.clips_removed(Instant::now());
+        if !mem::take(&mut self.unwanted).is_empty() {
+            self.tidy.clips_removed(Instant::now());
+        }
+        if !mem::take(&mut self.returned).is_empty() {
+            self.tidy.clips_deleted(Instant::now());
+        }
         (self.reply)(match removed {
             Ok(_) => Reply::Changed,
             Err(e) => Reply::Problem(format!(
@@ -400,6 +425,8 @@ impl<F: Fn(Reply)> Worker<F> {
 
     // Nobody can be told any more.
     fn save_the_rest(&mut self) {
+        // The next start brings nothing back.
+        self.unwanted.append(&mut self.returned);
         let mut removed = self.store.delete_now(&self.unwanted);
         // For a password it is worth to wait longer than for a copy.
         if removed.as_ref().is_err_and(Error::may_pass) {

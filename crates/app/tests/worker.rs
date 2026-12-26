@@ -4,7 +4,7 @@ use hoardling::preview::Content;
 use hoardling::recording::Recording;
 use hoardling::settings::Settings;
 use hoardling::worker::{self, Job, Reply};
-use hoardling_core::{Capture, ClipId, Format, Origin, Row, Source, Store};
+use hoardling_core::{Added, Capture, ClipId, Format, HotkeyTarget, Origin, Row, Source, Store};
 use hoardling_sys::Copied;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -661,30 +661,73 @@ fn the_time_for_the_mark_counts_from_the_last_step_of_a_copy() {
     assert_eq!(worker.lines(""), ["secret"]);
 }
 
-#[test]
-fn a_deleted_clip_that_comes_back_with_a_private_copy_goes_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("clips.db");
+/// A clip was deleted, and after it one that was kept, named and given a hotkey. The worker has
+/// just saved that one again.
+fn kept_and_deleted_and_back(dir: &Path, start: Instant) -> (Worker, Store, ClipId) {
+    let path = dir.join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let mut add = |text: &str| {
+        let Added::New(id) = store
+            .add(&capture(&[("text/plain", text.as_bytes())]))
+            .unwrap()
+        else {
+            panic!("it was there");
+        };
+        id
+    };
+    let (earlier, iban) = (add("earlier"), add("iban"));
+    store.set_keep(&[iban], true).unwrap();
+    store.set_title(iban, Some("My account")).unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Clip(iban), Some("Ctrl+Alt+I"))
+        .unwrap();
     let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
-    let start = Instant::now();
-    let earlier = start - Duration::from_secs(5);
-    let formats: [(&str, &[u8]); 1] = [("text/plain", b"secret")];
-    worker.send(copy_by(&["Mail"], &formats, earlier));
+    for id in [earlier, iban] {
+        worker.send(Job::Delete(vec![id]));
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    worker.send(copy_by(&["Vault"], &[("text/plain", b"iban")], start));
     assert!(matches!(worker.next(), Reply::Changed));
-    let id = worker.list("")[0].id;
-    worker.send(Job::Delete(vec![id]));
-    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.lines(""), ["iban"]);
+    (worker, store, iban)
+}
 
-    worker.send(copy_by(&["Vault"], &formats, start));
-    assert!(matches!(worker.next(), Reply::Changed));
-    assert_eq!(worker.lines(""), ["secret"]);
+#[test]
+fn an_undo_finds_a_deleted_clip_that_came_back_with_a_private_copy() {
+    // Also if the person has undone something between the copy and the mark.
+    for undone_before in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let (worker, mut store, iban) = kept_and_deleted_and_back(dir.path(), start);
+        if undone_before {
+            assert_eq!(store.undo_delete().unwrap(), Some(1));
+        }
+        worker.send(marked_by("Vault", start));
+        assert!(matches!(worker.next(), Reply::Changed));
+        assert!(!worker.lines("").contains(&"iban".into()));
+        assert_eq!(store.undo_delete().unwrap(), Some(1));
+        let row = store.row(iban).unwrap().unwrap();
+        assert_eq!(row.title.as_deref(), Some("My account"));
+        assert!(row.keep && row.hotkey.is_some());
+    }
+}
+
+#[test]
+fn a_deleted_clip_that_came_back_goes_again_once_the_history_is_no_longer_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let (worker, mut store, iban) = kept_and_deleted_and_back(dir.path(), start);
+    let other = rusqlite::Connection::open(dir.path().join("clips.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
     worker.send(marked_by("Vault", start));
+    let asked = Instant::now();
+    assert_eq!(worker.lines(""), ["iban"]);
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    other.execute_batch("COMMIT").unwrap();
     assert!(matches!(worker.next(), Reply::Changed));
-    // Not even an undo finds it.
-    let other = rusqlite::Connection::open(&path).unwrap();
-    let left = "SELECT count(*) FROM clips";
-    let left: u32 = other.query_row(left, [], |row| row.get(0)).unwrap();
-    assert_eq!(left, 0);
+    assert!(worker.list("").is_empty());
+    store.undo_delete().unwrap();
+    assert!(store.row(iban).unwrap().is_some());
 }
 
 #[test]
