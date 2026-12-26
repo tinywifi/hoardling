@@ -139,10 +139,9 @@ number of clips.
 
 A backup is copied into the data folder and checked there before it takes the place of your
 history, which needs free space for that copy. The history from before is never deleted. It stays
-in the data folder as `hoardling.db.kept-` and a time, with its key file if it is encrypted. A
-backup that is not encrypted cannot take the place of an encrypted history. Files that begin with
-`hoardling.db.restore` are there while a backup is restored. If Hoardling was ended in the middle,
-the next start finishes the restore or deletes them.
+in the data folder as `hoardling.db.kept-` and a time. Files that begin with `hoardling.db.restore`
+are there while a backup is restored. If Hoardling was ended in the middle, the next start finishes
+the restore or deletes them.
 
 ## Files you export
 
