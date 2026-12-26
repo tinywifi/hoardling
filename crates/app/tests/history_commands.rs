@@ -35,7 +35,16 @@ fn run_on_all(app: &App, id: &str) {
         app.select(at as i32);
         clips.extend(app.view.marked().clips);
     }
-    assert!(app.view.run_on(id, &Here { clips }), "{id}");
+    assert!(
+        app.view.run_on(
+            id,
+            &Here {
+                clips,
+                ..Here::default()
+            }
+        ),
+        "{id}"
+    );
 }
 
 fn says(app: &App, text: &str) {
@@ -65,6 +74,17 @@ fn asked(app: &App) -> Vec<String> {
     let commands = window.global::<hoardling::Commands>();
     let rows = commands.get_rows();
     rows.iter().map(|row| row.label.into()).collect()
+}
+
+/// The way a person takes: `>`, the name of the command and Enter.
+fn by_list(app: &App, name: &str) {
+    app.type_text(&format!(">{name}"));
+    app.until("the command list", |app| {
+        app.view.shown() == Screen::Commands
+    });
+    pause();
+    app.press(Key::Return);
+    settle();
 }
 
 /// Past the pause after a change of screens.
@@ -253,7 +273,7 @@ fn forgetting_asks_and_starts_on_the_answer_that_changes_nothing() {
     let app = open(Settings::default(), &["one", "two"]);
     app.press(Key::Delete);
     says(&app, "1 clip deleted, Ctrl+Z brings it back.");
-    run(&app, "forget-deleted");
+    by_list(&app, "forget deleted");
     assert_eq!(asked(&app), ["Cancel", "Delete for good"]);
     pause();
     app.press(Key::Return);
@@ -280,7 +300,7 @@ fn forgetting_asks_and_starts_on_the_answer_that_changes_nothing() {
 fn an_expiry_time_is_for_the_clips_that_were_chosen_when_it_was_asked() {
     let app = open(Settings::default(), &["one", "two"]);
     app.select(1);
-    run(&app, "set-expiry");
+    by_list(&app, "expire at");
     let choices = asked(&app);
     assert_eq!(choices[..2], ["Never", "After 1 hour"]);
     app.copy("three");
@@ -301,7 +321,7 @@ fn an_expiry_time_is_for_the_clips_that_were_chosen_when_it_was_asked() {
 #[test]
 fn a_title_is_set_and_an_empty_field_keeps_it() {
     let app = open(Settings::default(), &["one"]);
-    run(&app, "set-title");
+    by_list(&app, "set a title");
     assert_eq!(asked(&app), ["Cancel"]);
     app.type_text("Name");
     pause();

@@ -5,9 +5,10 @@ use super::{Command, Here, always};
 use crate::help;
 use crate::history_view::{self as logic, Change, Say, State, Step};
 use crate::palette::Applies;
+use crate::screens::News;
 use crate::screens::commands::answer;
 use crate::settings::OpenOn;
-use crate::view::{View, sentence};
+use crate::view::{Call, View, sentence};
 use crate::worker::{Job, now_ms};
 use hoardling_core::{ClipId, Error, Row, Store, UNDO_MS};
 use std::cell::{Cell, RefCell};
@@ -191,14 +192,33 @@ fn work<T: Send + 'static>(
     work: impl FnOnce(&mut Store) -> Result<T, Error> + Send + 'static,
     then: impl FnOnce(&Rc<View>, T) + Send + 'static,
 ) {
-    view.send(Job::With(Box::new(move |store| {
+    let change = Job::With(Box::new(move |store| {
         let done = work(store).map_err(|e| e.to_string());
         Box::new(move |view: &Rc<View>| match done {
             Ok(done) => then(view, done),
             Err(why) => {
                 view.tell(&sentence(&why));
-                view.follow(crate::screens::News::Clips);
+                view.follow(News::Clips);
             }
+        })
+    }));
+    // A history that is closed refuses it, and rows that went at once have to come back.
+    let refused: Call = Box::new(|view| view.follow(News::Clips));
+    view.send(Job::OrElse(Box::new(change), refused));
+}
+
+/// Looks at the history, unless it is closed, which the worker tells.
+fn read<T: Send + 'static>(
+    view: &View,
+    work: impl FnOnce(&Store) -> Result<T, Error> + Send + 'static,
+    then: impl FnOnce(&Rc<View>, T) + Send + 'static,
+) {
+    view.send(Job::Read(Box::new(move |store| {
+        let found = store.map(|store| work(store).map_err(|e| e.to_string()));
+        Box::new(move |view: &Rc<View>| match found {
+            Some(Ok(found)) => then(view, found),
+            Some(Err(why)) => view.tell(&sentence(&why)),
+            None => {}
         })
     })));
 }
@@ -242,7 +262,7 @@ fn apply(view: &View, change: Change) {
         move |store| made.apply(store),
         move |view, done| {
             footer(view, &change, done, done_at);
-            view.follow(crate::screens::News::Clips);
+            view.follow(News::Clips);
         },
     );
     if purges {
@@ -298,7 +318,7 @@ fn confirm(view: &Rc<View>, question: &[Say], change: Change) {
 
 fn forget(view: &Rc<View>) {
     let was_open = view.is_open();
-    work(
+    read(
         view,
         |store| store.deleted_waiting(),
         move |view, waiting| {
@@ -401,7 +421,7 @@ fn ask_title(view: &Rc<View>, row: &Row) {
                     logic::clip_gone()
                 };
                 say(view, &what);
-                view.follow(crate::screens::News::Clips);
+                view.follow(News::Clips);
             },
         );
         Ok(())
@@ -430,7 +450,7 @@ fn restore(view: &View, id: ClipId) {
                 }
                 Err(why) => say(view, &why),
             }
-            view.follow(crate::screens::News::Clips);
+            view.follow(News::Clips);
         },
     );
 }
@@ -453,7 +473,7 @@ fn show_kept(view: &Rc<View>, on: bool) {
 }
 
 fn show_in_history(view: &View, id: ClipId) {
-    work(
+    read(
         view,
         move |store| Ok(store.row(id)?.is_some()),
         move |view, there| {
@@ -463,7 +483,7 @@ fn show_in_history(view: &View, id: ClipId) {
             view.set_search("");
             view.history.around.set(Some(id));
             view.history.land.set(Some(id));
-            view.follow(crate::screens::News::Clips);
+            view.follow(News::Clips);
         },
     );
 }
