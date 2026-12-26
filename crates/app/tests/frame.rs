@@ -32,21 +32,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-const SCREENS: [Screen; 14] = [
+const SCREENS: [Screen; 11] = [
     Screen::Commands,
     Screen::Groups,
     Screen::Text,
     Screen::Settings,
     Screen::Rules,
     Screen::Keys,
-    Screen::Scripts,
     Screen::Editor,
     Screen::Compare,
     Screen::Qr,
     Screen::Status,
-    Screen::Sync,
     Screen::Transfer,
-    Screen::Unlock,
 ];
 
 /// These have the field of the window as their own.
@@ -1211,9 +1208,22 @@ fn quitting_saves_what_a_screen_still_has() {
 fn without_a_history_escape_closes_the_window() {
     let app = App::open_with(&["one"]);
     app.view.set_no_history(true);
-    app.go(Screen::Unlock);
+    app.go(Screen::Status);
     app.press(Key::Escape);
     assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_page_of_a_later_version_does_not_open() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Settings);
+    for screen in [Screen::Scripts, Screen::Sync, Screen::Unlock] {
+        app.view.go(screen, "");
+        app.view.go_and_back(screen, "", "");
+        settle();
+        let frame = app.window().global::<Frame>().get_screen();
+        assert_eq!(frame, Screen::Settings, "{screen:?}");
+    }
 }
 
 #[test]
@@ -1229,9 +1239,9 @@ fn a_setting_opens_in_its_section() {
     let theme = place();
     assert!(!theme.0.is_empty() && theme.1 == "theme");
     // The screen is open already.
-    app.view.go(Screen::Settings, "command-line");
+    app.view.go(Screen::Settings, "tray-icon");
     let other = place();
-    assert!(!other.0.is_empty() && other.0 != theme.0 && other.1 == "command-line");
+    assert!(!other.0.is_empty() && other.0 != theme.0 && other.1 == "tray-icon");
     app.go(Screen::Rules);
     assert_eq!(place(), (String::new(), String::new()));
 }

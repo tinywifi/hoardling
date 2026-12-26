@@ -364,10 +364,10 @@ fn all_well_is_one_line_and_the_facts() {
         "Recording: on",
         "History: 1,204 clips, 48.2 MB",
         "Last backup: 3 hours ago",
-        "Sync: off",
     ] {
         assert!(fixture.reads(text), "{text}");
     }
+    assert!(!fixture.reads("Sync: off"));
     let version = format!("Version: {}, the newest", env!("CARGO_PKG_VERSION"));
     assert!(fixture.reads(&version));
     assert_eq!(

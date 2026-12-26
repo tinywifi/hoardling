@@ -67,7 +67,7 @@ fn applies(id: &str) -> Applies {
         "commands" | "search" | "up" | "down" | "page-up" | "page-down" | "first" | "last" => {
             Applies::No
         }
-        "send-to" => Applies::Because("Sync is off."),
+        "edit-outside" => Applies::Because("This is off."),
         _ => Applies::Yes,
     }
 }
@@ -325,7 +325,7 @@ fn a_command_that_changes_nothing_is_not_there() {
     fixture.type_text(">");
     let ids = fixture.ids();
     assert!(ids.contains(&"quit".into()));
-    for id in ["leave-group", "commands", "down", "send-to"] {
+    for id in ["leave-group", "commands", "down", "edit-outside", "send-to"] {
         assert!(!ids.contains(&id.into()), "{id}");
     }
     // Neither are the settings, until something is typed.

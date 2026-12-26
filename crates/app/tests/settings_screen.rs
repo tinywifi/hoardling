@@ -520,9 +520,7 @@ fn every_setting_is_shown_once() {
             }
         }
     }
-    let settings = help::ALL
-        .iter()
-        .filter(|e| e.control != help::Control::None);
+    let settings = help::offered().filter(|e| e.control != help::Control::None);
     for entry in settings {
         let count = said.iter().filter(|text| text.starts_with(entry.text));
         assert_eq!(count.count(), 1, "{}", entry.id);
@@ -647,18 +645,17 @@ fn every_kind_of_control_is_worked_by_keyboard_and_keeps_the_focus() {
 #[test]
 fn a_change_that_touches_other_rows_leaves_the_focus_alone() {
     let fixture = Fixture::new();
-    fixture.go_to("system");
-    fixture.tab_to("scripts", "");
+    fixture.go_to("pasting");
+    fixture.tab_to("clean-links", "");
     let held = |id: &str| String::from(fixture.row(id).line.held);
     let before = fixture.spot().y;
-    assert!(held("outside-programs").contains("Scripts"));
+    assert_ne!(held("clean-clipboard"), "");
     fixture.press(" ");
-    assert_eq!(held("outside-programs"), "");
-    assert!(held("programs").contains("Let scripts start programs"));
-    assert_eq!(fixture.focus().0, "scripts");
+    assert_eq!(held("clean-clipboard"), "");
+    assert_eq!(fixture.focus().0, "clean-links");
     assert_eq!(fixture.spot().y, before);
     fixture.press(" ");
-    assert!(!fixture.settings().scripts);
+    assert!(!fixture.settings().clean_links);
 
     // Another language changes every word there is.
     fixture.go_to("history");
@@ -774,12 +771,12 @@ fn typing_narrows_the_settings_and_says_where_they_belong() {
     assert_eq!(fixture.shown_ids(), [""; 0]);
 
     // Picking a section ends the search.
-    let sync = area(&fixture.part(AccessibleRole::ListItem, "Sync"));
-    fixture.click(sync.x + 80.0, sync.y + 10.0);
+    let system = area(&fixture.part(AccessibleRole::ListItem, "System"));
+    fixture.click(system.x + 80.0, system.y + 10.0);
     assert_eq!(fixture.frame().get_query(), "");
     assert_eq!(
         fixture.headings(),
-        ["this computer", "each paired computer"]
+        ["start and updates", "on every copy", "settings file"]
     );
     assert_eq!(fixture.kind(), SettingKind::Sections);
 }
@@ -802,11 +799,11 @@ fn a_click_on_a_section_first_hands_over_what_was_typed() {
     fixture.go_to("history");
     fixture.tab_to("max-clips", "");
     fixture.type_text("700");
-    let sync = fixture.part(AccessibleRole::ListItem, "Sync");
-    sync.invoke_accessible_default_action();
+    let system = fixture.part(AccessibleRole::ListItem, "System");
+    system.invoke_accessible_default_action();
     fixture.settle();
     assert_eq!(fixture.settings().max_clips, Some(700));
-    assert_eq!(fixture.section(), "sync");
+    assert_eq!(fixture.section(), "system");
 }
 
 #[test]
@@ -867,8 +864,8 @@ fn a_page_scrolls_only_when_it_has_to() {
     let fixture = Fixture::new();
     let marks = || fixture.by_id("ScrollMark::mark").len();
     let shades = || fixture.by_id("Fade::shade").len();
-    fixture.resize(720.0, 900.0);
-    fixture.go_to("sync");
+    fixture.resize(720.0, 1200.0);
+    fixture.go_to("system");
     assert_eq!((marks(), shades()), (0, 0));
 
     fixture.resize(720.0, 440.0);
@@ -1835,13 +1832,6 @@ fn a_switch_that_the_system_turned_off_says_so() {
     let start = fixture.part(AccessibleRole::Switch, "Start at login");
     assert_eq!(start.accessible_checked(), Some(true));
     assert!(!fixture.has(AccessibleRole::Text, why));
-
-    // The history is not encrypted before there is a password.
-    fixture.go_to("privacy");
-    fixture.tab_to("encrypted-database", "");
-    fixture.press(Key::Return);
-    assert!(!fixture.settings().encrypted_database);
-    assert_eq!(fixture.calls(), ["open Unlock at encrypted-database"]);
 }
 
 #[test]
@@ -2009,7 +1999,7 @@ fn a_search_keeps_its_rows_and_the_focus() {
 fn a_search_shows_where_the_keys_are_and_what_it_found() {
     let fixture = Fixture::new();
     fixture.go_to("pasting");
-    fixture.search("sync");
+    fixture.search("start");
     let count = fixture.shown_ids().len();
     let said = fixture.part(AccessibleRole::Text, &format!("{count} settings match."));
     let polite = Some(AccessibleLiveness::Polite);
@@ -2586,7 +2576,7 @@ fn the_colours_on_the_left_say_where_the_keys_and_the_hits_are() {
     let stripe = count(0, focus);
     assert!(stripe > 0 && stripe < focused);
 
-    fixture.search("sync");
+    fixture.search("start");
     let quiet = ink(theme.get_quiet());
     let light = |ink: (u8, u8, u8)| u32::from(ink.0) + u32::from(ink.1) + u32::from(ink.2);
     let darkest = |index: usize| painted(index).into_iter().map(light).min().unwrap();

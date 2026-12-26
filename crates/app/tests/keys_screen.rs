@@ -70,8 +70,8 @@ impl Fixture {
             language: language.into(),
             command_hotkeys: vec![
                 hotkey("pause", "Ctrl+Alt+P"),
-                hotkey("buffer-copy:1", "Ctrl+Shift+F1"),
-                hotkey("buffer-paste:1", "Ctrl+Shift+F2"),
+                hotkey("text-upper", "Ctrl+Shift+F1"),
+                hotkey("text-trim", "Ctrl+Shift+F2"),
             ],
             ..Settings::default()
         };
@@ -572,14 +572,12 @@ fn the_offer_to_replace_ends_with_its_row() {
     let fixture = Fixture::new();
     press_the_key_of_pause(&fixture, "global/command/skip-next");
     assert!(fixture.list().get_replaceable());
-    fixture
-        .list()
-        .invoke_record("global/command/buffer-copy:2".into());
+    fixture.list().invoke_record("global/command/quit".into());
     fixture.settle();
     assert!(!fixture.list().get_replaceable());
     fixture.record("KeyP", true, true, false);
     fixture.release();
-    assert_eq!(fixture.key("global/command/buffer-copy:2"), "");
+    assert_eq!(fixture.key("global/command/quit"), "");
     assert_ne!(fixture.key("global/command/pause"), "");
 
     // Another refusal ends it as well.
@@ -773,9 +771,9 @@ fn altgr_is_named_and_its_warning_shows_while_the_keys_are_held() {
 fn what_is_typed_narrows_the_list_and_the_marked_row_keeps_its_id() {
     let fixture = Fixture::new();
     let all = fixture.rows().len();
-    fixture.search("buffer");
+    fixture.search("template");
     assert!(fixture.rows().len() < all);
-    assert_eq!(fixture.rows().len(), 6);
+    assert_eq!(fixture.rows().len(), 2);
     fixture.search("nothing like this");
     assert_eq!(fixture.rows().len(), 0);
     assert_eq!(fixture.parts(&fixture.say("keys.empty")).len(), 1);
@@ -1296,7 +1294,7 @@ fn the_screen_opens_at_the_row_that_is_meant() {
     for (at, id) in [
         ("hotkey", "global/window".to_string()),
         ("command-hotkeys", "global/command/pause".into()),
-        ("buffer-paste:2", "global/command/buffer-paste:2".into()),
+        ("skip-next", "global/command/skip-next".into()),
         (clip.as_str(), fixture.clip_row()),
         (group.as_str(), fixture.group_row()),
         ("quit", "global/command/quit".into()),
@@ -1318,22 +1316,22 @@ fn the_screen_opens_at_the_row_that_is_meant() {
 #[test]
 fn the_search_field_leads_into_the_list() {
     let fixture = Fixture::new();
-    fixture.type_text("buffer");
+    fixture.type_text("template");
     assert!(fixture.frame.get_searching());
-    assert_eq!(fixture.rows().len(), 6);
+    assert_eq!(fixture.rows().len(), 2);
     fixture.press(Key::DownArrow);
-    assert_eq!(fixture.marked().id, "global/command/buffer-copy:2");
+    assert_eq!(fixture.marked().id, "global/command/make-template");
     assert!(!fixture.frame.get_searching());
 
     fixture.frame.invoke_focus_search();
     wait(5);
     fixture.press(Key::Return);
     let recording = fixture.list().get_recording();
-    assert_eq!(recording, "global/command/buffer-copy:2");
+    assert_eq!(recording, "global/command/make-template");
     assert!(!fixture.frame.get_searching());
     fixture.record("F9", true, false, true);
     fixture.release();
-    assert_ne!(fixture.key("global/command/buffer-copy:2"), "");
+    assert_ne!(fixture.key("global/command/make-template"), "");
 }
 
 /// Runs a command on the clip on top.
@@ -1618,9 +1616,7 @@ fn pictures() {
             f.record("KeyP", true, true, false);
             f.release();
         }),
-        ("german", "de", 720, 440, |f| {
-            f.go_to("global/command/buffer-copy:2")
-        }),
+        ("german", "de", 720, 440, |f| f.go_to("global/command/quit")),
         ("german-stuck", "de", 480, 340, |f| {
             f.app.fake.refuse("clear_hotkey");
             take_the_window_key(f);
