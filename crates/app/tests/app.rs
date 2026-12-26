@@ -19,7 +19,7 @@ use hoardling_sys::{Blocked, Event, Platform};
 use i_slint_backend_testing::ElementHandle;
 use slint::language::ColorScheme;
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, Model, ModelRc, PhysicalSize};
+use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, SharedString};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::rc::Rc;
@@ -562,7 +562,7 @@ fn keys_come_from_the_settings() {
     app.view.open();
     app.until("the rows", |app| app.lines() == ["one"]);
     let hints: Vec<_> = app.window().get_keys().iter().collect();
-    assert!(hints.iter().any(|h| h.key == chord && h.action == "remove"));
+    assert!(hints.iter().any(|h| h.key == chord && h.action == "Remove"));
 
     app.press(Key::Delete);
     assert_eq!(app.lines(), ["one"]);
@@ -1706,7 +1706,7 @@ fn the_preview_shows_when_the_clip_was_copied_again() {
     app.view.open();
     let is_old = |app: &App| {
         let detail = app.window().get_preview().detail;
-        detail.contains("1970-01-01") || detail.contains("1969-12-31")
+        detail.contains("1970") || detail.contains("1969")
     };
     app.until("the old time", is_old);
     app.copy("one");
@@ -1767,6 +1767,10 @@ fn spoken(app: &App) -> String {
     label.unwrap_or_default().into()
 }
 
+fn total(app: &App) -> SharedString {
+    app.window().global::<Clips>().get_total()
+}
+
 fn half_a_second() {
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
 }
@@ -1774,12 +1778,15 @@ fn half_a_second() {
 #[test]
 fn after_a_search_a_screen_reader_hears_how_many_matches_there_are() {
     let app = App::open_with(&["apple", "pear", "apple pie"]);
-    assert_eq!(app.window().get_count(), "3");
+    assert_eq!(
+        (app.window().get_count(), total(&app)),
+        ("".into(), "3".into())
+    );
     app.press(Key::DownArrow);
     let before = spoken(&app);
     assert!(before.starts_with("pear"), "{before}");
     app.type_text("apple");
-    app.until("the matches", |app| app.window().get_count() == "2 / 3");
+    app.until("the matches", |app| app.window().get_count() == "2 of 3");
     assert_eq!(spoken(&app), before);
     half_a_second();
     assert_eq!(spoken(&app), "2 matches");
@@ -1787,7 +1794,7 @@ fn after_a_search_a_screen_reader_hears_how_many_matches_there_are() {
     app.press(Key::DownArrow);
     assert!(spoken(&app).starts_with("apple"), "{}", spoken(&app));
     app.press(Key::Escape);
-    app.until("everything", |app| app.window().get_count() == "3");
+    app.until("everything", |app| total(app) == "3");
     half_a_second();
     assert!(!spoken(&app).contains("match"), "{}", spoken(&app));
 }
@@ -1813,7 +1820,7 @@ fn the_matches_are_told_in_the_language_of_the_window() {
     app.copy("apple");
     app.until("the copy", |app| app.lines().len() == 1);
     app.type_text("apple");
-    app.until("the match", |app| app.window().get_count() == "1 / 1");
+    app.until("the match", |app| app.window().get_count() == "1 von 1");
     half_a_second();
     assert_eq!(app.window().get_status(), "1 Treffer");
 }
@@ -1829,7 +1836,7 @@ fn what_had_to_leave_during_sleep_leaves_when_the_computer_wakes() {
     app.view.on_event(HOTKEY);
     app.until("the clip", |app| app.lines() == ["one"]);
     app.press(Key::Delete);
-    app.until("an empty list", |app| app.window().get_count() == "");
+    app.until("an empty list", |app| total(app).is_empty());
     app.wait();
     let other = rusqlite::Connection::open(&path).unwrap();
     let long_ago = "UPDATE clips SET deleted_at = 1";
