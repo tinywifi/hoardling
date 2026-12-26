@@ -127,6 +127,9 @@ pub enum Job {
     Reopen(Reopening),
     /// The person has changed them.
     Settings(Box<Settings>),
+    /// The person quits or the session ends. Without it before `Stop` another copy of Hoardling goes on
+    /// with this history, so nothing in it is cleared.
+    Quitting,
     /// Whatever was sent before this is still done.
     Stop,
 }
@@ -227,6 +230,7 @@ fn spawn_with(
         pace,
         settings: settings.clone(),
         collects: None,
+        quits: false,
     };
     let (jobs, queue) = mpsc::channel();
     thread::Builder::new()
@@ -295,6 +299,8 @@ struct Worker<F> {
     settings: Settings,
     /// New copies go into this group. It is kept by id, because two groups can have one path.
     collects: Option<GroupId>,
+    /// See `Job::Quitting`.
+    quits: bool,
 }
 
 struct WaitingPicture {
@@ -401,7 +407,7 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         self.end_work();
         self.save_the_rest();
-        if self.settings.clear_on_quit {
+        if self.quits && self.settings.clear_on_quit {
             self.clear_the_history();
         }
         drop(self.store);
@@ -693,6 +699,10 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(())
             }
             Job::Reopen(work) => self.begin_work(work),
+            Job::Quitting => {
+                self.quits = true;
+                Ok(())
+            }
             Job::Settings(settings) => {
                 if let Some(store) = &mut self.store {
                     store.set_max_clip_bytes(max_clip_bytes(&settings));

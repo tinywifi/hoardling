@@ -41,6 +41,7 @@ use crate::{
 use hoardling_core::{ClipId, Group, GroupId, Kind, Row, Store};
 use hoardling_sys::autostart;
 use hoardling_sys::language::ui_languages;
+use hoardling_sys::session_end::End;
 use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, Target, double_click_time, front, notice, session_end,
     utc_offset_minutes, wake,
@@ -160,6 +161,7 @@ pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
             });
         }
         Command::Quit => Box::new(|view| view.quit()),
+        Command::QuitForUpdate => Box::new(|view| view.make_way()),
         _ => return Err("this version of Hoardling cannot do that yet".into()),
     };
     post(call);
@@ -881,9 +883,12 @@ impl View {
         self.appearance
             .replace(hoardling_sys::contrast::watch(Box::new(changed)).ok());
         let view = Rc::downgrade(self);
-        let finish = move || {
+        let finish = move |end| {
             if let Some(view) = view.upgrade() {
-                view.finish();
+                match end {
+                    End::ForGood => view.finish(),
+                    End::ForAnotherProgram => view.make_way_at_once(),
+                }
             }
         };
         let woken = Rc::downgrade(self);
@@ -1818,9 +1823,15 @@ impl View {
         Ok(number)
     }
 
+    /// For the person.
+    pub fn quit(self: &Rc<Self>) {
+        self.send(Job::Quitting);
+        self.make_way();
+    }
+
     /// `quit` for another copy of Hoardling, which goes on with the history. Copies that are already on
     /// their way are still saved.
-    pub fn quit(self: &Rc<Self>) {
+    pub fn make_way(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.stop_reading();
         let wait = if self.images.under_way.is_empty() {
@@ -1860,6 +1871,12 @@ impl View {
     /// for this to return. It can come in the middle of anything else here, so it borrows nothing that
     /// can be in use.
     pub fn finish(&self) {
+        self.send(Job::Quitting);
+        self.make_way_at_once();
+    }
+
+    /// `finish` for an installer that closes the program through the system.
+    pub fn make_way_at_once(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.end_pages();
         self.images.cancel_reading();

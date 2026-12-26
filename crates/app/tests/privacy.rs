@@ -3,9 +3,11 @@
 mod desk;
 
 use desk::{App, HOTKEY, PATIENCE, capture, format, sheet, source};
+use hoardling::cli::Command;
 use hoardling::notice_queue::Cause;
 use hoardling::screens::News;
 use hoardling::settings::{Look, Settings};
+use hoardling::startup::WATCH_NEW;
 use hoardling::worker::Job;
 use hoardling::{KeyList, Screen};
 use hoardling_core::{ClipId, HotkeyTarget, Pin, Store};
@@ -443,6 +445,66 @@ fn the_history_is_cleared_at_the_end() {
     let mut left = stored(&path);
     left.sort();
     assert_eq!(left, ["grouped", "kept", "pinned", "with a key"]);
+}
+
+/// Handles everything until the history is closed.
+fn ended(app: &App, path: &Path) {
+    app.until("the end", |app| !app.view.is_open());
+    app.until("the closed history", |_| {
+        let wal = path.with_extension("db-wal");
+        !wal.exists()
+    });
+}
+
+#[test]
+fn quitting_clears_the_history_and_making_way_for_another_copy_does_not() {
+    type End = fn(&App);
+    let ways: [(&str, End, bool); 5] = [
+        ("quit", |app| app.view.quit(), true),
+        ("hoardling quit", |app| drop(app.obey(Command::Quit)), true),
+        (
+            "an installer",
+            |app| drop(app.obey(Command::QuitForUpdate)),
+            false,
+        ),
+        (
+            "an installer through the system",
+            |app| app.view.make_way_at_once(),
+            false,
+        ),
+        ("another copy", |app| app.view.make_way(), false),
+    ];
+    for (what, end, clears) in ways {
+        let (app, _dir, path) = app_on_file(&["one"], cleared_at_the_end());
+        end(&app);
+        if what == "an installer through the system" {
+            app.view.close();
+        }
+        ended(&app, &path);
+        assert_eq!(stored(&path).is_empty(), clears, "{what}");
+    }
+}
+
+#[test]
+fn a_restart_as_administrator_keeps_the_history() {
+    // The runners of GitHub have these rights already.
+    #[cfg(windows)]
+    if hoardling_sys::windows::elevate::is_elevated() {
+        return;
+    }
+    let (app, _dir, path) = app_on_file(&["one"], cleared_at_the_end());
+    app.fake.offer_rights(true);
+    let settings = Settings {
+        elevated_mode: true,
+        ..app.view.settings()
+    };
+    assert!(app.view.change_settings(settings));
+    app.until("the question", |app| {
+        app.fake.calls().contains(&"start_elevated")
+    });
+    i_slint_backend_testing::mock_elapsed_time(WATCH_NEW);
+    ended(&app, &path);
+    assert_eq!(stored(&path), ["one"]);
 }
 
 #[test]

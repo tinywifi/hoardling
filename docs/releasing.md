@@ -144,7 +144,7 @@ folder of the version, in `persist\hoardling\data`, so the clips stay at an upda
 and at `scoop uninstall`. Only `scoop uninstall -p` deletes them.
 
 Scoop does not update a program while it runs, and looks for that before it runs
-anything of the manifest. So people have to type `hoardling quit` first, which the
+anything of the manifest. So people have to type `hoardling quit-for-update` first, which the
 manifest says after the installation. An uninstall closes Hoardling by itself, gives
 Win+V back to Windows and removes the start at login.
 
@@ -280,7 +280,8 @@ where other accounts of the computer can often read and change it. The same hold
 for a folder given to Setup.
 
 If Hoardling is running, Setup and the uninstaller ask first and then close it
-with `hoardling quit`. They never end it by force on their own.
+with `hoardling quit-for-update`. That one leaves the history alone, also if the
+person wants it cleared when quitting. They never end it by force on their own.
 
 Silent use:
 

@@ -32,7 +32,7 @@ pub fn send(dir: &Path, command: &Command) -> Answer {
     let sent = |client: Client| client.send(command);
     match instance::running(dir).and_then(|running| running.map(sent).transpose()) {
         Ok(Some(answer)) => answer,
-        Ok(None) if matches!(command, Command::Quit | Command::Hide) => Ok(Vec::new()),
+        Ok(None) if command.quits() || *command == Command::Hide => Ok(Vec::new()),
         Ok(None) => Err("Hoardling is not running".into()),
         Err(e) => Err(e.to_string()),
     }

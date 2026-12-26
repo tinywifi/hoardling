@@ -90,7 +90,7 @@ Your clips and settings stay in every case.
 | Installer | Open the new installer. It closes Hoardling first |
 | Portable zip | Quit Hoardling and unpack the new zip over the old folder |
 | winget | `winget upgrade tinywifi.Hoardling`, then open Hoardling again |
-| Scoop | `hoardling quit`, then `scoop update`, `scoop update hoardling`, and open Hoardling again |
+| Scoop | `hoardling quit-for-update`, then `scoop update`, `scoop update hoardling`, and open Hoardling again |
 | Disk image | Quit Hoardling and drag the new one to Applications |
 | Homebrew | `brew update`, then `brew upgrade --cask tinywifi/hoardling/hoardling` |
 
