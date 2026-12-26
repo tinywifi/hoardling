@@ -508,7 +508,10 @@ pub struct Facts<'a> {
     pub history: &'a Path,
     /// From `lock::plain_copy`.
     pub plain_copy: Option<&'a Path>,
-    /// The person wanted to go on with it, and it is not complete.
+    /// `lock::complete_copy` has one. An unfinished one is of no use, and it does not go along when its
+    /// history is set aside.
+    pub complete_copy: bool,
+    /// The person wanted to go on with it, and it cannot be read completely.
     pub copy_failed: bool,
     /// How many can be read without a password.
     pub backups: u64,
@@ -553,8 +556,10 @@ pub struct View {
     pub more: Words,
     pub again: Words,
     pub folder: Words,
-    /// Comes first, because it brings the clips back.
+    /// Comes first, because it brings clips back.
     pub use_copy: Words,
+    /// Not while something else may open the history itself, which has the newer clips.
+    pub copy_is_best: bool,
     /// With it, a new history begins without a question, because there is nothing to keep.
     pub backup: Words,
     pub aside: Words,
@@ -658,9 +663,9 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         state,
         State::Shut(Shut::KeyMissing | Shut::KeyDamaged | Shut::KeyDoesNotFit)
     );
-    // One that was set aside belongs to another history.
-    let copy = facts.plain_copy.filter(|copy| !is_aside(copy));
-    let offers_copy = lost_key && copy.is_some() && !facts.copy_failed;
+    let offers_copy = lost_key && facts.complete_copy && !facts.copy_failed;
+    // With a line of its own that can be read, only the password is damaged.
+    let may_open = state == State::Shut(Shut::KeyDamaged) && (facts.reader_on || facts.login_on);
 
     let page = match state {
         State::Locked | State::Gone => Page::Locked,
@@ -704,16 +709,17 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
             if facts.copy_failed {
                 lines.insert(0, say("shut.copy-failed"));
             }
-            // With a line of its own that can be read, only the password is damaged.
-            if why == Shut::KeyDamaged && facts.reader_on {
-                lines.push(say("shut.presence-may-open"));
-            } else if why == Shut::KeyDamaged && facts.login_on {
-                lines.push(say("shut.login-may-open"));
+            if may_open {
+                lines.push(say(if facts.reader_on {
+                    "shut.presence-may-open"
+                } else {
+                    "shut.login-may-open"
+                }));
             }
             lines.push(say("not-recording"));
             // Directly above its button.
             if offers_copy {
-                lines.push(say("shut.copy-has-all"));
+                lines.push(say("shut.copy-is-older"));
             }
             lines
         }
@@ -725,7 +731,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
                 Old::SameKey => ("aside.needs-password", "aside.same-key"),
             };
             let mut lines = vec![say("aside.question"), say(old), say(new)];
-            if copy.is_some() {
+            if facts.complete_copy {
                 lines.insert(1, say("aside.copy"));
             }
             lines
@@ -907,6 +913,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         ),
         folder: words_if(matches!(state, State::Shut(_) | State::Gone), "shut.folder"),
         use_copy: words_if(offers_copy, "shut.use-copy"),
+        copy_is_best: offers_copy && !may_open,
         backup: words_if(state == State::AllGone, "shut.backup"),
         aside: words_if(
             matches!(state, State::Shut(why) if why.offers_new()),
@@ -1167,6 +1174,7 @@ mod tests {
         Facts {
             history: Path::new("/data/history.db"),
             plain_copy: None,
+            complete_copy: false,
             copy_failed: false,
             backups: 0,
             backup_folder: Path::new("/backups"),
@@ -1624,19 +1632,30 @@ mod tests {
             (State::Locked, false),
             (State::AllGone, false),
         ] {
-            for (copy, offers) in [(None, false), (Some(left), offers), (Some(aside), false)] {
+            for (copy, complete_copy) in [
+                (None, false),
+                (Some(left), true),
+                // Named above, because it has readable clips too.
+                (Some(left), false),
+                (Some(aside), false),
+            ] {
                 let facts = Facts {
                     plain_copy: copy,
+                    complete_copy,
                     ..facts()
                 };
+                let offers = offers && complete_copy;
                 let view = english(state, &facts);
                 assert_eq!(
-                    !view.use_copy.label.is_empty(),
-                    offers,
+                    (!view.use_copy.label.is_empty(), view.copy_is_best),
+                    (offers, offers),
                     "{state:?} {copy:?}"
                 );
-                let says = view.lines.last().unwrap().contains("nothing is deleted");
-                assert_eq!(says, offers, "{state:?} {copy:?}");
+                let last = view.lines.last().unwrap();
+                for words in ["copied after that is missing", "nothing is deleted"] {
+                    assert_eq!(last.contains(words), offers, "{state:?} {copy:?}");
+                }
+                assert_eq!(view.notice.is_empty(), copy.is_none(), "{state:?}");
             }
         }
 
@@ -1651,6 +1670,7 @@ mod tests {
         }
         let failed = Facts {
             plain_copy: Some(left),
+            complete_copy: true,
             copy_failed: true,
             ..facts()
         };
@@ -1658,17 +1678,20 @@ mod tests {
         assert!(view.failed && view.lines[0].contains("not complete"));
         assert_eq!((view.lines.len(), view.use_copy), (3, Words::default()));
 
-        for (copy, lines, notice) in [
-            (left, 4, "could not be deleted"),
-            (aside, 3, "set aside with an earlier history"),
+        for (copy, complete_copy, notice) in [
+            (left, true, "could not be deleted"),
+            (left, false, "could not be deleted"),
+            (aside, false, "set aside with an earlier history"),
         ] {
             let facts = Facts {
                 plain_copy: Some(copy),
+                complete_copy,
                 ..facts()
             };
             let question = english(State::Aside(Old::Unknown), &facts).lines;
+            let lines = if complete_copy { 4 } else { 3 };
             assert_eq!(question.len(), lines, "{question:?}");
-            assert_eq!(question[1].contains("“.readable”"), copy == left);
+            assert_eq!(question[1].contains("“.readable”"), complete_copy);
             for state in [State::Home, State::Encrypted] {
                 let said = english(state, &facts).notice;
                 assert!(said.contains(notice), "{said}");
@@ -1929,7 +1952,7 @@ mod tests {
             (true, true, "Touch ID still opens"),
             (true, false, "your login still opens"),
         ] {
-            let facts = Facts {
+            let mut facts = Facts {
                 login_on,
                 reader: Some(Reader::TouchId),
                 reader_on,
@@ -1937,6 +1960,11 @@ mod tests {
             };
             let lines = english(damaged, &facts).lines;
             assert!(lines[1].contains(way), "{lines:?}");
+            // The history itself has the newer clips.
+            facts.complete_copy = true;
+            let view = english(damaged, &facts);
+            assert!(!view.use_copy.label.is_empty() && !view.copy_is_best);
+            facts.complete_copy = false;
             let missing = english(State::Shut(Shut::KeyMissing), &facts).lines;
             assert_eq!(missing.len(), 2, "{missing:?}");
         }
@@ -2087,6 +2115,7 @@ mod tests {
                             } else {
                                 "/data/history.db.kept-1.readable"
                             })),
+                            complete_copy: n % 2 == 0,
                             copy_failed: n == 4,
                             backups: n as u64,
                             damaged: 1,

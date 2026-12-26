@@ -368,6 +368,7 @@ fn show(sheet: &Sheet, speech: &Speech, view: &View) {
     data.set_again_help(help(&view.again));
     data.set_folder_help(help(&view.folder));
     data.set_use_copy_help(help(&view.use_copy));
+    data.set_copy_is_best(view.copy_is_best);
     data.set_backup_help(help(&view.backup));
     data.set_aside_help(help(&view.aside));
     data.set_aside_yes_help(help(&view.aside_yes));
@@ -415,6 +416,7 @@ fn case(name: &str) -> (State, Facts<'static>) {
     let mut facts = Facts {
         history: Path::new(HISTORY),
         plain_copy: None,
+        complete_copy: false,
         copy_failed: name == "key-missing-copy-failed",
         backups: 0,
         backup_folder: Path::new(BACKUPS),
@@ -474,12 +476,15 @@ fn case(name: &str) -> (State, Facts<'static>) {
         "key-missing" => State::Shut(Shut::KeyMissing),
         "key-missing-copy" | "key-missing-copy-failed" => {
             facts.plain_copy = copy;
+            facts.complete_copy = true;
             State::Shut(Shut::KeyMissing)
         }
         "key-damaged" => State::Shut(Shut::KeyDamaged),
-        "key-damaged-touch-id" => {
+        "key-damaged-touch-id" | "key-damaged-touch-id-copy" => {
             facts.reader = touch_id;
             facts.reader_on = true;
+            facts.complete_copy = name.ends_with("-copy");
+            facts.plain_copy = copy.filter(|_| facts.complete_copy);
             State::Shut(Shut::KeyDamaged)
         }
         "key-does-not-fit" => State::Shut(Shut::KeyDoesNotFit),
@@ -492,6 +497,7 @@ fn case(name: &str) -> (State, Facts<'static>) {
         "aside" => State::Aside(Old::Unknown),
         "aside-copy" => {
             facts.plain_copy = copy;
+            facts.complete_copy = true;
             State::Aside(Old::Unknown)
         }
         "aside-readable" => State::Aside(Old::Readable),
@@ -1561,16 +1567,17 @@ fn a_readable_copy_is_named_wherever_it_can_be_left() {
     assert!(fixture.reads(&fixture.say("aside-copy")));
 }
 
-/// It brings the clips back, and a new history does not.
+/// It brings clips back, and a new history does not. But Enter out of habit must not turn the
+/// encryption off.
 #[test]
-fn a_readable_copy_is_the_first_choice_where_the_key_is_lost() {
+fn a_readable_copy_is_the_first_choice_where_the_key_is_lost_but_not_that_of_enter() {
     let fixture = Fixture::new();
     let sheet = &fixture.sheet;
     // The same page without the button, and with it.
     for before in ["key-missing", "home"] {
         fixture.show(before);
         fixture.show("key-missing-copy");
-        assert!(fixture.reads(&fixture.say("shut.copy-has-all")));
+        assert!(fixture.reads(&fixture.say("shut.copy-is-older")));
         let use_copy = fixture.say("shut.use-copy");
         assert_eq!(
             labels(sheet, AccessibleRole::Button),
@@ -1583,25 +1590,25 @@ fn a_readable_copy_is_the_first_choice_where_the_key_is_lost() {
         );
         let below = |key: &str| fixture.button(key).absolute_position().y;
         assert!(below("shut.aside") > below("shut.use-copy"));
-        assert_eq!(fixture.focused(), use_copy, "after {before}");
+        assert_eq!(fixture.focused(), "Try again", "after {before}");
         press(sheet, Key::Return);
         // The frame asks for the focus again.
         press(sheet, Key::Tab);
         sheet.invoke_open();
         wait(5);
         pause();
-        assert_eq!(fixture.focused(), use_copy);
+        assert_eq!(fixture.focused(), "Try again");
         for key in ["shut.use-copy", "shut.aside", "shut.again"] {
             click(sheet, &fixture.button(key));
         }
-        assert_eq!(
-            fixture.calls(),
-            ["use-copy", "use-copy", "ask-aside", "again"]
-        );
+        assert_eq!(fixture.calls(), ["again", "use-copy", "ask-aside", "again"]);
     }
 
-    // It was unfinished. The page stays, and the button that had the focus goes.
+    // It was damaged. The page stays, and the button that had the focus goes.
     fixture.show("key-missing-copy");
+    for _ in 0..3 {
+        press(sheet, Key::Backtab);
+    }
     press(sheet, Key::Return);
     assert_eq!(fixture.calls(), ["use-copy"]);
     fixture.end_asking("key-missing-copy-failed");
@@ -2279,6 +2286,7 @@ const STATES: &[&str] = &[
     "key-missing-copy-failed",
     "key-damaged",
     "key-damaged-touch-id",
+    "key-damaged-touch-id-copy",
     "key-does-not-fit",
     "newer",
     "in-use",
@@ -2333,12 +2341,10 @@ const STATES: &[&str] = &[
 
 fn keys(state: &str) -> Vec<KeyHint> {
     let (state, facts) = case(state);
-    let has_copy = facts.plain_copy.is_some() && !facts.copy_failed;
     let is_over = matches!(state, State::Encrypted | State::Decrypted { .. });
     let keys: &[(&str, &str)] = match state {
         State::Locked => &[("Enter", "unlock"), ("Esc", "close")],
         State::Gone => &[("Enter", "start"), ("Esc", "close")],
-        State::Shut(_) if has_copy => &[("Enter", "use the copy"), ("Esc", "close")],
         State::Shut(_) | State::AllGone => &[("Enter", "try again"), ("Esc", "close")],
         State::Home => &[("Space", "turn on or off"), ("Esc", "back")],
         State::Readable => &[("Esc", "close")],
@@ -2432,6 +2438,8 @@ fn colours_warn_and_do_not_recommend() {
         ("key-missing-copy", "shut.use-copy", true),
         ("key-missing-copy", "shut.aside", false),
         ("key-missing-copy", "shut.again", false),
+        ("key-damaged-touch-id-copy", "shut.use-copy", false),
+        ("key-damaged-touch-id-copy", "shut.again", true),
         ("aside", "aside.yes", false),
         ("aside", "back", false),
         ("failed-damaged", "shut.aside", false),

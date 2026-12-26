@@ -409,8 +409,10 @@ export global Unlock {
     // No password helps, or the history is gone. No label: this one cannot be done here.
     in property <Help> again-help;
     in property <Help> folder-help;
-    // To go on with the readable copy that a change has left. It is the first choice then.
+    // To go on with the readable copy that a change has left.
     in property <Help> use-copy-help;
+    // Fills that button in place of the one to try again.
+    in property <bool> copy-is-best;
     // With this one there is nothing to keep, so a new history begins without the question.
     in property <Help> backup-help;
     in property <Help> aside-help;
@@ -803,16 +805,9 @@ component Locked inherits Page {
 
 component Shut inherits Page {
     property <bool> has-copy: !Unlock.use-copy-help.label.is-empty;
-    // Goes up when the button for the copy should take the focus, because it is not always there.
-    property <int> to-copy;
 
-    begin => {
-        if self.has-copy {
-            self.to-copy += 1;
-        } else {
-            again.focus();
-        }
-    }
+    // Not the button for the copy: Enter out of habit would leave a history that is not encrypted.
+    begin => { again.focus(); }
     // The button that had the focus is gone if the copy was of no use.
     changed has-copy => { root.begin(); }
 
@@ -824,12 +819,9 @@ component Shut inherits Page {
         padding-bottom: Theme.gap;
 
         Button {
-            property <int> asked: root.to-copy;
-
             help: Unlock.use-copy-help;
-            primary: true;
+            primary: Unlock.copy-is-best;
             locked: Unlock.checking;
-            changed asked => { self.focus(); }
             chosen => { Unlock.use-copy(); }
         }
     }
@@ -862,7 +854,7 @@ component Shut inherits Page {
 
         again := Button {
             help: Unlock.again-help;
-            primary: !root.has-copy;
+            primary: !Unlock.copy-is-best;
             locked: Unlock.checking;
             chosen => { Unlock.again(); }
         }
