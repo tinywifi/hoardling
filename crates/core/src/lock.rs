@@ -5,7 +5,7 @@
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
-use crate::store::{copy as copy_file, set_aside_with_key};
+use crate::store::{copy as copy_file, has_content, set_aside_with_key};
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -629,6 +629,10 @@ fn finish_or_undo(db: &Path) -> Result<(), LockError> {
     if !is_history(db)?
         && let Some(copy) = copy_to_go_on_with(db)?
     {
+        // The log is not that of the copy, and what is left of the history can be newer.
+        if has_content(db) || beside(db, "-wal").exists() || beside(db, "-journal").exists() {
+            set_aside_with_key(db, "damaged")?;
+        }
         fs::rename(copy, db)?;
     }
     // Files that cannot be deleted now are tried again the next time.

@@ -1067,6 +1067,55 @@ fn turning_the_encryption_off_keeps_a_key_file_that_does_not_fit() {
     assert!(holds(dir.path(), &other_key().0), "{:?}", names(dir.path()));
 }
 
+// The readable copy could not be deleted after the change, and later the history was lost. Its log
+// is still there.
+#[test]
+fn the_last_readable_copy_never_gets_the_log_of_the_encrypted_history() {
+    let mut wrong = Vec::new();
+    for encrypt in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        killed_after("add", &path);
+        fs::remove_file(&path).unwrap();
+        fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
+        let first = Store::open(&path).err();
+        assert!(matches!(first, Some(Error::NotEncrypted)), "{first:?}");
+        let opened = if encrypt {
+            lock::encrypt(&path, "another")
+                .map_err(Error::Lock)
+                .and_then(|key| Store::open_with(&path, &key))
+        } else {
+            lock::stay_readable(&path).unwrap();
+            Store::open(&path)
+        };
+        let clips = opened.and_then(|opened| Ok(opened.store.recent(1000, None)?.len()));
+        if clips.as_ref().ok() != Some(&(CLIPS as usize)) {
+            let whole = holds(dir.path(), &sample().plain);
+            wrong.push(format!(
+                "encrypt: {encrypt}, {clips:?}, the copy is still whole somewhere: {whole}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Without its first page the history cannot be opened, but its other pages are newer than the copy.
+#[test]
+fn an_old_readable_copy_does_not_replace_a_newer_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    killed_after("mark", &path);
+    lose_the_first_page(&path);
+    let newer = fs::read(&path).unwrap();
+    fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
+    let said = Store::open(&path).err();
+    assert!(
+        holds(dir.path(), &newer),
+        "{said:?} {:?}",
+        names(dir.path())
+    );
+}
+
 // The limit does what a quota does: SQLite only says "disk I/O error" for it.
 #[cfg(unix)]
 #[test]

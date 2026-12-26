@@ -1883,7 +1883,7 @@ pub(crate) fn is_plain(path: &Path) -> std::io::Result<bool> {
     Ok(start.is_empty() || start == PLAIN_START)
 }
 
-fn has_content(path: &Path) -> bool {
+pub(crate) fn has_content(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|file| file.len() > 0)
 }
 
