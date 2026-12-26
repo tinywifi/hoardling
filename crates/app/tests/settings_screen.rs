@@ -439,6 +439,7 @@ impl Keeper {
         State {
             // `startup::acts_elevated` in the app.
             elevated: false,
+            lends_rights: false,
             macos: self.macos,
             history: Some((Path::new(HISTORY), "14.2 MB")),
             problems: &self.problems,
