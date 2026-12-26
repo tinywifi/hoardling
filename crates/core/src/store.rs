@@ -263,6 +263,8 @@ pub struct Row {
     pub pin: Option<Pin>,
     pub title: Option<String>,
     pub hotkey: Option<String>,
+    /// Placeholders in the text are filled in when pasting.
+    pub template: bool,
 }
 
 /// What the preview shows about a clip and the list does not need.
@@ -316,8 +318,8 @@ pub struct Store {
     pub(crate) undo_ended: i64,
 }
 
-pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey";
-pub(crate) const ROW_WIDTH: usize = 12;
+pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey, c.template";
+pub(crate) const ROW_WIDTH: usize = 13;
 pub(crate) const TITLE_COLUMN: usize = 10;
 
 pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
@@ -334,6 +336,7 @@ pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         pin: r.get::<_, Option<i64>>(9)?.map(Pin::from_number),
         title: r.get(TITLE_COLUMN)?,
         hotkey: r.get(11)?,
+        template: r.get(12)?,
     })
 }
 
