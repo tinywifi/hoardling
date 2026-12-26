@@ -1569,8 +1569,16 @@ impl View {
         self.clicked.set(true);
         self.saying.stop();
         if let (Some(window), Some(rows)) = (self.window(), self.rows()) {
+            // The keys follow from nothing else here, and it takes a while to look them all up.
+            let clips = || {
+                let open = rows.row_data(rows.opened());
+                (rows.picked(), open.map(|row| (row.kind, row.pinned)))
+            };
+            let before = clips();
             self.pick(&window, &rows, usize::try_from(index).unwrap_or(0), held);
-            self.show_keys(&window);
+            if clips() != before {
+                self.show_keys(&window);
+            }
         }
         self.preview();
     }
