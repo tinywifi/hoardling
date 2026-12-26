@@ -552,8 +552,12 @@ fn a_click_on_the_icon_opens_the_clips_as_long_as_only_the_person_has_paused() {
 #[test]
 fn a_history_that_is_gone_marks_the_icon_and_is_not_recorded_into() {
     let app = app(Settings::default());
-    app.view
-        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+    let (tell, told) = mpsc::channel();
+    app.view.send(Job::Reopen(Box::new(move || {
+        (None, Box::new(move |_| drop(tell.send(()))))
+    })));
+    // A copy from before that waits for the next history.
+    app.until("the end of the work", |_| told.try_recv().is_ok());
     app.copy("one");
     app.until("the mark", |app| app.fake.calls().ends_with(&["pause"]));
     assert!(!app.view.is_open());
