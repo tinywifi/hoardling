@@ -735,6 +735,12 @@ fn use_copy(db: &Path) -> Result<(), LockError> {
     } else {
         return Ok(());
     };
+    // SQLite has finished with a journal that begins with zeros. On a drive without hard links it is
+    // here after every crash just before the swap.
+    let journal = beside(db, "-journal");
+    if header(&journal)? == Some([0; 16]) {
+        remove(&journal)?;
+    }
     // The log is not that of the copy, and what is left of the history can be newer.
     if has_content(db) || beside(db, "-wal").exists() || beside(db, "-journal").exists() {
         set_aside_with_key(db, "damaged")?;
@@ -1706,6 +1712,51 @@ mod tests {
             switch(&db, from, to).unwrap();
             assert_whole(&db, to);
             assert_eq!(files(crashed.path()), wanted);
+        }
+    }
+
+    // The emptied journal of the old history is still there then, except on Windows, where the history
+    // is closed by now.
+    #[test]
+    fn a_crash_before_the_swap_leaves_nothing_behind_without_hard_links() {
+        for on in [true, false] {
+            let (dir, crashed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (db, key) = if on {
+                let db = history(dir.path());
+                let key = DbKey::random().unwrap();
+                write_check(&db, &key);
+                (db, key)
+            } else {
+                encrypted(dir.path())
+            };
+            let (from, to) = if on {
+                (None, Some(&key))
+            } else {
+                (Some(&key), None)
+            };
+            let (path, folder) = (db.clone(), crashed.path().to_owned());
+            let crash = move |at| {
+                if at == 4 {
+                    for name in files(path.parent().unwrap()) {
+                        fs::copy(path.with_file_name(&name), folder.join(name)).unwrap();
+                    }
+                }
+            };
+            let faults = Faults {
+                no_links: true,
+                ..FINE
+            };
+            with(faults, || {
+                meanwhile(crash, || switch(&db, from, to).unwrap());
+            });
+
+            let db = crashed.path().join("h.db");
+            assert!(!db.exists());
+            assert_eq!(beside(&db, "-journal").exists(), !cfg!(windows));
+            let _ = clean_up(&db).unwrap();
+            delete_copies(&db, &key);
+            assert_whole(&db, from);
+            assert_eq!(files(crashed.path()), ["h.db", "h.db.key"], "on: {on}");
         }
     }
 
