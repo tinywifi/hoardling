@@ -457,28 +457,22 @@ pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
     let mut file = KeyFile(vec![KEY_FILE_HEADER.into()]);
     file.set("check", Some(key.check()));
     file.set("password", Some(wrap(&key, password)?));
-    // A key file that is here already can be the only one of a history that was moved away.
-    let old_key = keep_old_key(db)?;
+    // The one that is here already can be the only one of a history that was moved away. It is
+    // replaced in one step, so that a crash never leaves the history without a key file: the next
+    // start would open it and not say that it is still readable.
+    let old_key = copy_key_file(db)?;
+    step(8);
     let done = file.write(db).and_then(|()| switch(db, None, Some(&key)));
     if done.is_err() && is_plain(db).unwrap_or(false) {
-        // Nobody needs the new one. The old one tells the next start that the history was encrypted.
+        // Nobody needs the new one.
         let present = beside(db, ".key");
         let _ = match old_key {
-            Some(old) => fs::rename(old, present),
+            // Renaming does nothing if both are still names of one file.
+            Some(old) => fs::rename(&old, present).and_then(|()| remove(&old)),
             None => remove(&present),
         };
     }
     done.map(|()| key)
-}
-
-fn keep_old_key(db: &Path) -> io::Result<Option<PathBuf>> {
-    let present = beside(db, ".key");
-    if !present.try_exists()? {
-        return Ok(None);
-    }
-    let old = name_for_old_key(db);
-    fs::rename(present, &old)?;
-    Ok(Some(old))
 }
 
 // The key file stays where it is as well. Returns the name of the copy, if there is a key file.
@@ -510,7 +504,10 @@ pub fn stay_readable(db: &Path) -> Result<(), LockError> {
     if !is_plain(db)? {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
-    keep_old_key(db)?;
+    let present = beside(db, ".key");
+    if present.try_exists()? {
+        fs::rename(present, name_for_old_key(db))?;
+    }
     Ok(())
 }
 
@@ -1535,6 +1532,19 @@ mod tests {
                 assert_eq!(files(dir.path()), ["h.db"]);
             },
         );
+    }
+
+    #[test]
+    fn a_key_file_that_cannot_be_replaced_keeps_only_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = history(dir.path());
+        fs::write(beside(&db, ".key"), "of another history").unwrap();
+        fs::create_dir_all(beside(&db, ".key-new").join("x")).unwrap();
+        assert!(encrypt(&db, "correct horse").is_err());
+        assert_whole(&db, None);
+        let key_file = fs::read_to_string(beside(&db, ".key")).unwrap();
+        assert_eq!(key_file, "of another history");
+        assert_eq!(files(dir.path()), ["h.db", "h.db.key", "h.db.key-new"]);
     }
 
     #[test]

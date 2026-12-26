@@ -2463,6 +2463,45 @@ mod tests {
         assert!(matches!(opened, Some(Error::NotEncrypted)), "{opened:?}");
     }
 
+    // What a crash at each step of a change would leave.
+    fn at_each_step(path: &Path, change: impl FnOnce()) -> Vec<(u8, BTreeMap<String, Vec<u8>>)> {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (steps, dir) = (seen.clone(), path.parent().unwrap().to_owned());
+        lock::MEANWHILE.set(Box::new(move |step| {
+            let mut files = files_in(&dir);
+            files.remove("clips.db-shm");
+            steps.borrow_mut().push((step, files));
+        }));
+        change();
+        lock::MEANWHILE.set(Box::new(|_| {}));
+        seen.take()
+    }
+
+    // The page "This history is not encrypted" was there, and the person chose "Encrypt it".
+    #[test]
+    fn a_readable_history_beside_a_key_file_is_not_opened_unasked_after_a_crash_in_encrypt() {
+        let other = key_file_of_another_history();
+        let mut files = after_a_crash(false);
+        files.insert("clips.db.key".into(), other.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&files, dir.path());
+        let steps = at_each_step(&path, || drop(lock::encrypt(&path, PASSWORD).unwrap()));
+        let mut unasked = Vec::new();
+        for (step, files) in steps {
+            let dir = tempfile::tempdir().unwrap();
+            let path = lay_out(&files, dir.path());
+            if Store::open(&path).is_ok() {
+                unasked.push(step);
+            }
+            let kept = files_in(dir.path()).into_values().any(|file| file == other);
+            assert!(kept, "step {step}: the other key file is gone");
+        }
+        assert_eq!(
+            unasked, [0; 0],
+            "opened without a word after a crash at these steps"
+        );
+    }
+
     // An encrypted history that was started a moment ago, and in which clip 1 cannot be read.
     fn with_a_damaged_page(dir: &Path) -> Store {
         let path = dir.join("clips.db");
