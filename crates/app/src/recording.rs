@@ -143,6 +143,10 @@ impl Recording {
         }
     }
 
+    pub(crate) fn not_saved(&self, why: &str) -> String {
+        self.lang.say("text-tools.not-saved", &[("why", why)])
+    }
+
     /// Only of what the person knows. Programs add much under names of their own.
     fn without(&self, too_large: &[TooLarge]) -> Vec<String> {
         let max = self.fields.max_bytes;

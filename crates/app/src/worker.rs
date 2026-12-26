@@ -80,6 +80,12 @@ pub enum Job {
         aim: Aim,
     },
     Delete(Vec<ClipId>),
+    /// New clips of texts that a tool made from the clip `from`, the first one on top.
+    Make {
+        from: ClipId,
+        texts: Vec<String>,
+        recording: Arc<Recording>,
+    },
     /// Applies the limits now instead of at the next idle moment.
     Expire,
     /// Gets what no undo can bring back out of the file now. Follows work that called
@@ -275,6 +281,7 @@ struct Fresh {
 }
 
 /// The programs that can have made a copy, and when we read it.
+#[derive(Clone)]
 struct Made {
     by: Vec<Source>,
     at: Instant,
@@ -574,6 +581,11 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Changed);
                 deleted.ok_or_else(not_done)?.map(drop).map_err(text)
             }
+            Job::Make {
+                from,
+                texts,
+                recording,
+            } => self.make(from, texts, &recording),
             Job::With(work) => {
                 // It may be about the last copy. That waits for another program as long as the work does: a
                 // clearing would throw it away, and no undo could bring it back.
@@ -737,6 +749,63 @@ impl<F: Fn(Reply)> Worker<F> {
             try_until: Instant::now() + self.pace.keep_trying,
         });
         self.save();
+    }
+
+    // Each text is checked here, since a thousand of them take a while.
+    fn make(
+        &mut self,
+        from: ClipId,
+        texts: Vec<String>,
+        recording: &Recording,
+    ) -> Result<(), String> {
+        self.save_by(|store, clip, _| store.add(clip));
+        let store = self.store.as_mut().ok_or_else(not_done)?;
+        // A mark may have taken the source out since its text was read.
+        if self.unwanted.contains(&from)
+            || self.returned.contains(&from)
+            || store.formats(from).map_err(text)?.is_empty()
+        {
+            return Ok(());
+        }
+        // While a mark can still take the source out, it takes these with it.
+        let source = self.fresh.iter().find(|one| one.id == from);
+        let marked = source.map(|one| one.made.clone());
+        let at = now_ms();
+        let (mut why, mut failed) = (None, None);
+        for (n, made) in texts.into_iter().rev().enumerate() {
+            if let Err(reason) = recording.judge_text(&made) {
+                why = why.or(reason);
+                continue;
+            }
+            let added = store.add_made(&Capture {
+                formats: vec![Format {
+                    name: "text/plain".into(),
+                    data: made.into_bytes(),
+                }],
+                source_app: None,
+                // Apart, so that their order holds.
+                at: at + n as i64,
+                origin: Default::default(),
+            });
+            match added {
+                Ok(added) => {
+                    if let (Some(made), Added::New(id) | Added::Restored(id)) = (&marked, added) {
+                        self.fresh.push(Fresh {
+                            id,
+                            was_deleted: matches!(added, Added::Restored(_)),
+                            made: made.clone(),
+                        });
+                    }
+                    self.tidy.clip_added(Instant::now());
+                }
+                Err(e) => failed = Some(recording.not_saved(&e.to_string())),
+            }
+        }
+        self.tidy.apply_limits(Instant::now() + self.pace.idle);
+        self.say(why);
+        self.say(failed);
+        (self.reply)(Reply::Changed);
+        Ok(())
     }
 
     // On a Mac the history knows an app by its identifier. If this fails, the next copy brings the
@@ -1021,6 +1090,7 @@ fn is_missed(job: &Job) -> bool {
             Job::Capture(..)
                 | Job::Paste { .. }
                 | Job::Delete(_)
+                | Job::Make { .. }
                 | Job::With(_)
                 | Job::Group(_)
                 | Job::Reopen(_)
@@ -1050,6 +1120,7 @@ pub(crate) fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use crate::lang::Lang;
+    use crate::settings::PatternRule;
     use hoardling_core::{Origin, Source};
     use hoardling_sys::TooLarge;
     use std::path::{Path, PathBuf};
@@ -1110,6 +1181,50 @@ mod tests {
             _ => panic!("nothing was said"),
         }
         assert!(start.elapsed() >= keep_trying);
+    }
+
+    #[test]
+    fn made_texts_go_by_the_rules_and_with_a_source_that_is_marked_as_private() {
+        let mut loaded = Settings::load(Path::new("no such folder"));
+        loaded.settings.skip_patterns = vec![PatternRule {
+            pattern: "secret".into(),
+            app: None,
+        }];
+        let recording = Arc::new(Recording::new(&loaded, Arc::new(Lang::new("en", &[]))));
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let store = Store::in_memory().unwrap();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
+        let count = |ticket| {
+            let wanted = Wanted {
+                limit: 10,
+                ..Wanted::default()
+            };
+            jobs.send(Job::List { wanted, ticket }).unwrap();
+            loop {
+                if let Reply::Rows { listing, .. } = next() {
+                    break listing.rows.len();
+                }
+            }
+        };
+        let make = || Job::Make {
+            from: ClipId(1),
+            texts: vec!["a secret".into(), "two".into()],
+            recording: recording.clone(),
+        };
+        let mark = || Job::MarkedPrivate(Box::default(), Instant::now(), None);
+
+        jobs.send(copy("one two")).unwrap();
+        jobs.send(make()).unwrap();
+        assert_eq!(count(1), 2);
+        jobs.send(mark()).unwrap();
+        assert_eq!(count(2), 0);
+        // The mark came between reading the text and making the clips.
+        jobs.send(make()).unwrap();
+        assert_eq!(count(3), 0);
     }
 
     #[test]

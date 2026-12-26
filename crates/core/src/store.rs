@@ -587,6 +587,18 @@ impl Store {
         self.put(c, &c.hash(), &[], Some(from))
     }
 
+    /// Stores a text that a tool made. A clip with this text keeps all it has and
+    /// only moves to the top, or comes back if it was deleted.
+    pub fn add_made(&mut self, c: &Capture) -> Result<Added, Error> {
+        let hash = c.hash();
+        let known = self
+            .conn
+            .prepare_cached("SELECT 1 FROM clips WHERE hash = ?1")?
+            .exists([&hash[..]])?;
+        // With a sender a known clip is left as it is, and the sender is not stored.
+        self.put(c, &hash, &[], known.then_some(""))
+    }
+
     /// Stores the cleaned text as the content of the clip and keeps the formats
     /// as copied beside it. Those are neither shown, searched nor pasted, as
     /// HTML or RTF would bring back what was cleaned away.

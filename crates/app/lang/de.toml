@@ -689,7 +689,7 @@ label = "Webadresse dekodieren"
 text = "Wandelt Codes wie %20 zurück in Zeichen; ein + bleibt ein +."
 [help.text-strip-trackers]
 label = "Tracker aus Links entfernen"
-text = "Entfernt bekannte Tracking-Parameter wie utm_source aus Webadressen."
+text = "Fügt den Text ohne bekannte Tracking-Parameter wie utm_source in seinen Links ein. Der Eintrag bleibt, wie er ist, und die Formatierung wird nicht mit eingefügt."
 [help.text-split-lines]
 label = "In Zeilen aufteilen"
 text = "Macht aus jeder Zeile, die mehr als Leerzeichen enthält, einen eigenen Clip. Wären das mehr als 1.000 Clips, wird nichts erzeugt."

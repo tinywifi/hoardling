@@ -44,7 +44,7 @@ impl TextPage {
     }
 
     /// What follows from a callback of the screen. The bench is free by now.
-    fn after(view: &Rc<View>, bench: &Rc<RefCell<Bench>>) {
+    fn after(view: &Rc<View>, from: Option<ClipId>, bench: &Rc<RefCell<Bench>>) {
         let (chains, saved, pasted) = {
             let mut bench = bench.borrow_mut();
             let (saved, pasted) = (mem::take(&mut bench.saved), mem::take(&mut bench.pasted));
@@ -55,7 +55,9 @@ impl TextPage {
             settings.text_chain = chains;
             view.change_settings(settings);
         }
-        add_clips(view, saved);
+        if let Some(from) = from {
+            add_clips(view, from, saved);
+        }
         // The last, since it closes the window.
         for text in pasted {
             paste_text(view, text);
@@ -105,13 +107,18 @@ impl Page for TextPage {
         let chains = view.settings().text_chain;
         let bench = Rc::new(RefCell::new(Bench::new(None, chains, view.lang())));
         self.bench.replace(Some(bench.clone()));
+        let here = match &self.asked {
+            Some((here, _)) => here.clone(),
+            None => view.marked(),
+        };
+        let from = here.clips.first().map(|row| row.id);
         let (weak, held) = (Rc::downgrade(view), Rc::downgrade(&bench));
         connect(
             window,
             &bench,
             Rc::new(move || {
                 if let (Some(view), Some(bench)) = (weak.upgrade(), held.upgrade()) {
-                    TextPage::after(&view, &bench);
+                    TextPage::after(&view, from, &bench);
                 }
             }),
         );
@@ -121,10 +128,6 @@ impl Page for TextPage {
                 view.keys_changed();
             }
         });
-        let here = match &self.asked {
-            Some((here, _)) => here.clone(),
-            None => view.marked(),
-        };
         match here.clips.first() {
             Some(row) => self.read(view, row.id),
             None => bench.borrow().show_original(&window.global()),
