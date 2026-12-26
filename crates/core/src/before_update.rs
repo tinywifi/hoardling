@@ -208,7 +208,8 @@ pub(crate) fn deletable(conn: &Connection) -> Result<Vec<Aside>, Error> {
 pub struct CopyBeforeUpdate {
     /// [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
     pub path: PathBuf,
-    /// In milliseconds since 1970, by the clock of that time.
+    /// In milliseconds since 1970, by the clock of that time. If that was behind, it
+    /// is right after the time of the one before.
     pub made: i64,
     /// Without a key. Also true if nobody can tell now.
     pub is_readable: bool,

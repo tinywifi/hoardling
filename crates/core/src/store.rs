@@ -1845,7 +1845,9 @@ pub(crate) fn aside_name(kept: &Path) -> Option<(&str, &str, u128)> {
     let (rest, ms) = kept.file_name()?.to_str()?.rsplit_once('-')?;
     let (history, why) = rest.rsplit_once('.')?;
     let known = match why {
-        "damaged" | "kept" => true,
+        // `free_name` goes on from the last time, so a number that is too long for one
+        // must not count.
+        "damaged" | "kept" => ms.len() <= TIME_DIGITS,
         // A person can have named a file of their own `before-update-20261226`.
         why => before_update::is_copy(why) && ms.len() == TIME_DIGITS,
     };
@@ -1870,8 +1872,7 @@ struct Aside {
 }
 
 // Of the histories that were at `path`, the one that was set aside or copied last, if
-// `counts` says yes to the reason. One with a time that is still to come is from a
-// clock that was wrong, and it counts only if there is no other.
+// `counts` says yes to the reason.
 fn last_aside(path: &Path, counts: fn(&str) -> bool) -> Option<Aside> {
     let history = path.file_name()?.to_str()?;
     let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
@@ -1884,8 +1885,7 @@ fn last_aside(path: &Path, counts: fn(&str) -> bool) -> Option<Aside> {
             path: path.clone(),
         })
     });
-    let now = now_ms() as u128;
-    aside.max_by_key(|aside| (aside.ms <= now, aside.ms, !aside.on_request))
+    aside.max_by_key(|aside| (aside.ms, !aside.on_request))
 }
 
 // What belongs to a history has to stay when the history itself is missing or
@@ -1925,8 +1925,12 @@ fn belongs_to(last: &Aside, path: &Path, ending: &str) -> bool {
     written.is_ok_and(before) && !with_ending(&last.path, ending).exists()
 }
 
+// The times tell in which order histories were set aside and copied, so none is before
+// one that lies there already. The clock can have been set back.
 pub(crate) fn free_name(path: &Path, why: &str) -> PathBuf {
-    let mut ms = now_ms();
+    let there = before_update::asides(path).unwrap_or_default();
+    let last = there.iter().filter_map(|aside| aside.made).max();
+    let mut ms = now_ms().max(last.map_or(0, |last| last as i64 + 1));
     loop {
         let name = with_ending(path, &format!(".{why}-{ms:0TIME_DIGITS$}"));
         if ENDINGS.iter().all(|e| !with_ending(&name, e).exists()) {
