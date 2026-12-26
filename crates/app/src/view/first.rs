@@ -187,6 +187,15 @@ impl Setup {
         self.first.set(false);
         v.first.set(false);
         v.go(Screen::Clips, "");
+        v.later(|view| {
+            if view.shown() == Screen::Clips
+                && let Some(w) = view.window()
+            {
+                w.window()
+                    .set_size(size(view.settings().look, w.global::<Theme>().get_scale()));
+                crate::shape::follow_history(&w);
+            }
+        });
     }
 
     fn change(&self, v: &Rc<View>, w: &MainWindow, change: impl FnOnce(&mut Settings)) {
@@ -429,14 +438,10 @@ impl Page for Setup {
     }
 }
 
-const SIZES: [(f32, f32); 6] = [
-    (380., 368.),
-    (380., 460.),
-    (492., 426.),
-    (680., 580.),
-    (832., 520.),
-    (860., 528.),
-];
+fn size(look: Look, scale: f32) -> LogicalSize {
+    let size = crate::opening::normal(crate::themes::look_name(look), scale.into());
+    LogicalSize::new(size.width as f32, size.height as f32)
+}
 
 impl Setup {
     fn clear_images(&self, w: &MainWindow) {
@@ -475,9 +480,12 @@ impl Setup {
         let ids = [index, (index + 5) % 6, (index + 1) % 6];
         let scale = t.get_scale();
         s.set_sizes(
-            ids.map(|i| crate::PictureSize {
-                width: SIZES[i].0 * scale,
-                height: SIZES[i].1 * scale,
+            ids.map(|i| {
+                let size = size(LOOKS[i], scale);
+                crate::PictureSize {
+                    width: size.width,
+                    height: size.height,
+                }
             })
             .into(),
         );
@@ -513,7 +521,7 @@ impl Setup {
                     style.accent = Accent::Default;
                 }
                 let s = w.global::<Start>();
-                match picture(&style, &v.lang(), ids[next], scale) {
+                match picture(&style, &v.lang(), scale) {
                     Ok(image) => match next {
                         0 => s.set_front(image),
                         1 => s.set_left(image),
@@ -534,17 +542,12 @@ impl Setup {
     }
 }
 
-fn picture(
-    settings: &Settings,
-    lang: &Lang,
-    id: usize,
-    scale: f32,
-) -> Result<Image, slint::PlatformError> {
+fn picture(settings: &Settings, lang: &Lang, scale: f32) -> Result<Image, slint::PlatformError> {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     let buffer = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let w = MainWindow::new_with_existing_window(&buffer)?;
     dress(&w, settings);
-    buffer.set_size(LogicalSize::new(SIZES[id].0 * scale, SIZES[id].1 * scale));
+    buffer.set_size(size(settings.look, scale));
     let clips = w.global::<Clips>();
     clips.on_wrap_code(crate::cues::wrap_code);
     clips.on_backwards(crate::shape::backwards);

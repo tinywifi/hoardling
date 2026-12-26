@@ -439,14 +439,7 @@ fn network_path(path: &str) -> bool {
 
 pub fn apply(window: &MainWindow, settings: &Settings) {
     let t = window.global::<crate::Theme>();
-    t.set_look(match settings.look {
-        Look::Sheet => LookName::Sheet,
-        Look::Menu => LookName::Menu,
-        Look::Workbench => LookName::Workbench,
-        Look::Glide => LookName::Glide,
-        Look::Still => LookName::Still,
-        Look::Inset => LookName::Inset,
-    });
+    t.set_look(look_name(settings.look));
     let system = hoardling_sys::contrast::read();
     t.on_resolve_dye(|fill, dark, sheet, list, hover, marked, key| {
         resolve_dye(fill, dark, [sheet, list, hover, marked, key])
@@ -498,6 +491,17 @@ pub fn apply(window: &MainWindow, settings: &Settings) {
             t.set_file(theme.colours(t.get_native_danger()));
         }
         Err(why) => window.set_notice(why.into()),
+    }
+}
+
+pub(crate) fn look_name(look: Look) -> LookName {
+    match look {
+        Look::Sheet => LookName::Sheet,
+        Look::Menu => LookName::Menu,
+        Look::Workbench => LookName::Workbench,
+        Look::Glide => LookName::Glide,
+        Look::Still => LookName::Still,
+        Look::Inset => LookName::Inset,
     }
 }
 
