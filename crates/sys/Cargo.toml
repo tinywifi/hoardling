@@ -26,7 +26,7 @@ objc2-app-kit = { workspace = true, features = ["NSApplication", "NSColor", "NSC
 objc2-application-services = { workspace = true, features = ["HIServices", "AXUIElement", "AXError", "AXValue", "libc"] }
 objc2-core-foundation = { workspace = true, features = ["CFData", "CFDictionary", "CFNumber", "CFString", "CFUUID", "CFArray"] }
 objc2-core-graphics = { workspace = true, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow"] }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSLocale", "NSObject", "NSEnumerator", "NSValue", "block2", "NSError", "NSOperation", "NSURL", "NSURLCache", "NSURLCredentialStorage", "NSURLError", "NSHTTPCookieStorage", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSPropertyList", "NSNotification", "NSAppleEventDescriptor", "NSAppleEventManager"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSLocale", "NSObject", "NSEnumerator", "NSValue", "block2", "NSError", "NSOperation", "NSURL", "NSURLCache", "NSURLCredentialStorage", "NSURLError", "NSHTTPCookieStorage", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSPropertyList", "NSProcessInfo", "NSNotification", "NSAppleEventDescriptor", "NSAppleEventManager"] }
 security-framework = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

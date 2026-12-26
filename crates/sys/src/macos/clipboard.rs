@@ -17,7 +17,8 @@ use objc2_app_kit::{
     NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardWriting,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+    NSActivityOptions, NSArray, NSData, NSDictionary, NSProcessInfo, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSTimer,
 };
 use std::cell::Cell;
 use std::ptr::NonNull;
@@ -86,6 +87,7 @@ static WRITING: AtomicBool = AtomicBool::new(false);
 /// Windows, and so does what fills an empty clipboard. The callback may drop the listener.
 pub struct Listener {
     timer: Retained<NSTimer>,
+    awake: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     _fronts: Option<Watch>,
 }
 
@@ -137,8 +139,15 @@ impl Listener {
         // SAFETY: the mode is a constant. It stands for all the usual ones, since in the
         // default mode alone the timer rests while a menu is open.
         unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        // App Nap holds back the timers of an app that shows no window, and of two copies between
+        // two polls the first is lost. The Mac still goes to sleep by itself.
+        let awake = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str("Looking for new copies"),
+        );
         Ok(Listener {
             timer,
+            awake,
             _fronts: fronts,
         })
     }
@@ -147,6 +156,8 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.timer.invalidate();
+        // SAFETY: it is what `beginActivityWithOptions_reason` gave.
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.awake) };
         origin::forget_source();
     }
 }
