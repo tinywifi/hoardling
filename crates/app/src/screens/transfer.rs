@@ -953,6 +953,13 @@ impl Page for Transfer {
         self.is_at_work()
     }
 
+    /// The copies that were made during the work are saved only after it.
+    fn end(&self, _: &View) {
+        if let Ok(stop) = self.stop.try_borrow() {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+
     fn follow(&self, view: &Rc<View>, window: &MainWindow, news: News) {
         if news == News::Settings {
             draw_settings(view, window);

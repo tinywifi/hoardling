@@ -93,6 +93,7 @@ fn ditto(folder: &Path, texts: &[Option<&str>]) -> PathBuf {
             strClipBoardFormat TEXT, ooData BLOB);",
     )
     .unwrap();
+    db.execute_batch("BEGIN").unwrap();
     for text in texts {
         db.execute(
             "INSERT INTO Main(lDate, mText, lDontAutoDelete, bIsGroup, lParentID)
@@ -113,6 +114,7 @@ fn ditto(folder: &Path, texts: &[Option<&str>]) -> PathBuf {
                 .unwrap();
         }
     }
+    db.execute_batch("COMMIT").unwrap();
     path
 }
 
@@ -175,6 +177,25 @@ fn cancel_leaves_the_history_alone() {
         ["The import was cancelled. Your history is as it was."]
     );
     assert_eq!(clips(&app), ["mine"]);
+}
+
+#[test]
+fn the_end_of_hoardling_stops_an_import_and_saves_what_was_copied_meanwhile() {
+    let app = app_on(&["mine"], Settings::default());
+    let folder = tempfile::tempdir().unwrap();
+    let texts: Vec<String> = (0..20_000).map(|n| format!("clip {n}")).collect();
+    let texts: Vec<_> = texts.iter().map(|text| Some(text.as_str())).collect();
+    app.fake.choose(Some(ditto(folder.path(), &texts)));
+    begin(&app, TransferAction::ImportDitto);
+    arrive(&app, TransferPage::Ask);
+    with(&app, |data| data.invoke_yes());
+    app.until("the import", |app| {
+        with(app, |data| data.get_progress()) >= 0.0
+    });
+    app.copy("new");
+    app.view.finish();
+    let store = Store::open(&app.dir.path().join(HISTORY)).unwrap().store;
+    assert_eq!(store.clips().unwrap(), 2);
 }
 
 #[test]
