@@ -189,6 +189,7 @@ component SheetBow inherits Rectangle {
 }
 
 component SheetRow inherits Rectangle {
+    in property <length> gutter;
     in property <ClipRow> data;
     in property <bool> selected;
     in property <string> number;
@@ -331,6 +332,8 @@ component SheetRow inherits Rectangle {
         accessible-role: none;
     }
     touch := TouchArea {
+        x: 0;
+        width: parent.width - root.gutter;
         enabled: !Clips.question;
         property <KeyboardModifiers> held;
         pointer-event(event) => { self.held = event.modifiers; }
@@ -377,6 +380,18 @@ component SheetList inherits Rectangle {
         }
     }
 
+    // The tab and its curved ends paint over the thumb. Leave its drag strip free on other rows.
+    property <length> gutter: clips.content-height > clips.height + Theme.gap ? Theme.rail : 0px;
+    ScrollMark {
+        height: parent.height - 2 * Theme.gap;
+        inset: 3px;
+        spare: Theme.gap;
+        view: clips.height;
+        content: clips.content-height;
+        offset <=> clips.content-y;
+        dragged => { Clips.follow = false; }
+    }
+
     clips := ListView {
         accessible-role: list;
         accessible-label: @tr("Clips");
@@ -408,6 +423,7 @@ component SheetList inherits Rectangle {
             padding-bottom: index == Clips.rows.length - 1 ? Theme.gap : 0;
 
             if clip.starts-section && clip.pinned: TouchArea {
+                width: clips.width - root.gutter;
                 enabled: !Clips.question;
                 height: 28px * Theme.scale + 2px;
                 accessible-role: button;
@@ -445,6 +461,7 @@ component SheetList inherits Rectangle {
             }
 
             entry := SheetRow {
+                gutter: self.selected ? 0px : root.gutter;
                 data: clip;
                 height: Theme.row + (self.selected ? root.extra : 0px);
                 selected: index == Clips.selected;
@@ -469,19 +486,6 @@ component SheetList inherits Rectangle {
         spare: Theme.gap;
         content: clips.content-height;
         offset: clips.content-y;
-    }
-
-    ScrollMark {
-        height: parent.height - 2 * Theme.gap;
-        // Keep the join clear, including the hit area for dragging.
-        x: 0;
-        width: Theme.rail;
-        inset: Theme.rail - 5px;
-        spare: Theme.gap;
-        view: clips.height;
-        content: clips.content-height;
-        offset <=> clips.content-y;
-        dragged => { Clips.follow = false; }
     }
 }
 
