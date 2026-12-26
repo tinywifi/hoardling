@@ -97,7 +97,14 @@ const LAYOUT: Layout = &[
         &[
             (
                 "colours",
-                &["look", "paper-slips", "accent", "theme", "theme-file", "language"],
+                &[
+                    "look",
+                    "paper-slips",
+                    "accent",
+                    "theme",
+                    "theme-file",
+                    "language",
+                ],
             ),
             (
                 "clips",
