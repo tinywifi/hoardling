@@ -1786,7 +1786,10 @@ impl View {
     pub fn tell(&self, cause: Cause, text: &str) {
         let _ = self.notices.put(notice_view::notice(cause, text));
         // The person has just asked for it.
-        if matches!(cause, Cause::Done | Cause::NotDone | Cause::Reading) {
+        if matches!(
+            cause,
+            Cause::Done | Cause::NotDone | Cause::Reading | Cause::CommandRefused
+        ) {
             self.notices.bring(cause);
         }
         self.draw_notice();
@@ -2013,9 +2016,7 @@ impl View {
                 self.heard(health::Event::Pasted(pasted));
                 self.end_notice(Cause::NotPasted);
             }
-            Done::NotAllowed(text, chosen) => {
-                self.on_blocked(Blocked::NeedsPermission, &text, chosen);
-            }
+            Done::Blocked(why, text, chosen) => self.on_blocked(why, &text, chosen),
             Done::Failed(text, chosen) => self.explain(&text, chosen, false),
             Done::Remark(text) => self.remark(&text),
             Done::Written(written) => {
@@ -3170,7 +3171,7 @@ fn not_read(e: &Error) -> String {
     sentence(&(first.unwrap_or_default() + letters.as_str()))
 }
 
-fn only_copied(lang: &Lang, why: Blocked) -> String {
+pub(crate) fn only_copied(lang: &Lang, why: Blocked) -> String {
     let key = match why {
         Blocked::NeedsPermission => "needs-permission",
         Blocked::ElevatedTarget => "elevated-target",
