@@ -223,8 +223,13 @@ export component MainWindow inherits Window {
     property <bool> on-clips: Frame.shown == Screen.clips;
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
-    // The question is read with the sentence that asks it, and here the answer that has the focus.
-    property <string> news: Clips.question ? Clips.answers[max(0, Clips.answer)].action : !root.status.is-empty ? root.status : root.has-selection ? Clips.label-of(root.rows[root.selected]) : Clips.nothing;
+    // The question is read with the sentence that asks it, and here the answer that has the focus. The
+    // places and the actions have no focus of their own, so what the arrow keys are at is read here too.
+    property <string> news: Clips.question ? Clips.answers[max(0, Clips.answer)].action
+        : root.on-clips && Clips.answer >= 0 ? Clips.answers[Clips.answer].action
+        : root.on-clips && Clips.keys-go-to == KeysGoTo.places ? Clips.name-of-place(Clips.place-marked)
+        : root.on-clips && Clips.keys-go-to == KeysGoTo.actions ? (Clips.action < 0 ? Clips.primary.action : Clips.keys[Clips.action].action)
+        : !root.status.is-empty ? root.status : root.has-selection ? Clips.label-of(root.rows[root.selected]) : Clips.nothing;
 
     title: "Hoardling";
     // These are also in opening.rs.

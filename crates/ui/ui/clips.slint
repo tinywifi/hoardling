@@ -150,6 +150,8 @@ export global Clips {
     // The one whose clips are shown, and the one that the arrow keys are at.
     in-out property <string> place: "all";
     in-out property <string> place-marked;
+    // What a place is called, for screen readers.
+    pure callback name-of-place(id: string) -> string;
     callback visit(id: string);
     in-out property <KeysGoTo> keys-go-to;
     // Glide, Still and Inset show the places only then. The model is always there.

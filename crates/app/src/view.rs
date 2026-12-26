@@ -1072,6 +1072,13 @@ impl View {
             }
         });
         window.global::<Clips>().on_backwards(shape::backwards);
+        let weak = window.as_weak();
+        window.global::<Clips>().on_name_of_place(move |id| {
+            let places = weak.upgrade().map(|w| w.global::<Clips>().get_places());
+            let mut places = places.iter().flat_map(|places| places.iter());
+            let place = places.find(|place| place.id == id);
+            place.map(|place| place.label).unwrap_or_default()
+        });
         if let Some(size) = self.size.get() {
             window.window().set_size(size);
         }
