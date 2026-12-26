@@ -8,8 +8,8 @@ use objc2_foundation::{NSArray, NSString};
 
 use super::clipboard::{
     self, Access, CONCEALED_TYPE, OWN_TYPE, PRIVATE_TYPES, TRANSIENT_TYPE, Verdict,
-    access_behavior, access_denied, is_private_by_now, items_for, items_of, judge, nothing_read,
-    put, set_data,
+    access_behavior, access_denied, in_use, is_private_by_now, items_for, items_of, judge,
+    nothing_read, put, set_data,
 };
 use super::origin;
 use super::paste::{self, Target};
@@ -38,6 +38,7 @@ impl fmt::Debug for Kept {
 /// it can wait for an app that has only promised its data, and for the user to answer
 /// the system's question about pasting.
 pub fn keep() -> Result<Option<Kept>, Error> {
+    let _in_use = in_use();
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         let access = access_behavior(&pb);

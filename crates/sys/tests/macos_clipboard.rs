@@ -15,7 +15,8 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSData, NSDate, NSDictionary, NSRunLoop, NSString};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[path = "macos_clipboard/keep.rs"]
@@ -617,6 +618,40 @@ fn what_fills_the_clipboard_long_after_it_was_emptied_is_reported() {
     spin(1.2);
     assert_eq!(texts.borrow().len(), 3);
     assert_eq!(texts.borrow().last(), Some(&None));
+}
+
+// Two threads that ask macOS what is on the clipboard at the same time can crash the program.
+#[test]
+fn the_listener_looks_for_a_late_mark_only_after_a_read() {
+    let _guard = lock();
+    let hits = Rc::new(Cell::new(0));
+    let seen = hits.clone();
+    let _listener = Listener::new(Box::new(move || seen.set(seen.get() + 1))).expect("listener");
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"text")]]);
+    spin(0.5);
+    assert_eq!(hits.get(), 1);
+
+    let (begin, has_begun) = mpsc::channel();
+    let (end, may_end) = mpsc::channel::<()>();
+    let reader = thread::spawn(move || {
+        let want = |_: &Source| {
+            let _ = begin.send(());
+            let _ = may_end.recv();
+            Wanted::All
+        };
+        clipboard::read(&want, Fields::default()).map(drop)
+    });
+    has_begun.recv().expect("a read");
+    let mark = NSString::from_str("org.nspasteboard.ConcealedType");
+    let pb = NSPasteboard::generalPasteboard();
+    assert!(pb.setData_forType(Some(&NSData::new()), &mark));
+    // Longer than all the looks take.
+    spin(1.6);
+    assert_eq!(hits.get(), 1, "looked in the middle of a read");
+    drop(end);
+    reader.join().expect("no panic").expect("read");
+    spin(0.6);
+    assert_eq!(hits.get(), 2, "the mark was never noticed");
 }
 
 #[test]
