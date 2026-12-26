@@ -38,6 +38,8 @@ jobs:
         if: runner.os == 'Linux'
       - run: cargo fmt --check
         if: runner.os == 'Linux'
+      - run: python3 packaging/test_managers.py
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: ${{ !cancelled() }}
       - run: scripts/run-tests.sh ${{ runner.os == 'macOS' && 3 || 4 }}
