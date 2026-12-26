@@ -844,9 +844,18 @@ impl View {
 
     /// `go` for a detour: Esc comes back to the screen that is open now, at `back_at`.
     pub fn go_and_back(self: &Rc<Self>, to: Screen, at: &str, back_at: &str) {
-        let here = (self.shown(), back_at.to_string());
-        self.way_back.borrow_mut().push(here);
+        self.come_back_here(back_at);
         self.set_out(Going::to(to, at));
+    }
+
+    fn come_back_here(&self, at: &str) {
+        let here = self.shown();
+        let mut way_back = self.way_back.borrow_mut();
+        // Two clicks can ask for the same detour twice, and a window that was closed a moment ago still
+        // has its page.
+        if self.is_open() && way_back.last().is_none_or(|(last, _)| *last != here) {
+            way_back.push((here, at.to_string()));
+        }
     }
 
     /// Asks something: which one, yes or no, or for one line of text. `rows` makes the answers for what
@@ -863,9 +872,8 @@ impl View {
         then: impl Fn(&Rc<View>, &str, &str) -> Result<(), String> + 'static,
     ) {
         // The next question goes back to where the first one was asked.
-        let asked = self.shown();
-        if !matches!(asked, Screen::Clips | Screen::Commands) {
-            self.way_back.borrow_mut().push((asked, String::new()));
+        if !matches!(self.shown(), Screen::Clips | Screen::Commands) {
+            self.come_back_here("");
         }
         self.set_out(Going {
             page: Some(Rc::new(Choice::new(hint, rows, then))),

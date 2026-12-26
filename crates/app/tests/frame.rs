@@ -1069,6 +1069,49 @@ fn a_question_on_a_detour_keeps_the_way_back() {
     }
 }
 
+// Two clicks that were in the queue already.
+#[test]
+fn a_detour_that_was_asked_for_twice_goes_back_once() {
+    type Way = (fn(&App), Screen);
+    let ways: [Way; 2] = [
+        (
+            |app| app.view.choose("Really?", yes, |_, _, _| Ok(())),
+            Screen::Commands,
+        ),
+        (
+            |app| app.view.go_and_back(Screen::Settings, "", ""),
+            Screen::Settings,
+        ),
+    ];
+    for (leave, to) in ways {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Rules);
+        leave(&app);
+        leave(&app);
+        app.arrived(to);
+        for back in [Screen::Rules, Screen::Clips] {
+            pause();
+            app.press(Key::Escape);
+            app.wait();
+            assert_eq!(app.view.shown(), back, "from {to:?}");
+        }
+    }
+}
+
+#[test]
+fn a_question_right_after_the_window_closed_goes_back_to_the_clips() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Settings);
+    app.view.close();
+    app.view.choose("Really?", yes, |_, _, _| Ok(()));
+    app.until("the window", |app| app.view.is_open());
+    app.arrived(Screen::Commands);
+    pause();
+    app.press(Key::Escape);
+    app.wait();
+    assert_eq!(app.view.shown(), Screen::Clips);
+}
+
 #[test]
 fn a_question_takes_one_answer_and_stays_after_a_refusal() {
     let app = App::open_with(&["one"]);
