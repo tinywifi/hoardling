@@ -28,7 +28,7 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         id: "commands",
-        applies: always,
+        applies: not_in_the_list,
         run: |view, here| view.go_with(Screen::Commands, Rc::new(Commands::on(here.clone()))),
     },
     Command {
@@ -42,6 +42,14 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| view.quit(),
     },
 ];
+
+/// The key for the list, pressed in the list. A new one would have lost the clip that this one is for.
+fn not_in_the_list(view: &View, _: &Here) -> Applies {
+    match view.shown() {
+        Screen::Commands => Applies::No,
+        _ => Applies::Yes,
+    }
+}
 
 fn one_clip(_: &View, here: &Here) -> Applies {
     match here.clips[..] {

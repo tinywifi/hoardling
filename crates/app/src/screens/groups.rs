@@ -10,7 +10,7 @@ use crate::groups_view::{
 };
 use crate::help;
 use crate::lang::Lang;
-use crate::view::View;
+use crate::view::{Call, View};
 use crate::worker::Job;
 use crate::{Frame, GroupAction, GroupStep, Help, Hit, KeyHint, MainWindow, PickRow, Screen};
 use hoardling_core::{GroupId, Row};
@@ -94,15 +94,17 @@ fn read(store: &hoardling_core::Store, lang: &Lang) -> Result<gv::Groups, String
     Ok(gv::Groups::new(groups, &gv::no_name().text(lang)))
 }
 
-/// Sends the job. `then` runs on the UI thread, whether the screen is still open or not.
+/// Sends the job. `then` runs on the UI thread, whether the screen is still open or not. When the
+/// job was refused, that is told and `refused` runs in its place.
 fn job(
     view: &View,
     ask: Ask,
     marked: Option<GroupId>,
+    refused: Option<Call>,
     then: impl FnOnce(&Rc<View>, Done) + Send + 'static,
 ) {
     let (lang, open) = (view.lang(), view.groups.open());
-    view.send(Job::Group(Box::new(move |store, collects| {
+    let work = Job::Group(Box::new(move |store, collects| {
         let outcome = read(store, &lang).and_then(|before| {
             let chosen = Chosen {
                 open,
@@ -162,7 +164,11 @@ fn job(
             Ok(done) => then(view, done),
             Err(why) => view.tell(&format!("The groups could not be read: {why}.")),
         })
-    })));
+    }));
+    view.send(match refused {
+        Some(refused) => Job::OrElse(Box::new(work), refused),
+        None => work,
+    });
 }
 
 /// Takes over what is so now, for the list, the footer and the settings. Says what a person has to
@@ -220,7 +226,9 @@ fn take_over(view: &Rc<View>, done: &Done) {
 
 /// Looks whether the groups that the window holds on to are still there.
 pub(crate) fn check(view: &View) {
-    job(view, Ask::Read, None, |view, done| take_over(view, &done));
+    job(view, Ask::Read, None, None, |view, done| {
+        take_over(view, &done)
+    });
 }
 
 /// "Take out of the group", which has no screen.
@@ -228,6 +236,7 @@ pub(crate) fn leave_group(view: &View, clips: Vec<Row>) {
     job(
         view,
         Ask::Start(Command::Leave, clips),
+        None,
         None,
         |view, done| {
             take_over(view, &done);
@@ -301,10 +310,15 @@ impl Groups {
         if self.busy.replace(true) {
             return;
         }
-        let Some(serial) = view.serial::<Groups>() else {
+        let Some(serial) = view.serial(&**self) else {
             return;
         };
-        job(view, ask, marked, move |view, done| {
+        let refused: Call = Box::new(move |view| {
+            if let Some(page) = view.still_open::<Groups>(serial) {
+                page.busy.set(false);
+            }
+        });
+        job(view, ask, marked, Some(refused), move |view, done| {
             take_over(view, &done);
             let page = view.still_open::<Groups>(serial);
             match page.zip(view.window()) {
@@ -822,10 +836,10 @@ impl Page for Groups {
         if news != News::Clips || self.busy.get() {
             return;
         }
-        let Some(serial) = view.serial::<Groups>() else {
+        let Some(serial) = view.serial(self) else {
             return;
         };
-        job(view, Ask::Read, None, move |view, done| {
+        job(view, Ask::Read, None, None, move |view, done| {
             take_over(view, &done);
             let page = view.still_open::<Groups>(serial);
             if let Some((page, window)) = page.zip(view.window())

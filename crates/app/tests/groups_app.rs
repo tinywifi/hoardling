@@ -231,8 +231,13 @@ fn a_clip_is_taken_out_of_its_group() {
 #[test]
 fn a_group_deleted_with_its_clips_can_be_brought_back() {
     let (app, _) = opened(Settings::default());
+    // As a person takes it: the list of commands, the command, the group, the question.
     mock_elapsed_time(PAUSE);
-    assert!(app.view.run("delete-group", false));
+    assert!(app.view.run("commands", false));
+    app.wait();
+    mock_elapsed_time(PAUSE);
+    app.type_text("Delete group");
+    app.press(Key::Return);
     app.until("the groups", |app| {
         app.window().global::<Groups>().get_rows().row_count() > 0
     });

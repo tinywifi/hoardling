@@ -12,7 +12,7 @@ use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::Event;
 use hoardling_sys::fake::Fake;
 use slint::language::KeyboardModifiers;
-use slint::platform::{Key, WindowEvent};
+use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Model, SharedString};
 use std::path::Path;
 use std::rc::Rc;
@@ -183,7 +183,8 @@ impl App {
         settle();
     }
 
-    pub fn hold(&self, key: Key) {
+    /// The key goes down, in the same turn as what came before it.
+    pub fn hold(&self, key: impl Into<SharedString>) {
         let text = key.into();
         self.window()
             .window()

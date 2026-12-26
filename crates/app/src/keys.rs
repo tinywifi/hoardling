@@ -129,9 +129,14 @@ pub(crate) fn listen(view: &Rc<View>, window: &slint::Window) {
         let Some(view) = view.upgrade() else {
             return EventResult::Propagate;
         };
+        view.forget_press();
         let taken = match event {
             WindowEvent::ModifiersChanged(now) => {
                 held = now.state();
+                false
+            }
+            WindowEvent::Focused(has) => {
+                view.on_focus(*has);
                 false
             }
             // The synthetic ones are for keys that were down before the window had the focus.
