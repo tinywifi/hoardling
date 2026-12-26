@@ -44,6 +44,9 @@ pub struct Shows {
     /// How many names it has after the first one of a clip of files.
     pub files: usize,
     pub kept_first: bool,
+    /// When a clip was copied. It takes a third of the time for a row, so only a look that shows it
+    /// gets it.
+    pub time: bool,
     /// How many rows its first window has, for the time before that is there.
     pub page: usize,
 }
@@ -54,6 +57,7 @@ impl Shows {
             next_line: false,
             files: 0,
             kept_first: false,
+            time: false,
             page,
         };
         let more = |files, page| Shows {
@@ -67,7 +71,10 @@ impl Shows {
                 ..one_line(11)
             },
             Look::Menu => more(2, 9),
-            Look::Workbench => one_line(16),
+            Look::Workbench => Shows {
+                time: true,
+                ..one_line(16)
+            },
             Look::Glide => more(4, 11),
             Look::Still => more(2, 9),
             Look::Inset => one_line(10),
@@ -313,9 +320,11 @@ impl State {
                 .map(|n| (n + 1).to_string())
                 .unwrap_or_default()
                 .into(),
-            time: when(lang, row.used_at, self.now, utc_offset_minutes).into(),
             ..Default::default()
         };
+        if self.style.shows.time {
+            shown.time = when(lang, row.used_at, self.now, utc_offset_minutes).into();
+        }
         let since = self.now.saturating_sub(row.used_at).max(0) as u64;
         set_age(&mut shown, Duration::from_millis(since), lang);
         match row.kind {
@@ -732,6 +741,14 @@ mod tests {
         assert_eq!(colour.second, "RGB 47, 111, 98");
         assert_eq!(colour.colour, Color::from_rgb_u8(47, 111, 98));
         assert_eq!((&*colour.source, &*colour.size), ("notepad", "1 KB"));
+    }
+
+    #[test]
+    fn only_a_look_that_shows_the_time_gets_it() {
+        for look in Look::ALL {
+            let shown = both("text/plain", "words", "", look).map(|row| !row.time.is_empty());
+            assert_eq!(shown, [look == Look::Workbench; 2], "{look:?}");
+        }
     }
 
     #[test]
