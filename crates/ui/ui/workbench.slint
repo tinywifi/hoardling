@@ -434,6 +434,8 @@ component Action inherits Press {
     height: self.visible ? max(Workbench.pitch, word.preferred-height + Theme.gap) : 0px;
     accessible-role: button;
     accessible-label: word.text + " " + key.text;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-action-default => { self.acts(); }
     acts => {
         if root.answer >= 0 { Clips.answered(root.answer); }
@@ -444,6 +446,8 @@ component Action inherits Press {
         background: Theme.enter-fill;
     }
     word := Label {
+        // As in `FoundLabel`.
+        changed accessible-label => { }
         x: Theme.rail;
         width: max(0px, key.x - self.x - Theme.gap);
         wrap: word-wrap;
@@ -689,6 +693,8 @@ export component WorkbenchPage inherits Rectangle {
                             min(3 * root.unit, notice.preferred-height));
                         content-height: max(self.height, notice.preferred-height);
                         notice := Label {
+                            // As in `FoundLabel`.
+                            changed accessible-label => { }
                             y: 0;
                             x: Theme.rail;
                             width: parent.width - self.x - Theme.gap;

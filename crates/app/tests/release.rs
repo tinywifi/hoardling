@@ -2,6 +2,7 @@
 
 use hoardling::cues::{spans, wrap_code};
 use hoardling::lang::Lang;
+use hoardling::notice_queue::Cause;
 use hoardling::screens::commands::answer;
 use hoardling::screens::{Head, Page};
 use hoardling::settings::{Look, Settings};
@@ -159,6 +160,14 @@ fn part(of: &ElementHandle) -> impl Iterator<Item = std::ops::Range<usize>> + us
     lines.map(move |y| y * 720 + left..y * 720 + right.min(720))
 }
 
+fn paste(action: &str) -> KeyHint {
+    KeyHint {
+        id: "paste".into(),
+        action: action.into(),
+        ..Default::default()
+    }
+}
+
 fn labelled(window: &MainWindow, label: &str) -> ElementHandle {
     let mut found = ElementHandle::find_by_accessible_label(window, label);
     found.next().unwrap_or_else(|| panic!("no {label}"))
@@ -313,6 +322,14 @@ fn a_hidden_window_lets_go_of_what_it_showed() {
     assert!(after < before + 50_000, "{before} bytes, then {after}");
 }
 
+/// Asks for every word, as a screen reader does.
+fn read_aloud(window: &MainWindow) {
+    for element in ElementQuery::from_root(window).find_all() {
+        element.accessible_label();
+        element.accessible_description();
+    }
+}
+
 #[test]
 fn a_hidden_window_keeps_no_word_of_a_clip() {
     let _alone = ALONE.lock();
@@ -379,11 +396,7 @@ fn a_hidden_window_keeps_no_word_of_a_clip() {
             }
             clips.set_previewing(previewing);
             screen.draw();
-            // As a screen reader does.
-            for element in ElementQuery::from_root(&window).find_all() {
-                element.accessible_label();
-                element.accessible_description();
-            }
+            read_aloud(&window);
             let shown = words_in_memory();
             for word in ["line-0", "source", "text", "name-0"] {
                 assert!(shown.contains(word), "{word} in {kind:?}");
@@ -434,7 +447,7 @@ impl Page for Code {
 }
 
 #[test]
-fn a_hidden_app_keeps_no_word_of_a_clip_a_screen_a_question_or_a_notice() {
+fn a_hidden_app_keeps_no_word_of_a_screen_a_question_or_a_notice() {
     let _alone = ALONE.lock();
     let screen = Screen(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
     slint::platform::set_platform(Box::new(Screen(screen.0.clone()))).unwrap();
@@ -456,35 +469,66 @@ fn a_hidden_app_keeps_no_word_of_a_clip_a_screen_a_question_or_a_notice() {
         update_timers_and_animations();
     };
     with_blocks(|blocks| *blocks = Some(BTreeMap::new()));
-    type Way = (&'static str, &'static str, fn(&Rc<View>));
+    /// The last one is what happens to it while the window is hidden.
+    type Way = (&'static str, &'static str, fn(&Rc<View>), fn(&Rc<View>));
     let ways: [Way; 4] = [
-        ("a clip", "position", |view| {
-            let window = view.window().unwrap();
-            window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default()])));
-            window.set_preview(PreviewData {
-                kind: PreviewKind::Prose,
-                position: "zq-position".into(),
-                ..Default::default()
-            });
-        }),
-        ("a notice", "notice", |view| view.tell("zq-notice")),
-        ("a question", "label", |view| {
-            let rows = |_: &str| vec![answer("yes", "zq-label", "zq-about")];
-            view.choose("zq-hint", rows, |_, _, _| Ok(()));
-        }),
-        ("a screen", "code", |view| {
-            view.go_with(hoardling::Screen::Qr, Rc::new(Code));
-        }),
+        (
+            "a clip",
+            "position",
+            |view| {
+                let window = view.window().unwrap();
+                window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default()])));
+                window.set_preview(PreviewData {
+                    kind: PreviewKind::Prose,
+                    position: "zq-position".into(),
+                    ..Default::default()
+                });
+                window.global::<Clips>().set_primary(paste("zq-program"));
+            },
+            // As the next opening does, which may go to another program.
+            |view| {
+                let window = view.window().unwrap();
+                window.global::<Clips>().set_primary(paste("Paste"));
+            },
+        ),
+        (
+            "a notice",
+            "notice",
+            |view| view.tell(Cause::SettingsProblem, "zq-notice"),
+            // Until then the queue keeps it for the next opening.
+            |view| view.end_notice(Cause::SettingsProblem),
+        ),
+        (
+            "a question",
+            "label",
+            |view| {
+                let rows = |_: &str| vec![answer("yes", "zq-label", "zq-about")];
+                view.choose("zq-hint", rows, |_, _, _| Ok(()));
+            },
+            |_| {},
+        ),
+        (
+            "a screen",
+            "code",
+            |view| view.go_with(hoardling::Screen::Qr, Rc::new(Code)),
+            |_| {},
+        ),
     ];
     let mut held = Vec::new();
-    for (what, word, show) in ways {
+    let looks = LOOKS.iter().flat_map(|look| ways.map(|way| (*look, way)));
+    for (look, (what, word, show, over)) in looks {
+        let what = format!("{what} in {look:?}");
         view.open();
+        view.window().unwrap().global::<Theme>().set_look(look);
         turns();
         show(&view);
         turns();
         screen.draw();
+        read_aloud(&view.window().unwrap());
         assert!(words_in_memory().contains(word), "{what}");
         view.close();
+        turns();
+        over(&view);
         turns();
         assert_eq!(view.shown(), hoardling::Screen::Clips);
         let kept = words_in_memory();

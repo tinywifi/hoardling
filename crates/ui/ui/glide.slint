@@ -246,6 +246,8 @@ component Target inherits TouchArea {
     in property <string> name;
     accessible-role: button;
     accessible-label: root.name;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
 }
@@ -456,6 +458,8 @@ component Hint inherits Target {
             color: root.strong ? Theme.focus : Theme.quiet;
         }
         Label {
+            // As in `FoundLabel`.
+            changed accessible-label => { }
             text: root.hint.action;
             font-weight: root.strong ? 600 : 400;
             color: Clips.question ? Theme.danger : root.strong ? Theme.focus : Theme.quiet;
@@ -489,6 +493,8 @@ export component GlideFooter inherits Rectangle {
             else { Clips.command(Clips.primary.id); }
         }
         Label {
+            // As in `FoundLabel`.
+            changed accessible-label => { }
             x: 0;
             width: parent.width - 46px * Theme.scale;
             height: parent.height;
@@ -505,6 +511,8 @@ export component GlideFooter inherits Rectangle {
             }
         }
         verb := Label {
+            // As in `FoundLabel`.
+            changed accessible-label => { }
             visible: false;
             text: root.primary.action;
             font-size: 15px * Theme.scale;
@@ -545,6 +553,8 @@ export component GlideFooter inherits Rectangle {
                 spacing: Theme.gap;
                 alignment: start;
                 Label {
+                    // As in `FoundLabel`.
+                    changed accessible-label => { }
                     min-width: 0px;
                     wrap: word-wrap;
                     font-weight: Clips.question ? 600 : 400;

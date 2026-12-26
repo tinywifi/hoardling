@@ -293,6 +293,8 @@ component SheetAction inherits Rectangle {
     height: max(26px * Theme.scale, word.preferred-height);
     accessible-role: button;
     accessible-label: hint.action;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-description: hint.key + " " + hint.description;
     accessible-action-default => { root.activate(); }
     if focused: Rectangle {
@@ -416,6 +418,8 @@ component SheetNotice inherits Rectangle {
     border-radius: Theme.field-radius;
     accessible-role: text;
     accessible-label: Clips.notice;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-live-region: polite;
 
     TouchArea {
@@ -426,6 +430,8 @@ component SheetNotice inherits Rectangle {
             height: max(0px, parent.height - root.buttons - self.y * 2);
             content-height: message.preferred-height;
             message := Label {
+                // As in `FoundLabel`.
+                changed accessible-label => { }
                 x: 0; y: 0;
                 width: parent.width;
                 text: Clips.notice;

@@ -163,6 +163,8 @@ component KeyButton inherits KeyHelp {
 
     accessible-role: button;
     accessible-label: root.hint.action;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-description: root.hint.description;
     accessible-action-default => { Clips.command(root.hint.id); }
 }
@@ -753,6 +755,8 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 1;
 
                             Label {
+                                // As in `FoundLabel`.
+                                changed accessible-label => { }
                                 text: root.notice;
                                 font-size: Theme.small;
                                 wrap: word-wrap;

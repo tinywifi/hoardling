@@ -31,6 +31,8 @@ component Action inherits FocusScope {
     property <length> gap: root.item.key.is-empty || root.item.action.is-empty ? 0px : 5px * Theme.scale;
     accessible-role: button;
     accessible-label: root.item.key + " " + root.item.action;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-action-default => { root.activate(); }
     key-pressed(event) => {
         if Clips.question { return reject; }
@@ -50,6 +52,8 @@ component Action inherits FocusScope {
         font-weight: 600;
     }
     verb := QuietLabel {
+        // As in `FoundLabel`.
+        changed accessible-label => { }
         x: key.width + root.gap;
         width: max(0px, parent.width - self.x);
         text: root.item.action;
@@ -366,6 +370,8 @@ component Notice inherits Rectangle {
             height: parent.height - self.y - (Clips.answers.length > 0 ? 31px * Theme.scale : 0px);
             content-height: max(self.height, message.preferred-height);
             message := Label {
+                // As in `FoundLabel`.
+                changed accessible-label => { }
                 width: body.width;
                 height: body.content-height;
                 text: Clips.notice;
