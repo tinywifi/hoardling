@@ -1168,7 +1168,13 @@ fn the_verdict_says_what_becomes_of_a_copy() {
 #[test]
 fn the_test_shows_the_cleaned_text_and_what_was_not_checked() {
     let mut settings = lived_in();
-    settings.skip_apps.push("C:\\Tools\\*".into());
+    // An entry that the source says nothing about. A Mac has no paths in these lists, and one
+    // there pauses the recording.
+    let unknown = match cfg!(target_os = "macos") {
+        true => "com.example.tool",
+        false => "C:\\Tools\\*",
+    };
+    settings.skip_apps.push(unknown.into());
     let fixture = Fixture::new(settings);
     let link = "https://www.bahn.de/buchung?from=Berlin&utm_source=newsletter";
     fixture.test(typed(link), from("firefox.exe"));
@@ -1261,7 +1267,11 @@ fn rings_and_marked_rows_stay_away_from_the_edges() {
 fn everything_stays_inside_the_smallest_window() {
     let mut settings = lived_in();
     settings.skip_patterns.push(pattern(&"longword".repeat(60)));
-    settings.skip_apps[0] = format!("C:\\Program Files\\{}", "Long Name ".repeat(30));
+    let long_name = "Long Name ".repeat(30);
+    settings.skip_apps[0] = match cfg!(target_os = "macos") {
+        true => long_name,
+        false => format!("C:\\Program Files\\{long_name}"),
+    };
     settings.skip_patterns.push(pattern("(?i)w{9,}"));
     let fixture = Fixture::new(settings);
     let is_inside = |width: f32, page: &str| {
