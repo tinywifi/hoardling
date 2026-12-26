@@ -295,8 +295,11 @@ mod tests {
         let why = "A copy was left out by the rule \"secret\".";
         assert_eq!(skip(None).judge_text("a secret"), Err(Some(why.into())));
         assert_eq!(skip(None).judge_text("open"), Ok(()));
-        // It came from no app, so a rule for one app is not for it.
-        assert_eq!(skip(Some("Vault")).judge_text("a secret"), Ok(()));
+        // Nobody knows the app of a made text, so in doubt a rule for one app keeps it out too.
+        assert_eq!(
+            skip(Some("Vault")).judge_text("a secret"),
+            Err(Some(why.into()))
+        );
     }
 
     #[test]

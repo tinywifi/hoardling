@@ -3,6 +3,7 @@ use crate::Screen;
 use crate::palette::Applies;
 use crate::recording::Recording;
 use crate::screens::commands::answer;
+use crate::screens::rules::RulesPage;
 use crate::screens::text::TextPage;
 use crate::view::View;
 use crate::worker::Job;
@@ -63,7 +64,11 @@ const OTHERS: [Command; 6] = [
     Command {
         id: "rule-test",
         applies: always,
-        run: |view, _| view.go(Screen::Rules, "test"),
+        run: |view, here| {
+            let page: Rc<RulesPage> = view.find_page(|_| true).unwrap_or_default();
+            page.about(here.clone());
+            view.go_with(Screen::Rules, page);
+        },
     },
     Command {
         id: "text-strip-trackers",

@@ -1,4 +1,5 @@
 use super::{Head, News, Page};
+use crate::commands::Here;
 use crate::help;
 use crate::keymap::readable;
 use crate::lang::Lang;
@@ -25,9 +26,15 @@ include!("rules_desk.rs");
 #[derive(Default)]
 pub struct RulesPage {
     desk: RefCell<Option<Rc<RefCell<Desk>>>>,
+    /// The clips that the rule test was asked for. The list is left by the time the screen shows.
+    about: RefCell<Here>,
 }
 
 impl RulesPage {
+    pub(crate) fn about(&self, here: Here) {
+        self.about.replace(here);
+    }
+
     fn desk(&self) -> Option<Rc<RefCell<Desk>>> {
         self.desk.borrow().clone()
     }
@@ -83,7 +90,7 @@ impl RulesPage {
 
     /// The clip that the test is about.
     fn look_at_the_clip(&self, view: &Rc<View>) {
-        let Some(row) = view.marked().clips.into_iter().next() else {
+        let Some(row) = self.about.take().clips.into_iter().next() else {
             return;
         };
         let Some(desk) = self.desk() else {
