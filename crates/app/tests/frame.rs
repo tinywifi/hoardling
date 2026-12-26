@@ -11,10 +11,11 @@ use hoardling::lang::Lang;
 use hoardling::screens::commands::{answer, fitting};
 use hoardling::screens::{Head, News, Page};
 use hoardling::settings::Settings;
-use hoardling::view::View;
+use hoardling::view::{Call, View};
 use hoardling::worker::Job;
 use hoardling::{
-    Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine, SettingRow,
+    Commands, Frame, KeyHint, KeyList, MainWindow, PickRow, Screen, SettingKind, SettingLine,
+    SettingRow,
 };
 use hoardling::{SettingsSection, help::Control};
 use hoardling_core::{ClipId, Store};
@@ -23,9 +24,11 @@ use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
+use std::fs;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
 const SCREENS: [Screen; 14] = [
@@ -53,6 +56,11 @@ const SEARCHED: [Screen; 5] = [
     Screen::Settings,
     Screen::Keys,
 ];
+
+/// The rows of a question.
+fn yes(_: &str) -> Vec<PickRow> {
+    vec![answer("yes", "Yes", "")]
+}
 
 /// Until a second Enter or click counts again.
 fn pause() {
@@ -88,6 +96,12 @@ impl App {
     }
 
     fn click(&self, x: f32, y: f32) {
+        self.click_now(x, y);
+        settle();
+    }
+
+    /// In the same turn as what came before it.
+    fn click_now(&self, x: f32, y: f32) {
         let (window, position) = (self.window(), LogicalPosition::new(x, y));
         let button = PointerEventButton::Left;
         for event in [
@@ -97,7 +111,6 @@ impl App {
         ] {
             window.window().dispatch_event(event);
         }
-        settle();
     }
 
     /// As winit reports a key before Slint gets it.
@@ -110,6 +123,15 @@ impl App {
     fn pastes(&self) -> usize {
         let calls = self.fake.calls();
         calls.iter().filter(|call| **call == "write").count()
+    }
+
+    fn written_text(&self) -> String {
+        let written = self.fake.written();
+        String::from_utf8(written[0].data.clone()).unwrap()
+    }
+
+    fn previewed(&self) -> String {
+        self.window().get_preview().text.into()
     }
 
     fn offered(&self) -> Vec<String> {
@@ -186,6 +208,36 @@ fn probe(app: &App) -> Rc<Probe> {
     app.view.go_with(Screen::Status, page.clone());
     app.arrived(Screen::Status);
     page
+}
+
+fn nothing() -> Call {
+    Box::new(|_| {})
+}
+
+fn history_with(text: &str) -> Store {
+    let mut store = Store::in_memory().unwrap();
+    store.add(&capture(text)).unwrap();
+    store
+}
+
+/// The history does nothing else until the sender is dropped.
+fn hold_up(app: &App) -> mpsc::Sender<()> {
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    app.view.send(Job::With(Box::new(move |_| {
+        let _ = may_go_on.recv();
+        nothing()
+    })));
+    go_on
+}
+
+/// `next` is there once the sender is dropped.
+fn reopen(app: &App, next: Store) -> mpsc::Sender<()> {
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    app.view.send(Job::Reopen(Box::new(move || {
+        let _ = may_go_on.recv();
+        (Some(next), nothing())
+    })));
+    go_on
 }
 
 #[test]
@@ -268,18 +320,50 @@ fn letters_go_to_the_search_field_on_every_screen_that_has_one() {
 }
 
 #[test]
-fn keys_on_the_way_to_a_screen_are_not_for_the_clips() {
-    let app = App::open_with(&["one"]);
+fn nothing_on_the_way_to_a_screen_or_back_reaches_the_clips() {
+    let everything = |app: &App| {
+        app.hold(Key::Return);
+        app.hold(Key::Delete);
+        for y in [70.0, 100.0] {
+            app.click_now(120.0, y);
+            app.click_now(120.0, y);
+        }
+        app.window().invoke_chosen(0, false);
+        app.window().invoke_removed(0);
+        app.view.run("paste-row:1", false);
+        app.hold('q');
+    };
+    let app = App::open_with(&["one", "two"]);
     app.type_text("o");
-    app.until("the match", |app| app.lines() == ["one"]);
+    app.until("the matches", |app| app.lines().len() == 2);
     app.view.go(Screen::Settings, "");
-    app.hold(Key::Return);
-    app.hold('t');
+    everything(&app);
     app.arrived(Screen::Settings);
     app.wait();
+    pause();
+    app.view.go(Screen::Clips, "");
+    everything(&app);
+    app.arrived(Screen::Clips);
+    app.wait();
     assert_eq!(app.pastes(), 0);
-    app.go(Screen::Clips);
     assert_eq!(app.window().get_query(), "o");
+    assert_eq!(app.lines(), ["two", "one"]);
+}
+
+#[test]
+fn a_change_of_mind_on_the_way_keeps_the_search() {
+    let app = App::open_with(&["one", "two"]);
+    app.type_text("on");
+    app.until("the match", |app| app.lines() == ["one"]);
+    app.view.go(Screen::Settings, "");
+    app.hold('x');
+    app.view.go(Screen::Rules, "");
+    app.arrived(Screen::Rules);
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    assert_eq!(app.window().get_query(), "on");
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
 }
 
 #[test]
@@ -376,6 +460,49 @@ fn the_command_list_keeps_its_clip_when_its_key_is_pressed_again() {
         app.arrived(Screen::Commands);
         assert!(app.offered().contains(&"paste".to_string()));
     }
+}
+
+#[test]
+fn a_command_from_the_list_is_for_the_search_that_was_typed() {
+    let mut settings = Settings::default();
+    settings.keys.bind("commands", Some("F2")).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    for (n, text) in ["pear", "apple"].into_iter().enumerate() {
+        app.copy(text);
+        app.until("the copy", |app| app.lines().len() == n + 1);
+    }
+    app.select(0);
+    assert_eq!(app.selected_line(), "apple");
+    // Faster than the search.
+    for letter in ["p", "e", "a", "r"] {
+        app.hold(letter);
+    }
+    app.hold(Key::F2);
+    app.arrived(Screen::Commands);
+    let marked = app.window().global::<Commands>().get_marked_id();
+    assert_eq!(marked, "paste", "{:?}", app.offered());
+    pause();
+    app.press(Key::Return);
+    app.until("the paste", |app| app.pastes() == 1);
+    assert_eq!(app.written_text(), "pear");
+}
+
+#[test]
+fn the_command_list_has_a_clip_also_right_after_the_window_opened() {
+    let app = App::open_with(&["one"]);
+    app.view.close();
+    app.view.open();
+    app.activate(true);
+    for letter in ">paste".chars() {
+        app.hold(letter);
+    }
+    app.arrived(Screen::Commands);
+    assert_eq!(app.window().get_query(), ">paste");
+    pause();
+    app.press(Key::Return);
+    app.until("the paste", |app| app.pastes() == 1);
+    assert_eq!(app.written_text(), "one");
 }
 
 #[test]
@@ -684,6 +811,52 @@ fn a_window_that_opens_again_at_once_loses_no_text() {
     }
 }
 
+// The hotkey twice is not among them: the second press finds no window to close.
+#[test]
+fn the_last_of_several_wishes_wins_while_a_page_is_left() {
+    type Way = (fn(&App), Option<Screen>);
+    let ways: [Way; 4] = [
+        (
+            |app| {
+                app.view.go(Screen::Rules, "");
+                app.view.go(Screen::Keys, "");
+            },
+            Some(Screen::Keys),
+        ),
+        (
+            |app| {
+                app.view.open();
+                app.view.close();
+            },
+            None,
+        ),
+        (
+            |app| {
+                app.view.go(Screen::Rules, "");
+                app.view.close();
+                app.view.open();
+            },
+            Some(Screen::Clips),
+        ),
+        (
+            |app| {
+                app.view.open();
+                app.view.quit();
+            },
+            None,
+        ),
+    ];
+    for (at, (wish, shown)) in ways.into_iter().enumerate() {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        app.view.close();
+        wish(&app);
+        app.wait();
+        let now = app.view.is_open().then(|| app.view.shown());
+        assert_eq!(now, shown, "{at}");
+    }
+}
+
 #[test]
 fn an_answer_for_a_screen_that_was_left_is_dropped() {
     let app = App::open_with(&["one"]);
@@ -807,24 +980,103 @@ fn nothing_meant_for_a_clip_of_the_old_history_reaches_the_new_one() {
     ];
     for (at, (before, back_at)) in ways.into_iter().enumerate() {
         let app = App::open_with(&["of the old one"]);
-        let previewed = |app: &App| app.window().get_preview().text;
-        app.until("the preview", |app| previewed(app) == "of the old one");
+        app.until("the preview", |app| app.previewed() == "of the old one");
         before(&app);
         pause();
-        let mut other = Store::in_memory().unwrap();
-        other.add(&capture("of the new one")).unwrap();
-        let reopen = Job::Reopen(Box::new(move || (Some(other), Box::new(|_| {}))));
-        app.view
-            .send(Job::OrElse(Box::new(reopen), Box::new(|_| {})));
-        assert_eq!((app.lines(), previewed(&app)), (vec![], "".into()));
+        let new = history_with("of the new one");
+        let reopen = Job::Reopen(Box::new(move || (Some(new), nothing())));
+        app.view.send(Job::OrElse(Box::new(reopen), nothing()));
+        assert_eq!((app.lines(), app.previewed()), (vec![], "".into()));
         app.hold(Key::Return);
         app.hold(Key::Delete);
         app.wait();
         assert_eq!((app.view.shown(), app.pastes()), (back_at, 0), "{at}");
         app.go(Screen::Clips);
         app.until("the new history", |app| app.lines() == ["of the new one"]);
-        app.until("its preview", |app| previewed(app) == "of the new one");
+        app.until("its preview", |app| app.previewed() == "of the new one");
     }
+}
+
+#[test]
+fn rows_and_previews_of_the_old_history_come_too_late() {
+    let app = App::open_with(&["old one", "old two"]);
+    app.until("the preview", |app| app.previewed() == "old two");
+    let held = hold_up(&app);
+    // A list, an Enter that waits for it, and a preview.
+    app.hold('o');
+    app.hold(Key::Return);
+    app.window().invoke_moved(1, Default::default());
+    app.view.follow(News::Clips);
+    let opening = reopen(&app, history_with("new"));
+    assert_eq!((app.lines().len(), app.previewed()), (0, String::new()));
+    drop(held);
+    app.wait();
+    assert_eq!((app.lines().len(), app.previewed()), (0, String::new()));
+    assert_eq!(app.pastes(), 0);
+    // What the person does meanwhile.
+    for key in [Key::Return, Key::Delete, Key::DownArrow] {
+        app.press(key);
+    }
+    app.view.run("paste-row:1", false);
+    app.window().set_query("".into());
+    app.window().invoke_search("".into());
+    app.hold(Key::Return);
+    drop(opening);
+    app.until("the new clips", |app| app.lines() == ["new"]);
+    app.wait();
+    assert_eq!((app.previewed().as_str(), app.pastes()), ("new", 0));
+    assert_eq!(app.lines(), ["new"]);
+}
+
+#[test]
+fn an_enter_for_the_old_clips_does_not_paste_a_new_one() {
+    let app = App::open_with(&["old one", "old two"]);
+    let held = hold_up(&app);
+    app.hold('o');
+    app.hold(Key::DownArrow);
+    app.hold(Key::Return);
+    let opening = reopen(&app, history_with("new o"));
+    drop(held);
+    app.wait();
+    drop(opening);
+    app.until("the new clips", |app| app.lines() == ["new o"]);
+    app.wait();
+    assert_eq!(app.pastes(), 0);
+}
+
+#[test]
+fn a_history_that_is_opened_again_shows_its_preview_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&capture("the clip")).unwrap();
+    let app = App::with(store, Settings::default());
+    app.view.open();
+    app.until("the preview", |app| app.previewed() == "the clip");
+    drop(reopen(&app, Store::open(&path).unwrap().store));
+    app.until("the clip", |app| app.lines() == ["the clip"]);
+    app.wait();
+    assert_eq!(app.previewed(), "the clip");
+}
+
+#[test]
+fn a_question_that_is_on_its_way_does_not_come_after_a_reopening() {
+    let app = App::open_with(&["old"]);
+    app.go(Screen::Rules);
+    let given = Rc::new(Cell::new(false));
+    let gives = given.clone();
+    app.view.choose("Really?", yes, move |_, _, _| {
+        gives.set(true);
+        Ok(())
+    });
+    let opening = reopen(&app, history_with("new"));
+    app.wait();
+    drop(opening);
+    app.wait();
+    pause();
+    app.press(Key::Return);
+    app.wait();
+    assert_eq!((app.view.shown(), given.get()), (Screen::Rules, false));
 }
 
 #[test]
@@ -1014,6 +1266,49 @@ fn a_question_on_a_detour_keeps_the_way_back() {
     }
 }
 
+// Two clicks that were in the queue already.
+#[test]
+fn a_detour_that_was_asked_for_twice_goes_back_once() {
+    type Way = (fn(&App), Screen);
+    let ways: [Way; 2] = [
+        (
+            |app| app.view.choose("Really?", yes, |_, _, _| Ok(())),
+            Screen::Commands,
+        ),
+        (
+            |app| app.view.go_and_back(Screen::Settings, "", ""),
+            Screen::Settings,
+        ),
+    ];
+    for (leave, to) in ways {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Rules);
+        leave(&app);
+        leave(&app);
+        app.arrived(to);
+        for back in [Screen::Rules, Screen::Clips] {
+            pause();
+            app.press(Key::Escape);
+            app.wait();
+            assert_eq!(app.view.shown(), back, "from {to:?}");
+        }
+    }
+}
+
+#[test]
+fn a_question_right_after_the_window_closed_goes_back_to_the_clips() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Settings);
+    app.view.close();
+    app.view.choose("Really?", yes, |_, _, _| Ok(()));
+    app.until("the window", |app| app.view.is_open());
+    app.arrived(Screen::Commands);
+    pause();
+    app.press(Key::Escape);
+    app.wait();
+    assert_eq!(app.view.shown(), Screen::Clips);
+}
+
 #[test]
 fn a_question_takes_one_answer_and_stays_after_a_refusal() {
     let app = App::open_with(&["one"]);
@@ -1040,7 +1335,37 @@ fn a_question_takes_one_answer_and_stays_after_a_refusal() {
     app.press(Key::Return);
     app.arrived(Screen::Clips);
     assert_eq!(*answers.borrow(), ["yes", "yes"]);
+    assert_eq!(app.window().get_notice(), "");
     assert_eq!(app.pastes(), 0);
+}
+
+#[test]
+fn what_an_answer_tells_is_still_there_once_the_question_is_gone() {
+    for from in [Screen::Clips, Screen::Rules] {
+        let app = App::open_with(&["one"]);
+        if from != Screen::Clips {
+            app.go(from);
+        }
+        app.view.choose("Skip this app?", yes, |view, _, _| {
+            let settings = Settings {
+                skip_apps: vec!["Vault".into()],
+                ..view.settings()
+            };
+            view.change_settings(settings);
+            Ok(())
+        });
+        app.arrived(Screen::Commands);
+        // A file is in the place of the folder, so nothing can be saved.
+        fs::remove_dir_all(app.dir.path()).unwrap();
+        fs::write(app.dir.path(), "").unwrap();
+        pause();
+        app.press(Key::Return);
+        app.arrived(from);
+        app.wait();
+        let notice = app.window().get_notice();
+        fs::remove_file(app.dir.path()).unwrap();
+        assert!(notice.contains("could not be saved"), "{from:?}: {notice}");
+    }
 }
 
 // Both are in the place of the command list, with the same callback.

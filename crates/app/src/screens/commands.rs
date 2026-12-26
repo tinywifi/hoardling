@@ -209,6 +209,10 @@ impl Choice {
     }
 
     fn chosen(self: &Rc<Self>, view: &Rc<View>, id: &str, typed: &str) {
+        // Only what this answer tells is still there after it, and not why an earlier one was refused.
+        if let Some(window) = view.window() {
+            window.set_notice("".into());
+        }
         match (self.then)(view, id, typed) {
             Ok(()) => view.done_with(self),
             Err(why) => view.tell(&why),

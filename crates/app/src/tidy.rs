@@ -35,7 +35,7 @@ struct UnderWay {
 
 /// Which clean-up step the history needs next, and when. A chore that has begun is finished before
 /// the next one begins, except that a clip's own time does not wait for `Compact`, nor anything for a
-/// `Purge` that was put off.
+/// `Purge` or an `Expire` that was put off.
 pub struct Tidy {
     idle: Duration,
     undo: Duration,
@@ -245,6 +245,17 @@ impl Tidy {
                 self.under_way = None;
                 self.purge_at = Some(at);
             }
+            Some(work) if work.chore == Chore::Expire => {
+                let urgent = work.urgent || self.own_time.is_some_and(|at| at <= now);
+                self.under_way = None;
+                self.expire_at = Some(at);
+                if urgent {
+                    // That clip waits too if it is still there. If it has gone, it is still in the file.
+                    self.own_time = None;
+                    self.own_time_from = at;
+                    self.begin(Chore::Compact, at);
+                }
+            }
             Some(work) => {
                 work.step_at = at;
                 work.since = at;
@@ -438,6 +449,33 @@ mod tests {
         tidy.expires_next(None, false);
         let later = PATIENCE + LATER;
         assert_eq!(next(&tidy, start), Some((Chore::Purge, later)));
+    }
+
+    #[test]
+    fn a_clips_own_time_does_not_wait_for_an_expiry_that_was_put_off() {
+        let (mut tidy, start) = tidy(false);
+        step(&mut tidy, start + IDLE, Locked);
+        tidy.try_later(start + IDLE);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, IDLE + LATER)));
+        tidy.expires_next(Some(start + MINUTE), false);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, MINUTE)));
+    }
+
+    #[test]
+    fn a_clips_own_time_that_was_put_off_waits_and_that_of_another_one_does_not() {
+        let (mut tidy, start) = tidy(false);
+        step(&mut tidy, start + IDLE, Done);
+        tidy.expires_next(Some(start + MINUTE), false);
+        step(&mut tidy, start + MINUTE, Locked);
+        step(&mut tidy, start + 2 * MINUTE, Locked);
+        let later = 2 * MINUTE + LATER;
+        tidy.expires_next(Some(start + MINUTE), true);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, later)));
+        tidy.expires_next(Some(start + 3 * MINUTE), false);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, 3 * MINUTE)));
+        // The first step can have removed it.
+        tidy.expires_next(None, false);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, later)));
     }
 
     #[test]
