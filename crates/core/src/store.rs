@@ -397,15 +397,23 @@ impl Store {
             }
             store => store?,
         };
-        // Damage to the notes is for `is_damaged` to say.
-        let noted = store.past(|_| true, recovered(&store.conn))?.flatten();
-        let recovered_from = noted
-            .map(|name| path.with_file_name(name))
-            .filter(|kept| kept.exists());
+        let recovered_from = store.recovered_beside(path)?;
         Ok(Opened {
             store,
             recovered_from,
         })
+    }
+
+    /// What [`Store::open`] would say in `recovered_from` now.
+    pub fn recovered_from(&self) -> Result<Option<PathBuf>, Error> {
+        self.recovered_beside(Path::new(self.conn.path().unwrap_or_default()))
+    }
+
+    fn recovered_beside(&self, path: &Path) -> Result<Option<PathBuf>, Error> {
+        // Damage to the notes is for `is_damaged` to say.
+        let noted = self.past(|_| true, recovered(&self.conn))?.flatten();
+        let kept = noted.map(|name| path.with_file_name(name));
+        Ok(kept.filter(|kept| kept.exists()))
     }
 
     /// Ends what [`Store::open`] says in `recovered_from`, for when the person
