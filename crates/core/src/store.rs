@@ -320,6 +320,8 @@ pub struct Details {
 pub enum Added {
     New(ClipId),
     Moved(ClipId),
+    /// The clip was deleted and is there again.
+    Restored(ClipId),
     TooLarge,
 }
 
@@ -508,19 +510,26 @@ impl Store {
     }
 
     /// A clip that is already stored moves to the top, and one that was deleted
-    /// comes back. Both count as `Moved`. What is known about its origin is
-    /// replaced by that of the new copy.
+    /// comes back. What is known about its origin is replaced by that of the new
+    /// copy.
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
-        self.put(c, &[], None)
+        self.put(c, &c.hash(), &[], None)
     }
 
     /// Like `add`, which waits up to two seconds while another program writes. This one fails at
-    /// once.
-    pub fn try_add(&mut self, c: &Capture) -> Result<Added, Error> {
+    /// once. It takes the hash of `c`, so that another try with a large clip does not make it again.
+    pub fn try_add(&mut self, c: &Capture, hash: &[u8; 32]) -> Result<Added, Error> {
+        self.at_once(|store| store.put(c, hash, &[], None))
+    }
+
+    fn at_once<T>(
+        &mut self,
+        work: impl FnOnce(&mut Store) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         self.conn.busy_timeout(Duration::ZERO)?;
-        let added = self.add(c);
+        let done = work(self);
         self.conn.busy_handler(Some(wait_for_lock))?;
-        added
+        done
     }
 
     /// Stores a clip that another computer sent, with the name or key of that one
@@ -528,7 +537,7 @@ impl Store {
     /// if it was deleted. Everything else about it stays, above all the app it was
     /// copied from, because a rule may forbid to send what that app copies.
     pub fn add_received(&mut self, c: &Capture, from: &str) -> Result<Added, Error> {
-        self.put(c, &[], Some(from))
+        self.put(c, &c.hash(), &[], Some(from))
     }
 
     /// Stores the cleaned text as the content of the clip and keeps the formats
@@ -549,20 +558,21 @@ impl Store {
             at: copied.at,
             origin: copied.origin.clone(),
         };
-        self.put(&shown, &copied.formats, None)
+        self.put(&shown, &shown.hash(), &copied.formats, None)
     }
 
     fn put(
         &mut self,
         c: &Capture,
+        hash: &[u8; 32],
         original: &[Format],
         from: Option<&str>,
     ) -> Result<Added, Error> {
         if total_size(&c.formats) + total_size(original) > self.max_clip_bytes {
             return Ok(Added::TooLarge);
         }
-        let (hash, kind, preview) = (c.hash(), c.kind(), c.preview());
-        let added = self.write(|tx| Ok(add_in(tx, c, original, from, &hash, kind, &preview)?))?;
+        let (kind, preview) = (c.kind(), c.preview());
+        let added = self.write(|tx| Ok(add_in(tx, c, original, from, hash, kind, &preview)?))?;
         self.merge_a_little();
         Ok(added)
     }
@@ -803,6 +813,16 @@ impl Store {
         Ok(removed)
     }
 
+    /// Like `delete_now`, but fails at once while another program writes, as `try_add` does.
+    pub fn try_delete_now(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+        self.at_once(|store| store.delete_now(ids))
+    }
+
+    /// Like `delete`, but fails at once while another program writes, as `try_add` does.
+    pub fn try_delete(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+        self.at_once(|store| store.delete(ids))
+    }
+
     /// Does one short step of the clean-up that `delete_now`, `purge_deleted`,
     /// `expire` and a change of a stored clip leave for idle time. Call it again
     /// until it is [`CleanUp::Done`] or [`CleanUp::Damaged`].
@@ -827,7 +847,7 @@ impl Store {
     ///   often secrets. For the usual limits at most once an hour, because
     ///   removing one clip rewrites the whole search index. Do not call `expire`
     ///   until it is finished.
-    /// - When idle after `add` returned `Moved`. That is quick: a copy of a text
+    /// - When idle after `add` returned `Moved` or `Restored`. That is quick: a copy of a text
     ///   that is already stored leaves nothing to do in the search index.
     ///
     /// Pause 5 ms after [`CleanUp::More`], so that a waiting `add` on another
@@ -1409,24 +1429,29 @@ pub(crate) fn add_in(
     preview: &str,
 ) -> rusqlite::Result<Added> {
     let size = (total_size(&c.formats) + total_size(original)) as i64;
-    let existing: Option<(i64, i64)> = conn
-        .prepare_cached("SELECT id, seq FROM clips WHERE hash = ?1")?
-        .query_row([hash], |r| Ok((r.get(0)?, r.get(1)?)))
+    let existing: Option<(i64, i64, bool)> = conn
+        .prepare_cached("SELECT id, seq, deleted_at IS NOT NULL FROM clips WHERE hash = ?1")?
+        .query_row([hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
+    let added = match existing {
+        None => Added::New,
+        Some((.., false)) => Added::Moved,
+        Some((.., true)) => Added::Restored,
+    };
     let seq = next_seq(conn)?;
-    if let Some((_, old)) = existing {
+    if let Some((_, old, _)) = existing {
         unindex(conn, old)?;
     }
-    let (id, moved) = match existing {
-        Some((id, _)) if from.is_some() => {
+    let id = match existing {
+        Some((id, ..)) if from.is_some() => {
             conn.prepare_cached(&format!(
                 "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK} WHERE id = ?1"
             ))?
             .execute(params![id, seq, c.at])?;
             index_clip(conn, id)?;
-            return Ok(Added::Moved(ClipId(id)));
+            return Ok(added(ClipId(id)));
         }
-        Some((id, _)) => {
+        Some((id, ..)) => {
             conn.prepare_cached(&format!(
                 "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK}, preview = ?4,
                     source_app = ?5, size = ?6, window_title = ?7, page_address = ?8,
@@ -1454,7 +1479,7 @@ pub(crate) fn add_in(
             } else if kind != Kind::Files {
                 count_replaced(conn)?;
             }
-            (id, true)
+            id
         }
         None => {
             conn.prepare_cached(
@@ -1474,18 +1499,13 @@ pub(crate) fn add_in(
                 c.origin.page_address,
                 from
             ])?;
-            (conn.last_insert_rowid(), false)
+            conn.last_insert_rowid()
         }
     };
     add_formats(conn, id, &c.formats, false)?;
     add_formats(conn, id, original, true)?;
     index_clip(conn, id)?;
-    let id = ClipId(id);
-    Ok(if moved {
-        Added::Moved(id)
-    } else {
-        Added::New(id)
-    })
+    Ok(added(ClipId(id)))
 }
 
 // Whether the clip has the same text in the search index as `c` would have.

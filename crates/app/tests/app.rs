@@ -51,6 +51,74 @@ fn copy_shows_up_in_the_list() {
     app.until("the first one again", |app| app.lines() == ["one", "two"]);
 }
 
+// Well below the time that a program has for its mark. The machine can be busy with something else for
+// longer now and then, so the tests that depend on it try again.
+const SOON: Duration = Duration::from_millis(250);
+
+#[test]
+fn a_clip_that_is_marked_private_right_after_it_leaves_the_window() {
+    let app = App::open_on_old(&["one"]);
+    assert!((0..10).any(|number| {
+        let start = Instant::now();
+        let secret = app.copy_secret(number);
+        app.until("its preview", |app| {
+            app.window().get_preview().text == secret.as_str()
+        });
+        app.mark("notepad.exe");
+        let in_time = start.elapsed() < SOON;
+        if in_time {
+            app.until("it is gone", |app| !app.lines().contains(&secret));
+            app.until("another preview", |app| {
+                let text = app.window().get_preview().text;
+                !text.is_empty() && text != secret.as_str()
+            });
+        }
+        in_time
+    }));
+    assert_eq!(app.window().get_notice(), "");
+}
+
+#[test]
+fn a_clip_that_is_marked_private_is_still_pasted_if_that_has_begun() {
+    let app = App::open_on_old(&["one"]);
+    assert!((0..10).any(|number| {
+        let start = Instant::now();
+        let secret = app.copy_secret(number);
+        // Its event has not come yet.
+        app.fake.mark_private(vec![source("notepad.exe")]);
+        app.press(Key::Return);
+        app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+        let in_time = start.elapsed() < SOON;
+        assert_eq!(app.fake.written()[0], format("text/plain", &secret));
+        app.view.on_event(HOTKEY);
+        app.until("the rows", |app| !app.lines().is_empty());
+        if in_time {
+            app.until("it is gone", |app| !app.lines().contains(&secret));
+        }
+        in_time
+    }));
+}
+
+#[test]
+fn a_mark_counts_only_for_a_new_clip_of_its_program_and_not_for_long() {
+    let app = App::open_on_old(&["old", "other"]);
+    app.copy("old");
+    app.until("it moves up", |app| app.lines() == ["old", "other"]);
+    app.mark("notepad.exe");
+
+    app.copy("one");
+    app.until("the copy", |app| app.lines().len() == 3);
+    app.mark("vault.exe");
+
+    app.copy("two");
+    app.until("the next copy", |app| app.lines().len() == 4);
+    thread::sleep(Duration::from_millis(501));
+    app.mark("notepad.exe");
+    app.copy("three");
+    app.until("the last copy", |app| app.lines()[0] == "three");
+    assert_eq!(app.lines(), ["three", "two", "one", "old", "other"]);
+}
+
 #[test]
 fn hotkey_opens_and_closes() {
     let app = App::new();
@@ -1546,6 +1614,7 @@ fn a_copy_that_a_closed_history_does_not_get_is_told() {
 #[test]
 fn a_pause_reaches_a_read_that_is_still_to_come() {
     let app = App::open_with(&["one"]);
+    app.fake.set_unfinished(true);
     app.copy("two");
     app.view.pause(true);
     app.copy("secret");
@@ -1829,4 +1898,16 @@ fn what_had_to_leave_during_sleep_leaves_when_the_computer_wakes() {
     assert_eq!(count(), 1);
     app.view.on_woke();
     app.until("it to leave the file", |_| count() == 0);
+}
+
+#[test]
+fn a_private_mark_leaves_no_copy_missed() {
+    let app = App::open_with(&["one"]);
+    app.fake.mark_private(vec![source("notepad.exe")]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.wait();
+    let change = hoardling_sys::Clipboard::number(&app.fake);
+    let shown = health::Event::Shown { change };
+    assert_eq!(app.view.health.borrow_mut().handle(shown), Action::Nothing);
+    assert_eq!(app.window().get_notice(), "");
 }

@@ -28,7 +28,7 @@ fn text(s: &str, at: i64) -> Capture {
 
 fn add(store: &mut Store, c: &Capture) -> ClipId {
     match store.add(c).unwrap() {
-        Added::New(id) | Added::Moved(id) => id,
+        Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
         Added::TooLarge => panic!("too large"),
     }
 }
