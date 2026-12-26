@@ -28,6 +28,7 @@ pub mod open;
 mod origin;
 pub mod place;
 pub mod presence;
+pub mod rights;
 pub mod session_end;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shell;

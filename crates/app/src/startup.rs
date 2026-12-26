@@ -1,15 +1,25 @@
 use crate::cli::Command;
+use crate::data_folder::HISTORY;
 use crate::instance::{self, Answer, Claim, Client, Server};
 use crate::update::{Fetch, Update, UpdateError, latest};
 use hoardling_core::{Opened, Store};
+use hoardling_sys::rights::Starter;
 use hoardling_sys::{Error, volume};
 use slint::Timer;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+
+/// How often the old and the new copy look what the other one does.
+const LOOK: Duration = Duration::from_millis(200);
+
+/// The place and its folder, or the answer that the start ends with, and what `instance::claim` had
+/// to say.
+pub type First = (Result<(Server, PathBuf), Answer>, Option<String>);
 
 pub use hoardling_sys::autostart::Entry as LoginEntry;
 
@@ -22,29 +32,52 @@ pub fn quit(dir: &Path) -> Answer {
     }
 }
 
-/// Lets the copy that started this one as administrator end first. An error is all that is left to
-/// say.
-pub fn wait_for_old(starter: u32) -> Result<(), Answer> {
-    #[cfg(windows)]
-    {
-        use hoardling_sys::windows::elevate::{Starter, wait_for_starter};
-        match wait_for_starter(starter, WAIT_FOR_OLD) {
-            Starter::Ended => Ok(()),
-            Starter::StillRunning => Err(Err(OLD_STAYS.into())),
-            // That one sees it end and tells the person.
-            Starter::NotOurs => Err(Ok(Vec::new())),
+/// The start of a copy with administrator rights. `old` says what the one that asked for it is doing.
+/// That one lets go of the place at its own start, and otherwise when it ends. As long as it is there
+/// it goes on by itself once this copy has ended, so then nothing is said here.
+pub fn take_over(dir: &Path, old: impl Fn() -> Starter, limit: Duration) -> First {
+    let until = Instant::now() + limit;
+    let mut notice = None;
+    loop {
+        match old() {
+            Starter::Ended => break,
+            Starter::NotOurs => return (Err(Ok(Vec::new())), None),
+            Starter::StillRunning => {}
         }
+        match claim(dir) {
+            Ok((Claim::First(server), place, told)) => {
+                return (Ok((server, place)), notice.or(told));
+            }
+            Ok((Claim::Running(_), _, told)) => notice = notice.or(told),
+            Err(_) => return (Err(Ok(Vec::new())), None),
+        }
+        if Instant::now() >= until {
+            return (Err(Err(OLD_STAYS.into())), notice);
+        }
+        thread::sleep(LOOK);
     }
-    #[cfg(not(windows))]
-    {
-        let _ = starter;
-        Ok(())
-    }
+    // Another start may have been faster.
+    let (first, told) = first_or_sent(dir, &Command::Start { hidden: false });
+    (first, notice.or(told))
 }
 
-/// Comes before `first_or_sent`, which already writes to the folder. The error is for the person.
-pub fn check_place(dir: &Path) -> Result<(), String> {
-    let volume = Volume::of(volume::is_remote(dir), || volume::is_removable(dir));
+/// `instance::claim` for a folder on a drive that is known to be here. The error is for the person.
+fn claim(dir: &Path) -> Result<(Claim, PathBuf, Option<String>), String> {
+    // Before it, since it writes to the folder already.
+    check_place(dir)?;
+    let claimed = instance::claim(dir);
+    let claimed = claimed.map_err(|e| format!("{} cannot be used: {e}", dir.display()))?;
+    // The drive of a folder that was only made now could not be asked before.
+    check_place(&claimed.1)?;
+    Ok(claimed)
+}
+
+fn check_place(dir: &Path) -> Result<(), String> {
+    // The file can be a link to another drive.
+    let history = dir.join(HISTORY);
+    let volume = Volume::of(volume::is_remote(&history), || {
+        volume::is_removable(&history)
+    });
     may_open_on(volume, dir)
 }
 
@@ -60,10 +93,7 @@ fn may_open_on(volume: Volume, dir: &Path) -> Result<(), String> {
 /// The place of the first instance and its folder, or as an error what the one that has the place
 /// answered. Use only that folder from then on. The text is that of `instance::claim`, for the
 /// person in both cases.
-pub fn first_or_sent(
-    dir: &Path,
-    command: &Command,
-) -> (Result<(Server, PathBuf), Answer>, Option<String>) {
+pub fn first_or_sent(dir: &Path, command: &Command) -> First {
     let opens = matches!(command, Command::Start { hidden: false } | Command::Show);
     if opens {
         allow_to_come_forward();
@@ -72,17 +102,14 @@ pub fn first_or_sent(
     let mut tries = 0;
     let first = loop {
         tries += 1;
-        let (claim, place, told) = match instance::claim(dir) {
+        let (claim, place, told) = match claim(dir) {
             Ok(claimed) => claimed,
-            Err(e) => break Err(Err(format!("{} cannot be used: {e}", dir.display()))),
+            Err(why) => break Err(Err(why)),
         };
         // The second time the folder is closed already, and there is nothing to tell.
         notice = notice.or(told);
         let client = match claim {
             Claim::First(server) => break Ok((server, place)),
-            Claim::Running(_) if matches!(command, Command::Elevated(..)) => {
-                break Err(Err(OLD_STAYS.into()));
-            }
             Claim::Running(client) => client,
         };
         match client.send(command) {
@@ -368,9 +395,8 @@ pub fn elevation(
 pub const RESTARTED: &str = "--elevated";
 
 /// The arguments for `elevate::restart_elevated`. The new process does not get
-/// the environment, so it must be told the folder, and it waits for the process
-/// `old` to end before it takes the folder over. `None` if the folder's name is
-/// not valid text.
+/// the environment, so it must be told the folder. It takes the folder over once the
+/// process `old` has let go of it. `None` if the folder's name is not valid text.
 pub fn restart_args(data: &Path, old: u32) -> Option<[String; 3]> {
     let data = std::path::absolute(data).ok()?;
     let data = data.into_os_string().into_string().ok()?;
@@ -642,7 +668,6 @@ pub fn win_v_failed(error: &Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data_folder::HISTORY;
     use crate::data_folder::tests::{not_tested, open_up};
     use minisign::{KeyAlgorithm, KeyPair};
     use std::cell::Cell;
@@ -770,12 +795,80 @@ mod tests {
         let (second, notice) = first_or_sent(dir.path(), &Command::Hide);
         assert_eq!(second.err(), Some(Ok(b"hidden".into())));
         assert!(notice.is_some());
+    }
 
-        // The one that it waited for has the place still, or another one was faster.
-        let elevated = Command::Elevated(dir.path().into(), 1);
-        let (second, notice) = first_or_sent(dir.path(), &elevated);
-        assert_eq!(second.err(), Some(Err(OLD_STAYS.into())));
-        assert_eq!(notice, None);
+    const SOON: Duration = Duration::from_secs(20);
+
+    /// What the new copy ends with, if it does not get the place.
+    fn ends_with(first: First) -> Option<Answer> {
+        assert_eq!(first.1, None);
+        first.0.err()
+    }
+
+    #[test]
+    fn a_new_copy_takes_the_place_only_when_the_old_one_has_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = first_or_sent(dir.path(), &Command::Show).0.unwrap().0;
+        let still_there = || Starter::StillRunning;
+        let refused = take_over(dir.path(), still_there, Duration::ZERO);
+        assert_eq!(ends_with(refused), Some(Err(OLD_STAYS.into())));
+
+        let let_go = Cell::new(Some(server));
+        let looks = Cell::new(0);
+        let old = || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 3 {
+                let_go.take();
+            }
+            Starter::StillRunning
+        };
+        let (first, _) = take_over(dir.path(), old, SOON);
+        assert_eq!(looks.get(), 3);
+        let (_server, place) = first.unwrap();
+        // Nobody else gets it now.
+        let next = instance::claim(&place).unwrap().0;
+        assert!(matches!(next, Claim::Running(_)));
+    }
+
+    #[test]
+    fn a_new_copy_hands_over_to_whoever_was_faster_than_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = first_or_sent(dir.path(), &Command::Show).0.unwrap().0;
+        server
+            .listen(|| false, |command| Ok(command.name().into()))
+            .unwrap();
+        let first = take_over(dir.path(), || Starter::Ended, SOON);
+        assert_eq!(ends_with(first), Some(Ok(b"start".into())));
+    }
+
+    #[test]
+    fn a_new_copy_that_the_old_one_still_watches_ends_without_a_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let stranger = take_over(&data, || Starter::NotOurs, SOON);
+        assert_eq!(ends_with(stranger), Some(Ok(Vec::new())));
+        assert!(!data.exists());
+
+        // A folder that others share is refused.
+        fs::write(dir.path().join("holiday.jpg"), "sea").unwrap();
+        open_up(dir.path());
+        let refused = take_over(dir.path(), || Starter::StillRunning, SOON);
+        assert_eq!(ends_with(refused), Some(Ok(Vec::new())));
+        let alone = ends_with(take_over(dir.path(), || Starter::Ended, SOON));
+        assert!(alone.unwrap().is_err());
+    }
+
+    // As one to a drive that is not connected.
+    #[cfg(unix)]
+    #[test]
+    fn a_history_that_is_a_link_to_nowhere_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join(HISTORY);
+        std::os::unix::fs::symlink(dir.path().join("gone").join(HISTORY), history).unwrap();
+        let (first, _) = first_or_sent(dir.path(), &Command::Show);
+        let why = first.err().unwrap().unwrap_err();
+        assert!(why.contains("cannot reach the drive"), "{why}");
+        assert!(why.contains(dir.path().to_str().unwrap()), "{why}");
     }
 
     #[cfg(unix)]

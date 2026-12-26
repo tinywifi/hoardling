@@ -9,7 +9,7 @@ use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
 use hoardling_core::{Error, Opened};
-use hoardling_sys::{autostart, notice};
+use hoardling_sys::{autostart, notice, rights};
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
@@ -36,10 +36,10 @@ fn main() -> ExitCode {
         Ok(command) => command,
         Err(e) => return print(Err(e), None),
     };
-    let (dir, waited) = match &command {
+    let dir = match &command {
         // It does not get our environment, so the folder can be another one than ours.
-        Command::Elevated(folder, old) => (folder.clone(), startup::wait_for_old(*old)),
-        _ => (settings::data_dir(), Ok(())),
+        Command::Elevated(folder, _) => folder.clone(),
+        _ => settings::data_dir(),
     };
     if command == Command::Quit {
         return print(startup::quit(&dir), None);
@@ -49,10 +49,11 @@ fn main() -> ExitCode {
         command,
         Command::Start { .. } | Command::Elevated(..) | Command::Show
     );
-    let may_begin = waited.and_then(|()| startup::check_place(&dir).map_err(Err));
-    let (first, notice) = match may_begin {
-        Ok(()) => first_or_sent(&dir, &command),
-        Err(answer) => (Err(answer), None),
+    let (first, notice) = match &command {
+        Command::Elevated(_, old) => {
+            startup::take_over(&dir, || rights::starter(*old), startup::WAIT_FOR_OLD)
+        }
+        _ => first_or_sent(&dir, &command),
     };
     let answer = match first {
         Ok((server, dir)) if starts => return run(dir, server, hidden, notice),
