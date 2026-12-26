@@ -134,9 +134,10 @@ export component InsetEntry inherits Rectangle {
             font-family: line.font-family;
             font-size: line.font-size;
             wrap: line.wrap;
-            vertical-alignment: Clips.lines > 1 ? top : center;
+            vertical-alignment: Clips.lines > 1 ? TextVerticalAlignment.top : TextVerticalAlignment.center;
             clip: Clips.lines > 1;
             cut: Clips.lines < 2 && line.preferred-width > line.width;
+            on-accent: root.selected;
             ink: root.selected ? Theme.found-on-accent : root.data.marked ? Theme.found-on-marked : Theme.found;
         }
         line := Label {
@@ -158,7 +159,7 @@ export component InsetEntry inherits Rectangle {
             height: Clips.lines > 1 ? line.preferred-height : parent.height;
             wrap: line.wrap;
             single-line: Clips.lines < 2;
-            vertical-alignment: Clips.lines > 1 ? top : center;
+            vertical-alignment: Clips.lines > 1 ? TextVerticalAlignment.top : TextVerticalAlignment.center;
             spans: root.data.matches;
             text: line.text;
             font-family: line.font-family;
@@ -289,6 +290,8 @@ component Action inherits FocusScope {
     focus-on-click: false;
     accessible-role: button;
     accessible-label: label;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-description: key;
     accessible-action-default => { root.invoked(); }
     key-pressed(event) => {
@@ -317,6 +320,8 @@ component Action inherits FocusScope {
         font-weight: root.current ? 600 : 400;
     }
     words := Label {
+        // As in `FoundLabel`.
+        changed accessible-label => { }
         x: binding.x + binding.width + (root.key.is-empty ? 0px : 6px * Theme.scale);
         width: max(0px, parent.width - self.x - 4px * Theme.scale);
         text: root.label;
@@ -511,10 +516,11 @@ export component InsetBody inherits Rectangle {
             }
             for hit in i < Commands.rows.length && Commands.rows[i].label == item.action ? Commands.rows[i].hits : []: Rectangle {
                 x: name.x + upto.preferred-width - part.preferred-width;
-                y: (Theme.row - self.height) / 2;
+                property <bool> underline: Theme.hc || (option.active && Theme.underline-on-accent);
+                y: self.underline ? (Theme.row + part.preferred-height) / 2 - 2px : (Theme.row - self.height) / 2;
                 width: min(part.preferred-width, max(0px, name.x + name.width - self.x));
-                height: part.preferred-height;
-                border-radius: 2px;
+                height: self.underline ? 2px : part.preferred-height;
+                border-radius: self.underline ? 0px : 2px;
                 background: option.active ? Theme.found-on-accent : Theme.match;
                 upto := Label { visible: false; text: hit.upto; }
                 part := Label { visible: false; text: hit.text; }
@@ -568,35 +574,40 @@ export component InsetBody inherits Rectangle {
         height: min(parent.height - 2 * root.pad, max(2, ceil(message.preferred-height / Theme.row) + 1) * Theme.row);
         y: !root.full && history.selection-bottom > parent.height - 2 * root.pad - self.height ? root.pad : parent.height - root.pad - self.height;
         background: Theme.list;
-        TouchArea { }
-        Rectangle { height: Theme.stroke; y: 0; background: Theme.line; }
-        Flickable {
-            y: 0;
-            height: parent.height - Theme.row;
-            content-height: max(self.height, message.preferred-height);
-            message := Label {
-                x: notice.edge;
-                width: notice.width - 2 * self.x;
-                text: Clips.notice;
-                wrap: word-wrap;
-                accessible-live-region: polite;
+        TouchArea {
+            changed has-hover => { Clips.notice-pointed = self.has-hover; }
+            TouchArea { }
+            Rectangle { height: Theme.stroke; y: 0; background: Theme.line; }
+            Flickable {
+                y: 0;
+                height: parent.height - Theme.row;
+                content-height: max(self.height, message.preferred-height);
+                message := Label {
+                    // As in `FoundLabel`.
+                    changed accessible-label => { }
+                    x: notice.edge;
+                    width: notice.width - 2 * self.x;
+                    text: Clips.notice;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
             }
-        }
-        HorizontalLayout {
-            x: notice.edge - 4px * Theme.scale;
-            y: parent.height - Theme.row;
-            height: Theme.row;
-            width: parent.width - 2 * self.x;
-            spacing: Theme.double-gap;
-            alignment: start;
-            for option[i] in Clips.answers: Action {
-                width: self.natural;
-                key: option.key;
-                label: option.action;
-                strong: !Clips.question;
-                current: Clips.answer == i;
-                ink: Clips.question && i > 0 ? Theme.danger : Theme.text;
-                invoked => { Clips.answered(i); }
+            HorizontalLayout {
+                x: notice.edge - 4px * Theme.scale;
+                y: parent.height - Theme.row;
+                height: Theme.row;
+                width: parent.width - 2 * self.x;
+                spacing: Theme.double-gap;
+                alignment: start;
+                for option[i] in Clips.answers: Action {
+                    width: self.natural;
+                    key: option.key;
+                    label: option.action;
+                    strong: !Clips.question;
+                    current: Clips.answer == i;
+                    ink: Clips.question && i > 0 ? Theme.danger : Theme.text;
+                    invoked => { Clips.answered(i); }
+                }
             }
         }
     }

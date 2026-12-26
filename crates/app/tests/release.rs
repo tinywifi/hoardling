@@ -2,6 +2,7 @@
 
 use hoardling::cues::{spans, wrap_code};
 use hoardling::lang::Lang;
+use hoardling::notice_queue::Cause;
 use hoardling::screens::commands::answer;
 use hoardling::screens::{Head, Page};
 use hoardling::settings::{Look, Settings};
@@ -157,6 +158,14 @@ fn part(of: &ElementHandle) -> impl Iterator<Item = std::ops::Range<usize>> + us
     let (left, right) = (at.x.ceil() as usize, (at.x + size.width) as usize);
     let lines = at.y.ceil() as usize..((at.y + size.height) as usize).min(440);
     lines.map(move |y| y * 720 + left..y * 720 + right.min(720))
+}
+
+fn paste(action: &str) -> KeyHint {
+    KeyHint {
+        id: "paste".into(),
+        action: action.into(),
+        ..Default::default()
+    }
 }
 
 fn labelled(window: &MainWindow, label: &str) -> ElementHandle {
@@ -477,7 +486,7 @@ impl Page for Code {
 }
 
 #[test]
-fn a_hidden_app_keeps_no_word_of_a_clip_a_screen_a_question_or_a_notice() {
+fn a_hidden_app_keeps_no_word_of_a_screen_a_question_or_a_notice() {
     let _alone = ALONE.lock();
     let screen = Screen(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
     slint::platform::set_platform(Box::new(Screen(screen.0.clone()))).unwrap();
@@ -499,29 +508,53 @@ fn a_hidden_app_keeps_no_word_of_a_clip_a_screen_a_question_or_a_notice() {
         update_timers_and_animations();
     };
     with_blocks(|blocks| *blocks = Some(BTreeMap::new()));
-    type Way = (&'static str, &'static str, fn(&Rc<View>));
+    /// The last one is what happens to it while the window is hidden.
+    type Way = (&'static str, &'static str, fn(&Rc<View>), fn(&Rc<View>));
     let ways: [Way; 4] = [
-        ("a clip", "position", |view| {
-            let window = view.window().unwrap();
-            window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default()])));
-            window.set_preview(PreviewData {
-                kind: PreviewKind::Prose,
-                position: "zq-position".into(),
-                ..Default::default()
-            });
-        }),
-        ("a notice", "notice", |view| view.tell("zq-notice")),
-        ("a question", "label", |view| {
-            let rows = |_: &str| vec![answer("yes", "zq-label", "zq-about")];
-            view.choose("zq-hint", rows, |_, _, _| Ok(()));
-        }),
-        ("a screen", "code", |view| {
-            view.go_with(hoardling::Screen::Qr, Rc::new(Code));
-        }),
+        (
+            "a clip",
+            "position",
+            |view| {
+                let window = view.window().unwrap();
+                window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default()])));
+                window.set_preview(PreviewData {
+                    kind: PreviewKind::Prose,
+                    position: "zq-position".into(),
+                    ..Default::default()
+                });
+                window.global::<Clips>().set_primary(paste("zq-program"));
+            },
+            |_| {},
+        ),
+        (
+            "a notice",
+            "notice",
+            |view| view.tell(Cause::SettingsProblem, "zq-notice"),
+            // Until then the queue keeps it for the next opening.
+            |view| view.end_notice(Cause::SettingsProblem),
+        ),
+        (
+            "a question",
+            "label",
+            |view| {
+                let rows = |_: &str| vec![answer("yes", "zq-label", "zq-about")];
+                view.choose("zq-hint", rows, |_, _, _| Ok(()));
+            },
+            |_| {},
+        ),
+        (
+            "a screen",
+            "code",
+            |view| view.go_with(hoardling::Screen::Qr, Rc::new(Code)),
+            |_| {},
+        ),
     ];
     let mut held = Vec::new();
-    for (what, word, show) in ways {
+    let looks = LOOKS.iter().flat_map(|look| ways.map(|way| (*look, way)));
+    for (look, (what, word, show, over)) in looks {
+        let what = format!("{what} in {look:?}");
         view.open();
+        view.window().unwrap().global::<Theme>().set_look(look);
         turns();
         show(&view);
         turns();
@@ -529,6 +562,8 @@ fn a_hidden_app_keeps_no_word_of_a_clip_a_screen_a_question_or_a_notice() {
         read_aloud(&view.window().unwrap());
         assert!(words_in_memory().contains(word), "{what}");
         view.close();
+        turns();
+        over(&view);
         turns();
         assert_eq!(view.shown(), hoardling::Screen::Clips);
         let kept = words_in_memory();
@@ -876,4 +911,95 @@ fn what_every_look_costs() {
         let look = format!("{look:?}");
         println!("{look:<10} {new:>10} {opening:>8} {step:>9} {letter:>11} {shown:>6} {hidden:>7}");
     }
+}
+
+#[test]
+#[ignore = "run alone in release mode to measure first-start samples"]
+fn first_start_pictures() {
+    use hoardling::{Start, settings::Theme as Mode};
+    let _alone = ALONE.lock();
+    let screen = Screen(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
+    slint::platform::set_platform(Box::new(Screen(screen.0.clone()))).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (post, calls) = std::sync::mpsc::channel::<Call>();
+    let mut loaded = Settings::load(dir.path());
+    loaded.settings.hotkey.clear();
+    let v = View::new(
+        dir.path(),
+        Store::in_memory().unwrap(),
+        loaded,
+        Box::new(Fake::default()),
+        move |call| drop(post.send(call)),
+    )
+    .unwrap();
+    v.first_start();
+    v.open();
+    let w = v.window().unwrap();
+    let s = w.global::<Start>();
+    let draw = |name: &str| {
+        let pixels = screen.draw();
+        if let Some(folder) = std::env::var_os("HOARDLING_PICTURES") {
+            let file =
+                std::fs::File::create(Path::new(&folder).join(format!("{name}.png"))).unwrap();
+            let size = screen.0.size();
+            let mut encoder = png::Encoder::new(file, size.width, size.height);
+            encoder.set_color(png::ColorType::Rgb);
+            let data: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&data)
+                .unwrap();
+        }
+    };
+    let wait = || {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while s.get_front().size().width == 0 || s.get_right().size().width == 0 {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(13));
+            let now = Instant::now();
+            update_timers_and_animations();
+            eprintln!("sample turn {:?}", now.elapsed());
+        }
+    };
+    let used = || IN_USE.load(Ordering::Relaxed);
+    for (mode, name) in [(1, "light"), (2, "dark")] {
+        s.invoke_choose_mode(mode);
+        draw(&format!("keys-{name}"));
+        let before = used();
+        s.invoke_no_shortcut();
+        wait();
+        draw(&format!("chooser-{name}"));
+        let open = used();
+        s.invoke_back();
+        drop(screen.draw());
+        assert_eq!(s.get_front().size().width, 0);
+        eprintln!("heap bytes before {before}, open {open}, back {}", used());
+    }
+    s.invoke_no_shortcut();
+    s.invoke_start();
+    let turn = || {
+        for _ in 0..8 {
+            update_timers_and_animations();
+            while let Ok(call) = calls.recv_timeout(Duration::from_millis(4)) {
+                call(&v)
+            }
+        }
+    };
+    turn();
+    v.go(hoardling::Screen::Look, "");
+    turn();
+    screen.0.set_size(PhysicalSize::new(760, 660));
+    s.invoke_choose_look(4);
+    for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        s.invoke_choose_mode(if mode == Mode::Light { 1 } else { 2 });
+        wait();
+        draw(&format!("look-{name}"));
+    }
+    v.close();
+    assert_eq!(s.get_front().size().width, 0);
+    assert_eq!(s.get_left().size().width, 0);
+    assert_eq!(s.get_right().size().width, 0);
+    turn();
+    eprintln!("heap after close {}", used());
 }

@@ -20,6 +20,8 @@ component Action inherits TouchArea {
     callback run();
     accessible-role: button;
     accessible-label: hint.action;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-description: hint.key;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.run(); } }
@@ -41,6 +43,8 @@ component Action inherits TouchArea {
         }
     }
     words := QuietLabel {
+        // As in `FoundLabel`.
+        changed accessible-label => { }
         accessible-role: none;
         x: key.width + 8px * Theme.scale;
         width: max(0px, parent.width - self.x);
@@ -152,9 +156,10 @@ component Entry inherits Rectangle {
         font-family: line.font-family;
         font-size: line.font-size;
         wrap: line.wrap;
-        vertical-alignment: Clips.lines > 1 ? top : center;
+        vertical-alignment: Clips.lines > 1 ? TextVerticalAlignment.top : TextVerticalAlignment.center;
         clip: Clips.lines > 1;
         cut: Clips.lines < 2 && line.preferred-width > line.width;
+        on-accent: root.selected;
         ink: Theme.match;
         hit-ink: Theme.on-match;
         z: 1;
@@ -227,6 +232,7 @@ component Entry inherits Rectangle {
                 spans: root.data.source-matches;
                 text: root.source;
                 font-size: Theme.small;
+                on-accent: true;
                 ink: Theme.match;
                 hit-ink: Theme.on-match;
                 z: 1;
@@ -366,6 +372,7 @@ component LargePreview inherits Rectangle {
             spans: Clips.rows[Clips.selected].source-matches;
             text: detail.text;
             font-size: Theme.small;
+            on-accent: true;
             ink: Theme.match;
             hit-ink: Theme.on-match;
             z: 1;
@@ -393,38 +400,45 @@ component Message inherits Rectangle {
     background: Theme.sheet;
     accessible-role: groupbox;
     accessible-label: Clips.notice;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-live-region: Clips.question ? assertive : polite;
-    Label {
-        x: 18px * Theme.scale;
-        width: parent.width - 2 * self.x;
-        y: 0;
-        height: parent.height - actions.height;
-        text: Clips.notice;
-        wrap: word-wrap;
-        font-weight: 600;
-    }
-    actions := HorizontalLayout {
-        x: (Clips.question ? 26px : 16px) * Theme.scale;
-        y: parent.height - self.height - (Clips.question ? 5px : 3px) * Theme.scale;
-        height: Clips.answers.length > 0 ? 31px * Theme.scale : 0px;
-        spacing: Clips.question ? 26px * Theme.scale : Theme.gap;
-        alignment: start;
-        for hint[i] in Clips.answers: Action {
-            hint: hint;
-            ink: Clips.question ? (i == 0 ? Theme.text : Theme.danger) : Theme.focus;
-            run => { Clips.answered(i); }
-            if Clips.answer == i: Rectangle {
-                width: parent.width + 20px * Theme.scale;
-                border-width: 2px;
-                border-color: Theme.focus;
-                border-radius: Theme.radius;
+    TouchArea {
+        changed has-hover => { Clips.notice-pointed = self.has-hover; }
+        Label {
+            // As in `FoundLabel`.
+            changed accessible-label => { }
+            x: 18px * Theme.scale;
+            width: parent.width - 2 * self.x;
+            y: 0;
+            height: parent.height - actions.height;
+            text: Clips.notice;
+            wrap: word-wrap;
+            font-weight: 600;
+        }
+        actions := HorizontalLayout {
+            x: (Clips.question ? 26px : 16px) * Theme.scale;
+            y: parent.height - self.height - (Clips.question ? 5px : 3px) * Theme.scale;
+            height: Clips.answers.length > 0 ? 31px * Theme.scale : 0px;
+            spacing: Clips.question ? 26px * Theme.scale : Theme.gap;
+            alignment: start;
+            for hint[i] in Clips.answers: Action {
+                hint: hint;
+                ink: Clips.question ? (i == 0 ? Theme.text : Theme.danger) : Theme.focus;
+                run => { Clips.answered(i); }
+                if Clips.answer == i: Rectangle {
+                    width: parent.width + 20px * Theme.scale;
+                    border-width: 2px;
+                    border-color: Theme.focus;
+                    border-radius: Theme.radius;
+                }
             }
         }
-    }
-    Rectangle {
-        y: parent.height - Theme.stroke;
-        height: Theme.stroke;
-        background: Theme.line;
+        Rectangle {
+            y: parent.height - Theme.stroke;
+            height: Theme.stroke;
+            background: Theme.line;
+        }
     }
 }
 

@@ -202,6 +202,8 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
         is_soon(1, || listed(text))
     });
     let control = control.expect("it saves nothing");
+    // Its program has no name for us, so a mark right after it would take it along.
+    thread::sleep(Duration::from_secs(1));
 
     fs::write(dir.path().join(SCRIPT), OTHER_PROGRAM).unwrap();
     let is_forgotten = |text: &str, (mark, again, after): (&str, bool, u64)| {

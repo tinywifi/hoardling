@@ -175,9 +175,10 @@ component SheetRow inherits Rectangle {
         spans: root.data.matches;
         cut: Clips.lines < 2 && title.preferred-width > title.width;
         wrap: title.wrap;
-        vertical-alignment: Clips.lines > 1 ? top : center;
+        vertical-alignment: Clips.lines > 1 ? TextVerticalAlignment.top : TextVerticalAlignment.center;
         clip: Clips.lines > 1;
-        ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : root.data.pinned ? Theme.found-on-marked : Theme.found;
+        on-accent: root.selected && !Theme.bookmark;
+        ink: self.on-accent ? Theme.found-on-accent : root.data.pinned ? Theme.found-on-marked : Theme.found;
     }
     title := Label {
         x: root.left + root.slot + 6px;
@@ -206,17 +207,7 @@ component SheetRow inherits Rectangle {
 }
 
 component SheetList inherits Rectangle {
-    // The tab and its curved ends paint over the thumb. Leave its drag strip free on other rows.
     property <length> gutter: clips.content-height > clips.height + Theme.gap ? Theme.rail : 0px;
-    ListMark {
-        height: parent.height - 2 * Theme.gap;
-        inset: 3px;
-        spare: Theme.gap;
-        view: clips.height;
-        content: clips.content-height;
-        offset <=> clips.content-y;
-    }
-
     clips := ClipRows {
         extra: 16px * Theme.scale;
 
@@ -226,9 +217,9 @@ component SheetList inherits Rectangle {
             data: clip;
             list: clips.room;
             offset: clips.content-y;
-            gutter: self.selected ? 0px : root.gutter;
+            gutter: root.gutter;
             // Inside the list, so that rows scroll out under the lines above and below it.
-            above: self.heading + (index == 0 ? Theme.gap : 0px);
+            above: self.heading;
             below: index == Clips.rows.length - 1 ? Theme.gap : 0px;
 
             if clip.starts-section && clip.pinned: TouchArea {
@@ -275,10 +266,26 @@ component SheetList inherits Rectangle {
         }
     }
 
+    if clips.content-y < -1px && !Theme.hc: Rectangle {
+        y: 0;
+        height: min(-clips.content-y, Theme.row / 2);
+        background: @linear-gradient(0deg, Theme.list.with-alpha(0), Theme.list);
+    }
     Fade {
+        ground: Theme.list;
         spare: Theme.gap;
         content: clips.content-height;
         offset: clips.content-y;
+    }
+
+    // Keep the thumb above the open tab, including its curved ends.
+    ListMark {
+        height: parent.height - 2 * Theme.gap;
+        inset: 3px;
+        spare: Theme.gap;
+        view: clips.height;
+        content: clips.content-height;
+        offset <=> clips.content-y;
     }
 }
 
@@ -300,6 +307,8 @@ component SheetAction inherits Rectangle {
     height: max(26px * Theme.scale, word.preferred-height);
     accessible-role: button;
     accessible-label: hint.action;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-description: hint.key + " " + hint.description;
     accessible-action-default => { root.activate(); }
     if focused: Rectangle {
@@ -423,41 +432,48 @@ component SheetNotice inherits Rectangle {
     border-radius: Theme.field-radius;
     accessible-role: text;
     accessible-label: Clips.notice;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-live-region: polite;
 
-    Flickable {
-        x: root.pad; y: root.pad;
-        width: parent.width - self.x * 2;
-        height: max(0px, parent.height - root.buttons - self.y * 2);
-        content-height: message.preferred-height;
-        message := Label {
-            x: 0; y: 0;
-            width: parent.width;
-            text: Clips.notice;
-            wrap: word-wrap;
-            font-weight: Clips.question ? 600 : 400;
+    TouchArea {
+        changed has-hover => { Clips.notice-pointed = self.has-hover; }
+        Flickable {
+            x: root.pad; y: root.pad;
+            width: parent.width - self.x * 2;
+            height: max(0px, parent.height - root.buttons - self.y * 2);
+            content-height: message.preferred-height;
+            message := Label {
+                // As in `FoundLabel`.
+                changed accessible-label => { }
+                x: 0; y: 0;
+                width: parent.width;
+                text: Clips.notice;
+                wrap: word-wrap;
+                font-weight: Clips.question ? 600 : 400;
+            }
         }
-    }
-    HorizontalLayout {
-        x: root.pad;
-        y: parent.height - root.buttons;
-        width: self.preferred-width;
-        height: root.buttons;
-        spacing: root.stacked ? 0px : root.pad;
-        for answer[i] in Clips.answers: Rectangle {
-            width: root.stacked ? 0px : button.width;
-            button := SheetAction {
-                x: 0;
-                y: root.stacked ? i * 38px * Theme.scale : 0px;
-                hint: !Clips.question || Clips.answer <= 0 ? answer : {
-                    key: self.main ? @tr("Enter") : i == 0 ? @tr("Esc") : "",
-                    action: answer.action, label: answer.label, description: answer.description,
-                };
-                answer: i;
-                focused: i == Clips.answer;
-                ink: Theme.text;
-                main: Clips.question && i == max(0, Clips.answer);
-                limit: root.width - 2 * root.pad;
+        HorizontalLayout {
+            x: root.pad;
+            y: parent.height - root.buttons;
+            width: self.preferred-width;
+            height: root.buttons;
+            spacing: root.stacked ? 0px : root.pad;
+            for answer[i] in Clips.answers: Rectangle {
+                width: root.stacked ? 0px : button.width;
+                button := SheetAction {
+                    x: 0;
+                    y: root.stacked ? i * 38px * Theme.scale : 0px;
+                    hint: !Clips.question || Clips.answer <= 0 ? answer : {
+                        key: self.main ? @tr("Enter") : i == 0 ? @tr("Esc") : "",
+                        action: answer.action, label: answer.label, description: answer.description,
+                    };
+                    answer: i;
+                    focused: i == Clips.answer;
+                    ink: Theme.text;
+                    main: Clips.question && i == max(0, Clips.answer);
+                    limit: root.width - 2 * root.pad;
+                }
             }
         }
     }
@@ -550,7 +566,7 @@ export component SheetPage inherits Rectangle {
     changed search-right => { Clips.search-right = root.search-right; }
     search := SheetSearch { width: list-pane.width; }
     list-pane := SheetList {
-        x: 0; y: search.height - 4px;
+        x: 0; y: search.height + 4px;
         height: parent.height - self.y;
         width: Sheet.split(parent.width);
     }

@@ -2,15 +2,18 @@
 
 use hoardling::cli::{self, Command};
 use hoardling::cli_output;
-use hoardling::data_folder::HISTORY;
+use hoardling::data_folder::{HISTORY, told};
+use hoardling::health::OpenFolder;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
+use hoardling::notice_queue::Cause;
 use hoardling::opening::select_backend;
+use hoardling::screens::editor;
 use hoardling::settings::{self, Settings};
-use hoardling::startup::{self, first_or_sent, open_history};
+use hoardling::startup::{self, Rights, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
 use hoardling_core::{Error, Opened};
-use hoardling_sys::{autostart, notice};
+use hoardling_sys::{notice, rights};
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
@@ -18,8 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 fn main() -> ExitCode {
     // A child that reads images must do nothing else first.
@@ -32,39 +34,45 @@ fn main() -> ExitCode {
         return print(give_back_win_v(), None);
     }
     let command = match cli::parse(args) {
-        Ok(Command::Help) => return print(Ok(cli::HELP.into()), None),
+        Ok(Command::Help) => return print(Ok(cli::help().into()), None),
         Ok(Command::Version) => return print(Ok(format!("{}\n", cli::VERSION).into()), None),
         Ok(command) => command,
         Err(e) => return print(Err(e), None),
     };
-    let (dir, waited) = match &command {
+    let dir = match &command {
         // It does not get our environment, so the folder can be another one than ours.
-        Command::Elevated(folder, old) => (folder.clone(), startup::wait_for_old(*old)),
-        _ => (settings::data_dir(), Ok(())),
+        Command::Elevated(folder, _) => folder.clone(),
+        _ => settings::data_dir(),
     };
-    if command == Command::Quit {
-        return print(startup::quit(&dir), None);
-    }
-    let hidden = command == Command::Start { hidden: true };
     let starts = matches!(
         command,
         Command::Start { .. } | Command::Elevated(..) | Command::Show
     );
-    let may_begin = waited.and_then(|()| startup::check_place(&dir).map_err(Err));
-    let (first, notice) = match may_begin {
-        Ok(()) => first_or_sent(&dir, &command),
-        Err(answer) => (Err(answer), None),
+    if !starts {
+        return print(startup::send(&dir, &command), None);
+    }
+    let hidden = command == Command::Start { hidden: true };
+    let (first, open_folder) = match &command {
+        Command::Elevated(_, old) => {
+            startup::take_over(&dir, || rights::starter(*old), startup::WAIT_FOR_OLD)
+        }
+        _ => first_or_sent(&dir, &command),
+    };
+    let ((first, open_folder), rights) = match &command {
+        Command::Start { .. } | Command::Show => {
+            startup::ask_for_rights((first, open_folder), hidden)
+        }
+        _ => ((first, open_folder), Rights::default()),
     };
     let answer = match first {
-        Ok((server, dir)) if starts => return run(dir, server, hidden, notice),
-        Ok(_) if command == Command::Hide => Ok(Vec::new()),
-        Ok(_) => Err("Hoardling is not running".into()),
+        Ok((server, dir)) => return run(dir, server, hidden, open_folder, rights),
         Err(answer) => answer,
     };
+    let notice = open_folder.as_ref().map(told);
     let why = together(answer.as_ref().err(), notice.as_ref());
     let code = print(answer, notice);
     // Whoever started it from the desktop sees nothing of what was printed.
-    if starts && !why.is_empty() {
+    if !why.is_empty() {
         // If that fails, showing the window does too.
         let _ = select_backend();
         let shown = slint::spawn_local(async move { view::give_up(&why, end) });
@@ -80,18 +88,27 @@ fn together(why: Option<&String>, notice: Option<&String>) -> String {
 }
 
 /// `folder` is the one that `instance::claim` gave. Nothing may be read or written elsewhere.
-fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) -> ExitCode {
+fn run(
+    folder: PathBuf,
+    server: Server,
+    hidden: bool,
+    open_folder: Option<OpenFolder>,
+    rights: Rights,
+) -> ExitCode {
     log::keep_in(&folder);
     let selected = select_backend().map_err(|e| e.to_string());
+    let notice = open_folder.as_ref().map(told);
+    let shown = notice.clone();
     // The system's icons and hotkeys need an event loop that is running.
     let started = slint::spawn_local(async move {
         // Nobody waits in front of the screen for one that starts with the computer.
         let patience = Duration::from_secs(if hidden { 30 } else { 5 });
+        let began = SystemTime::now();
         open_history(
             folder.join(HISTORY),
             Instant::now() + patience,
             move |opened| {
-                let started = start(&folder, hidden, opened, notice.as_deref());
+                let started = start(&folder, hidden, opened, open_folder, began, rights);
                 // It may exist only this once.
                 follow(
                     started.map_err(|why| together(Some(&why), notice.as_ref())),
@@ -108,7 +125,7 @@ fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) ->
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => print(
             Err(format!("Hoardling cannot open windows here: {e}")),
-            None,
+            shown,
         ),
     }
 }
@@ -130,7 +147,8 @@ fn follow(started: Result<Arc<Gate>, String>, server: Server) {
     };
     if let Err(e) = listening {
         view::post(Box::new(move |view| {
-            view.tell(&format!("The command line cannot reach Hoardling: {e}."));
+            let why = format!("The command line cannot reach Hoardling: {e}.");
+            view.tell(Cause::CommandLine, &why);
         }));
     }
 }
@@ -153,10 +171,12 @@ fn start(
     dir: &Path,
     hidden: bool,
     opened: Result<Opened, Error>,
-    notice: Option<&str>,
+    open_folder: Option<OpenFolder>,
+    began: SystemTime,
+    rights: Rights,
 ) -> Result<Arc<Gate>, String> {
     let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
-    let loaded = Settings::load(dir);
+    let (loaded, first) = Settings::for_start(dir);
     let paused = loaded.pause_recording;
     let platform = hoardling_sys::start(|event| {
         view::post(Box::new(move |view| view.on_event(event)));
@@ -164,29 +184,25 @@ fn start(
     .map_err(|e| format!("Hoardling cannot follow the clipboard: {e}"))?;
     let view = View::new(dir, opened.store, loaded, platform, view::post)
         .map_err(|e| format!("Hoardling cannot start: {e}"))?;
-    if let Some(notice) = notice {
-        view.tell(notice);
-    }
-    if let Some(old) = opened.recovered_from {
-        view.tell(&format!(
-            "The history was damaged, so this is a new one. The damaged file is now {}.",
-            old.display()
-        ));
-    }
+    view.on_start(open_folder, opened.recovered_from, began);
+    view.on_rights(rights);
+    editor::sweep(&view);
     view.install();
-    view.watch_the_session();
-    // What stands in for settings that cannot be read is not what the person wants.
-    if !paused {
-        // It can wait for a server that does not answer.
-        let asked = thread::Builder::new().name("login entry".into()).spawn(|| {
-            let found = autostart::current();
-            view::post(Box::new(|view| view.on_login_entry(found)));
-        });
-        if let Err(e) = asked {
-            view.tell(&format!("The start at login could not be checked: {e}."));
-        }
+    if first {
+        view.first_start();
     }
-    if hidden {
+    view.watch_the_session();
+    view.watch_the_front();
+    // A build without a key cannot look for newer versions.
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(key) = hoardling::update::build_key() {
+        view.watch_for_updates(hoardling::update::System, key);
+    }
+    // What stands in for settings that cannot be read is not what the person wants.
+    if !paused && !first {
+        view.look_at_login_entry();
+    }
+    if hidden && !first {
         view.start_hidden(notice::show);
     } else {
         view.open();

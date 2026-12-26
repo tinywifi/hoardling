@@ -1,7 +1,11 @@
-use hoardling_core::{Format, Source, Wanted};
+use hoardling_core::{App, Format, Source, Wanted};
+use keystroke::Keystroke;
 use place::{Monitor, Native, Point, Rect};
 use raw_window_handle::WindowHandle;
 use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
+use type_text::Typed;
 
 pub mod autostart;
 mod clipboard;
@@ -30,6 +34,7 @@ pub mod open;
 mod origin;
 pub mod place;
 pub mod presence;
+pub mod rights;
 pub mod session_end;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shell;
@@ -87,6 +92,8 @@ pub enum Error {
     Hotkey(String, HotkeyProblem),
     /// These keys cannot be sent to another program, and none of them was.
     Keys(String),
+    /// Nothing was typed.
+    Blocked(Blocked),
     Os(String),
 }
 
@@ -115,12 +122,25 @@ impl fmt::Display for Error {
             Error::Hotkey(keys, HotkeyProblem::NotAKey) => {
                 write!(f, "{keys} cannot be used as a hotkey")
             }
+            Error::Blocked(blocked) => f.write_str(match blocked {
+                Blocked::NeedsPermission => {
+                    "allow Accessibility access to type into other programs"
+                }
+                Blocked::ElevatedTarget => {
+                    "the other program runs with more rights, so nothing was typed"
+                }
+                Blocked::NoTarget => "there is no window to type into",
+                Blocked::NotInFront => "the window is not in front, so nothing was typed",
+            }),
             Error::Keys(message) | Error::Os(message) => write!(f, "{message}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+/// Gets the file that the person picked, or `None` when they picked none. It can run on any thread.
+pub type Chosen = Box<dyn FnOnce(Result<Option<PathBuf>, Error>) + Send>;
 
 /// Belongs to the UI thread.
 pub trait Platform {
@@ -146,6 +166,11 @@ pub trait Platform {
     fn stay_on_top(&self, window: Option<WindowHandle<'_>>, on: bool) -> Result<(), Error>;
     /// Shows the system's own question where pasting needs a permission.
     fn ask_to_paste(&self);
+    /// Whether the system lets us paste into other apps and look at them. Asks the person nothing.
+    /// `None` where that takes no permission.
+    fn may_use_apps(&self) -> Option<bool> {
+        None
+    }
     /// Asks Windows for Win+V. `false` while something still holds it, which ends when the person
     /// signs in the next time. Comes before the key is registered.
     fn take_win_v(&self) -> Result<bool, Error>;
@@ -163,6 +188,20 @@ pub trait Platform {
     /// shows which it is.
     fn set_paused(&self, on: bool) -> Result<(), Error>;
     fn set_autostart(&self, on: bool) -> Result<(), Error>;
+    /// The hotkeys work without the icon too.
+    fn set_tray_visible(&self, on: bool) -> Result<(), Error>;
+    /// Whether this account can get administrator rights as itself.
+    fn can_elevate(&self) -> bool {
+        rights::can_elevate()
+    }
+    /// As `rights::start_elevated`.
+    fn start_elevated(&self, args: &[&str]) -> Result<Option<rights::Ended>, Error> {
+        rights::start_elevated(args)
+    }
+    /// Opens the system's window for a file: for a new one with this name, or for one that is there.
+    /// It returns at once. The system asks before an old file is written over. When this fails,
+    /// nobody was asked, and `then` never runs.
+    fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error>;
     /// Gives memory back that the program has let go of. Comes after the window is gone, and does
     /// nothing outside Windows.
     fn release_memory(&self);
@@ -186,7 +225,8 @@ pub trait Clipboard: Send {
     /// of the page is only known afterwards, so `Copied` still has to be judged.
     ///
     /// It also hears of a copy that is marked private, with `Source::private` and
-    /// without a title or an address. Its answer does not count then.
+    /// without a title or an address. Its answer does not count then. With `Fields::private` such a
+    /// copy is like any other.
     fn read(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields)
     -> Result<Option<Copied>, Error>;
     /// `read` for the end of the session, when the main thread waits for it. On macOS nothing
@@ -199,13 +239,30 @@ pub trait Clipboard: Send {
     ) -> Result<Option<Copied>, Error> {
         self.read(want, with)
     }
+    /// The plain text that is there, for a field of ours that somebody pastes into. Unlike `read` it
+    /// also gives what we wrote ourselves and what is marked private. `None` when there is no text. One
+    /// of more than `most` bytes is an error.
+    fn text(&self, most: usize) -> Result<Option<String>, Error>;
     /// Whether the program that copies may still be about to put more there, so that it is better
     /// to wait a moment before reading. In doubt it says yes.
     fn may_be_unfinished(&self) -> bool {
         true
     }
+    /// The number before and after, if nothing has happened to the copy but that its program has
+    /// delivered what it had only promised, or has ended. The system tells that like a new copy.
+    fn delivered(&self) -> Option<(i64, i64)> {
+        None
+    }
+    /// The first number that is known to be about what is there now. It goes further back than
+    /// `delivered`, but a change that a program has made to its copy in place can be missed. A mark
+    /// as private is not.
+    fn same_since(&self) -> i64 {
+        self.number()
+    }
     /// Without any formats it empties the clipboard.
     fn write(&self, formats: &[Format]) -> Result<(), Error>;
+    /// `write` with the marks that keep it out of every history and off the person's other devices.
+    fn write_private(&self, formats: &[Format]) -> Result<(), Error>;
     /// The system's count of clipboard changes, or 0 if it cannot be asked. It
     /// belongs to whatever is there at this moment, so for a copy that was read use
     /// `Copied::number`. After a write, take it first, and use it only if
@@ -220,6 +277,21 @@ pub trait Clipboard: Send {
     fn holds_own_copy(&self) -> bool;
     /// Same as `Platform::target`, so it can be another app than a moment ago.
     fn target(&self) -> Option<Target>;
-    /// Brings this app to the front and sends it the paste keys.
-    fn paste(&self, target: &Target) -> Result<Pasted, Error>;
+    /// The program behind this target. `None` when the system does not tell.
+    fn app_of(&self, target: &Target) -> Option<App>;
+    /// Returns once the target is in front.
+    fn bring_forward(&self, target: &Target) -> Result<(), Blocked>;
+    /// Sends these keys to the target if it is in front, and never brings it there.
+    fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error>;
+    /// Types into the target if it is in front, and never brings it there. Esc ends it, and so does
+    /// `stop`, which is asked before each character: it must be quick, or it slows the typing.
+    fn type_text(
+        &self,
+        target: &Target,
+        text: &str,
+        delay: Duration,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<Typed, Error>;
+    /// Waits until no modifier key is held any more, and says whether that happened in time.
+    fn wait_for_modifiers_up(&self, limit: Duration) -> bool;
 }

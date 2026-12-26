@@ -35,9 +35,19 @@ pub enum Cause {
     HistoryDamaged,
     /// Some work on the history failed.
     HistoryTrouble,
+    /// A private copy is still stored. Ends when it is removed or the person closes it.
+    PrivateNotRemoved,
     NewHistory,
     NotPasted,
     CommandRefused,
+    /// What a command of the person came to.
+    Done,
+    /// What a command of the person should have done, and did not.
+    NotDone,
+    /// The text of a picture is being read.
+    Reading,
+    /// Something about the groups that nobody asked for.
+    Groups,
     SearchCutShort,
     SearchFailed,
     SettingsProblem,
@@ -47,6 +57,18 @@ pub enum Cause {
     WinV,
     LoginEntry,
     SessionNotWatched,
+    FrontNotWatched,
+    /// Win+V could not be changed.
+    WinVNotChanged,
+    LoginNotChecked,
+    /// What the start of Hoardling has to say.
+    Started,
+    /// Others can read the data folder.
+    OpenFolder,
+    /// What came of the wish for administrator rights.
+    Rights,
+    /// A limit from the settings file waits for an answer.
+    HeldLimit,
     CommandLine,
     Deleted,
     Update,
@@ -207,6 +229,16 @@ impl NoticeQueue {
         self.stepped = next.map(|i| self.items[*i].notice.cause);
     }
 
+    /// In front of what comes first by its kind, for what the person has just tried. A question
+    /// that waits for its answer stays.
+    pub fn bring(&mut self, cause: Cause, now: SystemTime) {
+        self.advance(now);
+        let current = self.current().map(|i| self.items[i].notice.kind);
+        if current != Some(Kind::Question) {
+            self.stepped = Some(cause);
+        }
+    }
+
     pub fn set_visible(&mut self, visible: bool, now: SystemTime) {
         self.advance(now);
         self.visible = visible;
@@ -215,6 +247,12 @@ impl NoticeQueue {
             self.held = false;
             self.stepped = None;
         }
+    }
+
+    /// For the first call after the computer slept: nobody read in that time.
+    pub fn woke(&mut self, now: SystemTime) {
+        self.counted = Some(now);
+        self.advance(now);
     }
 
     /// Whether the pointer or the focus is on the notice.
@@ -353,6 +391,18 @@ mod tests {
             Some(cause)
         })
         .collect()
+    }
+
+    #[test]
+    fn what_was_just_tried_goes_in_front_but_not_of_a_question() {
+        let other = notice(Cause::HistoryDamaged, Kind::Failure, "Damaged.");
+        let mut queue = queue([failure(), other]);
+        queue.bring(Cause::HistoryDamaged, at(0));
+        assert_eq!(shown(&mut queue, 0), Some(Cause::HistoryDamaged));
+        assert!(queue.put(question(), at(0)));
+        let asked = shown(&mut queue, 0);
+        queue.bring(Cause::HistoryDamaged, at(0));
+        assert_eq!(shown(&mut queue, 0), asked);
     }
 
     #[test]
@@ -602,6 +652,13 @@ mod tests {
         let mut queue = queue([with_action]);
         queue.set_reading_time(secs(30));
         assert_eq!(queue.wait(at(0)), Some(secs(30)));
+    }
+
+    #[test]
+    fn time_asleep_is_not_reading_time() {
+        let mut queue = queue([news(Cause::WinV)]);
+        queue.woke(at(3600));
+        assert_eq!(queue.wait(at(3600)), Some(secs(6)));
     }
 
     #[test]

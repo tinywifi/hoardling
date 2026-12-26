@@ -55,7 +55,7 @@ fn app(settings: Settings) -> App {
 }
 
 fn place(app: &App) -> Rect<Native> {
-    app.view.place().expect("a place")
+    app.view.window_place().expect("a place")
 }
 
 fn size_of(window: &MainWindow) -> (u32, u32) {
@@ -119,11 +119,17 @@ fn place_is_kept_per_monitor() {
 
     let again = started_again(app.dir.path(), &app.fake);
     again.on_event(HOTKEY);
-    assert_eq!(again.place(), Some(Rect::new(-1900.0, 10.0, 832.0, 520.0)));
+    assert_eq!(
+        again.window_place(),
+        Some(Rect::new(-1900.0, 10.0, 832.0, 520.0))
+    );
     again.close();
     point_at(&app.fake, ON_MAIN);
     again.on_event(HOTKEY);
-    assert_eq!(again.place(), Some(Rect::new(50.0, 60.0, 900.0, 600.0)));
+    assert_eq!(
+        again.window_place(),
+        Some(Rect::new(50.0, 60.0, 900.0, 600.0))
+    );
     assert_eq!(size_of(&again.window().unwrap()), (900, 600));
 }
 
@@ -136,7 +142,10 @@ fn a_place_on_a_monitor_that_is_gone_is_not_used() {
     point_at(&fake, ON_LEFT);
     let view = started_again(dir.path(), &fake);
     view.on_event(HOTKEY);
-    assert_eq!(view.place(), Some(Rect::new(544.0, 260.0, 832.0, 520.0)));
+    assert_eq!(
+        view.window_place(),
+        Some(Rect::new(544.0, 260.0, 832.0, 520.0))
+    );
 }
 
 #[test]

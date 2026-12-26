@@ -157,6 +157,7 @@ pub(super) fn to_posix(path: &str, quoted: bool) -> Result<String, usize> {
     if path.starts_with('/') || path.starts_with("~/") || path.starts_with(r"\\.\") {
         return Ok(path.to_string());
     }
+    let whole = path.len();
     let path = match path.strip_prefix(r"\\?\") {
         Some(rest) => match rest.get(..4) {
             Some(unc) if unc.eq_ignore_ascii_case(r"UNC\") => {
@@ -167,7 +168,7 @@ pub(super) fn to_posix(path: &str, quoted: bool) -> Result<String, usize> {
         },
         None => path,
     };
-    let path = unescape(path, quoted)?;
+    let path = unescape(path, quoted).map_err(|at| whole - path.len() + at)?;
     Ok(match drive(&path) {
         Some((letter, rest)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             let letter = letter.to_ascii_lowercase();
@@ -371,6 +372,15 @@ mod tests {
             Transform::WindowsPath.apply("/c/a\n  /c/é\\x").unwrap_err(),
             TransformError::UnclearPath { line: 2, column: 7 }
         );
+        for path in [r"\\?\C:ab(\ b", r"\\?\C:éé(\ b"] {
+            assert_eq!(
+                Transform::PosixPath.apply(path),
+                Err(TransformError::UnclearPath {
+                    line: 1,
+                    column: 10
+                })
+            );
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub struct Say {
 }
 
 impl Say {
-    fn new(key: &'static str) -> Say {
+    pub(crate) fn new(key: &'static str) -> Say {
         Say {
             key,
             count: None,

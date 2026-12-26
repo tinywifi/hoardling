@@ -437,17 +437,6 @@ fn network_path(path: &str) -> bool {
     matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
-pub(crate) fn look_name(look: Look) -> LookName {
-    match look {
-        Look::Sheet => LookName::Sheet,
-        Look::Menu => LookName::Menu,
-        Look::Workbench => LookName::Workbench,
-        Look::Glide => LookName::Glide,
-        Look::Still => LookName::Still,
-        Look::Inset => LookName::Inset,
-    }
-}
-
 pub fn apply(window: &MainWindow, settings: &Settings) {
     let t = window.global::<crate::Theme>();
     t.set_look(look_name(settings.look));
@@ -502,6 +491,17 @@ pub fn apply(window: &MainWindow, settings: &Settings) {
             t.set_file(theme.colours(t.get_native_danger()));
         }
         Err(why) => window.set_notice(why.into()),
+    }
+}
+
+pub(crate) fn look_name(look: Look) -> LookName {
+    match look {
+        Look::Sheet => LookName::Sheet,
+        Look::Menu => LookName::Menu,
+        Look::Workbench => LookName::Workbench,
+        Look::Glide => LookName::Glide,
+        Look::Still => LookName::Still,
+        Look::Inset => LookName::Inset,
     }
 }
 

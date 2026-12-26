@@ -1,9 +1,8 @@
 use super::paste::{
     Step, Target, held_keys, in_front, is_down, key_input, layout_of, send_all, with_releases,
 };
-use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
+use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one};
 use crate::{Blocked, Error};
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -70,7 +69,7 @@ pub fn type_text(
     target: &Target,
     text: &str,
     delay: Duration,
-    stop: &AtomicBool,
+    stop: &mut dyn FnMut() -> bool,
 ) -> Result<Typed, Error> {
     let _alone = only_one()?;
     // SAFETY: plain query.
@@ -82,18 +81,18 @@ fn type_into(
     own_pid: u32,
     text: &str,
     delay: Duration,
-    stop: &AtomicBool,
+    stop: &mut dyn FnMut() -> bool,
 ) -> Result<Typed, Error> {
-    in_front(target, own_pid).map_err(refused)?;
+    in_front(target, own_pid).map_err(Error::Blocked)?;
     // All of the text is for this one window, so a dialog in front of it will not do.
     // SAFETY: plain query.
     if unsafe { GetForegroundWindow() } != target.handle() {
-        return Err(refused(Blocked::NotInFront));
+        return Err(Error::Blocked(Blocked::NotInFront));
     }
     // Forgets an Escape pressed before now.
     escape_pressed();
     // Without a focused control there is nothing to hold the rest of the text to.
-    let focus = focused().ok_or_else(|| refused(Blocked::NoTarget))?;
+    let focus = focused().ok_or(Error::Blocked(Blocked::NoTarget))?;
     let mut keyboard = Keyboard {
         target,
         focus: Some(focus),
@@ -333,7 +332,7 @@ mod tests {
     use super::*;
     use crate::windows::paste::{reach, send_input};
     use std::sync::Arc;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -484,7 +483,10 @@ mod tests {
         let typing = {
             let (text, stop) = (text.to_owned(), stop.clone());
             let delay = Duration::from_millis(delay);
-            std::thread::spawn(move || type_into(&target, 0, &text, delay, &stop))
+            std::thread::spawn(move || {
+                let mut stop = || stop.load(Ordering::Relaxed);
+                type_into(&target, 0, &text, delay, &mut stop)
+            })
         };
         let mut meanwhile = Some(meanwhile);
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -533,8 +535,7 @@ mod tests {
         dialog.bring_forward();
         // SAFETY: we own the window.
         let _ = unsafe { EnableWindow(edit.0, false) };
-        let stop = AtomicBool::new(false);
-        assert!(type_into(&target, 0, "abc", Duration::ZERO, &stop).is_err());
+        assert!(type_into(&target, 0, "abc", Duration::ZERO, &mut || false).is_err());
         pump();
         assert_eq!([edit.text(), dialog.text()], ["", ""]);
     }
@@ -547,9 +548,8 @@ mod tests {
         let (go, wait) = std::sync::mpsc::channel::<()>();
         // One thread for both runs, as the app's worker is.
         let typing = std::thread::spawn(move || {
-            let stop = AtomicBool::new(false);
             for () in wait {
-                type_into(&target, 0, "aBc 12!", Duration::ZERO, &stop).expect("typing");
+                type_into(&target, 0, "aBc 12!", Duration::ZERO, &mut || false).expect("typing");
             }
         });
         let tap = [(VK_CAPITAL, false), (VK_CAPITAL, true)];
@@ -662,10 +662,9 @@ mod tests {
     fn type_into_form(text: &str, meanwhile: impl FnOnce(HWND)) -> (Typed, String, String) {
         let (form, first, second) = two_fields();
         let target = Target::capture(form.0).expect("form target");
-        let stop = AtomicBool::new(false);
         let text = text.to_owned();
         let typing = std::thread::spawn(move || {
-            type_into(&target, 0, &text, Duration::from_millis(20), &stop)
+            type_into(&target, 0, &text, Duration::from_millis(20), &mut || false)
         });
         let mut meanwhile = Some(meanwhile);
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -713,9 +712,8 @@ mod tests {
         let edit = Edit::open();
         let target = Target::capture(edit.0).expect("edit target");
         // Nothing reads this thread's messages while the other one asks.
-        let typing = std::thread::spawn(move || {
-            type_into(&target, 0, "a", Duration::ZERO, &AtomicBool::new(false))
-        });
+        let typing =
+            std::thread::spawn(move || type_into(&target, 0, "a", Duration::ZERO, &mut || false));
         std::thread::sleep(Duration::from_secs(1));
         let error = typing.join().expect("typing thread").unwrap_err();
         assert!(error.to_string().contains("did not answer"), "{error}");
@@ -734,8 +732,7 @@ mod tests {
         let edit = Edit::open();
         let target = Target::capture(edit.0).expect("edit target");
         drop(edit);
-        let stop = AtomicBool::new(false);
-        assert!(type_into(&target, 0, "a", Duration::ZERO, &stop).is_err());
+        assert!(type_into(&target, 0, "a", Duration::ZERO, &mut || false).is_err());
     }
 
     #[test]
@@ -744,8 +741,7 @@ mod tests {
         let edit = Edit::open();
         let target = Target::capture(edit.0).expect("edit target");
         let other = Edit::open();
-        let stop = AtomicBool::new(false);
-        let result = type_into(&target, 0, "a", Duration::ZERO, &stop);
+        let result = type_into(&target, 0, "a", Duration::ZERO, &mut || false);
         // SAFETY: plain query.
         let front = unsafe { GetForegroundWindow() };
         pump();

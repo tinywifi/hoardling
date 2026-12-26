@@ -2,7 +2,10 @@ use crate::direction::is_rtl;
 use crate::help;
 use crate::keymap::{Keymap, readable};
 use crate::lang::Lang;
+use crate::paste_run::{Form, form_of};
+use crate::settings::{EnterDoes, Settings};
 use crate::{ClipRow, KeyHint, LookName, PreviewKind, Span, WrappedCode, wrap};
+use hoardling_core::Kind;
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::ops::Range;
 use std::time::Duration;
@@ -14,20 +17,21 @@ pub fn hints(
     picked: &[ClipRow],
     searches: bool,
     look: LookName,
-    keys: &Keymap,
+    settings: &Settings,
     lang: &Lang,
 ) -> ModelRc<KeyHint> {
+    let keys = &settings.keys;
     let all = |test: fn(&ClipRow) -> bool| !picked.is_empty() && picked.iter().all(test);
-    let text = all(|row| {
-        use PreviewKind::{Code, Colour, Prose};
-        matches!(row.kind, Prose | Code | Colour)
-    });
-    let files = all(|row| row.kind == PreviewKind::Files);
+    let (text, files) = (all(is_text), all(is_files));
     let kept = all(|row| row.pinned);
-    let plain = if files { "paste-paths" } else { "paste-plain" };
+    let plain = pastes(picked, true, settings);
     let keep = if kept { "stop-keeping" } else { "keep" };
     let actions = [
-        ("paste-plain", plain, picked.len() == 1 && (text || files)),
+        (
+            "paste-plain",
+            plain,
+            (text || files) && plain != enter_does(picked, settings),
+        ),
         ("keep", keep, kept || all(|row| !row.pinned)),
         ("delete", "delete", !picked.is_empty()),
         ("preview", "preview", !picked.is_empty()),
@@ -75,13 +79,65 @@ pub fn hints(
     ModelRc::new(VecModel::from(hints))
 }
 
-/// What Enter does, with the name of the program that gets the clip if that is known.
-pub fn primary(receiver: Option<&str>, keys: &Keymap, lang: &Lang) -> KeyHint {
-    let does = match receiver {
-        Some(app) => lang.say("do.paste-into", &[("app", app)]),
-        None => lang.say("do.paste", &[]),
+/// What Enter does with the picked clips, with the name of the program that gets them if that is known.
+pub fn primary(
+    receiver: Option<&str>,
+    picked: &[ClipRow],
+    settings: &Settings,
+    lang: &Lang,
+) -> KeyHint {
+    let does = match (enter_does(picked, settings), receiver, picked.len()) {
+        ("paste", Some(app), _) => lang.say("do.paste-into", &[("app", app)]),
+        // Only one clip can be copied.
+        (does, _, count @ 2..) if does != "copy" => {
+            lang.count(&format!("do-several.{does}"), count as u64, &[])
+        }
+        (does, ..) => lang.say(&format!("do.{does}"), &[]),
     };
-    translated("paste", &does, keys, lang)
+    let hint = translated("paste", &does, &settings.keys, lang);
+    match help::entry(settings.enter_does.name()) {
+        Some(entry) => KeyHint {
+            label: lang.label(entry).into(),
+            description: lang.text(entry).into(),
+            ..hint
+        },
+        None => hint,
+    }
+}
+
+fn is_text(row: &ClipRow) -> bool {
+    use PreviewKind::{Code, Colour, Prose};
+    matches!(row.kind, Prose | Code | Colour)
+}
+
+fn is_files(row: &ClipRow) -> bool {
+    row.kind == PreviewKind::Files
+}
+
+/// What one of the two paste commands makes of the picked clips, as the last part of a key of the
+/// language files.
+fn pastes(picked: &[ClipRow], plain: bool, settings: &Settings) -> &'static str {
+    let kind = match picked {
+        [] => Kind::Other,
+        _ if picked.iter().all(is_text) => Kind::Text,
+        _ if picked.iter().all(is_files) => Kind::Files,
+        _ => Kind::Other,
+    };
+    match form_of(kind, plain, settings) {
+        Form::PlainText => "paste-plain",
+        Form::Paths => "paste-paths",
+        Form::AsCopied if plain && kind == Kind::Text => "paste-formatted",
+        Form::AsCopied => "paste",
+    }
+}
+
+fn enter_does(picked: &[ClipRow], settings: &Settings) -> &'static str {
+    match settings.enter_does {
+        EnterDoes::Paste => pastes(picked, false, settings),
+        EnterDoes::PastePlain => pastes(picked, true, settings),
+        EnterDoes::PasteEnter => "paste-enter",
+        EnterDoes::CopyOnly => "copy",
+    }
 }
 
 /// `key_hint` with the words of the command in the language of the person.
@@ -407,9 +463,8 @@ mod tests {
 
     #[test]
     fn enter_names_the_program_that_gets_the_clip() {
-        let keys = Keymap::default();
         let says = |code: &str, receiver| {
-            let hint = primary(receiver, &keys, &Lang::new(code, &[]));
+            let hint = primary(receiver, &[], &Settings::default(), &Lang::new(code, &[]));
             assert_eq!(
                 (hint.id.as_str(), hint.key.as_str()),
                 ("paste", &*readable("Enter"))

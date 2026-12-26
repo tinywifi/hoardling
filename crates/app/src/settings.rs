@@ -434,6 +434,7 @@ parts! {
         preview_width: u32 = 60,
         fixed_width: bool = false,
         look: Look = Look::Menu,
+        paper_slips: bool = false,
         accent: Accent = Accent::Default,
         theme: Theme = Theme::System,
         /// `None` stands for the built-in colours.
@@ -527,9 +528,13 @@ impl Stored for AlwaysOn {
 }
 
 /// The settings while the app runs, and what the file held.
+#[derive(Clone)]
 pub struct Loaded {
     pub settings: Settings,
     pub problem: Option<String>,
+    /// Only what was found in the file, without what follows from it. That can be over while the
+    /// file is still as it is, as when the person records anyway.
+    pub cause: Option<String>,
     /// Set when it is not known what must be left out. The app then records nothing until the
     /// person chooses to go on, and sets this to false.
     pub pause_recording: bool,
@@ -543,15 +548,27 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    fn new(settings: Settings, problems: Vec<String>, unread: Option<Vec<String>>) -> Loaded {
+    fn new(
+        settings: Settings,
+        problems: Vec<String>,
+        causes: Vec<String>,
+        unread: Option<Vec<String>>,
+    ) -> Loaded {
+        let joined = |all: Vec<String>| (!all.is_empty()).then(|| all.join("; "));
         Loaded {
             saved: settings.clone(),
             settings,
-            problem: (!problems.is_empty()).then(|| problems.join("; ")),
+            problem: joined(problems),
+            cause: joined(causes),
             pause_recording: unread.is_some(),
             unread: unread.unwrap_or_default(),
             never_send_is_cut: false,
         }
+    }
+
+    /// Whether the file holds everything that counts.
+    pub fn is_saved(&self) -> bool {
+        self.settings == self.saved
     }
 
     /// The list for `Peers::load` and `Peers::set_never_send`.
@@ -563,32 +580,42 @@ impl Loaded {
     /// file stays as it is now: comments, order, unknown keys, values we could not read and edits
     /// made by hand in the meantime. Defaults are not written, so that a better one in a later
     /// version reaches everybody. Only a new file always names the look, because without it `load`
-    /// takes the file for an older one. A damaged file is not replaced while recording is paused.
-    pub fn save(&mut self, dir: &Path) -> io::Result<()> {
+    /// takes the file for an older one. A damaged file is not replaced while recording is paused, and
+    /// the error is `InvalidData` then and only then.
+    ///
+    /// Returns whether a new file took the place of a damaged one. Its problem is over then, and so
+    /// `problem` and `cause` are empty.
+    pub fn save(&mut self, dir: &Path) -> io::Result<bool> {
         self.save_as(dir, crate::instance::elevated())
     }
 
-    fn save_as(&mut self, dir: &Path, elevated: bool) -> io::Result<()> {
-        if self.settings == self.saved {
-            return Ok(());
+    fn save_as(&mut self, dir: &Path, elevated: bool) -> io::Result<bool> {
+        if self.is_saved() {
+            return Ok(false);
         }
         let path = dir.join(FILE);
+        let mut was_damaged = false;
         let in_file = match fs::read(&path) {
-            Ok(bytes) => match parse(&bytes) {
-                None if self.pause_recording => {
-                    return Err(io::Error::other(format!(
-                        "{FILE} is damaged, and is not replaced while recording is paused"
-                    )));
+            Ok(bytes) => {
+                let doc = parse(&bytes);
+                was_damaged = doc.is_none();
+                if was_damaged && self.pause_recording {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{FILE} is damaged, and is not replaced while recording is paused"),
+                    ));
                 }
                 // The link may lead to a file that only administrators can read, and any program
                 // of the person could have planted it. Only the link is replaced.
-                _ if elevated && fs::read_link(&path).is_ok() => None,
-                Some(doc) => Some(doc),
-                None => {
-                    back_up(&path, &bytes)?;
+                if elevated && fs::read_link(&path).is_ok() {
                     None
+                } else {
+                    if was_damaged {
+                        back_up(&path, &bytes)?;
+                    }
+                    doc
                 }
-            },
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err),
         };
@@ -607,11 +634,26 @@ impl Loaded {
         let target = linked_to(path, elevated);
         replace_private(&target, doc.to_string().as_bytes())?;
         self.saved = self.settings.clone();
-        Ok(())
+        if was_damaged {
+            self.problem = None;
+            self.cause = None;
+        }
+        Ok(was_damaged)
     }
 }
 
 impl Settings {
+    /// Only a missing file starts setup. In particular a broken link or unreadable file is not new.
+    pub fn for_start(dir: &Path) -> (Loaded, bool) {
+        let missing = matches!(dir.join(FILE).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        let mut loaded = Self::load(dir);
+        let first = missing && loaded.problem.is_none();
+        if first {
+            loaded.settings.hotkey.clear();
+        }
+        (loaded, first)
+    }
+
     pub fn load(dir: &Path) -> Loaded {
         let doc = match fs::read_to_string(dir.join(FILE)) {
             Ok(text) => text
@@ -642,7 +684,7 @@ impl Settings {
                 );
                 Loaded {
                     never_send_is_cut: true,
-                    ..Loaded::new(settings, vec![problem], Some(Vec::new()))
+                    ..Loaded::new(settings, vec![problem], vec![why], Some(Vec::new()))
                 }
             }
         }
@@ -679,22 +721,23 @@ impl Settings {
             }
         }
 
+        let mut causes = problems.clone();
+        let mut add = |follows: &str, cause: String| {
+            problems.insert(0, format!("{follows}, because {cause}"));
+            causes.insert(0, cause);
+        };
         let all = Value::InlineTable(table.clone().into_inline_table());
         without_effect(&all, "", &["max_"], &mut limits);
         if !limits.is_empty() && !table.contains_key("max_clips") {
             settings.max_clips = None;
             let names = limits.join(" and ");
-            let why =
-                format!("the number of clips is not limited, because {names} could not be used");
-            problems.insert(0, why);
+            let cause = format!("{names} could not be used");
+            add("the number of clips is not limited", cause);
         }
         without_effect(&all, "", &["never_"], &mut never_send);
         if !never_send.is_empty() {
-            let names = never_send.join(" and ");
-            let why = format!(
-                "nothing is sent to other machines by itself, because {names} could not be read whole"
-            );
-            problems.insert(0, why);
+            let cause = format!("{} could not be read whole", never_send.join(" and "));
+            add("nothing is sent to other machines by itself", cause);
         }
         without_effect(
             &all,
@@ -703,14 +746,13 @@ impl Settings {
             &mut unread,
         );
         if !unread.is_empty() {
-            let names = unread.join(" and ");
-            let why = format!("recording is paused, because {names} could not be read whole");
-            problems.insert(0, why);
+            let cause = format!("{} could not be read whole", unread.join(" and "));
+            add("recording is paused", cause);
         }
         let unread = (!unread.is_empty()).then_some(unread);
         Loaded {
             never_send_is_cut: !never_send.is_empty(),
-            ..Loaded::new(settings, problems, unread)
+            ..Loaded::new(settings, problems, causes, unread)
         }
     }
 
@@ -1277,7 +1319,8 @@ mod tests {
             let mut loaded = Settings::load(&data);
             std::os::unix::fs::symlink(&protected, data.join(FILE)).unwrap();
             loaded.settings.max_clips = Some(5);
-            loaded.save_as(&data, true).unwrap();
+            let replaced = loaded.save_as(&data, true).unwrap();
+            assert_eq!(replaced, text.contains("damaged"));
             assert!(!read(&data).contains("secret"));
             assert!(read(&data).contains("max_clips = 5"));
             assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
@@ -1489,15 +1532,22 @@ mod tests {
         let problem = file.problem.clone().unwrap();
         assert!(problem.contains("recording is paused"), "{problem}");
         assert!(problem.contains(FILE), "{problem}");
+        let cause = file.cause.clone().unwrap();
+        assert!(problem.ends_with(&cause) && !cause.contains("paused"));
 
-        file.save(dir.path()).unwrap();
+        assert!(!file.save(dir.path()).unwrap(), "nothing has changed");
         file.settings.theme = Theme::Dark;
-        assert!(file.save(dir.path()).is_err());
+        let refused = file.save(dir.path()).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
         assert_eq!(read(dir.path()), DAMAGED);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(file.problem.is_some() && file.cause.is_some());
 
         file.pause_recording = false;
-        file.save(dir.path()).unwrap();
+        assert!(file.save(dir.path()).unwrap(), "the new one is whole");
+        assert_eq!((&file.problem, &file.cause), (&None, &None));
+        file.settings.ocr = true;
+        assert!(!file.save(dir.path()).unwrap());
         let kept = fs::read_to_string(dir.path().join("settings.toml.bad")).unwrap();
         assert_eq!(kept, DAMAGED);
         let next = Settings::load(dir.path());
@@ -1515,7 +1565,8 @@ mod tests {
         let mended = "max_clips = 5000\nskip_apps = [\"KeePass\"]\n";
         write(dir.path(), mended);
         file.settings.ocr = true;
-        file.save(dir.path()).unwrap();
+        // Only the next start reads it.
+        assert!(!file.save(dir.path()).unwrap() && file.problem.is_some());
         assert_eq!(read(dir.path()), format!("{mended}ocr = true\n"));
     }
 
@@ -1605,6 +1656,8 @@ mod tests {
                 "nothing is sent to other machines by itself, because {name} could not be read whole"
             );
             assert!(problem.starts_with(&start), "{problem}");
+            let cause = file.cause.clone().unwrap();
+            assert!(cause.starts_with(&format!("{name} could not")), "{cause}");
             file.never_send_is_cut = false;
             assert_eq!(file.never_send(), Some(&*file.settings.never_send_apps));
         }
@@ -1655,6 +1708,8 @@ mod tests {
             let problem = file.problem.unwrap_or_default();
             assert!(problem.contains(name), "{body}: {problem}");
             assert_eq!(problem.starts_with("recording is paused"), pauses);
+            let cause = file.cause.unwrap();
+            assert!(cause.contains(name) && !cause.contains("paused"), "{cause}");
             change(dir.path(), |s| s.ocr = true);
             let text = read(dir.path());
             assert!(body.lines().all(|line| text.contains(line)), "{text}");
@@ -1680,6 +1735,8 @@ mod tests {
             assert!(!file.pause_recording);
             let problem = file.problem.unwrap();
             assert!(problem.contains(name), "{body}: {problem}");
+            let cause = file.cause.unwrap();
+            assert!(cause.starts_with(&format!("{name} could not")), "{cause}");
         }
         write(dir.path(), "max_clips = 50\nmax_clip = 0\n");
         let file = Settings::load(dir.path());
@@ -2088,6 +2145,7 @@ mod tests {
             preview_width: 40,
             fixed_width: true,
             look: Look::Workbench,
+            paper_slips: true,
             accent: Accent::Colour("teal".into()),
             theme: Theme::Light,
             theme_file: Some("C:\\themes\\warm \"2\".toml".to_string()),

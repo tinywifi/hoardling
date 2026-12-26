@@ -16,6 +16,7 @@ pub mod text;
 pub mod transfer;
 pub mod unlock;
 
+use crate::help;
 use crate::keys::Stroke;
 use crate::lang::Lang;
 use crate::view::View;
@@ -73,6 +74,11 @@ pub trait Page: Any {
         false
     }
 
+    /// Hoardling ends. Comes for the pages that were kept, and at the end of the session also for the one
+    /// that is open, in place of `leave`. What has to be saved goes through `View::send`, and nobody can
+    /// be told any more. It can come in the middle of anything else, so borrow with `try_borrow` only.
+    fn end(&self, _: &View) {}
+
     fn typed(&self, _: &Rc<View>, _: &MainWindow, _: &str) {}
 
     /// A command of the key map. `false` when it has no place here.
@@ -89,21 +95,32 @@ pub trait Page: Any {
     fn follow(&self, _: &Rc<View>, _: &MainWindow, _: News) {}
 }
 
+/// The page of something that this version does not offer yet.
+pub(crate) fn is_later(screen: Screen) -> bool {
+    help::is_later(match screen {
+        Screen::Scripts => "scripts",
+        Screen::Sync => "sync",
+        Screen::Unlock => "encrypted-database",
+        _ => return false,
+    })
+}
+
 /// The clips have none, since they are always there.
 pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
     Some(match screen {
         Screen::Clips => return None,
         Screen::Commands => Rc::new(commands::Commands::default()),
-        Screen::Groups => Rc::new(groups::Groups),
-        Screen::Text => Rc::new(text::Text),
-        Screen::Settings => Rc::new(settings::Settings),
-        Screen::Rules => Rc::new(rules::Rules),
-        Screen::Keys => Rc::new(keys::Keys),
+        Screen::Groups => Rc::new(groups::Groups::default()),
+        Screen::Text => Rc::new(text::TextPage::default()),
+        Screen::Settings => Rc::new(settings::Settings::default()),
+        Screen::Rules => Rc::new(rules::RulesPage::default()),
+        Screen::Start | Screen::Look => Rc::new(crate::view::first::Setup::default()),
+        Screen::Keys => Rc::new(keys::Keys::default()),
         Screen::Scripts => Rc::new(scripts::Scripts),
-        Screen::Editor => Rc::new(editor::Editor),
-        Screen::Compare => Rc::new(compare::Compare),
-        Screen::Qr => Rc::new(qr::Qr),
-        Screen::Status => Rc::new(status::Status),
+        Screen::Editor => Rc::new(editor::NoClip),
+        Screen::Compare => Rc::new(compare::ComparePage::default()),
+        Screen::Qr => Rc::new(qr::QrPage::default()),
+        Screen::Status => Rc::new(status::Status::default()),
         Screen::Sync => Rc::new(sync::Sync),
         Screen::Transfer => Rc::new(transfer::Transfer),
         Screen::Unlock => Rc::new(unlock::Unlock),

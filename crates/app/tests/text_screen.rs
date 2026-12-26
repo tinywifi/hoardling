@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use hoardling::help;
@@ -142,499 +143,7 @@ slint::slint! {
     }
 }
 
-// From here to the end of `connect` it is what the feature task does.
-
-const SECTIONS: [(&str, &[&str]); 4] = [
-    (
-        "letters",
-        &[
-            "upper", "lower", "title", "sentence", "camel", "snake", "kebab", "invert", "ascii",
-        ],
-    ),
-    (
-        "spaces",
-        &[
-            "trim",
-            "trim-lines",
-            "collapse-spaces",
-            "join-lines",
-            "join-wrapped",
-            "one-break",
-            "two-breaks",
-            "sort-lines",
-            "unique-lines",
-        ],
-    ),
-    (
-        "paths",
-        &[
-            "slug",
-            "forward-slashes",
-            "back-slashes",
-            "posix-path",
-            "windows-path",
-            "url-encode",
-            "url-decode",
-        ],
-    ),
-    (
-        "codes",
-        &[
-            "pretty-json",
-            "minify-json",
-            "base64-encode",
-            "base64-decode",
-        ],
-    ),
-];
-/// As many characters as anyone reads here. More would make every step through the list slow.
-const SHOWN: usize = 10_000;
-
-fn say(lang: &Lang, key: &str) -> SharedString {
-    lang.say(&format!("text-tools.{key}"), &[]).into()
-}
-
-fn tool(id: &str) -> Option<Transform> {
-    Transform::ALL.iter().copied().find(|tool| tool.id() == id)
-}
-
-fn entry(tool: Transform) -> &'static help::Entry {
-    help::entry(&format!("text-{}", tool.id())).expect("every tool has an entry")
-}
-
-fn is_rtl(text: &str) -> bool {
-    let first = text.chars().find(|c| c.is_alphabetic());
-    first.is_some_and(|c| ('\u{590}'..'\u{900}').contains(&c))
-}
-
-/// The name in pieces, from the parts that matched, counted in characters.
-fn pieces(name: &str, marks: &[Range<usize>]) -> Vec<NamePart> {
-    let mut parts: Vec<NamePart> = Vec::new();
-    for (at, letter) in name.chars().enumerate() {
-        let found = marks.iter().any(|mark| mark.contains(&at));
-        match parts.last_mut().filter(|part| part.found == found) {
-            Some(part) => part.text.push_str(letter.encode_utf8(&mut [0; 4])),
-            None => parts.push(NamePart {
-                text: letter.to_string().into(),
-                found,
-            }),
-        }
-    }
-    parts
-}
-
-fn why(lang: &Lang, error: &TransformError) -> String {
-    let (key, line, column) = match *error {
-        TransformError::InvalidJson { line, column } => ("json", line, column),
-        TransformError::InvalidBase64 { line, column } => ("base64", line, column),
-        TransformError::InvalidPercent { line, column } => ("percent", line, column),
-        TransformError::UnclearPath { line, column } => ("path", line, column),
-        TransformError::NoAscii { line } => ("letters", line, 0),
-        TransformError::NotText => ("not-text", 0, 0),
-        TransformError::JsonTooDeep { limit } => ("deep", limit, 0),
-        TransformError::TooLarge { limit } => ("large", limit >> 20, 0),
-    };
-    let (line, column) = (line.to_string(), column.to_string());
-    let values = [("line", &*line), ("limit", &*line), ("column", &*column)];
-    lang.say(&format!("text-tools.error.{key}"), &values)
-}
-
-/// The ids of the own tools, as in the hotkeys. Only the settings file can hold two with the same
-/// name, and the hotkeys know just the first of them.
-fn own_ids(chains: &[TextChain]) -> Vec<String> {
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-    let ids = chains.iter().map(|chain| {
-        let count = seen.entry(&chain.name).or_default();
-        *count += 1;
-        match count {
-            1 => format!("text-chain:{}", chain.name),
-            _ => format!("text-chain-{count}:{}", chain.name),
-        }
-    });
-    ids.collect()
-}
-
-/// What stands on the right.
-struct Shown {
-    steps: Vec<Transform>,
-    /// All of it, also when the screen has only the start.
-    result: String,
-}
-
-struct Bench {
-    lang: Lang,
-    palette: Palette,
-    chains: Vec<TextChain>,
-    /// Of the clip that was selected. None if it has no text.
-    text: Option<String>,
-    code: bool,
-    steps: Vec<Transform>,
-    typed: String,
-    /// The id of the tool that is picked, or empty.
-    picked: String,
-    /// None while there is nothing that can be used.
-    shown: Option<Shown>,
-    /// How often a result was asked for.
-    asked: usize,
-    tools: Rc<VecModel<ToolRow>>,
-    /// The result takes longer than until the next key.
-    slow: bool,
-    pasted: Vec<String>,
-    saved: Vec<String>,
-}
-
-impl Bench {
-    fn new(text: Option<&str>, chains: Vec<TextChain>, lang: Lang) -> Bench {
-        let applies = |id: &str| match id.strip_prefix("text-").and_then(tool) {
-            Some(_) => Applies::Yes,
-            None => Applies::No,
-        };
-        Bench {
-            palette: Palette::new(&lang, &Keymap::default(), |_| None, applies),
-            lang,
-            chains,
-            text: text.map(String::from),
-            code: false,
-            steps: Vec::new(),
-            typed: String::new(),
-            picked: String::new(),
-            shown: None,
-            asked: 0,
-            tools: Rc::default(),
-            slow: false,
-            pasted: Vec::new(),
-            saved: Vec::new(),
-        }
-    }
-
-    /// The own tool that is picked.
-    fn own(&self) -> Option<&TextChain> {
-        let ids = own_ids(&self.chains);
-        Some(&self.chains[ids.iter().position(|id| *id == self.picked)?])
-    }
-
-    /// The steps that are done and those of the picked tool. A chain from the settings file may name
-    /// a tool that does not exist, and then that name is the error.
-    fn all(&self) -> Result<Vec<Transform>, String> {
-        let mut all = self.steps.clone();
-        match self.own() {
-            Some(chain) => {
-                for step in &chain.steps {
-                    all.push(tool(step).ok_or_else(|| step.clone())?);
-                }
-            }
-            None => all.extend(tool(&self.picked)),
-        }
-        Ok(all)
-    }
-
-    fn label(&self, tool: Transform) -> &str {
-        self.lang.label(entry(tool))
-    }
-
-    fn own_row(
-        &self,
-        id: &str,
-        chain: &TextChain,
-        marks: &[Range<usize>],
-        section: &str,
-    ) -> ToolRow {
-        let steps = chain.steps.iter().map(|step| match tool(step) {
-            Some(tool) => self.label(tool),
-            None => step,
-        });
-        let steps: Vec<&str> = steps.collect();
-        ToolRow {
-            id: id.into(),
-            help: Help {
-                label: chain.name.as_str().into(),
-                description: steps.join(", ").into(),
-                cost: "".into(),
-            },
-            parts: ModelRc::new(VecModel::from(pieces(&chain.name, marks))),
-            section: section.into(),
-            own: true,
-        }
-    }
-
-    fn row(&self, tool: Transform, marks: &[Range<usize>], section: &str) -> ToolRow {
-        let entry = entry(tool);
-        let label = self.lang.label(entry);
-        ToolRow {
-            id: tool.id().into(),
-            help: Help {
-                label: label.into(),
-                description: self.lang.text(entry).into(),
-                cost: "".into(),
-            },
-            parts: ModelRc::new(VecModel::from(pieces(label, marks))),
-            section: section.into(),
-            own: false,
-        }
-    }
-
-    fn rows(&self) -> Vec<ToolRow> {
-        let typed = self.typed.trim();
-        let ids = own_ids(&self.chains);
-        let chains = ids.iter().zip(&self.chains);
-        if typed.is_empty() {
-            let own = chains.enumerate().map(|(at, (id, chain))| {
-                let section = if at == 0 { "own" } else { "" };
-                (section, self.own_row(id, chain, &[], ""))
-            });
-            let sections = SECTIONS.iter().flat_map(|(section, ids)| {
-                ids.iter().enumerate().map(|(at, id)| {
-                    let section = if at == 0 { *section } else { "" };
-                    (section, self.row(tool(id).unwrap(), &[], ""))
-                })
-            });
-            let rows = own.chain(sections).map(|(section, mut row)| {
-                if !section.is_empty() {
-                    row.section = say(&self.lang, section);
-                }
-                row
-            });
-            return rows.collect();
-        }
-        // shortcut: finds an own tool only by the letters as they are, use `fold` of palette.rs.
-        let wanted = typed.to_lowercase();
-        let own = chains.filter_map(|(id, chain)| {
-            let at = chain.name.to_lowercase().find(&wanted)?;
-            let from = chain.name.get(..at)?.chars().count();
-            let mark = from..from + typed.chars().count();
-            Some(self.own_row(id, chain, &[mark], ""))
-        });
-        let hits = self.palette.list(typed, &[]).into_iter();
-        let hits = hits.filter_map(|hit| {
-            let tool = tool(hit.row.entry.id.strip_prefix("text-")?)?;
-            Some(self.row(tool, &hit.marks, ""))
-        });
-        own.chain(hits).collect()
-    }
-
-    fn side(&self, label: &str, text: &str, code: bool, same: bool) -> ToolText {
-        let lang = &self.lang;
-        let end = text.char_indices().nth(SHOWN).map(|(at, _)| at);
-        let count =
-            |key: &str, count: usize| lang.count(&format!("text-tools.{key}"), count as u64, &[]);
-        let mut note = format!(
-            "{}, {}",
-            count("lines", text.lines().count()),
-            count("characters", text.chars().count())
-        );
-        if same {
-            note = say(lang, "same").to_string();
-        }
-        if end.is_some() {
-            note = format!("{note}, {}", say(lang, "start"));
-        }
-        ToolText {
-            label: say(lang, label),
-            note: note.into(),
-            text: text[..end.unwrap_or(text.len())].into(),
-            code,
-            rtl: is_rtl(text),
-        }
-    }
-
-    fn search(&mut self, screen: &TextTools, typed: &str) {
-        self.typed = typed.into();
-        self.tools.set_vec(self.rows());
-        let at = self.tools.iter().position(|row| row.id == *self.picked);
-        screen.set_current(at.map_or(-1, |at| at as i32));
-    }
-
-    /// Takes the settings as they are now, whoever changed them.
-    fn take_chains(&mut self, screen: &TextTools, chains: Vec<TextChain>) {
-        self.chains = chains;
-        let typed = self.typed.clone();
-        self.search(screen, &typed);
-        if screen.get_current() < 0 {
-            self.picked.clear();
-        }
-        self.show(screen);
-    }
-
-    fn show(&mut self, screen: &TextTools) {
-        self.asked += 1;
-        let before = self.shown.take();
-        let lang = &self.lang;
-        let Some(text) = &self.text else {
-            screen.set_ready(false);
-            return;
-        };
-        let (all, unknown) = match self.all() {
-            Ok(all) => (all, None),
-            Err(step) => (self.steps.clone(), Some(step)),
-        };
-        // Which part of the line each step is, to mark the one that failed.
-        let (mut line, mut places) = (String::new(), Vec::new());
-        for (at, tool) in all.iter().enumerate() {
-            if at > 0 {
-                line.push_str("   ");
-            }
-            let from = line.len();
-            line.push_str(&format!("{}\u{a0}{}", at + 1, self.label(*tool)));
-            places.push(from..line.len());
-        }
-        let several = all.len() > 1 || !self.steps.is_empty() || self.own().is_some();
-        let line = if several { line } else { String::new() };
-        screen.set_line(line.as_str().into());
-        screen.set_steps(self.steps.len() as i32);
-        let kept = self.chains.iter().any(|chain| {
-            let ids = all.iter().map(|tool| tool.id());
-            ids.eq(chain.steps.iter().map(String::as_str))
-        });
-        let (mut result, mut failure, mut failed) = (ToolText::default(), String::new(), 0..0);
-        let mut shown = None;
-        if let Some(step) = &unknown {
-            result.label = say(lang, "result");
-            let reason = lang.say("text-tools.error.unknown", &[("step", step)]);
-            failure = format!("{reason} {}", say(lang, "unchanged"));
-        } else if !all.is_empty() {
-            // A step that was added has its result already.
-            let made = match before {
-                Some(before) if before.steps == all => Ok(before.result),
-                _ => chain(text, &all),
-            };
-            match made {
-                Ok(made) => {
-                    let json = [Transform::PrettyJson, Transform::MinifyJson];
-                    let code = self.code || all.last().is_some_and(|tool| json.contains(tool));
-                    result = self.side("result", &made, code, made == *text);
-                    shown = Some(Shown {
-                        steps: all.clone(),
-                        result: made,
-                    });
-                }
-                Err(error) => {
-                    result.label = say(lang, "result");
-                    failure = why(lang, &error.error);
-                    if all.len() > 1 {
-                        let number = (error.step + 1).to_string();
-                        let values = [
-                            ("number", &*number),
-                            ("tool", self.label(error.tool)),
-                            ("reason", &*failure),
-                        ];
-                        failure = lang.say("text-tools.step", &values);
-                        failed = places[error.step].clone();
-                    }
-                    failure = format!("{failure} {}", say(lang, "unchanged"));
-                }
-            }
-        }
-        screen.set_nameable(all.len() > 1 && !kept && failure.is_empty());
-        screen.set_failed_from(failed.start as i32);
-        screen.set_failed_to(failed.end as i32);
-        screen.set_failed_line(line[..failed.end].into());
-        screen.set_result(result);
-        screen.set_failure(failure.into());
-        screen.set_ready(true);
-        self.shown = shown;
-    }
-}
-
-fn connect(frame: &Frame, bench: &Rc<RefCell<Bench>>) {
-    let screen = frame.global::<TextTools>();
-    {
-        let bench = bench.borrow();
-        let lang = &bench.lang;
-        let button = |key: &str| Help {
-            label: say(lang, key),
-            description: say(lang, &format!("{key}-help")),
-            cost: "".into(),
-        };
-        screen.set_title(lang.area(help::Area::TextTools).into());
-        screen.set_nothing(say(lang, "nothing"));
-        screen.set_hint(say(lang, "hint"));
-        screen.set_refusal(say(lang, "name-taken"));
-        screen.set_name_hint(say(lang, "name-hint"));
-        screen.set_line_label(say(lang, "steps"));
-        screen.set_name(Help {
-            label: say(lang, "name"),
-            ..Default::default()
-        });
-        screen.set_add(button("add"));
-        screen.set_back(button("back"));
-        screen.set_remove(button("remove"));
-        screen.set_save(button("save"));
-        screen.set_paste(button("paste"));
-        screen.set_tools(bench.tools.clone().into());
-        match &bench.text {
-            Some(text) => screen.set_original(bench.side("original", text, bench.code, false)),
-            None => screen.set_empty(say(lang, "empty")),
-        }
-    }
-
-    macro_rules! on {
-        ($set:ident, |$bench:ident, $screen:ident $(, $arg:ident)*| $body:expr) => {{
-            let (bench, frame) = (bench.clone(), frame.as_weak());
-            screen.$set(move |$($arg),*| {
-                let frame = frame.unwrap();
-                let $screen = frame.global::<TextTools>();
-                let $bench = &mut *bench.borrow_mut();
-                $body
-            });
-        }};
-    }
-    on!(on_search, |bench, screen, typed| bench
-        .search(&screen, &typed));
-    on!(on_picked, |bench, screen, id| {
-        bench.picked = id.to_string();
-        if bench.slow {
-            bench.asked += 1;
-            bench.shown = None;
-            screen.set_ready(false);
-            return;
-        }
-        bench.show(&screen);
-    });
-    on!(on_step_added, |bench, screen| {
-        if let Some(shown) = &bench.shown {
-            bench.steps = shown.steps.clone();
-            bench.picked.clear();
-            bench.show(&screen);
-        }
-    });
-    on!(on_step_taken_back, |bench, screen| {
-        bench.steps.pop();
-        bench.picked.clear();
-        bench.show(&screen);
-    });
-    on!(on_pasted, |bench, _screen| {
-        let shown = bench.shown.iter();
-        bench.pasted.extend(shown.map(|shown| shown.result.clone()));
-    });
-    on!(on_saved, |bench, _screen| {
-        let shown = bench.shown.iter();
-        bench.saved.extend(shown.map(|shown| shown.result.clone()));
-    });
-    on!(on_named, |bench, screen, name| {
-        let name = name.trim();
-        let same = |chain: &TextChain| chain.name.to_lowercase() == name.to_lowercase();
-        if bench.chains.iter().any(same) {
-            return false;
-        }
-        if let Some(shown) = bench.shown.as_ref().filter(|_| !name.is_empty()) {
-            let steps = shown.steps.iter().map(|tool| tool.id().into());
-            let mut chains = bench.chains.clone();
-            chains.push(TextChain {
-                name: name.into(),
-                steps: steps.collect(),
-            });
-            bench.take_chains(&screen, chains);
-        }
-        true
-    });
-    on!(on_removed, |bench, screen, id| {
-        let mut chains = bench.chains.clone();
-        let mut ids = own_ids(&chains).into_iter();
-        chains.retain(|_| ids.next().is_none_or(|own| *id != *own));
-        bench.picked.clear();
-        bench.take_chains(&screen, chains);
-    });
-}
+include!("../src/screens/text_bench.rs");
 
 struct Fixture {
     frame: Frame,
@@ -686,7 +195,8 @@ impl Fixture {
     fn on_this_platform(bench: Bench) -> Fixture {
         let frame = Frame::new().unwrap();
         let bench = Rc::new(RefCell::new(bench));
-        connect(&frame, &bench);
+        connect(&frame, &bench, Rc::new(|| {}));
+        bench.borrow().show_original(&frame.global::<TextTools>());
         let escaped = Rc::new(Cell::new(0));
         let count = escaped.clone();
         frame.on_escaped(move || count.set(count.get() + 1));
@@ -1049,6 +559,31 @@ fn a_chain_is_kept_under_a_name() {
 }
 
 #[test]
+fn a_name_waits_for_the_result() {
+    let fixture = Fixture::new(Some(LIST));
+    fixture.write("each");
+    fixture.with_control(Key::Return);
+    fixture.write("sort");
+    fixture.times(2, Key::Tab);
+    assert!(!fixture.frame.get_searching());
+    // Something else asks for the result once more.
+    fixture.bench.borrow_mut().slow = true;
+    let picked = fixture.bench.borrow().picked.clone();
+    fixture.screen().invoke_picked(picked.into());
+    fixture.write("tidy");
+    fixture.press(Key::Return);
+    assert!(!fixture.frame.get_searching());
+    assert!(fixture.bench.borrow().chains.is_empty());
+
+    fixture.bench.borrow_mut().show(&fixture.screen());
+    turns();
+    fixture.write("tidy");
+    fixture.press(Key::Return);
+    let expected = own("tidy", &["trim-lines", "sort-lines"]);
+    assert_eq!(fixture.bench.borrow().chains, [expected]);
+}
+
+#[test]
 fn a_tool_is_known_by_its_id_and_not_by_its_row() {
     let fixture = Fixture::new(Some(LIST));
     fixture.press(Key::DownArrow);
@@ -1152,6 +687,50 @@ fn what_is_shown_is_what_is_pasted() {
 }
 
 #[test]
+fn a_result_belongs_to_its_clip() {
+    let fixture = Fixture::new(Some("first clip"));
+    fixture.press(Key::DownArrow);
+    assert!(fixture.says("FIRST CLIP"));
+    fixture.bench.borrow_mut().text = Some("second clip".into());
+    fixture.bench.borrow_mut().show(&fixture.screen());
+    turns();
+    assert!(fixture.says("SECOND CLIP"));
+    fixture.press(Key::Return);
+    assert_eq!(fixture.pasted(), ["SECOND CLIP"]);
+}
+
+#[test]
+fn a_quick_writer_pastes_at_once() {
+    let fixture = Fixture::new(Some(LIST));
+    for pause in [60, 100, 150] {
+        let pasted_once = || {
+            fixture.hit(Key::Return);
+            let pasted = std::mem::take(&mut fixture.bench.borrow_mut().pasted);
+            assert_eq!(pasted, [LIST.to_uppercase()], "{pause} ms");
+        };
+        let write = || {
+            for letter in "up".chars() {
+                wait(pause);
+                fixture.hit(letter);
+            }
+            wait(pause);
+        };
+        // Right after the screen appeared, after a step and after the letters were deleted.
+        fixture.frame.invoke_open();
+        write();
+        pasted_once();
+        fixture.with_control(Key::Return);
+        write();
+        pasted_once();
+        fixture.times(2, Key::Backspace);
+        write();
+        pasted_once();
+        fixture.times(2, Key::Backspace);
+        fixture.press(Key::Backspace);
+    }
+}
+
+#[test]
 fn a_second_click_or_enter_confirms_nothing_new() {
     let fixture = Fixture::with(Some(LIST), vec![own("Tidy", &["trim", "upper"])]);
     let steps = || fixture.screen().get_steps();
@@ -1159,11 +738,12 @@ fn a_second_click_or_enter_confirms_nothing_new() {
     fixture.press(Key::DownArrow);
     fixture.hit_with_control(Key::Return);
     assert_eq!(steps(), 2);
-    // Where the button was that adds a step.
-    fixture.hit(Key::DownArrow);
     fixture.hit_with_control(Key::Return);
     fixture.hit(Key::Return);
     fixture.hit_with_control("s");
+    // An arrow key lets Enter work again, but no click and no key that takes something away. The
+    // first button stands where the one was that adds a step.
+    fixture.hit(Key::DownArrow);
     fixture.hit(Key::Delete);
     fixture.click_times(&button("Paste"), 2);
     fixture.click_times(&button("Take back"), 2);
@@ -1187,6 +767,15 @@ fn a_second_click_or_enter_confirms_nothing_new() {
     fixture.write("sort");
     fixture.hit(Key::Return);
     assert_eq!(fixture.pasted().len(), 2);
+    // The letters set only the keys free.
+    fixture.write(" l");
+    assert_eq!(fixture.picked(), "Sort lines");
+    fixture.click_times(&button("Paste"), 1);
+    fixture.click_times(&button("Add step"), 1);
+    fixture.click_times(&button("New clip"), 1);
+    assert_eq!((fixture.pasted().len(), steps()), (2, 1));
+    assert_eq!(fixture.bench.borrow().saved.len(), 1);
+    fixture.times(2, Key::Backspace);
     // One Backspace too many takes no step.
     fixture.times(3, Key::Backspace);
     fixture.hit(Key::Backspace);
@@ -1199,10 +788,40 @@ fn a_second_click_or_enter_confirms_nothing_new() {
     fixture.press(Key::DownArrow);
     fixture.frame.invoke_open();
     fixture.hit(Key::DownArrow);
-    fixture.hit(Key::Return);
+    fixture.click_times(&button("Paste"), 2);
     assert_eq!(fixture.pasted().len(), 2);
-    fixture.press(Key::Return);
+    fixture.hit(Key::Return);
+    fixture.hit(Key::Return);
     assert_eq!(fixture.pasted().len(), 3);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.pasted().len(), 4);
+}
+
+#[test]
+fn the_keys_of_the_list_and_enter_work_at_every_speed() {
+    let tidy = own("Tidy", &["trim", "upper"]);
+    let fixture = Fixture::with(Some(LIST), vec![tidy]);
+    for pause in [0, 60, 150, 240] {
+        for key in [Key::DownArrow, Key::PageDown, Key::Home] {
+            let go = || {
+                wait(pause);
+                fixture.hit(key);
+                wait(pause);
+                fixture.hit(Key::Return);
+                let pasted = std::mem::take(&mut fixture.bench.borrow_mut().pasted);
+                assert_eq!(pasted.len(), 1, "{:?} after {pause} ms", fixture.picked());
+            };
+            // Right after the screen appeared, and after a step.
+            fixture.frame.invoke_open();
+            go();
+            fixture.with_control(Key::Return);
+            go();
+            fixture.frame.invoke_open();
+            while fixture.screen().get_steps() > 0 {
+                fixture.press(Key::Backspace);
+            }
+        }
+    }
 }
 
 /// What a screen reader is told by itself, apart from sentences that can be seen.
@@ -1256,10 +875,12 @@ fn an_old_result_does_not_pass_for_the_new_one() {
 #[test]
 fn a_mac_removes_with_its_own_key() {
     let fixture = Fixture::with(Some(LIST), vec![own("Tidy", &["trim", "upper"])]);
+    let keys = fixture.frame.global::<Keys>();
+    keys.set_is_mac(false);
     fixture.press(Key::DownArrow);
     fixture.press(Key::Backspace);
     assert_eq!(fixture.bench.borrow().chains.len(), 1);
-    fixture.frame.global::<Keys>().set_is_mac(true);
+    keys.set_is_mac(true);
     fixture.with_control(Key::Return);
     fixture.press(Key::DownArrow);
     // The steps come first, whatever is picked.
@@ -1387,9 +1008,17 @@ fn many_steps_leave_room_for_the_buttons() {
         inside("failed");
         let from = fixture.screen().get_failed_from() as usize;
         assert!(fixture.screen().get_line()[from..].starts_with("33\u{a0}"));
-        // It stands after 32 of 60.
-        let middle = line().absolute_position().y + line().size().height * 32.5 / 60.0;
-        assert!((top - 8.0..top + tall + 8.0).contains(&middle), "{middle}");
+        // The line that it ends in is in sight. Which one that is depends on the font, so the steps
+        // up to there are measured by themselves.
+        let at = line().absolute_position().y;
+        let screen = fixture.screen();
+        let all = screen.get_line();
+        screen.set_line(screen.get_failed_line());
+        turns();
+        let end = at + line().size().height;
+        screen.set_line(all);
+        turns();
+        assert!((top + 14.0..=top + tall).contains(&end), "{end} {top}");
         // And the whole sentence can be read.
         let failure = fixture.screen().get_failure();
         let sentence = || fixture.part(AccessibleRole::Text, &failure);
@@ -1473,6 +1102,28 @@ fn a_held_key_works_once() {
     }
     fixture.send(WindowEvent::KeyReleased { text });
     assert_eq!(fixture.pasted().len(), 1);
+
+    // Also for longer than a second key has to wait.
+    let hold = |text: SharedString| {
+        fixture.press(text.clone());
+        for _ in 0..3 {
+            wait(600);
+            fixture.send(WindowEvent::KeyPressRepeated { text: text.clone() });
+        }
+    };
+    let control = SharedString::from(Key::Control);
+    fixture.send(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    hold("s".into());
+    fixture.send(WindowEvent::KeyReleased { text: control });
+    assert_eq!(fixture.bench.borrow().saved.len(), 1);
+    fixture.with_control(Key::Return);
+    fixture.press(Key::DownArrow);
+    fixture.with_control(Key::Return);
+    assert_eq!(fixture.screen().get_steps(), 2);
+    hold(Key::Backspace.into());
+    assert_eq!(fixture.screen().get_steps(), 1);
 }
 
 #[test]
@@ -1548,7 +1199,10 @@ fn a_screen_reader_gets_the_list_and_both_texts() {
 fn a_long_text_is_scrolled_by_keyboard() {
     let text: String = (0..3_000).map(|n| format!("line {n}\n")).collect();
     let fixture = Fixture::new(Some(&text));
-    assert!(fixture.says("3,000 lines, 28,890 characters, only the start is shown"));
+    let lang = Lang::new("en", &[]);
+    let count = |key: &str, count| lang.count(&format!("text-tools.{key}"), count, &[]);
+    let (lines, letters) = (count("lines", 3_000), count("characters", 28_890));
+    assert!(fixture.says(&format!("{lines}, {letters}, only the start is shown")));
     fixture.write("upper");
     let result = fixture.screen().get_result().text;
     assert_eq!(result.chars().count(), SHOWN);

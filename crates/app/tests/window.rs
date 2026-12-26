@@ -9,6 +9,7 @@ use hoardling::cues::{hints, key_hint, primary, row_keys, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::lang::Lang;
+use hoardling::settings::{EnterDoes, Settings};
 use hoardling::{
     ClipRow, Clips, Frame, KeyHint, LookName, MainWindow, Palette, PreviewData, PreviewFile,
     PreviewKind, Screen, Theme, hands, shape,
@@ -153,7 +154,8 @@ impl Fixture {
     /// As the app does it.
     fn show_keys(&self) {
         self.window.set_keys(self.hints());
-        let paste = primary(None, &self.keys, &Lang::new("en", &[]));
+        let english = Lang::new("en", &[]);
+        let paste = primary(None, &self.picked(), &self.settings(), &english);
         self.window.global::<Clips>().set_primary(paste);
     }
 
@@ -171,14 +173,34 @@ impl Fixture {
     }
 
     fn hints(&self) -> ModelRc<KeyHint> {
+        self.hints_with(&self.settings())
+    }
+
+    fn hints_with(&self, settings: &Settings) -> ModelRc<KeyHint> {
+        let searches = !self.window.get_query().is_empty();
+        let english = Lang::new("en", &[]);
+        hints(
+            &self.picked(),
+            searches,
+            LookName::Sheet,
+            settings,
+            &english,
+        )
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            keys: self.keys.clone(),
+            ..Settings::default()
+        }
+    }
+
+    fn picked(&self) -> Vec<ClipRow> {
         let open = self.window.get_selected() as usize;
         let rows = self.window.get_rows();
         let rows = rows.iter().enumerate();
         let picked = rows.filter(|(at, row)| row.marked || *at == open);
-        let picked: Vec<ClipRow> = picked.map(|(_, row)| row).collect();
-        let searches = !self.window.get_query().is_empty();
-        let english = Lang::new("en", &[]);
-        hints(&picked, searches, LookName::Sheet, &self.keys, &english)
+        picked.map(|(_, row)| row).collect()
     }
 
     /// What the footer offers.
@@ -904,12 +926,61 @@ fn footer_follows_the_selected_clip() {
 }
 
 #[test]
+fn footer_says_what_enter_does() {
+    let fixture = Fixture::new(Vec::new());
+    let actions = |change: fn(&mut Settings), kinds: &[PreviewKind]| {
+        let row = |kind: &PreviewKind| ClipRow {
+            marked: true,
+            ..of_kind(*kind)
+        };
+        fixture.set_rows(kinds.iter().map(row).collect());
+        let mut settings = Settings::default();
+        change(&mut settings);
+        let enter = primary(None, &fixture.picked(), &settings, &Lang::new("en", &[]));
+        let hints = fixture.hints_with(&settings);
+        let actions = std::iter::once(enter).chain(hints.iter());
+        let actions: Vec<_> = actions.map(|hint| hint.action).collect();
+        actions.join(", ")
+    };
+    use PreviewKind::{Image, Prose};
+    let plain: fn(&mut Settings) = |s| s.enter_does = EnterDoes::PastePlain;
+    let enter: fn(&mut Settings) = |s| s.enter_does = EnterDoes::PasteEnter;
+    let copy: fn(&mut Settings) = |s| s.enter_does = EnterDoes::CopyOnly;
+    let swapped: fn(&mut Settings) = |s| s.plain_by_default = true;
+    for (change, kinds, start) in [
+        (plain, &[Prose][..], "Paste plain, Keep"),
+        (enter, &[Prose], "Paste, then Enter, Paste plain, Keep"),
+        (
+            enter,
+            &[Prose; 2],
+            "Paste 2, then Enter, Paste 2 plain, Keep 2",
+        ),
+        (copy, &[Image], "Copy, Keep"),
+        // Only one clip can be copied, which the command says.
+        (copy, &[Image; 2], "Copy, Keep 2"),
+        (swapped, &[Prose], "Paste plain, Paste formatted, Keep"),
+        (swapped, &[Image], "Paste, Keep"),
+    ] {
+        let all = actions(change, kinds);
+        assert!(all.starts_with(start), "{all}");
+    }
+}
+
+#[test]
 fn footer_speaks_of_all_selected_clips() {
     use PreviewKind::{Code, Files, Image, Prose};
     let fixture = Fixture::new(Vec::new());
     for (kinds, kept, actions) in [
-        ([Prose, Code, Prose], [false; 3], "Keep 3, Remove 3"),
-        ([Files; 3], [true; 3], "Stop keeping 3, Remove 3"),
+        (
+            [Prose, Code, Prose],
+            [false; 3],
+            "Paste 3 plain, Keep 3, Remove 3",
+        ),
+        (
+            [Files; 3],
+            [true; 3],
+            "Paste paths of 3, Stop keeping 3, Remove 3",
+        ),
         ([Prose, Files, Prose], [true, true, false], "Remove 3"),
         ([Prose, Image, Prose], [false; 3], "Keep 3, Remove 3"),
     ] {
@@ -1225,7 +1296,13 @@ fn the_selection_keeps_clear_of_both_edges() {
             .find(|row| row.accessible_item_selected() == Some(true));
         let row = row.unwrap_or_else(|| panic!("{index} is not built"));
         let at = row.absolute_position().y;
-        assert!(at >= top + 8.0, "{index} at {at}, the list at {top}");
+        // Sheet keeps the gap above the viewport so even a partial row clears search.
+        let field = ElementHandle::find_by_element_id(&fixture.window, "SheetSearch::field")
+            .next()
+            .unwrap();
+        assert!(at >= field.absolute_position().y + field.size().height + 4.0);
+        let inset = if index == 0 { 0.0 } else { 8.0 };
+        assert!(at >= top + inset, "{index} at {at}, the list at {top}");
         let end = at + row.size().height;
         assert!(
             end <= bottom - 8.0,
@@ -1361,10 +1438,19 @@ fn a_scrolled_list_stays_until_the_person_goes_on() {
 }
 
 #[test]
+fn sheet_keeps_the_scrolling_rows_clear_of_the_search_field() {
+    let fixture = Fixture::new(clips(100));
+    fixture.scroll(100.0, 200.0, -105.0);
+    let field = ElementHandle::find_by_element_id(&fixture.window, "SheetSearch::field")
+        .next()
+        .unwrap();
+    assert!(fixture.list().0 > field.absolute_position().y + field.size().height);
+}
+
+#[test]
 fn the_scroll_marks_can_be_dragged() {
     let fixture = Fixture::new(clips(1000));
-    // The open row lies over the mark.
-    fixture.window.set_selected(6);
+    fixture.window.set_selected(0);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     fixture.window.set_preview(PreviewData {
         kind: PreviewKind::Prose,
@@ -1408,13 +1494,15 @@ fn the_scroll_marks_can_be_dragged() {
 #[test]
 fn a_dragged_mark_stays_where_it_was_gripped() {
     let fixture = Fixture::new(clips(1000));
-    // The open row lies over the mark.
-    fixture.window.set_selected(6);
+    fixture.window.set_selected(0);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     let mut found = ElementHandle::find_by_element_id(&fixture.window, "ScrollMark::mark");
     let mark = found.next().unwrap();
     let from = mark.absolute_position();
     let middle = LogicalPosition::new(from.x + 1.0, from.y + mark.size().height / 2.0);
+    let open = &fixture.built_rows()[0];
+    let top = open.absolute_position().y;
+    assert!((top..top + open.size().height).contains(&middle.y));
     let to = LogicalPosition::new(middle.x, middle.y + 100.0);
     mark.mock_drag(to, PointerEventButton::Left);
     assert!((mark.absolute_position().y - from.y - 100.0).abs() < 1.0);
@@ -1584,6 +1672,34 @@ fn row_with(line: &str, part: &str) -> ClipRow {
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1.5
+}
+
+#[test]
+fn high_contrast_underlines_matches_in_every_list() {
+    let fixture = Fixture::new(clips(2));
+    let theme = fixture.window.global::<Theme>();
+    fixture.window.set_selected(0);
+    for look in hoardling::settings::Look::ALL {
+        hoardling::themes::apply(
+            &fixture.window,
+            &hoardling::settings::Settings {
+                look,
+                ..Default::default()
+            },
+        );
+        theme.set_hc(true);
+        let mut rows = clips(2);
+        for row in &mut rows {
+            row.matches = spans(&row.line, &[0..2, 3..4]);
+        }
+        fixture.set_rows(rows);
+        let marks: Vec<_> =
+            ElementHandle::find_by_element_id(&fixture.window, "Found::mark").collect();
+        assert!(!marks.is_empty(), "{look:?}");
+        for mark in marks {
+            assert_eq!(mark.size().height, 2.0, "{look:?}");
+        }
+    }
 }
 
 #[test]
@@ -2124,12 +2240,18 @@ fn the_shared_parts_keep_their_contrast_in_every_look() {
                 for ground in [t.get_sheet(), t.get_list(), t.get_hover()] {
                     passes(t.get_danger(), ground, 4.5);
                 }
-                for ground in [t.get_found(), t.get_found_on_marked(), t.get_refused()] {
-                    passes(t.get_text(), ground, 4.5);
+                passes(t.get_text(), t.get_refused(), 4.5);
+                if high {
+                    passes(t.get_found(), t.get_sheet(), 4.5);
+                    passes(t.get_found_on_marked(), t.get_marked(), 4.5);
+                    passes(t.get_found_on_accent(), t.get_selected(), 4.5);
+                } else {
+                    passes(t.get_text(), t.get_found(), 4.5);
+                    passes(t.get_text(), t.get_found_on_marked(), 4.5);
+                    passes(t.get_on_accent(), t.get_found_on_accent(), 4.5);
                 }
                 passes(t.get_on_match(), t.get_match(), 4.5);
                 passes(t.get_on_accent(), t.get_accent(), 4.5);
-                passes(t.get_on_accent(), t.get_found_on_accent(), 4.5);
                 passes(t.get_on_selected(), t.get_selected(), 4.5);
                 passes(t.get_mark(), t.get_sheet(), 3.0);
                 passes(
@@ -2282,6 +2404,7 @@ fn version_one_files_keep_their_colours_over_each_look() {
             assert_ne!(t.get_accent(), t.get_dye());
             let row = t.get_row();
             assert_eq!(t.get_selected(), t.get_accent());
+            assert!(contrast(t.get_found_on_accent(), t.get_selected()) >= 4.5);
             assert!(!t.get_bookmark());
             if name == "night" {
                 assert_eq!(t.get_sheet(), Color::from_rgb_u8(16, 24, 32));

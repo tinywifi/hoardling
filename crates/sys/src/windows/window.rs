@@ -30,12 +30,13 @@ pub fn prepare(window: WindowHandle<'_>) -> Result<(), Error> {
         }
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongW(hwnd, GWL_EXSTYLE, out_of_the_taskbar(style) as i32);
+        let round = DWMWCP_ROUND;
         // Windows 10 does not know it and leaves the corners as they are.
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const DWMWCP_ROUND).cast(),
-            size_of_val(&DWMWCP_ROUND) as u32,
+            (&raw const round).cast(),
+            size_of_val(&round) as u32,
         );
     }
     Ok(())

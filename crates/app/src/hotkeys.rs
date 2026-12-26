@@ -4,7 +4,7 @@ use crate::lang::Lang;
 use crate::settings::Settings;
 use crate::settings_view;
 use hoardling_core::ClipId;
-use hoardling_sys::{Error, HotkeyProblem};
+use hoardling_sys::{Error, HotkeyProblem, keyboard};
 
 /// What a hotkey does. Copy buffers are commands, as in `buffer-copy:2`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,17 +19,6 @@ pub enum Target {
 pub trait System {
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;
     fn clear_hotkey(&self, id: u32) -> Result<(), Error>;
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-impl System for hoardling_sys::shell::Shell {
-    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
-        self.set_hotkey(id, keys)
-    }
-
-    fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
-        self.clear_hotkey(id)
-    }
 }
 
 /// A row that can have a key.
@@ -366,10 +355,12 @@ impl Hotkeys {
         if let Some(holder) = holder
             && !replace
         {
-            return Err(Refusal::Used {
-                keys: self.names.of(&chord),
-                holder,
-            });
+            let keys = match slot {
+                // They go by the sign and not by the place there.
+                Slot::Window(_) if cfg!(target_os = "macos") => name(&chord, |_| None),
+                _ => self.names.of(&chord),
+            };
+            return Err(Refusal::Used { keys, holder });
         }
         lost.extend(window.into_iter().map(Slot::Window));
 
@@ -613,7 +604,7 @@ fn refused_by_system(keys: String, error: &Error) -> Refusal {
         Error::Hotkey(_, HotkeyProblem::Taken) => Refusal::OtherProgram { keys },
         Error::Hotkey(_, HotkeyProblem::Reserved) => Refusal::Reserved { keys },
         Error::Hotkey(_, HotkeyProblem::NotAKey) => Refusal::NotAKey { keys },
-        Error::Busy | Error::Keys(_) | Error::Os(_) => Refusal::System { keys },
+        Error::Busy | Error::Keys(_) | Error::Blocked(_) | Error::Os(_) => Refusal::System { keys },
     }
 }
 
@@ -646,13 +637,9 @@ pub fn wanted(
     // Empty means that the window has no hotkey.
     let window = (!settings.hotkey.is_empty()).then(|| (Target::Window, settings.hotkey.clone()));
     let commands = settings.command_hotkeys.iter();
+    let commands = commands.filter(|h| !help::is_later(&h.command));
     let commands = commands.map(|h| (Target::Command(h.command.clone()), h.keys.clone()));
     window.into_iter().chain(commands).chain(stored).collect()
-}
-
-/// Whether the app in front has to be watched at all.
-pub fn watches(settings: &Settings) -> bool {
-    !settings.hotkeys_off_in.is_empty()
 }
 
 /// A key press in the recorder.
@@ -922,6 +909,25 @@ pub fn name(chord: &str, printed: impl Fn(&str) -> Option<char>) -> String {
         name.push(shown);
     }
     name
+}
+
+/// The sign on the key of a hotkey, for [`name`]. Only on the thread of the window.
+pub fn printed(key: &str) -> Option<char> {
+    let sign = key.chars().next()?;
+    let mut punctuation = PUNCTUATION.iter();
+    let code = punctuation.find(|(_, name, _)| *name == key);
+    // The code of a letter is the letter.
+    let code = code.map_or(sign as u16, |(.., code)| *code);
+    keyboard::printed(sign.to_ascii_lowercase(), code)
+}
+
+/// The same for a key of the window, which has its sign as its name on macOS.
+pub fn printed_in_window(key: &str) -> Option<char> {
+    if cfg!(target_os = "macos") {
+        None
+    } else {
+        printed(key)
+    }
 }
 
 #[cfg(test)]
@@ -1270,10 +1276,17 @@ mod tests {
     #[test]
     fn the_table_is_filled_from_the_settings_and_what_is_stored() {
         let settings = Settings {
-            command_hotkeys: vec![CommandHotkey {
-                command: "buffer-copy:2".into(),
-                keys: "Ctrl+2".into(),
-            }],
+            command_hotkeys: vec![
+                CommandHotkey {
+                    command: "pause".into(),
+                    keys: "Ctrl+2".into(),
+                },
+                // Nothing of this version, so the key stays with the other apps.
+                CommandHotkey {
+                    command: "buffer-copy:2".into(),
+                    keys: "Ctrl+3".into(),
+                },
+            ],
             ..Settings::default()
         };
         let stored = list(&[
@@ -1569,11 +1582,6 @@ mod tests {
 
     #[test]
     fn hotkeys_stop_and_return_with_the_app_in_front() {
-        let mut settings = Settings::default();
-        assert!(!watches(&settings));
-        settings.hotkeys_off_in = vec!["mstsc.exe".into()];
-        assert!(watches(&settings));
-
         let (system, mut table) = (Fake::default(), Hotkeys::default());
         let all = list(&[(Target::Window, "Ctrl+F1"), (command("pause"), "Ctrl+F2")]);
         table.fill(&system, &all);

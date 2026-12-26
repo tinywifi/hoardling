@@ -9,16 +9,6 @@ use std::rc::Rc;
 
 pub(super) const COMMANDS: &[Command] = &[
     Command {
-        id: "paste",
-        applies: one_clip,
-        run: |view, here| view.paste(here, false),
-    },
-    Command {
-        id: "paste-plain",
-        applies: one_clip,
-        run: |view, here| view.paste(here, true),
-    },
-    Command {
         id: "delete",
         applies: some_clip,
         run: |view, here| view.delete(here),
@@ -77,7 +67,7 @@ fn not_in_the_list(view: &View, _: &Here) -> Applies {
     }
 }
 
-fn one_clip(_: &View, here: &Here) -> Applies {
+pub(super) fn one_clip(_: &View, here: &Here) -> Applies {
     match here.clips[..] {
         [_] => Applies::Yes,
         _ => Applies::No,
@@ -99,7 +89,7 @@ fn one_image(_: &View, here: &Here) -> Applies {
     }
 }
 
-fn some_clip(_: &View, here: &Here) -> Applies {
+pub(super) fn some_clip(_: &View, here: &Here) -> Applies {
     if here.clips.is_empty() {
         Applies::No
     } else {

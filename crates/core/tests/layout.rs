@@ -1,9 +1,10 @@
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Expiry, Format, Origin, Pin, Query, Store, count_clips,
-    holds_only_ours,
+    Added, Capture, Checked, CleanUp, ClipId, Format, Limits, Origin, Pin, Query, Rescue, Store,
+    count_clips, holds_only_ours,
 };
 use rusqlite::Connection;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 fn old_file(path: &Path) {
@@ -102,9 +103,10 @@ fn a_database_of_the_first_layout_opens() {
     store.set_pin(&[first], Some(Pin::Top)).unwrap();
     store.set_title(files, Some("this year")).unwrap();
     assert_eq!(find(&store, "in:one this"), ["budget.xlsx"]);
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(0),
         max_age_days: None,
+        ..Limits::default()
     };
     while store.expire(&rule, 2000).unwrap() {}
 
@@ -201,6 +203,47 @@ fn a_database_of_the_second_layout_finds_everything_while_its_index_is_made_agai
     let indexed = places("SELECT id FROM clip_text_docsize ORDER BY id");
     assert_eq!(indexed, places("SELECT seq FROM clips ORDER BY seq"));
     assert!(places("SELECT value FROM meta").is_empty());
+}
+
+#[test]
+fn a_database_of_the_second_layout_is_copied_before_its_index_is_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(file_of_layout_2(&path));
+    let clips = ["first words", "ısı ölçer", "budget.xlsx"];
+
+    let opened = Store::open(&path).unwrap();
+    let copy = opened.saved_before_update.unwrap();
+    let mut store = opened.store;
+    assert_eq!(list(&store), clips);
+    let last_step = loop {
+        // It does not take the index for damaged, or that would be given up.
+        assert_eq!(store.check(&Arc::default()).unwrap(), Checked::Fine);
+        match store.compact(200).unwrap() {
+            CleanUp::More => {}
+            last_step => break last_step,
+        }
+    };
+    assert_eq!(last_step, CleanUp::Done);
+    assert_eq!(list(&store), clips);
+
+    // The index knows a clip by its place now, and in the copy still by its id.
+    for (file, layout, known_by) in [(&path, 3, "seq"), (&copy, 2, "id")] {
+        let conn = Connection::open(file).unwrap();
+        let look = format!(
+            "SELECT user_version, (SELECT group_concat(preview) FROM clips
+                 WHERE {known_by} IN (SELECT rowid FROM clip_text WHERE clip_text MATCH 'words'))
+             FROM pragma_user_version"
+        );
+        let found: (i64, String) = conn
+            .query_row(&look, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(found, (layout, "first words".into()));
+    }
+    let mut empty = Store::in_memory().unwrap();
+    let mut rescue = Rescue::open(&copy, &empty).unwrap();
+    while rescue.step(&mut empty).unwrap() {}
+    assert_eq!(list(&empty), clips);
 }
 
 #[test]

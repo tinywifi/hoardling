@@ -1,7 +1,15 @@
+import { Button, LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Keys, Label, QuietLabel } from "parts.slint";
 
+export struct PictureSize { width: length, height: length }
+
 export global Start {
+    pure callback say(string) -> string;
+    pure callback with-key(string, string) -> string;
+    in property <int> mode;
+    callback choose-mode(int);
+    callback custom(string) -> bool;
     // True after accepting a shortcut or choosing the tray.
     in property <bool> choosing;
     // Held modifiers only, in display order. Empty after release.
@@ -15,15 +23,15 @@ export global Start {
     // True for a recorded Win+V awaiting confirmation.
     in property <bool> takeover;
     // Suggestion as one string for the retry button.
-    in property <string> suggestion: Keys.is-mac ? @tr("Option+Shift+V") : @tr("Alt+Shift+V");
+    in property <string> suggestion: Keys.is-mac ? Start.say("option-shift-v") : Start.say("alt-shift-v");
     // Accepted chord with spaced plus signs, empty for tray only.
     in property <string> shortcut;
     // System name for the action key.
-    in property <string> enter: Keys.is-mac ? @tr("Return") : @tr("Enter");
+    in property <string> enter: Keys.is-mac ? Start.say("return") : Start.say("enter");
     // System-specific alternative to a shortcut.
-    in property <string> without: Keys.is-mac ? @tr("Use the menu bar only") : @tr("Use the tray icon only");
+    in property <string> without: Keys.is-mac ? Start.say("use-the-menu-bar-only") : Start.say("use-the-tray-icon-only");
     // Short form shown next to Change.
-    in property <string> tray: Keys.is-mac ? @tr("Menu bar only") : @tr("Tray only");
+    in property <string> tray: Keys.is-mac ? Start.say("menu-bar-only") : Start.say("tray-only");
     // Inset, Menu, Still, Glide, Sheet, Workbench, in that order.
     in property <int> look: 1;
     // Default, eight dyes in row order, System, Custom.
@@ -47,12 +55,12 @@ export global Start {
     // Next window, in its default colour.
     in property <image> right;
     // Logical sizes in front, left, right order.
-    in property <[{width: length, height: length}]> sizes;
+    in property <[PictureSize]> sizes;
 
     // Test and register the chord, or the suggestion on retry.
     callback use-shortcut(suggestion: bool);
     // Show the shared keyboard picker for this cap.
-    callback edit-key(index: int);
+    callback edit-key(chord: string);
     // Clear the pending shortcut and proceed.
     callback no-shortcut();
     // Reset recording, leave the chooser, close setup or leave Look, according to state.
@@ -190,14 +198,14 @@ export component Looks inherits Rectangle {
     callback reveal(bool);
     property <length> u: Theme.scale * 1px;
     property <length> line-height: settings ? Theme.row : min(36 * u, 50px);
-    property <[string]> titles: [@tr("Inset"), @tr("Menu"), @tr("Still"), @tr("Glide"), @tr("Sheet"), @tr("Workbench")];
+    property <[string]> titles: [Start.say("inset"), Start.say("menu"), Start.say("still"), Start.say("glide"), Start.say("sheet"), Start.say("workbench")];
     property <[string]> descriptions: [
-        @tr("See ten clips in a small window."),
-        @tr("Small, with the numbers that paste always in view."),
-        @tr("Find your latest copy just above the search field."),
-        @tr("Read the first few lines right in the list."),
-        @tr("Read the whole clip before you paste it."),
-        @tr("Groups, clips and preview side by side.")
+        Start.say("see-ten-clips-in-a"),
+        Start.say("small-with-the-numbers-that"),
+        Start.say("find-your-latest-copy-just"),
+        Start.say("read-the-first-few-lines"),
+        Start.say("read-the-whole-clip-before"),
+        Start.say("groups-clips-and-preview-side")
     ];
     public function open() { names.focus(); }
     function pick(i: int) { names.focus(); Start.choose-look(i); }
@@ -207,7 +215,7 @@ export component Looks inherits Rectangle {
         count: 6;
         current: Start.look;
         changed has-focus => { if self.has-focus { root.reveal(false); } }
-        accessible-label: @tr("Look");
+        accessible-label: Start.say("look");
         accessible-delegate-focus: Start.look + 2;
         property <length> arrow: min(42 * root.u, 0.08 * root.width);
         property <int> columns: self.width - 2 * arrow >= (root.settings ? 534 : 612) * root.u ? 6
@@ -223,7 +231,7 @@ export component Looks inherits Rectangle {
             x: side == 0 ? 0px : parent.width - self.width;
             width: names.arrow;
             accessible-role: button;
-            accessible-label: side == 0 ? @tr("Previous look") : @tr("Next look");
+            accessible-label: side == 0 ? Start.say("previous-look") : Start.say("next-look");
             accessible-action-default => { names.step(side == 0 ? -1 : 1); }
             Path {
                 width: min(18 * root.u, parent.width);
@@ -240,7 +248,7 @@ export component Looks inherits Rectangle {
             width: names.cell;
             height: root.line-height;
             selected: i == Start.look;
-            name: @tr("{}, {} of {}", title, i + 1, 6);
+            name: title + ", " + (i + 1) + Start.say("of") + 6;
             accessible-description: root.descriptions[i];
             picked => { root.pick(i); }
             border-radius: 6px;
@@ -279,10 +287,10 @@ export component Looks inherits Rectangle {
     colours := Group {
         count: root.settings ? 11 : 9;
         current: Start.accent;
-        accessible-label: @tr("Colour");
+        accessible-label: Start.say("colour");
         accessible-delegate-focus: self.current + 1;
-        property <[string]> labels: [@tr("Default"), @tr("Indigo"), @tr("Teal"), @tr("Pine"), @tr("Yellow"),
-            @tr("Rust"), @tr("Red"), @tr("Plum"), @tr("Violet"), @tr("System"), @tr("Custom…")];
+        property <[string]> labels: [Start.say("default"), Start.say("indigo"), Start.say("teal"), Start.say("pine"), Start.say("yellow"),
+            Start.say("rust"), Start.say("red"), Start.say("plum"), Start.say("violet"), Start.say("system"), Start.say("custom")];
         property <bool> split: root.settings || self.width < 454 * root.u;
         property <bool> stacked: root.settings && self.width < 9 * pitch + 156 * root.u + Theme.gap;
         property <length> pitch: min(36 * root.u, 46px, self.width / 9);
@@ -298,22 +306,40 @@ export component Looks inherits Rectangle {
             if self.has-focus { self.remember(); root.reveal(true); }
             else { self.remembered = false; }
         }
-        choose(i) => { Start.choose-accent(i); }
+        choose(i) => {
+            if i == 10 { picker.show(); } else { Start.choose-accent(i); }
+        }
+        picker := PopupWindow {
+            x: 0; y: -self.height;
+            width: min(colours.width, 320 * root.u);
+            VerticalLayout {
+                padding: Theme.gap; spacing: Theme.gap;
+                Label { text: Start.say("colour-code"); wrap: word-wrap; }
+                field := LineEdit {
+                    text: Start.hex;
+                    accepted => { if Start.custom(self.text) { picker.close(); } }
+                }
+                Button {
+                    text: Start.say("apply");
+                    clicked => { if Start.custom(field.text) { picker.close(); } }
+                }
+            }
+        }
         cancel => { Start.restore-accent(); names.focus(); }
-        confirm => { if Start.accent == 10 { Start.choose-accent(10); } else { names.focus(); } }
-        function pick(i: int) { self.remember(); self.focus(); Start.choose-accent(i); }
+        confirm => { if Start.accent == 10 { self.choose(10); } else { names.focus(); } }
+        function pick(i: int) { self.remember(); self.focus(); self.choose(i); }
 
         Label {
             x: 0;
             y: colours.split && !root.settings ? colours.pitch + 2px : 0px;
             height: colours.split ? root.line-height : parent.height;
-            text: @tr("Colour"); font-size: 15 * root.u; color: root.dim;
+            text: Start.say("colour"); font-size: 15 * root.u; color: root.dim;
         }
         for dye[i] in [Start.original, #203968, #006c71, #396744, #f7cc46, #b34929, #a12639, #79365e, #654d97]: Radio {
             x: colours.start + i * colours.pitch;
             y: root.settings ? root.line-height + 1px : colours.split ? 1px : (parent.height - self.height) / 2;
             width: colours.pitch; height: self.width;
-            name: @tr("{}, {} of {}", colours.labels[i], i + 1, colours.count);
+            name: colours.labels[i] + ", " + (i + 1) + Start.say("of") + colours.count;
             selected: Start.accent == i;
             picked => { colours.pick(i); }
             Rectangle {
@@ -346,7 +372,7 @@ export component Looks inherits Rectangle {
             for i in [9, 10]: Radio {
                 x: (i - 9) * self.width;
                 width: parent.width / 2;
-                name: @tr("{}, {} of {}", colours.labels[i], i + 1, colours.count) + (self.selected ? " " + Start.hex : "");
+                name: colours.labels[i] + ", " + (i + 1) + Start.say("of") + colours.count + (self.selected ? " " + Start.hex : "");
                 selected: Start.accent == i;
                 picked => { colours.pick(i); }
                 border-width: self.selected ? 2px : 0px; border-radius: 6px; border-color: root.fine;
@@ -363,7 +389,7 @@ export component Looks inherits Rectangle {
     marks := Group {
         visible: root.settings && Start.look == 4;
         enabled: self.visible;
-        accessible-label: @tr("Clip marks");
+        accessible-label: Start.say("clip-marks");
         accessible-delegate-focus: self.current + 1;
         count: 2;
         changed has-focus => { if self.has-focus { root.reveal(true); } }
@@ -378,9 +404,9 @@ export component Looks inherits Rectangle {
         confirm => { Start.choose-slips(!Start.slips); }
         Label {
             x: 0; y: 0; height: root.line-height;
-            text: @tr("Clip marks"); color: root.ink; font-size: 15 * root.u;
+            text: Start.say("clip-marks"); color: root.ink; font-size: 15 * root.u;
         }
-        for title[i] in [@tr("Symbols"), @tr("Paper slips")]: Radio {
+        for title[i] in [Start.say("symbols"), Start.say("paper-slips")]: Radio {
             width: min(120 * root.u, (parent.width - 8px) / 2);
             height: root.line-height;
             x: parent.width - (2 - i) * (self.width + 4px);
@@ -405,9 +431,34 @@ export component LookScreen inherits Rectangle {
     Rectangle {
         x: 2 * Theme.gap;
         width: min(parent.width - 3 * Theme.gap - 12px, 78 * Theme.gap);
-        QuietLabel { x: 0; y: Theme.gap; height: Theme.row; text: @tr("Look"); }
+        QuietLabel { x: 0; y: Theme.gap; height: Theme.row; text: Start.say("look"); }
+        modes := Group {
+            count: 3; current: Start.mode;
+            accessible-label: Start.say("mode");
+            width: min(parent.width, 242px * Theme.scale);
+            x: parent.width - self.width;
+            y: Theme.gap + (parent.width < 312px * Theme.scale ? Theme.row : 0px);
+            height: Theme.row;
+            choose(i) => { Start.choose-mode(i); }
+            cancel => { Start.back(); }
+            for title[i] in [Start.say("system"), Start.say("light"), Start.say("dark")]: Radio {
+                x: i * self.width;
+                width: parent.width / 3;
+                name: title;
+                selected: Start.mode == i;
+                picked => { modes.focus(); modes.choose(i); }
+                border-width: self.selected && modes.has-focus ? 2px : 0px;
+                border-color: Theme.focus;
+                Label {
+                    text: title;
+                    font-weight: parent.selected ? 600 : 400;
+                    color: parent.selected ? Theme.focus : Theme.quiet;
+                    horizontal-alignment: center;
+                }
+            }
+        }
         page := Flickable {
-            y: Theme.row + Theme.gap;
+            y: modes.y + modes.height;
             height: parent.height - self.y;
             content-width: self.width;
             content-height: max(self.height, looks.minimum);

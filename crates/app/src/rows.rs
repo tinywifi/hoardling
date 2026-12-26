@@ -140,6 +140,21 @@ impl Rows {
         self.state.borrow().rows.get(at).cloned()
     }
 
+    pub fn all(&self) -> Vec<Row> {
+        self.state.borrow().rows.clone()
+    }
+
+    /// Changes the rows of these clips.
+    pub fn change(&self, ids: &[ClipId], change: impl Fn(&mut Row)) {
+        for id in ids {
+            let Some(at) = self.position(*id) else {
+                continue;
+            };
+            change(&mut self.state.borrow_mut().rows[at]);
+            self.make_again(vec![at]);
+        }
+    }
+
     pub fn id(&self, at: usize) -> Option<ClipId> {
         self.state.borrow().rows.get(at).map(|row| row.id)
     }
@@ -409,7 +424,8 @@ impl State {
             Some(first_letters(&next, LONGEST_LINE).to_string())
         };
         for next in std::iter::from_fn(&mut next).take(lines - 1) {
-            line = line + "\n" + &next;
+            line.push('\n');
+            line.push_str(&next);
         }
         shown.line = line.into();
         if let Some(head) = head.filter(|_| shows_more) {
@@ -472,7 +488,7 @@ fn left_over(more: &str, shown: usize) -> String {
     }
 }
 
-fn slips(text: &str) -> Vec<SlipLine> {
+pub(crate) fn slips(text: &str) -> Vec<SlipLine> {
     let measure = |line: &str| {
         let line = line.trim_end();
         let words = line.trim_start();
