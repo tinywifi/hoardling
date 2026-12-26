@@ -475,6 +475,20 @@ fn key_typing(c: char, layout: Option<&Layout>) -> Option<u16> {
     code.and_then(|code| u16::try_from(code).ok())
 }
 
+/// What the key types that has this sign on a US keyboard. Main thread only. A layout that was switched on
+/// while our window is open counts from the next time.
+pub(crate) fn printed(key: char) -> Option<char> {
+    if lock_layout().is_none() {
+        refresh_layout();
+    }
+    sign_at(key, lock_layout().as_ref()?)
+}
+
+fn sign_at(key: char, layout: &Layout) -> Option<char> {
+    let place = US_KEYS.chars().position(|sign| sign == key)?;
+    layout[place]
+}
+
 fn own_pid() -> Pid {
     std::process::id() as Pid
 }
@@ -1127,6 +1141,8 @@ mod tests {
         // and there is none for punctuation.
         assert_eq!(key_typing('1', Some(&dvorak)), Some(18));
         assert_eq!(key_typing(';', Some(&dvorak)), None);
+        assert_eq!(sign_at('.', &dvorak), Some('v'));
+        assert_eq!(sign_at('v', &dvorak), None);
     }
 
     #[test]

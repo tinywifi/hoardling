@@ -4,7 +4,7 @@ use crate::lang::Lang;
 use crate::settings::Settings;
 use crate::settings_view;
 use hoardling_core::ClipId;
-use hoardling_sys::{Error, HotkeyProblem};
+use hoardling_sys::{Error, HotkeyProblem, keyboard};
 
 /// What a hotkey does. Copy buffers are commands, as in `buffer-copy:2`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,10 +355,12 @@ impl Hotkeys {
         if let Some(holder) = holder
             && !replace
         {
-            return Err(Refusal::Used {
-                keys: self.names.of(&chord),
-                holder,
-            });
+            let keys = match slot {
+                // They go by the sign and not by the place there.
+                Slot::Window(_) if cfg!(target_os = "macos") => name(&chord, |_| None),
+                _ => self.names.of(&chord),
+            };
+            return Err(Refusal::Used { keys, holder });
         }
         lost.extend(window.into_iter().map(Slot::Window));
 
@@ -911,6 +913,25 @@ pub fn name(chord: &str, printed: impl Fn(&str) -> Option<char>) -> String {
         name.push(shown);
     }
     name
+}
+
+/// The sign on the key of a hotkey, for [`name`]. Only on the thread of the window.
+pub fn printed(key: &str) -> Option<char> {
+    let sign = key.chars().next()?;
+    let mut punctuation = PUNCTUATION.iter();
+    let code = punctuation.find(|(_, name, _)| *name == key);
+    // The code of a letter is the letter.
+    let code = code.map_or(sign as u16, |(.., code)| *code);
+    keyboard::printed(sign.to_ascii_lowercase(), code)
+}
+
+/// The same for a key of the window, which has its sign as its name on macOS.
+pub fn printed_in_window(key: &str) -> Option<char> {
+    if cfg!(target_os = "macos") {
+        None
+    } else {
+        printed(key)
+    }
 }
 
 #[cfg(test)]

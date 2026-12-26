@@ -55,7 +55,7 @@ impl Listing<'_> {
     fn global_row(&self, target: &Target, help: Help) -> KeyRow {
         let id = row_id(&Slot::Hotkey(target.clone()));
         let keys = self.table.keys(target);
-        let shown = keys.map(|keys| keys_name(keys, self.lang));
+        let shown = keys.map(|keys| keys_name(&id, keys, self.lang));
         let problem = self.problems.iter().find(|p| p.target == *target);
         // A warning comes from the key itself, so it is still there after any change.
         let warning = keys.and_then(|keys| keymap::global_hotkey(keys).ok()?.warning);
@@ -94,7 +94,7 @@ impl Listing<'_> {
         let holder = self.table.holder(chord).cloned();
         let holder = holder.or_else(|| Some(Target::Command(other?.into())))?;
         let holder = hotkeys::holder_name(&holder, self.lang, &title);
-        let keys = keys_name(chord, self.lang);
+        let keys = keys_name("window/", chord, self.lang);
         let values = [("keys", keys.as_str()), ("holder", &holder)];
         Some(self.lang.say("keys.used-here", &values))
     }
@@ -108,7 +108,7 @@ impl Listing<'_> {
         // Keys that `bind` would not take are not in the map, so this needs no look at them.
         let warned =
             keymap::window_warning(id, chord).map(|warning| hotkey_warning(warning, self.lang));
-        let shown = (!is_bare).then(|| keys_name(chord, self.lang));
+        let shown = (!is_bare).then(|| keys_name(&row_id, chord, self.lang));
         KeyRow {
             broken: used.is_some(),
             note: used
@@ -203,9 +203,14 @@ fn title_in(own: &[Owner], target: &Target) -> Option<String> {
     (!owner.title.is_empty()).then(|| owner.title.clone())
 }
 
-/// What a person reads for keys as they are held.
-fn keys_name(keys: &str, lang: &Lang) -> String {
-    hotkeys::localized(&hotkeys::name(keys, |_| None), lang)
+/// What a person reads for the keys of a row, or for those that are held in its recorder.
+fn keys_name(row: &str, keys: &str, lang: &Lang) -> String {
+    let name = if row.starts_with("window/") {
+        hotkeys::name(keys, hotkeys::printed_in_window)
+    } else {
+        hotkeys::name(keys, hotkeys::printed)
+    };
+    hotkeys::localized(&name, lang)
 }
 
 /// The other ways to open the window.
@@ -363,7 +368,7 @@ impl Keys {
         let rows = self.listed(view, "");
         let gained = rows.iter().find(|row| row.id == id);
         let command = gained.map_or("", |row| row.help.label.as_str());
-        let keys = keys_name(keys, &lang);
+        let keys = keys_name(id, keys, &lang);
         let mut notes = self.notes.borrow_mut();
         notes.remove(id);
         for slot in lost {
@@ -474,7 +479,7 @@ impl Keys {
                     (press.meta, "Cmd"),
                 ];
                 let held: Vec<_> = held.iter().filter(|h| h.0).map(|h| h.1).collect();
-                list.set_pressed(keys_name(&held.join("+"), &lang).into());
+                list.set_pressed(keys_name(&id, &held.join("+"), &lang).into());
             }
             return;
         };
@@ -493,7 +498,7 @@ impl Keys {
         list.set_message(how(&id, &lang).into());
         match recorded {
             Ok(recorded) => {
-                list.set_pressed(keys_name(&recorded.chord, &lang).into());
+                list.set_pressed(keys_name(&id, &recorded.chord, &lang).into());
                 if let Some(warning) = recorded.warning {
                     list.set_message(hotkey_warning(warning, &lang).into());
                 }

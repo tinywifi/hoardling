@@ -25,7 +25,6 @@ pub struct Owner {
     pub keys: String,
 }
 
-#[derive(Default)]
 pub(super) struct SystemKeys {
     table: RefCell<Hotkeys>,
     /// As the history had them last. They stay while it is closed.
@@ -36,6 +35,18 @@ pub(super) struct SystemKeys {
     win_v: RefCell<WinV>,
     /// What the person knows about those that do not work.
     told: RefCell<Vec<String>>,
+}
+
+impl Default for SystemKeys {
+    fn default() -> SystemKeys {
+        SystemKeys {
+            table: RefCell::new(Hotkeys::new(hotkeys::printed)),
+            owners: RefCell::default(),
+            changes: Cell::default(),
+            win_v: RefCell::default(),
+            told: RefCell::default(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -461,7 +472,8 @@ fn fault(problem: &Problem, wanted: &[(Target, String)], lang: &Lang) -> HotkeyF
         // Of two for one command it is the second that does not work.
         _ => {
             let own = wanted.iter().rfind(|(target, _)| *target == problem.target);
-            let name = |keys: &str| hotkeys::localized(&hotkeys::name(keys, |_| None), lang);
+            let name =
+                |keys: &str| hotkeys::localized(&hotkeys::name(keys, hotkeys::printed), lang);
             own.map(|(_, keys)| name(keys)).unwrap_or_default()
         }
     };

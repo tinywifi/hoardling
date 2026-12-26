@@ -2,6 +2,7 @@ use super::{Head, News, Page};
 use crate::commands::{self, Here};
 use crate::direction::is_rtl;
 use crate::help::{self, Cost};
+use crate::hotkeys::printed_in_window;
 use crate::lang::Lang;
 use crate::palette::{self, Applies, Palette};
 use crate::view::View;
@@ -37,7 +38,7 @@ impl Commands {
             _ => commands::find(id).map_or(Applies::No, |c| (c.applies)(view, &self.here)),
         };
         let keys = view.settings().keys;
-        let palette = Palette::new(&view.lang(), &keys, |_| None, applies);
+        let palette = Palette::new(&view.lang(), &keys, printed_in_window, applies);
         self.palette.replace(Some(palette));
     }
 
