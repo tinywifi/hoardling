@@ -13,12 +13,10 @@ use hoardling::settings::{OutsideEditor, Settings};
 use hoardling::worker::Job;
 use hoardling::{Compare, Editor, EditorAct, Frame, Qr, Screen};
 use hoardling_core::{Capture, Row, Store};
-use i_slint_backend_testing::mock_elapsed_time;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model};
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::Duration;
 
 const NOT_SAVED: &str = "The text you changed is not saved yet, and Hoardling keeps it only until it quits. Edit the clip again to save it.";
 const CTRL: &str = if cfg!(target_os = "macos") {
@@ -663,7 +661,9 @@ fn an_administrator_opens_no_other_program() {
 #[cfg(unix)]
 mod outside {
     use super::*;
+    use i_slint_backend_testing::mock_elapsed_time;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     /// A program that gets the file as `$1`.
