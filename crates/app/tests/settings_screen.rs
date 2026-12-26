@@ -899,10 +899,13 @@ fn a_click_does_not_move_the_page() {
     fixture.go_to("pasting");
     let bottom = fixture.page().y + fixture.page().height;
     let top = || area(&fixture.by_id("SettingsScreen::rows")[0]).y;
-    // One whose label is cut off by the lower edge.
+    // One that can be turned and whose label is cut off by the lower edge.
     let cut = || {
         let switches = fixture.by_role(AccessibleRole::Switch);
-        let mut switches = switches.iter().map(area);
+        let free = switches
+            .iter()
+            .filter(|s| s.accessible_enabled() != Some(false));
+        let mut switches = free.map(area);
         switches.find(|s| s.y + 18.0 < bottom && s.y + 23.0 > bottom)
     };
     for _ in 0..200 {
@@ -915,7 +918,11 @@ fn a_click_does_not_move_the_page() {
     let start = top();
     let before = fixture.settings();
     fixture.click(last.x + last.width - 20.0, last.y + 14.0);
-    assert!(fixture.settings() != before);
+    let focus = fixture.focus();
+    assert!(
+        fixture.settings() != before,
+        "{last:?} above {bottom}, focus on {focus:?}"
+    );
     assert_eq!(fixture.kind(), SettingKind::Switch);
     wait(500);
     assert!((top() - start).abs() < 0.5, "{} {start}", top());
