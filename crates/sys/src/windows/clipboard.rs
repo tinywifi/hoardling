@@ -404,8 +404,9 @@ pub(super) fn find(
 
 /// See `Clipboard::text`.
 pub fn text(most: usize) -> Result<Option<String>, Error> {
-    // Two bytes for every letter, and most letters are one byte for us.
-    let limit = most.saturating_mul(2);
+    // Two bytes for every letter, and most letters are one byte for us. There is also the zero at the
+    // end, and Windows may round the size up. What is too long all the same is found below.
+    let limit = most.saturating_mul(2).saturating_add(16);
     for _ in 0..NEWER_COPIES {
         let sequence = sequence();
         // SAFETY: plain query.
