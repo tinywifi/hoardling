@@ -5,8 +5,9 @@ mod desk;
 
 use desk::*;
 use hoardling::cli::Command;
+use hoardling::hotkeys::Press;
 use hoardling::opening::FILE;
-use hoardling::settings::{Look, OpenAt, Settings};
+use hoardling::settings::{HotkeyAgain, Look, OpenAt, Settings};
 use hoardling::view::View;
 use hoardling::{MainWindow, Screen};
 use hoardling_core::Store;
@@ -398,4 +399,75 @@ fn on_top_counts_for_the_open_window_and_leaves_the_keyboard_alone() {
     app.view.close();
     app.view.on_event(HOTKEY);
     assert_eq!(app.fake.is_on_top(), Some(true));
+}
+
+fn stepping(look: Look, hotkey: &str) -> App {
+    with_two_clips(Settings {
+        look,
+        hotkey: hotkey.into(),
+        hotkey_again: HotkeyAgain::Next,
+        ..Settings::default()
+    })
+}
+
+/// The key with Alt and Shift.
+fn press_with_shift(app: &App, code: &str) {
+    let press = Press {
+        code,
+        alt: true,
+        shift: true,
+        ..Press::default()
+    };
+    app.hold(Key::Alt);
+    app.hold(Key::Shift);
+    app.view.on_press(press, false);
+    app.press('V');
+    for key in [Key::Alt, Key::Shift] {
+        let text = key.into();
+        let window = app.window();
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+}
+
+#[test]
+fn the_hotkey_steps_through_the_clips_and_shift_goes_back() {
+    for look in [Look::Menu, Look::Still] {
+        let app = stepping(look, "Alt+V");
+        for line in ["one", "one"] {
+            app.view.on_event(HOTKEY);
+            settle();
+            assert_eq!(app.selected_line(), line, "{}", look.name());
+        }
+        press_with_shift(&app, "KeyV");
+        assert_eq!(app.selected_line(), "two", "{}", look.name());
+        assert_eq!(app.window().get_query(), "");
+        app.press(Key::Escape);
+        assert!(!app.view.is_open());
+    }
+}
+
+#[test]
+fn shift_goes_back_only_with_the_hotkey_and_the_choice() {
+    let app = stepping(Look::Menu, "Alt+V");
+    app.select(1);
+    press_with_shift(&app, "KeyB");
+    assert_eq!(app.selected_line(), "one");
+    app.view.change_settings(Settings {
+        look: Look::Menu,
+        hotkey: "Alt+V".into(),
+        ..Settings::default()
+    });
+    press_with_shift(&app, "KeyV");
+    assert_eq!(app.selected_line(), "one");
+}
+
+#[test]
+fn the_hotkey_closes_other_screens_even_if_it_steps() {
+    let app = stepping(Look::Menu, "Alt+V");
+    app.press('>');
+    app.until("the commands", |app| app.view.shown() == Screen::Commands);
+    app.view.on_event(HOTKEY);
+    assert!(!app.view.is_open());
 }

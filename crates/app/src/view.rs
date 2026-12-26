@@ -7,9 +7,9 @@ use crate::groups_view::{self, Groups, Pick, Target};
 use crate::hands;
 use crate::health::{self, Health, HotkeyFault, NotSaved, Unlogged};
 use crate::help;
-use crate::hotkeys::Press;
+use crate::hotkeys::{Press, window_chord};
 use crate::instance::{Answer, wait_for_the_end};
-use crate::keymap::readable;
+use crate::keymap::{global_hotkey, readable};
 use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
 use crate::listing::{self, Listing, MOST_ROWS, Wanted};
@@ -22,7 +22,7 @@ use crate::recording::Recording;
 use crate::rows::{Rows, Shows, Style, app_name, pixels, source_name, when};
 use crate::screens::commands::Choice;
 use crate::screens::{self, Head, News, Page};
-use crate::settings::{self, Loaded, OpenAt, Settings};
+use crate::settings::{self, HotkeyAgain, Loaded, OpenAt, Settings};
 use crate::settings_view::{State, section_of, sections};
 use crate::shape;
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
@@ -712,13 +712,39 @@ impl View {
             Event::ClipboardChanged => self.clipboard.read(),
             Event::Hotkey(id) if self.record_hotkey(id) => {}
             Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() && !self.behind.get() => {
-                self.close();
+                let again = self.loaded.borrow().settings.hotkey_again;
+                if again != HotkeyAgain::Next || !self.step(true) {
+                    self.close();
+                }
             }
             Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
             Event::Hotkey(_) => {}
             Event::TrayPause => self.switch_pause(),
             Event::TrayQuit => self.quit(),
         }
+    }
+
+    /// On to the next older clip, or back. `false` while another screen is in front of the clips.
+    fn step(self: &Rc<Self>, on: bool) -> bool {
+        let Some(window) = self.window().filter(|_| self.shown() == Screen::Clips) else {
+            return false;
+        };
+        let upwards = on == window.global::<Clips>().get_newest_at_bottom();
+        self.run(if upwards { "up" } else { "down" }, false)
+    }
+
+    /// The system does not take the hotkey with Shift, so that comes here like any other key.
+    fn steps_back(&self, press: Press) -> bool {
+        let settings = &self.loaded.borrow().settings;
+        if settings.hotkey_again != HotkeyAgain::Next || !press.shift {
+            return false;
+        }
+        let chord = window_chord(Press {
+            shift: false,
+            ..press
+        });
+        let is_it = |keys: &str| global_hotkey(keys).ok().map(|hotkey| hotkey.chord) == chord;
+        chord.is_some() && (is_it(&settings.hotkey) || settings.win_v && is_it("Win+V"))
     }
 
     pub fn is_paused(&self) -> bool {
@@ -1679,7 +1705,8 @@ impl View {
                 .map(str::to_string)
         };
         let Some(id) = command else {
-            return self.type_in_search(text, held);
+            let back = pressed.is_some_and(|p| self.steps_back(p.press())) && self.step(false);
+            return back || self.type_in_search(text, held);
         };
         repeated && !MOVES.contains(&id.as_str())
             || self.run(&id, repeated)
