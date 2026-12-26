@@ -133,6 +133,8 @@ export global Settings {
     callback run(command: string);
     // The notice leads somewhere, and somebody goes there.
     callback noticed();
+    // The focus is on another control or line, or Esc does something else there now.
+    callback moved();
 
     // The rest is between the components below.
     // The line that the keys work on in the list in focus.
@@ -988,6 +990,7 @@ export component SettingsScreen inherits Rectangle {
     property <int> last-id;
     property <int> moves: Describe.moves;
     property <int> entry: Settings.entry;
+    property <SettingInFocus> focused: Settings.focused;
     property <int> asks: Settings.asks;
     property <SettingPlace> arrived: Settings.arrived;
     property <SettingPlace> refused: Settings.refused;
@@ -1069,7 +1072,9 @@ export component SettingsScreen inherits Rectangle {
             Settings.refused = { height: 0px };
         }
     }
+    changed focused => { Settings.moved(); }
     changed entry => {
+        Settings.moved();
         if root.holds-focus() {
             root.reveal-focus();
         }

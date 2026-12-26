@@ -10,11 +10,13 @@ use crate::instance::{Answer, wait_for_the_end};
 use crate::keymap::readable;
 use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
+use crate::limits;
 use crate::log;
 use crate::palette::{Applies, MOST_RECENT};
 use crate::preview::{Content, Preview};
 use crate::recording::Recording;
 use crate::screens::commands::Choice;
+use crate::screens::settings::{Lasting, count as count_limits, refresh as refresh_settings};
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, Unsaved, keep_old_limits, section_of, sections};
@@ -25,6 +27,7 @@ use crate::{
     Screen, Theme,
 };
 use hoardling_core::{ClipId, Kind, Row, Store};
+use hoardling_sys::autostart;
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, double_click_time, front, session_end,
@@ -44,7 +47,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
-use std::{io, mem};
+use std::{io, mem, thread};
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -198,12 +201,13 @@ pub struct Gate {
 /// Connects the window, the worker and the system. It belongs to the UI thread, and nothing in
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
-    platform: Box<dyn Platform>,
-    post: Rc<dyn Fn(Call)>,
+    pub(crate) platform: Box<dyn Platform>,
+    pub(crate) post: Arc<dyn Fn(Call) + Send + Sync>,
     /// Where the settings are saved.
-    dir: PathBuf,
-    loaded: RefCell<Loaded>,
+    pub(crate) dir: PathBuf,
+    pub(crate) loaded: RefCell<Loaded>,
     unsaved: Cell<Unsaved>,
+    pub(crate) settings_screen: Lasting,
     lang: RefCell<Arc<Lang>>,
     gate: Arc<Gate>,
     jobs: Sender<Job>,
@@ -307,11 +311,13 @@ impl View {
     pub fn new(
         dir: &Path,
         store: Store,
-        loaded: Loaded,
+        mut loaded: Loaded,
         platform: Box<dyn Platform>,
-        post: impl Fn(Call) + Clone + Send + 'static,
+        post: impl Fn(Call) + Clone + Send + Sync + 'static,
     ) -> io::Result<Rc<View>> {
         let lang = language(&loaded.settings);
+        let held = limits::check(dir, &mut loaded.settings, &lang);
+        limits::keep(dir, &loaded.settings);
         let recording = Arc::new(Recording::new(&loaded, lang.clone()));
         let problem = recording.problem();
         let (answer, later) = (post.clone(), post.clone());
@@ -326,7 +332,7 @@ impl View {
         let clipboard = clipboard::spawn(platform.clipboard(), recording, jobs.clone(), done)?;
         let view = Rc::new(View {
             platform,
-            post: Rc::new(later),
+            post: Arc::new(later),
             dir: dir.to_path_buf(),
             gate: Arc::new(Gate {
                 control_on: AtomicBool::new(loaded.settings.command_line),
@@ -334,6 +340,7 @@ impl View {
             }),
             loaded: RefCell::new(loaded),
             unsaved: Cell::default(),
+            settings_screen: Lasting::with(held),
             lang: RefCell::new(lang),
             jobs,
             clipboard,
@@ -372,6 +379,7 @@ impl View {
             permission: Cell::new(Permission::NotNeeded),
         });
         view.start(problem);
+        count_limits(&view);
         Ok(view)
     }
 
@@ -444,6 +452,7 @@ impl View {
             (old, saved)
         };
         self.unsaved.set(unsaved);
+        limits::keep(&self.dir, &settings);
         if let Err(e) = &saved {
             let said = unsaved.sentence(&self.lang()).unwrap_or_default();
             self.tell(&format!("{said} {}", sentence(&e.to_string())));
@@ -457,12 +466,7 @@ impl View {
         self.follow_rules();
         self.follow_keys(&old, &settings);
         if settings.autostart != old.autostart {
-            // The person has decided, so it does not matter what is there.
-            self.on_login_entry(Ok(if settings.autostart {
-                LoginEntry::Missing
-            } else {
-                LoginEntry::Current
-            }));
+            self.switch_login_entry(settings.autostart);
         }
         if let Some(window) = &*self.window.borrow() {
             dress(window, &settings);
@@ -623,22 +627,49 @@ impl View {
         }
     }
 
-    /// Puts the entry for the start at login right, once at each start. `found` is what
-    /// `autostart::current` answers, which can take long and so is asked on another thread. Not for
-    /// settings that could not be read.
-    pub fn on_login_entry(&self, found: Result<LoginEntry, Error>) {
-        let wanted = self.loaded.borrow().settings.autostart;
-        let checked = check_login_entry(wanted, found, |on| self.platform.set_autostart(on));
-        if let Some((what, why)) = checked.failed {
-            self.tell(&format!("{what} {}", sentence(&why)));
+    /// The person has decided, so it does not matter what is there.
+    pub(crate) fn switch_login_entry(self: &Rc<Self>, on: bool) {
+        self.on_login_entry(Ok(if on {
+            LoginEntry::Missing
+        } else {
+            LoginEntry::Current
+        }));
+    }
+
+    /// Puts the entry for the start at login right, once at each start and after it was switched on. Not
+    /// for settings that could not be read.
+    pub fn look_at_login_entry(&self) {
+        let post = self.post.clone();
+        // It can wait for a server that does not answer.
+        let asked = thread::Builder::new()
+            .name("login entry".into())
+            .spawn(move || {
+                let found = autostart::current();
+                post(Box::new(|view| view.on_login_entry(found)));
+            });
+        if let Err(e) = asked {
+            self.tell(&format!("The start at login could not be checked: {e}."));
         }
     }
 
+    /// `found` is what `autostart::current` answers.
+    pub fn on_login_entry(self: &Rc<Self>, found: Result<LoginEntry, Error>) {
+        let wanted = self.loaded.borrow().settings.autostart;
+        let checked = check_login_entry(wanted, found, |on| self.platform.set_autostart(on));
+        if let Some((what, why)) = &checked.failed {
+            self.tell(&format!("{what} {}", sentence(why)));
+        }
+        self.settings_screen.login.replace(Some(checked));
+        refresh_settings(self);
+    }
+
     fn take_win_v(&self) -> Result<(), Error> {
-        if self.platform.take_win_v()? {
+        let is_ours = self.platform.take_win_v()?;
+        self.settings_screen.win_v_waits.set(!is_ours);
+        if is_ours {
             return self.platform.set_hotkey(WIN_V, "Win+V");
         }
-        self.tell("Win+V opens Hoardling once you have signed in to Windows again.");
+        self.tell(&self.lang().say("note.win-v-waits", &[]));
         Ok(())
     }
 
@@ -1880,7 +1911,7 @@ fn selected(window: &MainWindow) -> usize {
     usize::try_from(window.get_selected()).unwrap_or(0)
 }
 
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     format!("{}.", text.trim_end_matches('.'))
 }
 

@@ -147,6 +147,7 @@ programs-off = "Does nothing while “Let scripts start programs” is off."
 sync-off = "Does nothing while “Sync with your other computers” is off."
 nothing-cleans = "Does nothing while “Remove trackers on copy”, “Remove empty lines on copy” and “Trim line ends on copy” are off and “Replace text on copy” is empty."
 history-at = "The history is in {path}."
+win-v-waits = "Win+V opens Hoardling once you have signed in to Windows again."
 list-changed = "{setting} has changed in the meantime. Try again."
 own-screen = "{setting} is changed on its own screen."
 no-parts = "{setting} has no parts."
@@ -198,6 +199,17 @@ old-backups-stay = "The settings could not be saved, so the old number of backup
 others-unsaved = "The other changes are lost when Hoardling quits."
 change = "Change"
 details = "Details"
+answer = "Answer"
+limit-held = "“{setting}” is stricter in the settings file than it was before. The old limit stays until you have answered in the settings."
+compacting = "The history file is being compacted."
+compacted = "The history file is compacted and takes {size} now."
+exported = "The settings are now also in {path}."
+nothing-new = "The file holds the same settings as this computer."
+take-nothing = "Take over nothing"
+not-taken = "Not taken over:"
+not-known = "This version does not know: {names}"
+changed-since = "Changed in the meantime and left as they are: {settings}."
+not-chosen = "No file could be chosen: {why}."
 no-backup-folder = "No backup is made until you give the whole path of a folder."
 never-send-cut = "This list could not be read whole, so nothing is sent automatically."
 
@@ -249,6 +261,28 @@ other = "Delete them"
 [say.settings.keep-all]
 one = "Keep it"
 other = "Keep them"
+
+[say.settings.take-over]
+one = "Take over {count} setting"
+other = "Take over {count} settings"
+
+[say.settings.taken-over]
+one = "{count} setting was taken over."
+other = "{count} settings were taken over."
+
+[say.settings.key]
+section = "section"
+switch = "turn on or off"
+step = "one step"
+take = "take it"
+choose = "choose"
+change = "change"
+remove = "remove"
+add = "add"
+open = "open"
+run = "start"
+next = "next setting"
+keep = "do not change"
 
 [say.settings.hits]
 one = "{count} setting matches."

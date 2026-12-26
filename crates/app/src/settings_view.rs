@@ -186,6 +186,8 @@ pub struct Question {
     old: u32,
     value: u32,
     count: Option<Count>,
+    /// It comes from the settings file, so only an answer or a count ends it.
+    stays: bool,
 }
 
 #[derive(Clone)]
@@ -1002,11 +1004,21 @@ pub fn notice(state: State, lang: &Lang) -> Option<Notice> {
     } else if state.unread {
         let text = say("settings.unread");
         (Some(text), say("settings.details"), Leads::Status)
+    } else if let Some((id, text)) = held_limit(state.questions, lang) {
+        (Some(text), say("settings.answer"), Leads::Setting(id))
     } else {
         (None, String::new(), Leads::Nowhere)
     };
     let unsaved = state.unsaved.sentence(lang);
     joined(text.into_iter().chain(unsaved)).map(|text| Notice { text, word, leads })
+}
+
+/// The first limit out of the settings file that waits for an answer, and what to say about it.
+pub(crate) fn held_limit(questions: &[Question], lang: &Lang) -> Option<(&'static str, String)> {
+    let held = questions.iter().find(|question| question.stays)?;
+    let label = lang.label(help::entry(held.id)?);
+    let text = lang.say("settings.limit-held", &[("setting", label)]);
+    Some((held.id, text))
 }
 
 // Keys of the language table. Each note names other settings by their labels.
@@ -1152,13 +1164,15 @@ pub fn change_or_ask(
             part,
             value,
             count: None,
+            stays: false,
         });
         return Ok(None);
     }
     Ok(Some(changed))
 }
 
-/// Ends a question. After a yes the changed settings come back.
+/// Ends a question. After a yes the changed settings come back, and after a no the old ones if the
+/// settings file has another limit.
 pub fn answer(
     settings: &Settings,
     questions: &mut Vec<Question>,
@@ -1169,14 +1183,28 @@ pub fn answer(
 ) -> Option<Settings> {
     let at = questions.iter().position(|q| q.is(id, part))?;
     let question = questions.remove(at);
-    delete.then(|| question.taken(settings, lang))
+    match delete {
+        true => Some(question.taken(settings, lang)),
+        false => question.stays.then(|| settings.clone()),
+    }
+}
+
+/// The person has left the questions, and the old limits stay. If the numbers are on their way, one
+/// without its number waits for it: it may delete nothing, and then it needs no yes.
+pub(crate) fn leave_questions(questions: &mut Vec<Question>, are_counted: bool) {
+    let has_number = |q: &Question| q.count.as_ref().is_some_and(|count| count.lost.is_some());
+    questions.retain(|q| q.stays || are_counted && !has_number(q));
+}
+
+/// A yes could loosen a limit that was set elsewhere in the meantime.
+pub(crate) fn drop_outdated(settings: &Settings, questions: &mut Vec<Question>) {
+    questions.retain(|q| in_force(settings, q.id, &q.part) == q.old);
 }
 
 /// What has to be counted, for `counted`. To be asked after every new question and after every change
 /// of the settings, because another limit can change the number. Each comes only once.
 pub fn to_count(settings: &Settings, questions: &mut Vec<Question>, lang: &Lang) -> Vec<ToCount> {
-    // A yes could loosen a limit that was set elsewhere in the meantime.
-    questions.retain(|q| in_force(settings, q.id, &q.part) == q.old);
+    drop_outdated(settings, questions);
     let mut wanted = Vec::new();
     for question in questions {
         let taken = question.taken(settings, lang);
@@ -1294,6 +1322,36 @@ pub(crate) fn keep_old_limits(old: &Settings, settings: &mut Settings) -> Unsave
         settings.scheduled_backup.keep = old.scheduled_backup.keep;
     }
     unsaved
+}
+
+/// For settings out of a file that anybody can have changed or lost since the limits of `last` were in
+/// force. Those that are stricter go back to them and ask.
+pub(crate) fn hold_back(last: &Settings, settings: &mut Settings, lang: &Lang) -> Vec<Question> {
+    let wanted = settings.clone();
+    keep_old_limits(last, settings);
+    let mut questions = Vec::new();
+    for (id, part) in [
+        ("kind-limits", "image"),
+        ("kind-limits", "files"),
+        ("kind-limits", "other"),
+        ("max-age-days", ""),
+        ("max-clips", ""),
+        ("max-history-mb", ""),
+        (BACKUPS, "keep"),
+    ] {
+        let value = in_force(&wanted, id, part);
+        if value == in_force(settings, id, part) {
+            continue;
+        }
+        let new = part_of(part, New::Number(value.into()));
+        if let Ok(Some(looser)) = change_or_ask(settings, &mut questions, id, new, lang) {
+            *settings = looser;
+        }
+    }
+    for question in &mut questions {
+        question.stays = true;
+    }
+    questions
 }
 
 /// Why an entry that was just added or changed cannot be used. `problems` are those of the changed

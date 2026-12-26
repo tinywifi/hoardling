@@ -9,7 +9,7 @@ use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
 use hoardling_core::{Error, Opened};
-use hoardling_sys::{autostart, notice};
+use hoardling_sys::notice;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
@@ -174,14 +174,7 @@ fn start(
     view.watch_the_front();
     // What stands in for settings that cannot be read is not what the person wants.
     if !paused {
-        // It can wait for a server that does not answer.
-        let asked = thread::Builder::new().name("login entry".into()).spawn(|| {
-            let found = autostart::current();
-            view::post(Box::new(|view| view.on_login_entry(found)));
-        });
-        if let Err(e) = asked {
-            view.tell(&format!("The start at login could not be checked: {e}."));
-        }
+        view.look_at_login_entry();
     }
     if hidden {
         view.start_hidden(notice::show);

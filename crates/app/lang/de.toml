@@ -167,6 +167,7 @@ programs-off = "Wirkt nicht, solange „Skripte dürfen Programme starten“ aus
 sync-off = "Wirkt nicht, solange „Clips synchronisieren“ ausgeschaltet ist."
 nothing-cleans = "Wirkt nicht, solange „Tracker beim Kopieren entfernen“, „Leerzeilen beim Kopieren entfernen“ und „Zeilenenden beim Kopieren säubern“ ausgeschaltet sind und „Text beim Kopieren ersetzen“ leer ist."
 history-at = "Der Verlauf liegt in {path}."
+win-v-waits = "Win+V öffnet Hoardling, sobald Sie sich wieder bei Windows angemeldet haben."
 list-changed = "{setting}: Das hat sich inzwischen geändert. Versuchen Sie es noch einmal."
 own-screen = "{setting}: Das wird in einer eigenen Ansicht geändert."
 no-parts = "{setting} hat keine Teile."
@@ -218,6 +219,17 @@ old-backups-stay = "Die Einstellungen konnten nicht gespeichert werden. Deshalb 
 others-unsaved = "Die anderen Änderungen gehen verloren, wenn Hoardling beendet wird."
 change = "Ändern"
 details = "Einzelheiten"
+answer = "Antworten"
+limit-held = "„{setting}“ ist in der Einstellungsdatei strenger als bisher. Die alte Grenze bleibt, bis Sie in den Einstellungen geantwortet haben."
+compacting = "Die Verlaufsdatei wird verkleinert."
+compacted = "Die Verlaufsdatei ist verkleinert und braucht jetzt {size}."
+exported = "Die Einstellungen stehen jetzt auch in {path}."
+nothing-new = "In der Datei stehen dieselben Einstellungen wie auf diesem Computer."
+take-nothing = "Nichts übernehmen"
+not-taken = "Nicht übernommen:"
+not-known = "Diese Version kennt nicht: {names}"
+changed-since = "In der Zwischenzeit geändert und so gelassen: {settings}."
+not-chosen = "Es konnte keine Datei gewählt werden: {why}."
 no-backup-folder = "Es entsteht keine Sicherung, bis Sie den vollständigen Pfad eines Ordners angeben."
 never-send-cut = "Diese Liste konnte nicht vollständig gelesen werden, deshalb wird nichts automatisch gesendet."
 
@@ -269,6 +281,28 @@ other = "Löschen"
 [say.settings.keep-all]
 one = "Behalten"
 other = "Behalten"
+
+[say.settings.take-over]
+one = "{count} Einstellung übernehmen"
+other = "{count} Einstellungen übernehmen"
+
+[say.settings.taken-over]
+one = "{count} Einstellung wurde übernommen."
+other = "{count} Einstellungen wurden übernommen."
+
+[say.settings.key]
+section = "Bereich"
+switch = "ein- oder ausschalten"
+step = "ein Schritt"
+take = "übernehmen"
+choose = "wählen"
+change = "ändern"
+remove = "entfernen"
+add = "hinzufügen"
+open = "öffnen"
+run = "starten"
+next = "weiter"
+keep = "nicht ändern"
 
 [say.settings.hits]
 one = "{count} Einstellung passt."
