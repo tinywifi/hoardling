@@ -2600,6 +2600,24 @@ mod tests {
         assert!(opens, "{said:?} {:?}", files_in(dir.path()).keys());
     }
 
+    #[test]
+    fn a_panic_within_a_piece_of_work_leaves_a_store_that_goes_on() {
+        for encrypted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = open_any(&lay_out(&after_a_crash(encrypted), dir.path()));
+            let work = std::panic::AssertUnwindSafe(|| {
+                store.change(|tx| -> Result<(), Error> {
+                    tx.execute("DELETE FROM clips", [])?;
+                    std::panic::resume_unwind(Box::new(()));
+                })
+            });
+            assert!(std::panic::catch_unwind(work).is_err());
+            assert_eq!(previews(&store).len(), CLIPS);
+            store.add(&clip("after it")).unwrap();
+            assert_eq!(previews(&store).len(), CLIPS + 1);
+        }
+    }
+
     // An encrypted history that was started a moment ago, and in which clip 1 cannot be read.
     fn with_a_damaged_page(dir: &Path) -> Store {
         let path = dir.join("clips.db");

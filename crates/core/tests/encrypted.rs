@@ -1620,6 +1620,11 @@ fn what_the_other_program_does() {
         Err(Error::NeedsPassword { .. }) => {
             Store::open_with(&path, &lock::unlock(&path, PASSWORD).unwrap())
         }
+        // One that was killed while it encrypted leaves its key file.
+        Err(Error::NotEncrypted) => {
+            let _ = lock::stay_readable(&path);
+            Store::open(&path)
+        }
         opened => opened,
     };
     match &*task {
@@ -1654,6 +1659,59 @@ fn what_the_other_program_does() {
             println!("ready");
             loop {
                 std::thread::park();
+            }
+        }
+        "close" | "close after a change" => {
+            let mut opened = open().unwrap();
+            if task != "close" {
+                assert!(opened.store.encrypt(PASSWORD).refused.is_none());
+            }
+            opened.store.add(&text("a clip", 1)).unwrap();
+            let mut line = String::new();
+            println!("open now");
+            std::io::stdin().read_line(&mut line).unwrap();
+            drop(opened);
+            println!("ready");
+            std::io::stdin().read_line(&mut line).unwrap();
+            return;
+        }
+        "everything" => {
+            let me = std::process::id();
+            for i in 0..=i64::MAX {
+                let mut store = match open() {
+                    Ok(opened) => {
+                        if let Some(kept) = opened.recovered_from {
+                            println!("error: set aside as {kept:?}");
+                        }
+                        opened.store
+                    }
+                    Err(e) => {
+                        println!("error {e:?}");
+                        continue;
+                    }
+                };
+                for j in 0..3 {
+                    let clip = format!("clip {me} {i} {j}");
+                    match store.add(&text(&clip, i)) {
+                        Ok(_) => println!("added {clip}"),
+                        Err(e) => println!("error of add {e:?}"),
+                    }
+                }
+                if i % 2 == 0 {
+                    std::thread::sleep(Duration::from_millis(u64::from(me) % 40));
+                    continue;
+                }
+                let on = store.key().is_none();
+                let done = if on {
+                    store.encrypt(PASSWORD)
+                } else {
+                    store.decrypt()
+                };
+                match (done.refused, done.closed) {
+                    (None, None) => println!("turned {}", if on { "on" } else { "off" }),
+                    (refused, None) => println!("refused {refused:?}"),
+                    (refused, closed) => println!("error: closed {refused:?} {closed:?}"),
+                }
             }
         }
         _ => {}
@@ -1760,5 +1818,215 @@ fn two_that_start_at_once_share_one_new_history() {
         let left = names(dir.path());
         let logs = left.iter().filter(|name| name.ends_with("-wal"));
         assert_eq!(logs.count(), 1, "{left:?}");
+    }
+}
+
+// An answer that says damage has to mean that nothing was changed, or the caller does it twice.
+#[test]
+fn a_change_that_reports_damage_was_not_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let all: BTreeSet<i64> = ["leaf", "internal", "overflow"]
+        .iter()
+        .flat_map(|kind| pages(&path, kind).into_values().flatten())
+        .collect();
+    let (mut wrong, mut refused) = (Vec::new(), 0);
+    for page in all {
+        fs::write(&path, &sample().encrypted).unwrap();
+        damage(&path, page);
+        let Ok(opened) = Store::open_with(&path, &key(&path)) else {
+            continue;
+        };
+        let mut store = opened.store;
+        if opened.recovered_from.is_some() {
+            continue;
+        }
+        let count = |store: &Store, name: &str| {
+            let groups = store.groups().ok()?;
+            Some(groups.iter().filter(|g| g.name == name).count())
+        };
+        let done = store.add_group(None, "another").is_ok();
+        if let Some(there) = count(&store, "another")
+            && there != usize::from(done)
+        {
+            wrong.push(format!("page {page}: add_group {done}, {there} there"));
+        }
+        let done = store.add(&text("quite new", 5000));
+        let there = store
+            .recent(3, None)
+            .map(|rows| rows.iter().any(|r| r.preview == "quite new"));
+        match (&done, there) {
+            (Ok(Added::New(_)), Ok(true)) | (Err(_), Ok(false)) | (_, Err(_)) => {}
+            other => wrong.push(format!("page {page}: add {other:?}")),
+        }
+        refused += usize::from(done.is_err());
+        let deleted = store.delete(&[ClipId(300)]);
+        if let Ok(row) = store.row(ClipId(300))
+            && row.is_none() != (matches!(deleted, Ok(1)))
+        {
+            wrong.push(format!(
+                "page {page}: delete {deleted:?}, row {}",
+                row.is_some()
+            ));
+        }
+        drop(store);
+        for name in ["clips.db-wal", "clips.db-shm"] {
+            let _ = fs::remove_file(dir.path().join(name));
+        }
+    }
+    println!("{refused} adds refused");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// A crash between two of the renames of `Store::set_aside`.
+#[test]
+fn a_crash_while_an_encrypted_history_is_set_aside_by_hand_loses_nothing() {
+    let sampled = tempfile::tempdir().unwrap();
+    let source = crashed(sampled.path());
+    let whole = files_in(sampled.path());
+    for moved in 1..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        for name in whole.keys() {
+            fs::copy(source.with_file_name(name), dir.path().join(name)).unwrap();
+        }
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        for ending in ["", "-wal", ".key"].iter().take(moved) {
+            let to = dir.path().join(format!("clips.db.kept-{ms}{ending}"));
+            fs::rename(dir.path().join(format!("clips.db{ending}")), to).unwrap();
+        }
+        let said = Store::open(&path).err();
+        let wanted: Vec<_> = ["", "-wal", ".key"]
+            .iter()
+            .map(|ending| (*ending, &whole[&format!("clips.db{ending}")]))
+            .collect();
+        assert!(
+            is_aside(dir.path(), &wanted),
+            "{moved}: {said:?} {:?}",
+            names(dir.path())
+        );
+    }
+}
+
+// Adds clips, turns the encryption on and off, and is killed at any moment.
+#[test]
+#[ignore = "takes a minute"]
+fn three_that_add_and_change_and_are_killed_lose_no_clip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(Store::open(&path).unwrap());
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let start = || {
+        let mut child = other_program("everything", &path);
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let said = said.clone();
+        let reader = std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                said.lock().unwrap().push(line);
+            }
+        });
+        (child, reader)
+    };
+    let mut running: Vec<_> = (0..3).map(|_| start()).collect();
+    let seconds = std::env::var("HOARDLING_SECONDS").map_or(60, |s| s.parse().unwrap());
+    let until = std::time::Instant::now() + Duration::from_secs(seconds);
+    let (mut kills, mut n) = (0, 12345u64);
+    while std::time::Instant::now() < until {
+        n = n
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        std::thread::sleep(Duration::from_millis(200 + (n >> 33) % 1500));
+        let (mut child, reader) = running.remove(((n >> 40) % 3) as usize);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        reader.join().unwrap();
+        kills += 1;
+        running.push(start());
+    }
+    for (mut child, reader) in running {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        reader.join().unwrap();
+    }
+    let said = said.lock().unwrap();
+    let count = |word: &str| said.iter().filter(|line| line.contains(word)).count();
+    println!(
+        "{kills} kills, {} clips, on {}, off {}, refused {}",
+        count("added "),
+        count("turned on"),
+        count("turned off"),
+        count("refused")
+    );
+    let mut errors: Vec<_> = said.iter().filter(|l| l.contains("error")).collect();
+    errors.sort();
+    errors.dedup();
+    println!("{errors:#?}");
+    println!("left: {:?}", names(dir.path()));
+    if matches!(Store::open(&path), Err(Error::NotEncrypted)) {
+        lock::stay_readable(&path).unwrap();
+    }
+    let store = match Store::open(&path) {
+        Err(Error::NeedsPassword { .. }) => {
+            Store::open_with(&path, &lock::unlock(&path, PASSWORD).unwrap()).unwrap()
+        }
+        opened => opened.unwrap(),
+    };
+    assert_eq!(store.recovered_from, None);
+    let there: BTreeSet<String> = previews(&store.store, u32::MAX).into_iter().collect();
+    let missing: Vec<_> = said
+        .iter()
+        .filter_map(|line| line.split_once("added "))
+        .filter(|(_, clip)| !there.contains(*clip))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+    println!("left: {:?}", names(dir.path()));
+}
+
+// Nothing of the key is left in the memory of a program that has closed the history.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_key_is_wiped_once_the_history_is_closed() {
+    for task in ["close", "close after a change"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        if task != "close" {
+            fs::write(&path, &sample().plain).unwrap();
+            fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+        }
+        let mut child = other_program(task, &path);
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut counts = Vec::new();
+        for word in ["open now", "ready"] {
+            assert!(lines.any(|line| line.unwrap().ends_with(word)));
+            let key = *lock::unlock(&path, PASSWORD).unwrap().bytes();
+            let digits: String = key.iter().map(|b| format!("{b:02x}")).collect();
+            let maps = fs::read_to_string(format!("/proc/{}/maps", child.id())).unwrap();
+            let mut memory = fs::File::open(format!("/proc/{}/mem", child.id())).unwrap();
+            let mut count = 0;
+            for line in maps.lines().filter(|l| l.contains(" rw")) {
+                let (from, to) = line.split(' ').next().unwrap().split_once('-').unwrap();
+                let from = u64::from_str_radix(from, 16).unwrap();
+                let to = u64::from_str_radix(to, 16).unwrap();
+                let mut bytes = vec![0; (to - from) as usize];
+                memory.seek(SeekFrom::Start(from)).unwrap();
+                if memory.read_exact(&mut bytes).is_err() {
+                    continue;
+                }
+                count += bytes.windows(16).filter(|w| *w == &key[..16]).count();
+                count += bytes
+                    .windows(32)
+                    .filter(|w| *w == digits.as_bytes()[..32].as_ref())
+                    .count();
+            }
+            counts.push(count);
+            child.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+        }
+        child.wait().unwrap();
+        println!("{task}: {counts:?}");
+        assert!(counts[0] > 0, "the search finds nothing at all");
+        assert_eq!(counts[1], 0, "{task}: still there after closing");
     }
 }
