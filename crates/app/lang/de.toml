@@ -259,7 +259,7 @@ hotkey-needed-mac = "{key} wird in anderen Apps gebraucht; halten Sie dazu die C
 hotkey-copies = "Andere Apps verwenden diese Taste zum Kopieren, Ausschneiden oder Einfügen und bekommen sie dann nicht mehr."
 hotkey-altgr = "Auf vielen Tastaturen zählt AltGr als Strg+Alt, sodass sich ein Zeichen vielleicht nicht mehr tippen lässt."
 hotkey-shortcut = "Andere Apps verlieren dieses Tastenkürzel, solange Hoardling läuft."
-hotkey-field = "Das Suchfeld braucht diese Taste zum Bearbeiten und bekommt sie in Hoardling dann nicht mehr."
+hotkey-field = "In einem Textfeld bearbeitet diese Taste den Text. Hoardling führt stattdessen diesen Befehl aus."
 
 [say.settings]
 network-theme = "Wählen Sie eine lokale Farbdatei. Beim Warten auf ein Netzlaufwerk könnte das Fenster einfrieren."
@@ -449,7 +449,7 @@ label = "Als Vorlage verwenden"
 text = "Füllt beim Einfügen dieses Clips Platzhalter wie das Datum aus und fügt nur seinen Text ein. Der gespeicherte Clip bleibt, wie er ist."
 [help.restore-original]
 label = "Original zurückholen"
-text = "Ersetzt bereinigten Text durch das Original mit allen seinen Formaten."
+text = "Ersetzt bereinigten Text durch das Original mit allen seinen Formaten. Wurden mehrere Kopien zum selben Text, ist es das der letzten."
 [help.save-image]
 label = "Bild als Datei speichern"
 text = "Schreibt das Bild in eine PNG-Datei Ihrer Wahl."
@@ -1254,8 +1254,8 @@ csv = "CSV für Tabellen"
 newest = "Dies ist die neueste Sicherung, die sich öffnen lässt."
 newest-with-clips = "Dies ist die neueste Sicherung, die Clips enthält."
 before-loss = "Diese Sicherung enthält weit mehr Clips als die neueste. Sie stammt wohl aus der Zeit, bevor Clips verloren gingen."
-no-backups = "Es wurden keine Sicherungen gefunden. Wählen Sie eine andere Datei."
-none-opens = "Keine dieser Sicherungen lässt sich öffnen. Wählen Sie eine andere Datei."
+no-backups = "Es wurden keine Sicherungen gefunden. Wählen Sie einen anderen Ordner oder eine andere Datei."
+none-opens = "Keine dieser Sicherungen lässt sich öffnen. Wählen Sie einen anderen Ordner oder eine andere Datei."
 none-without-password = "Keine dieser Sicherungen lässt sich ohne Passwort öffnen. Wählen Sie eine verschlüsselte und geben Sie das Passwort ein, mit dem sie erstellt wurde."
 foreign = "Einige Dateien hier heißen wie Sicherungen, sind aber Verknüpfungen oder gehören einem anderen Konto und werden deshalb ausgelassen. Wenn eine davon von einem anderen Ihrer Computer stammt, machen Sie Ihr Konto zum Besitzer dieser Datei."
 unreadable = "lässt sich nicht öffnen"
@@ -1461,13 +1461,14 @@ lost = "Das System konnte {new} nicht einrichten, und {old} wirkt nicht mehr. St
 not-released = "{keys} konnte nicht freigegeben werden. Starten Sie Hoardling neu, um die Taste freizugeben."
 twice = "Es gibt zwei Tastenkürzel für {holder}. Nur das erste wirkt, entfernen Sie also eines."
 typing = "{keys} wird zum Schreiben gebraucht; halten Sie dazu Strg, Alt oder die Befehlstaste gedrückt."
+editing = "{keys} wird zum Schreiben gebraucht. Wählen Sie eine andere Taste."
 enter = "{keys} darf nur einfügen, kopieren oder öffnen."
 
 # Die Seite mit den Skripten.
 [say.scripts]
 change = "Ändern"
 list = "Skripte"
-empty = "Ein Skript kann einen Clip beim Kopieren, beim Einfügen oder auf Wunsch ändern, einordnen oder verwerfen. Legen Sie das Beispiel an, um eines zu sehen, und ändern Sie es nach Belieben."
+empty = "Ein Skript kann einen Clip beim Kopieren, beim Einfügen oder auf Wunsch ändern oder einordnen. Legen Sie das Beispiel an, um eines zu sehen, und ändern Sie es nach Belieben."
 off = "Skripte sind ausgeschaltet, daher läuft keines."
 run = "Ausführen"
 edit = "Bearbeiten"
@@ -1479,11 +1480,11 @@ folder-text = "Öffnet den Ordner mit Ihren Skripten."
 example = "Beispiel anlegen"
 example-text = "Schreibt ein kleines Skript in den Ordner, das Sie an einem Clip ausprobieren können."
 apply = "Clip ändern"
-apply-text = "Ändert den ausgewählten Clip so, wie hier gezeigt."
+apply-text = "Ändert den Clip so, wie die Frage es sagt."
 discard = "So lassen"
 discard-text = "Der Clip bleibt, wie er ist."
 would-change = "„{name}“ würde den Clip so ändern."
-would-drop = "„{name}“ würde den Clip verwerfen."
+would-drop = "„{name}“ würde den Clip löschen."
 no-change = "„{name}“ würde nichts ändern."
 what-text = "Text"
 what-title = "Titel"
@@ -1501,11 +1502,33 @@ without-text = "ein Clip ohne Text"
 no-clip = "Es ist kein Clip ausgewählt."
 meanwhile = "Der Clip hat sich inzwischen geändert, deshalb ist nichts geschehen."
 switched-off = "aus"
-line-endings = "Nur die Zeilenenden ändern sich."
+line-endings = "Im Text ändern sich nur die Zeilenenden."
+files-removed = "Was jetzt im Clip ist, etwa kopierte Dateien, wird entfernt."
+title-removed = "Der Titel wird entfernt."
+group-removed = "Die Gruppe wird entfernt."
+asked = "Clip: {name}"
+picture-removed = "Das Bild wird entfernt."
+nothing-left = "Im Clip bleibt nichts übrig."
+formatting-lost = "Es bleibt nur der reine Text, der Clip verliert also seine Formatierung."
+blanks = "{what}: Nur die Leerzeichen am Anfang oder Ende unterscheiden sich."
+deleted-meanwhile = "Der Clip wurde inzwischen gelöscht, deshalb ist nichts geschehen."
+example-failed = "Das Beispiel konnte nicht geschrieben werden. Prüfen Sie, ob in den Ordner der Skripte geschrieben werden kann. {error}"
 
 [say.scripts.too-many-lines]
 one = "Der Text hat zu viele Zeilen für einen Vergleich. Aus {from} Zeilen wird {count} Zeile."
 other = "Der Text hat zu viele Zeilen für einen Vergleich. Aus {from} Zeilen werden {count} Zeilen."
+
+[say.scripts.text-new-long]
+one = "Der Clip bekommt einen Text mit {count} Zeile, zu viele zum Anzeigen."
+other = "Der Clip bekommt einen Text mit {count} Zeilen, zu viele zum Anzeigen."
+
+[say.scripts.too-many-same]
+one = "Der Text hat zu viele Zeilen für einen Vergleich. Er ändert sich und behält {count} Zeile."
+other = "Der Text hat zu viele Zeilen für einen Vergleich. Er ändert sich und behält seine {count} Zeilen."
+
+[say.scripts.too-many-from-one]
+one = "Der Text hat zu viele Zeilen für einen Vergleich. Aus 1 Zeile wird {count} Zeile."
+other = "Der Text hat zu viele Zeilen für einen Vergleich. Aus 1 Zeile werden {count} Zeilen."
 
 [say.scripts.use]
 copy = "beim Kopieren"
@@ -1523,15 +1546,15 @@ demand-programs = "Läuft, wenn Sie es verlangen. Programme, die es benutzt, sta
 [say.scripts.result]
 changed = "geändert"
 unchanged = "unverändert"
-dropped = "verworfen"
+dropped = "gelöscht"
 failed = "Fehler"
 running = "Läuft"
-kept = "unverändert gelassen"
+kept = "belassen"
 
 [say.scripts.fault]
 rename = "Benennen Sie die Datei so um, dass ihr Name auf .rhai endet, nicht auf .rhai.txt."
 unreadable = "Die Datei ließ sich nicht lesen ({error}). Prüfen Sie, ob Sie sie öffnen dürfen."
-too-many = "Nur die ersten {most} Skripte laufen. Entfernen Sie einige."
+too-many = "Nur die ersten {most} eingeschalteten Skripte laufen. Schalten Sie eines aus oder entfernen Sie eines."
 too-large = "Die Datei ist größer als {most} KiB. Kürzen Sie sie."
 not-utf8 = "Die Datei ist kein UTF-8-Text. Speichern Sie sie als UTF-8."
 no-use = "Die erste Zeile muss // use: copy, // use: paste oder // use: demand lauten."
@@ -1598,6 +1621,7 @@ keep = "Abbrechen"
 keep-text = "Öffnet nichts und schreibt keine Datei."
 open = "In {program} öffnen"
 open-text = "Schreibt den Text in eine Datei, die jeder mit Zugriff darauf lesen kann, bis Sie das Bearbeiten beenden."
+not-saved = "Der geänderte Text ist noch nicht gespeichert, und Hoardling behält ihn nur bis zum Beenden. Bearbeiten Sie den Clip noch einmal, um ihn zu speichern."
 
 [say.compare]
 lines = "Zeilen beider Clips"
@@ -1611,6 +1635,7 @@ place = "Änderung {number} von {count}"
 removed = "Entfernt: {text}"
 added = "Hinzugefügt: {text}"
 changed = "Geändert: {old}. Jetzt: {new}"
+cut = "{text}, gekürzt"
 
 [say.qr]
 code = "QR-Code"
@@ -1632,6 +1657,8 @@ too-many-lines = "Die beiden Texte haben zusammen mehr als {most} Zeilen. Das si
 rough = "Der Vergleich hat zu lange gedauert. Deshalb können gleiche Zeilen als entfernt und hinzugefügt erscheinen."
 no-code = "Es gibt keinen Text, der sich als QR-Code zeigen lässt."
 loses-formatting = "Beim Speichern bleibt nur der reine Text, deshalb verliert dieser Clip seine Formatierung."
+empty = "Ein leerer Text wird nicht gespeichert, deshalb behält dieser Clip seinen bisherigen Text."
+too-large = "Ein Clip darf höchstens {most} MB groß sein, deshalb ist dieser Text noch nicht gespeichert. Kürzen Sie ihn, oder erhöhen Sie „Maximale Clipgröße“."
 
 [say.edit.found]
 one = "{count} gefunden"
@@ -1679,6 +1706,12 @@ batch-file = "Eine Batchdatei kann keine Clips bearbeiten. Wählen Sie in den Ei
 not-utf8 = "Was Sie gespeichert haben, ist kein Text in UTF-8, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als UTF-8. Ihre Datei liegt noch hier: {path}"
 not-png = "Was Sie gespeichert haben, ist kein PNG-Bild, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als PNG. Ihre Datei liegt noch hier: {path}"
 too-large = "Was Sie gespeichert haben, ist größer als die maximale Clipgröße, deshalb wurde der Clip nicht geändert. Verkleinern Sie es und speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
+not-stored = "Was Sie gespeichert haben, konnte nicht übernommen werden, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
+
+[say.external.left]
+one = "Eine Datei vom Bearbeiten in einem anderen Programm enthält Änderungen, die dem Clip fehlen, und wurde deshalb nicht gelöscht. Sie liegt hier: {files}"
+other = "{count} Dateien vom Bearbeiten in einem anderen Programm enthalten Änderungen, die den Clips fehlen, und wurden deshalb nicht gelöscht. Sie liegen hier: {files}"
+
 
 [say.unlock]
 locked = "Der Verlauf ist gesperrt. Geben Sie sein Passwort ein, um ihn zu öffnen."

@@ -757,6 +757,8 @@ export component MainWindow inherits Window {
                                 font-size: Theme.small;
                                 wrap: word-wrap;
                                 accessible-live-region: polite;
+                                // As in `FoundLabel`.
+                                changed accessible-label => { }
                             }
                         }
 

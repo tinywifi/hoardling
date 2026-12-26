@@ -118,6 +118,37 @@ impl App {
         self.view.on_event(Event::ClipboardChanged);
     }
 
+    /// This program marks what is on the clipboard as private.
+    pub fn mark(&self, program: &str) {
+        let reads = self.fake.reads();
+        self.fake.mark_private(vec![source(program)]);
+        self.view.on_event(Event::ClipboardChanged);
+        self.until("the mark is seen", |app| app.fake.reads() > reads);
+    }
+
+    /// Copies something new, and gives its text once it is listed and selected.
+    pub fn copy_secret(&self, number: u32) -> String {
+        let secret = format!("secret {number}");
+        self.copy(&secret);
+        self.until("the copy", |app| {
+            app.lines().first().is_some_and(|line| *line == secret)
+        });
+        self.select(0);
+        secret
+    }
+
+    /// The same with clips from an earlier run.
+    pub fn open_on_old(texts: &[&str]) -> App {
+        let mut store = Store::in_memory().unwrap();
+        for text in texts {
+            store.add(&capture(text)).unwrap();
+        }
+        let app = App::with(store, Settings::default());
+        app.view.on_event(HOTKEY);
+        app.until("the rows", |app| app.lines().len() == texts.len());
+        app
+    }
+
     /// Opens the window on these clips, the last one on top.
     pub fn open_with(texts: &[&str]) -> App {
         let app = App::new();

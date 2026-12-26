@@ -1963,7 +1963,11 @@ mod tests {
             was: was.to_string(),
             text: text.to_string(),
         };
-        let whole = "Give the whole path, or only the name of the program.";
+        let whole = if cfg!(target_os = "macos") {
+            "macOS tells no paths, so this never matches. Give the name or identifier of the app."
+        } else {
+            "Give the whole path, or only the name of the program."
+        };
         for new in [
             New::Added("tools/a.exe".to_string()),
             edited(1, "ok.exe", "tools/a.exe"),

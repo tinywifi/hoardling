@@ -242,8 +242,8 @@ fn in_filter_covers_subgroups() {
     assert_eq!(find(&store, "in:\"работа 1\" /word [ab]/"), all[1..]);
     assert_eq!(find(&store, "in:Inner"), all[..2]);
     assert!(find(&store, "in:nowhere").is_empty());
-    // Without a closing quote it is a name like any other.
-    assert!(find(&store, "in:\"inner").is_empty());
+    // The second quote may still be missing.
+    assert_eq!(find(&store, "in:\"inner"), all[..2]);
 }
 
 #[test]
@@ -754,7 +754,7 @@ fn copying_a_deleted_clip_again_brings_it_back() {
     let (mut store, [a, b, _]) = store_with(["a", "b", "c"]);
     store.set_title(a, Some("titled")).unwrap();
     store.delete(&[a, b]).unwrap();
-    assert_eq!(store.add(&text("a")).unwrap(), Added::Moved(a));
+    assert_eq!(store.add(&text("a")).unwrap(), Added::Restored(a));
     assert_eq!(list(&store), ["a", "c"]);
     assert_eq!(find(&store, "titled"), ["a"]);
     assert_eq!(store.undo_delete().unwrap(), Some(1));
@@ -778,6 +778,32 @@ fn a_clip_copied_again_does_not_return_to_a_removed_group() {
         assert_eq!(row(&store, a).group, None);
         purge(&mut store);
         assert_eq!(list(&store), ["a"]);
+    }
+}
+
+#[test]
+fn a_clip_copied_again_out_of_a_removed_group_is_kept_instead() {
+    for arrives in [false, true] {
+        let (mut store, [a, b, c]) = store_with(["a", "b", "c"]);
+        let [gone, there] = ["gone", "there"].map(|name| store.add_group(None, name).unwrap());
+        store.set_group(&[a], Some(gone)).unwrap();
+        store.set_group(&[b], Some(there)).unwrap();
+        store.remove_group(gone, true).unwrap();
+        store.delete(&[b, c]).unwrap();
+        for name in ["a", "b", "c"] {
+            if arrives {
+                store.add_received(&received(name), "desk").unwrap();
+            } else {
+                store.add(&text(name)).unwrap();
+            }
+        }
+        // As after a copy that is marked as private a moment later.
+        store.delete(&[a]).unwrap();
+        while store.undo_delete().unwrap().is_some() {}
+        let of = |id| (row(&store, id).group, row(&store, id).keep);
+        assert_eq!(of(a), (None, true));
+        assert_eq!(of(b), (Some(there), false));
+        assert_eq!(of(c), (None, false));
     }
 }
 
@@ -1112,7 +1138,12 @@ fn a_clip_that_arrives_again_only_moves_to_the_top() {
         }
         arrived.at = at;
         let added = store.add_received(&arrived, "desk").unwrap();
-        assert_eq!(added, Added::Moved(id));
+        let as_what = if deleted {
+            Added::Restored
+        } else {
+            Added::Moved
+        };
+        assert_eq!(added, as_what(id));
         assert_eq!(list(&store), ["see x", "b"]);
         let after = row(&store, id);
         let expected = Row {
@@ -1614,8 +1645,8 @@ fn the_same_file_list_again_asks_for_no_clean_up() {
     let list = ("text/uri-list", "file:///home/me/a.txt\r\n");
     let side = rusqlite::Connection::open(&path).unwrap();
     let asked = || -> bool {
-        side.query_row("SELECT EXISTS (SELECT 1 FROM meta)", [], |r| r.get(0))
-            .unwrap()
+        let work = "SELECT EXISTS (SELECT 1 FROM meta WHERE key <> 'marks')";
+        side.query_row(work, [], |r| r.get(0)).unwrap()
     };
     store.add(&files(&[list, ("text/plain", "one")])).unwrap();
     store.add(&files(&[list, ("text/plain", "one")])).unwrap();

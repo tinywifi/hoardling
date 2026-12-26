@@ -1,7 +1,8 @@
 # Cleaning copied text
 
 Clean-up rules change text before it is stored. The copy as it was is kept beside the
-cleaned text. Rules run in the order they are listed, each on the result of the one
+cleaned text. Copies that become the same text are one clip, which keeps the last of them as
+it was. Rules run in the order they are listed, each on the result of the one
 before, and each can be limited to one app, named the same way as in the exclude rules.
 
 ## Trackers in links

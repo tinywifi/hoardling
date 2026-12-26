@@ -295,7 +295,8 @@ pub(crate) fn from_bottom_left(
 }
 
 /// How long another app may take to say where its caret is. The rest of the
-/// 30 ms is for our own calls and for waking up late.
+/// 30 ms is for our own calls and for waking up late. On macOS the app is asked
+/// for its window before that, with the same limit.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) const PATIENCE: Duration = Duration::from_millis(20);
 
