@@ -185,6 +185,11 @@ fn start(
     view.install();
     view.watch_the_session();
     view.watch_the_front();
+    // A build without a key cannot look for newer versions.
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(key) = hoardling::update::build_key() {
+        view.watch_for_updates(hoardling::update::System, key);
+    }
     // What stands in for settings that cannot be read is not what the person wants.
     if !paused {
         // It can wait for a server that does not answer.

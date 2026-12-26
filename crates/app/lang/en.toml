@@ -1391,6 +1391,10 @@ back = "back"
 [say.system]
 icon-not-hidden = "The tray icon could not be hidden: {reason}"
 icon-not-shown = "The tray icon could not be shown: {reason}"
+newer = "Hoardling {version} is out. You can download it on the screen “{screen}”."
+newer-portable = "Hoardling {version} is out. Extract the new portable zip over the folder of this copy."
+downloaded = "Hoardling {version} is among your downloads as {file}. Open that file to install it."
+not-downloaded = "Hoardling {version} could not be downloaded: {reason}"
 
 # The screen that says what works and what does not.
 [say.status]

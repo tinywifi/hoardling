@@ -630,6 +630,14 @@ pub enum Checked {
     Failed(String),
 }
 
+/// Whether this copy has its data beside it. Its download is a zip and not the setup, which would put
+/// another copy with an empty history on the computer.
+pub fn is_portable() -> bool {
+    let program = std::env::current_exe().ok();
+    let folder = program.as_deref().and_then(Path::parent);
+    folder.is_some_and(|folder| folder.join("portable").is_file())
+}
+
 /// `None` when no check is due, and then nothing is fetched. Blocks for as long as
 /// the server takes, so call it from a thread of its own: the worker has the history
 /// to look after. It downloads only the release information.

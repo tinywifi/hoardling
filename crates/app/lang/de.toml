@@ -2037,6 +2037,10 @@ back = "zurück"
 [say.system]
 icon-not-hidden = "Das Symbol im Infobereich ließ sich nicht ausblenden: {reason}"
 icon-not-shown = "Das Symbol im Infobereich ließ sich nicht einblenden: {reason}"
+newer = "Hoardling {version} ist erschienen. Sie können es auf der Seite „{screen}“ herunterladen."
+newer-portable = "Hoardling {version} ist erschienen. Entpacken Sie die neue portable ZIP-Datei in den Ordner dieser Kopie."
+downloaded = "Hoardling {version} liegt als {file} bei Ihren Downloads. Öffnen Sie diese Datei, um es zu installieren."
+not-downloaded = "Hoardling {version} ließ sich nicht herunterladen: {reason}"
 
 [say.status]
 title = "Status"

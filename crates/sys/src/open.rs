@@ -1,5 +1,7 @@
 use crate::Error;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 
 /// Opens the folder of this file in Explorer or in the Finder and marks the file there. If the
 /// file is gone, that happens to the nearest folder above it that is still there. The path has to
@@ -17,6 +19,19 @@ pub fn mark(path: &Path) -> Result<(), Error> {
     #[cfg(not(any(windows, target_os = "macos")))]
     let mark = |_: &Path| Err(cannot_open("this system has no Explorer and no Finder"));
     mark(path)
+}
+
+/// The folder where the person's downloads go.
+#[cfg(windows)]
+pub use crate::windows::open::downloads;
+
+/// The folder where the person's downloads go. The Finder shows it under another name in other
+/// languages.
+#[cfg(target_os = "macos")]
+pub fn downloads() -> Result<PathBuf, Error> {
+    let home = std::env::home_dir().filter(|home| home.is_absolute());
+    let home = home.ok_or_else(|| Error::Os("nobody knows the home folder".into()))?;
+    Ok(home.join("Downloads"))
 }
 
 fn nearest(path: &Path) -> Result<&Path, Error> {

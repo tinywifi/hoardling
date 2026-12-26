@@ -1,12 +1,29 @@
 use crate::Error;
 use crate::open::cannot_open;
-use std::path::Path;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::UI::Shell::{ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Downloads, ILFree, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SHOpenFolderAndSelectItems,
+    SHParseDisplayName,
+};
 use windows::core::HSTRING;
+
+/// Many people have moved it to another drive, so its path is asked for.
+pub fn downloads() -> Result<PathBuf, Error> {
+    // SAFETY: the id outlives the call. The path is copied before it is freed, once.
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None);
+        let path = path.map_err(|e| Error::Os(format!("cannot find the downloads: {e}")))?;
+        let folder = OsString::from_wide(path.as_wide());
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(folder.into())
+    }
+}
 
 pub(crate) fn mark(path: &Path) -> Result<(), Error> {
     let path = HSTRING::from(path);
