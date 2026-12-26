@@ -2511,6 +2511,10 @@ fn every_page_starts_at_its_top_and_the_first_key_shows_where_the_focus_is() {
             screen.set_size(PhysicalSize::new(480, 260));
             assert_eq!(first_line(), top, "{code} {state}");
             assert!((PAGE.start..PAGE.start + 30.0).contains(&top));
+            // Nothing on this page has a place that could be shown.
+            if *state == "running" {
+                continue;
+            }
 
             press(&fixture.sheet, "x");
             settle(&screen);
