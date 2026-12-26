@@ -193,7 +193,12 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
     });
     let control = control.expect("it saves nothing");
 
-    let script = dir.path().join("other.ps1");
+    let name = if cfg!(windows) {
+        "other.ps1"
+    } else {
+        "other.js"
+    };
+    let script = dir.path().join(name);
     fs::write(&script, OTHER_PROGRAM).unwrap();
     let signal = dir.path().join("not yet");
     let is_forgotten = |text: &str, (mark, again, after): (&str, bool, u64)| {
@@ -211,7 +216,8 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
     };
     for case in MARKS {
         // The machine can be too busy for the time that a program has.
-        let mut tries = (0..4).map(|number| format!("secret {number} {case:?}"));
+        let (mark, again, after) = case;
+        let mut tries = (0..4).map(|number| format!("secret {number} {again} {after} {mark}"));
         assert!(tries.any(|text| is_forgotten(&text, case)), "{case:?}");
     }
     assert!(listed(&control));
