@@ -133,6 +133,11 @@ pub trait Platform {
     fn come_forward(&self);
     /// Shows the system's own question where pasting needs a permission.
     fn ask_to_paste(&self);
+    /// Whether the system lets us paste into other apps and look at them. Asks the person nothing.
+    /// `None` where that takes no permission.
+    fn may_use_apps(&self) -> Option<bool> {
+        None
+    }
     /// Asks Windows for Win+V. `false` while something still holds it, which ends when the person
     /// signs in the next time. Comes before the key is registered.
     fn take_win_v(&self) -> Result<bool, Error>;

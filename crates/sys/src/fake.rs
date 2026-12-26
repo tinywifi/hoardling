@@ -55,6 +55,8 @@ struct State {
     target: Option<Target>,
     reads: u32,
     blocked: Option<Blocked>,
+    may_use_apps: Option<bool>,
+    win_v_waits: bool,
     busy: u32,
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
@@ -104,6 +106,16 @@ impl Fake {
     /// Makes every paste end like this.
     pub fn block(&self, why: Blocked) {
         self.state().blocked = Some(why);
+    }
+
+    /// Stands in for a system that asks for a permission, and for the person's answer.
+    pub fn let_use_apps(&self, may: bool) {
+        self.state().may_use_apps = Some(may);
+    }
+
+    /// Windows keeps Win+V until the next sign-in.
+    pub fn hold_win_v(&self) {
+        self.state().win_v_waits = true;
     }
 
     /// Makes that many writes find the clipboard in use.
@@ -174,9 +186,13 @@ impl Platform for Fake {
         self.note("ask_to_paste");
     }
 
+    fn may_use_apps(&self) -> Option<bool> {
+        self.state().may_use_apps
+    }
+
     fn take_win_v(&self) -> Result<bool, Error> {
         self.try_to("take_win_v")?;
-        Ok(true)
+        Ok(!self.state().win_v_waits)
     }
 
     fn give_back_win_v(&self) -> Result<(), Error> {
