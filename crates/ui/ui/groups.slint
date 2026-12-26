@@ -255,6 +255,7 @@ component Answer inherits VerticalLayout {
 }
 
 export component GroupsScreen inherits Rectangle {
+    property <bool> stacked: root.width < 480px * Theme.scale;
     // The frame's search field is to take the focus. It finds the groups, as it finds the clips.
     callback search();
 
@@ -321,8 +322,9 @@ export component GroupsScreen inherits Rectangle {
         x: 0;
         y: above.height;
         // A whole number of pixels keeps the line beside it sharp, as in the list of clips.
-        width: round(0.4 * root.width / 1phx) * 1phx;
-        height: root.height - self.y;
+        width: root.stacked ? root.width : round(0.4 * root.width / 1phx) * 1phx;
+        height: root.stacked ? min((root.height - self.y) / 3, max(1, min(3, Groups.rows.length)) * Theme.row + 2 * Theme.gap) : root.height - self.y;
+        visible: !root.stacked || Groups.step == GroupStep.pick;
         name: Groups.name;
         rows: Groups.rows;
         marked: Groups.marked;
@@ -340,16 +342,17 @@ export component GroupsScreen inherits Rectangle {
     }
 
     line := Rectangle {
-        x: list.width;
-        y: list.y;
-        width: 1px;
-        height: list.height;
+        x: root.stacked ? 0px : list.width;
+        y: list.y + (root.stacked ? list.height : 0px);
+        width: root.stacked ? parent.width : 1px;
+        height: root.stacked ? 1px : list.height;
+        visible: list.visible;
         background: Theme.line;
     }
 
     side := FocusScope {
-        x: line.x + line.width + 20px;
-        y: list.y + Theme.gap;
+        x: root.stacked ? 20px : line.x + line.width + 20px;
+        y: (root.stacked && list.visible ? line.y + line.height : list.y) + Theme.gap;
         width: parent.width - self.x;
         height: parent.height - self.y;
         focus-on-click: false;

@@ -966,6 +966,7 @@ component TestPage inherits VerticalLayout {
 }
 
 export component RulesScreen inherits Rectangle {
+    property <bool> stacked: root.width < 480px * Theme.scale;
     property <bool> testing: Rules.kinds[Rules.kind].id == "test";
     // The marked line on the left. What is on the right follows one turn later.
     property <int> current;
@@ -985,6 +986,9 @@ export component RulesScreen inherits Rectangle {
         State.sought = 0;
         root.current = Rules.kind;
         root.show-kind();
+        if root.stacked && root.testing {
+            names.content-y = min(0px, names.height - names.content-height);
+        }
         kinds.focus();
     }
 
@@ -1081,12 +1085,19 @@ export component RulesScreen inherits Rectangle {
 
         left := Rectangle {
             x: 0;
+            y: 0;
             // As wide as the list of clips.
-            width: round(0.4 * parent.width / 1phx) * 1phx;
+            height: root.stacked ? min(parent.height / 2, (parent.height < 380px ? 2 : 4) * Theme.row + 2 * Theme.gap) : parent.height;
+            width: root.stacked ? root.width : round(0.4 * parent.width / 1phx) * 1phx;
 
             names := Flickable {
                 mouse-drag-pan-enabled: false;
                 content-height: column.preferred-height;
+                changed height => {
+                    if root.stacked && root.testing {
+                        self.content-y = min(0px, self.height - self.content-height);
+                    }
+                }
 
                 Described {
                     width: left.width;
@@ -1199,14 +1210,18 @@ export component RulesScreen inherits Rectangle {
         }
 
         line := Rectangle {
-            x: left.width;
-            width: 1px;
+            x: root.stacked ? 0px : left.width;
+            y: root.stacked ? left.height : 0px;
+            width: root.stacked ? parent.width : 1px;
+            height: root.stacked ? 1px : left.height;
             background: Theme.line;
         }
 
         // The names on the left only lead here, and do that at once.
         calm := Calm {
-            x: line.x + line.width;
+            x: root.stacked ? 0px : line.x + line.width;
+            y: root.stacked ? line.y + line.height : 0px;
+            height: parent.height - self.y;
             width: parent.width - self.x;
             keys-go-on: true;
 
