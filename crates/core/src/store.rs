@@ -647,12 +647,16 @@ impl Store {
     /// at once if the person wants it, because [`Store::open`] knows of it only
     /// from there on.
     ///
-    /// Call this only after [`clean_up`](crate::lock::clean_up) has succeeded, with
-    /// which every opening begins. So never after an opening that gave `InUse` or an
-    /// error of the drive. After a crash the only copy of the history can still have
-    /// its other name, and the next `clean_up` would delete that copy if it found a
-    /// new history.
+    /// Not for after an opening that gave `InUse`, `Busy` or an error of the drive:
+    /// those say nothing about the history. If a change was cut short, this puts it
+    /// in order first, as every opening does, and can fail in the same way.
     pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
+        // After a crash the history can have only its other name.
+        let is_left = |ending| with_ending(path, ending).exists();
+        let _alone = match is_left(".old") || is_left(".new") {
+            true => Some(clean_up(path)?),
+            false => None,
+        };
         set_aside(path, "kept")
     }
 
@@ -2574,6 +2578,26 @@ mod tests {
             }
         }
         assert!(lost.is_empty(), "{lost:?}");
+    }
+
+    // On a drive without hard links the history has another name for a moment, and a crash can come
+    // just then. The report forbids this call before a `clean_up` that succeeded.
+    #[test]
+    fn setting_aside_before_a_clean_up_does_not_part_a_history_from_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&after_a_crash(true), dir.path());
+        drop(open_any(&path));
+        fs::rename(&path, with_ending(&path, ".old")).unwrap();
+        let _ = Store::set_aside(&path).unwrap();
+        let said = Store::open(&path).err();
+        let opens = fs::read_dir(dir.path()).unwrap().any(|file| {
+            let file = file.unwrap().path();
+            let is_encrypted = lock::is_encrypted(&file).unwrap_or(false);
+            is_encrypted
+                && file.extension().is_none_or(|e| e != "key" && e != "lock")
+                && lock::unlock(&file, PASSWORD).is_ok()
+        });
+        assert!(opens, "{said:?} {:?}", files_in(dir.path()).keys());
     }
 
     // An encrypted history that was started a moment ago, and in which clip 1 cannot be read.
