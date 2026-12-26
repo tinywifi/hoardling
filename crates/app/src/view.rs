@@ -189,9 +189,6 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
     window.set_notice(sentence(why).into());
     let on_escape = quit.clone();
     window.on_key(move |text, _, _| {
-        if matches!(self.shown(), Screen::Start | Screen::Look) {
-            return false;
-        }
         let is_escape = text == SharedString::from(Key::Escape);
         if is_escape {
             on_escape();
@@ -1845,6 +1842,9 @@ impl View {
     }
 
     fn on_key(self: &Rc<Self>, text: &str, held: &KeyboardModifiers, repeated: bool) -> bool {
+        if matches!(self.shown(), Screen::Start | Screen::Look) {
+            return false;
+        }
         let is_escape = text == SharedString::from(Key::Escape).as_str();
         let pressed = self.pressed.take();
         let on_clips = self.window().filter(|_| self.page().is_none());

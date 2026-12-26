@@ -2140,6 +2140,7 @@ mod tests {
             preview_width: 40,
             fixed_width: true,
             look: Look::Workbench,
+            paper_slips: true,
             accent: Accent::Colour("teal".into()),
             theme: Theme::Light,
             theme_file: Some("C:\\themes\\warm \"2\".toml".to_string()),
