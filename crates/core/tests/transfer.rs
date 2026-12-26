@@ -342,7 +342,8 @@ fn cancelled_import_changes_nothing() {
         .map(|i| organised(&format!("SECRETWORD {i} {rest}"), i, &["g"], "t"))
         .chain([organised("here", 900, &["g"], "SECRETWORD")])
         .collect();
-    for stop_after in [0, 30, 51] {
+    // The last time while the clips get their places.
+    for stop_after in [0, 30, 51, 80] {
         let mut seen = Vec::new();
         let cancelled = store.import(
             |each| {
@@ -351,14 +352,15 @@ fn cancelled_import_changes_nothing() {
             },
             |done| {
                 seen.push(done);
-                done < stop_after
+                seen.len() <= stop_after
             },
         );
         assert!(
             matches!(cancelled, Err(ImportError::Cancelled)),
             "{cancelled:?}"
         );
-        assert_eq!(seen, (0..=stop_after).collect::<Vec<_>>());
+        let taken = (0..=stop_after).map(|n| n.min(51) as u64);
+        assert_eq!(seen, taken.collect::<Vec<_>>());
         assert_eq!(everything(&store), before);
         // Not even the log keeps anything of it.
         assert!(!holds(dir.path(), "SECRETWORD"), "after {stop_after}");
@@ -1169,6 +1171,104 @@ fn an_import_changes_only_what_it_says() {
         while store.undo_delete().unwrap().is_some() {}
         in_order(&store);
         settle(&mut store);
+        drop(store);
+        assert_sound(&path);
+    }
+}
+
+// The search index has each clip under its place in the list, which an import can
+// change for all of them.
+#[test]
+fn a_search_finds_after_an_import_what_reading_every_clip_finds() {
+    let words: Vec<String> = (0..25)
+        .flat_map(|n| [format!("w{n}w"), format!("t{n}t")])
+        .chain(["even".into(), "uneven".into()])
+        .collect();
+    let check = |store: &Store, when: &str| {
+        let all = store.recent(1000, None).unwrap();
+        for word in &words {
+            let read: Vec<ClipId> = all
+                .iter()
+                .filter(|r| {
+                    let title = r.title.as_deref().unwrap_or_default();
+                    r.preview.contains(word) || title.contains(word)
+                })
+                .map(|r| r.id)
+                .collect();
+            let query = Query::parse(word, 0, 0).unwrap();
+            let found = store.search(&query, 1000).unwrap();
+            let found: Vec<ClipId> = found.into_iter().map(|r| r.id).collect();
+            assert_eq!(found, read, "{when}: {word}");
+        }
+    };
+    let mut random = Random(23);
+    for round in 0..60 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let in_place = |when: &str| {
+            assert_eq!(
+                rows(&path, "SELECT id FROM clip_text_docsize ORDER BY id"),
+                rows(&path, "SELECT seq FROM clips ORDER BY seq"),
+                "{when}"
+            );
+        };
+        // So long that the index is only filled again in several steps.
+        let long = random.one_in(4);
+        let rest = "- ".repeat(if long { 20_000 } else { 1 });
+        let words_of = |n: u64| {
+            let kind = if n.is_multiple_of(2) {
+                "even"
+            } else {
+                "uneven"
+            };
+            format!("w{n}w {kind} {rest}")
+        };
+        let mut store = open(&path);
+        for _ in 0..random.below(20) {
+            let (n, at) = (random.below(25), random.below(100) as i64);
+            let id = add(&mut store, &words_of(n), at);
+            if random.one_in(4) {
+                store.set_title(id, Some(&format!("t{n}t"))).unwrap();
+            }
+        }
+        for row in store.recent(1000, None).unwrap() {
+            if random.one_in(3) {
+                store.delete(&[row.id]).unwrap();
+            }
+        }
+        if long {
+            settle(&mut store);
+            let side = Connection::open(&path).unwrap();
+            side.execute_batch(&format!(
+                "INSERT INTO meta (key, value) VALUES ('reindex', {}), ('scrub', 1)",
+                i64::MAX
+            ))
+            .unwrap();
+            for _ in 0..random.below(12) {
+                store.compact(200).unwrap();
+            }
+        }
+        for _ in 0..1 + random.below(2) {
+            let clips: Vec<Incoming> = (0..random.below(25))
+                .map(|_| {
+                    let (n, at) = (random.below(25), random.below(150) as i64);
+                    Incoming {
+                        title: random.one_in(3).then(|| format!("t{n}t")),
+                        ..incoming(&words_of(n), at)
+                    }
+                })
+                .collect();
+            import(&mut store, &clips);
+            check(&store, &format!("{round}, imported"));
+            if !long {
+                in_place(&format!("{round}, imported"));
+            }
+        }
+        while store.undo_delete().unwrap().is_some() {}
+        check(&store, &format!("{round}, undone"));
+        settle(&mut store);
+        check(&store, &format!("{round}, cleaned up"));
+        in_place(&format!("{round}, cleaned up"));
         drop(store);
         assert_sound(&path);
     }

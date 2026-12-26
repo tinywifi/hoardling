@@ -5,7 +5,7 @@ use crate::archive::{Entry, MAX_GROUP_LEVELS, MAX_NAME_BYTES, Writer, check_entr
 use crate::lock::{self, DbKey, Found, LockError};
 use crate::store::{
     self, ENDINGS, Error, Store, add_formats, format_set, index_clip, keep_leftovers, last_aside,
-    move_history, recovered, rename, set_recovered, total_size, with_ending,
+    move_history, recovered, rename, set_recovered, total_size, unindex, with_ending,
 };
 use crate::{
     Capture, ClipId, GroupId, Incoming, Skipped, count_clips, holds_only_ours, organise,
@@ -77,8 +77,10 @@ impl Store {
     ///
     /// `read` hands them over one by one. It is called a second time if the search
     /// index turns out to be damaged, and then has to start from the beginning.
-    /// `progress` gets the number of clips taken so far, before each clip and once
-    /// more at the end, and cancels the import by returning false.
+    /// `progress` gets the number of clips taken so far, before each clip, and cancels
+    /// the import by returning false. After the last one it is called on and on with
+    /// the same number, while the clips get their places in the list and in the search
+    /// index. That can take longer than all before it.
     ///
     /// Each clip goes to where its own date belongs in the list. One that is there
     /// already keeps the later of its two dates, and its group, title, origin and
@@ -119,8 +121,10 @@ impl Store {
             });
             let why = match failed.or(end.err().map(ImportError::Read)) {
                 None if goes_on(intake.taken()) => {
-                    intake.place()?;
-                    return Ok(intake.outcome);
+                    if intake.place(&mut *goes_on)? {
+                        return Ok(intake.outcome);
+                    }
+                    ImportError::Cancelled
                 }
                 None => ImportError::Cancelled,
                 Some(ImportError::Store(e)) => return Err(e),
@@ -354,21 +358,28 @@ impl Intake<'_> {
         let title = title.filter(|title| !title.is_empty());
         let seq = NO_PLACE_YET + self.taken() as i64;
         let hash = c.hash();
-        let found: Option<(i64, i64, bool, bool, Option<i64>)> = conn
+        let found: Option<(i64, i64, i64, bool, bool, Option<i64>)> = conn
             .prepare_cached(
-                "SELECT c.id, c.used_at, c.deleted_at IS NOT NULL, c.title IS NOT NULL, g.id
+                "SELECT c.id, c.seq, c.used_at, c.deleted_at IS NOT NULL, c.title IS NOT NULL, g.id
                  FROM clips c LEFT JOIN clip_groups g ON g.id = c.group_id AND g.deleted_at IS NULL
                  WHERE c.hash = ?1",
             )?
             .query_row([&hash], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })
             .optional()?;
         let group = match found {
-            Some((_, _, _, _, Some(group))) => Some(group),
+            Some((.., Some(group))) => Some(group),
             _ => organise::group_at(conn, &clip.group)?.map(|group| group.0),
         };
-        let Some((id, used_at, was_deleted, has_title, _)) = found else {
+        let Some((id, old, used_at, was_deleted, has_title, _)) = found else {
             conn.prepare_cached(
                 "INSERT INTO clips (seq, hash, kind, preview, source_app, created_at, used_at, size,
                     keep, group_id, title, window_title, page_address)
@@ -390,12 +401,14 @@ impl Intake<'_> {
             ])?;
             let id = conn.last_insert_rowid();
             add_formats(conn, id, &c.formats, false)?;
-            index_clip(conn, id)?;
             self.to_place.insert(id, (c.at, seq));
             return Ok(true);
         };
         let at = c.at.max(used_at);
         let moves = was_deleted || at > used_at;
+        if moves {
+            unindex(conn, old)?;
+        }
         conn.prepare_cached(
             "UPDATE clips SET used_at = ?2, created_at = MIN(created_at, ?3), keep = MAX(keep, ?4),
                 group_id = ?5, title = COALESCE(title, ?6), deleted_at = NULL,
@@ -411,21 +424,22 @@ impl Intake<'_> {
             title,
             moves.then_some(seq)
         ])?;
-        if title.is_some() && !has_title {
-            index_clip(conn, id)?;
-        }
         if moves {
             self.to_place.insert(id, (at, seq));
+        } else if title.is_some() && !has_title && !self.to_place.contains_key(&id) {
+            index_clip(conn, id)?;
         }
         Ok(was_deleted)
     }
 
     // Puts every clip that arrived above the first one that is not newer. All the
     // others stay in their order, whatever dates they have, and so do the deleted
-    // ones: an undo gives them back to their old places.
-    fn place(&self) -> rusqlite::Result<()> {
+    // ones: an undo gives them back to their old places. Only now can the clips that
+    // arrived be searched, because the search index has each one under its place.
+    // Returns false once `goes_on` does.
+    fn place(&self, goes_on: &mut dyn FnMut(u64) -> bool) -> rusqlite::Result<bool> {
         if self.to_place.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let mut arrived: Vec<_> = self.to_place.iter().collect();
         arrived.sort_unstable_by_key(|(_, order)| **order);
@@ -454,17 +468,26 @@ impl Intake<'_> {
         for (id, old) in order {
             above = old.map_or(above - 1, |old| old.min(above - 1));
             if old != Some(above) {
-                moves.push((id, above));
+                moves.push((id, old, above));
             }
+        }
+        // Not one by one with the new places, because FTS5 starts a segment for every
+        // rowid that is lower than the one before.
+        for old in moves.iter().rev().filter_map(|(_, old, _)| *old) {
+            unindex(self.conn, old)?;
         }
         // From the bottom, so that every number is free by the time it is needed.
         let mut set = self
             .conn
             .prepare("UPDATE clips SET seq = ?2 WHERE id = ?1")?;
-        for (id, seq) in moves.iter().rev() {
+        for (id, _, seq) in moves.iter().rev() {
+            if !goes_on(self.taken()) {
+                return Ok(false);
+            }
             set.execute([id, seq])?;
+            index_clip(self.conn, *id)?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 
