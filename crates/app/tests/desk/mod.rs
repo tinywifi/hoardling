@@ -24,6 +24,15 @@ use tempfile::TempDir;
 pub const PATIENCE: Duration = Duration::from_secs(20);
 pub const HOTKEY: Event = Event::Hotkey(1);
 
+thread_local! {
+    static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For a test that has set a platform of its own, such as one that draws.
+pub fn has_platform() {
+    READY.set(true);
+}
+
 pub struct App {
     pub view: Rc<View>,
     pub fake: Fake,
@@ -49,17 +58,19 @@ impl App {
     }
 
     pub fn loaded(fake: Fake, store: Store, loaded: Loaded) -> App {
-        thread_local! {
-            static READY: () = i_slint_backend_testing::init_no_event_loop();
-        }
+        App::in_dir(tempfile::tempdir().unwrap(), fake, store, loaded)
+    }
+
+    pub fn in_dir(dir: TempDir, fake: Fake, store: Store, loaded: Loaded) -> App {
         // Only once for each test, even if it has several apps.
-        READY.with(|()| {});
+        if !READY.replace(true) {
+            i_slint_backend_testing::init_no_event_loop();
+        }
         let (post, calls) = mpsc::channel();
         let send = post.clone();
         let later = move |call| {
             let _ = send.send(call);
         };
-        let dir = tempfile::tempdir().unwrap();
         let platform = Box::new(fake.clone());
         let view = View::new(dir.path(), store, loaded, platform, later).unwrap();
         App {
