@@ -117,7 +117,9 @@ component Entry inherits Rectangle {
         font-family: line.font-family;
         font-size: line.font-size;
         cut: line.preferred-width > line.width;
-        ink: root.lit ? Theme.found-on-accent : Theme.found;
+        ink: Theme.match;
+        hit-ink: Theme.on-match;
+        z: 1;
     }
     line := Label {
         accessible-role: none;
@@ -556,7 +558,7 @@ export component WorkbenchPage inherits Rectangle {
         background: root.empty ? Theme.sheet : Theme.accent;
         Label {
             x: Theme.rail;
-            y: Theme.gap;
+            y: Theme.inset / 2;
             width: max(0px, when.x - self.x - Theme.gap);
             height: root.unit;
             font-weight: 600;
@@ -567,7 +569,7 @@ export component WorkbenchPage inherits Rectangle {
         }
         when := QuietLabel {
             x: parent.width - self.width - Theme.gap;
-            y: Theme.gap;
+            y: Theme.inset / 2;
             width: min(parent.width / 3, self.preferred-width);
             height: root.unit;
             text: Clips.rows[Clips.selected].marked ? "" : Clips.rows[Clips.selected].age + Clips.rows[Clips.selected].age-unit;
@@ -575,7 +577,7 @@ export component WorkbenchPage inherits Rectangle {
         }
         QuietLabel {
             x: Theme.rail;
-            y: Theme.gap + root.unit;
+            y: Theme.inset / 2 + root.unit;
             width: parent.width - self.x - Theme.gap;
             height: root.unit;
             text: Clips.preview.detail;
@@ -584,23 +586,30 @@ export component WorkbenchPage inherits Rectangle {
         }
         body := Rectangle {
             visible: !root.empty && self.height > Theme.row;
-            x: Theme.gap;
-            y: 2 * root.unit + Theme.double-gap;
+            x: Theme.rail - Theme.gap;
+            y: 2.5 * root.unit + self.x;
             width: parent.width - 2 * self.x;
-            height: max(0px, parent.height - root.tools - self.y - Theme.gap);
-            background: Theme.sheet;
+            height: max(0px, parent.height - root.tools - self.y - self.x);
             border-radius: Theme.row-radius;
             border-width: Workbench.preview-focus ? 2px : 0px;
-            border-color: Theme.focus;
-            clip: true;
+            border-color: Theme.on-accent;
             preview-pane := Preview {
-                x: Theme.rail - Theme.gap;
-                // The source and detail have their own two lines above the reading area.
-                y: -Theme.row - 4px;
-                width: parent.width - self.x;
-                height: parent.height - self.y;
+                x: Theme.gap;
+                y: Workbench.preview-focus ? Theme.gap : 0px;
+                width: parent.width - self.x - Theme.gap;
+                height: parent.height - 2 * self.y;
+                body-only: true;
+                reading-size: Theme.body + Theme.scale * 1px;
+                leading: self.reading-size * 1.2;
+                ink: Theme.on-accent;
+                ground: Theme.accent;
+                hit: Theme.match;
+                hit-ink: Theme.on-match;
                 data: Clips.preview;
-                wrap-code(text, matches, columns) => { return Clips.wrap-code(text, matches, columns); }
+                wrap-code(text, matches, columns) => {
+                    let wrapped = Clips.wrap-code(text, matches, columns);
+                    return wrapped.text.is-empty ? { text: text, matches: matches } : wrapped;
+                }
             }
         }
         Rectangle {
