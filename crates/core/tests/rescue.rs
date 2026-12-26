@@ -221,6 +221,27 @@ fn apps_are_found_by_their_names_after_a_rescue() {
 }
 
 #[test]
+fn a_history_of_an_older_layout_comes_back() {
+    let first = include_str!("fixtures/layout-1.sql");
+    let second = concat!(
+        include_str!("fixtures/layout-1.sql"),
+        include_str!("fixtures/layout-2.sql")
+    );
+    for (layout, listed) in [(first, ""), (second, "WHERE deleted_at IS NULL")] {
+        let (_dir, old, new) = two_histories();
+        sql(&old, layout);
+        let previews_before = format!("SELECT preview FROM clips {listed} ORDER BY seq DESC");
+        let before = column(&old, &previews_before);
+        assert!(!before.is_empty());
+
+        let mut store = open(&new);
+        // The hashes in these files are made up, so no clip counts as whole.
+        assert_eq!(rescue_all(&old, &mut store), (0, before.len() as u64));
+        assert_eq!(previews(&store), before);
+    }
+}
+
+#[test]
 fn groups_titles_and_pins_come_back() {
     let (_dir, old, new) = two_histories();
     for (path, names) in [(&old, ["a", "b", "c", "d", "e"].as_slice()), (&new, &["d"])] {

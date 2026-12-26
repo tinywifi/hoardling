@@ -152,7 +152,8 @@ impl Rescue {
             name: name.into(),
             columns,
             has_groups: both("group_id"),
-            app_names: readable(names_of_apps(&old))?.unwrap_or_default(),
+            // An older history has no table of them. The clips count for more.
+            app_names: names_of_apps(&old).unwrap_or_default(),
             old,
         })
     }
