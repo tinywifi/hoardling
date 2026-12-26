@@ -2,11 +2,11 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, capture, settle, source};
+use desk::{App, HOTKEY, capture, format, settle, source};
 use hoardling::settings::{Look, Settings};
 use hoardling::shape::{self, Side};
 use hoardling::{ClipRow, Clips, KeyHint, KeysGoTo, Place, PreviewKind, Theme};
-use hoardling_core::{Format, Store};
+use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::Event;
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
@@ -79,6 +79,23 @@ impl App {
 
     fn is_open(&self) -> bool {
         self.view.window().is_some()
+    }
+
+    /// Copies one more clip and selects it.
+    fn copy_as(&self, formats: Vec<Format>) {
+        let clips = self.lines().len();
+        let clip = Capture {
+            formats,
+            ..capture("")
+        };
+        self.fake.copy(clip, vec![source("paint.exe")]);
+        self.view.on_event(Event::ClipboardChanged);
+        self.until("the copy is listed", |app| app.lines().len() == clips + 1);
+        self.select(0);
+    }
+
+    fn shows(&self, text: &str) {
+        self.until(text, |app| app.window().get_preview().text == text);
     }
 
     fn rows(&self) -> Vec<ElementHandle> {
@@ -754,15 +771,10 @@ fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
     let data = png(3000, 2000);
     for look in Look::ALL {
         let app = open(look, &["one"]);
-        let mut clip = capture("");
-        clip.formats = vec![Format {
+        app.copy_as(vec![Format {
             name: "image/png".into(),
             data: data.clone(),
-        }];
-        app.fake.copy(clip, vec![source("paint.exe")]);
-        app.view.on_event(Event::ClipboardChanged);
-        app.until("the image is listed", |app| app.lines().len() == 2);
-        app.select(0);
+        }]);
         let window = app.window();
         let clips = window.global::<Clips>();
         let zoom = || {
@@ -812,4 +824,58 @@ fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
             (1, 0)
         );
     }
+}
+
+#[test]
+fn the_html_of_a_clip_takes_the_place_of_its_text_and_goes_again() {
+    let html = "<b>two</b>";
+    for look in Look::ALL {
+        let app = open(look, &["one"]);
+        app.copy_as(vec![format("text/plain", "two"), format("text/html", html)]);
+        let switch = || {
+            assert!(app.view.run("show-source", false));
+            settle();
+        };
+        switch();
+        app.shows(html);
+        let preview = app.window().get_preview();
+        assert_eq!(preview.kind, PreviewKind::Code);
+        let start = "HTML source, 10 characters, ";
+        assert!(preview.detail.starts_with(start), "{}", preview.detail);
+        app.window()
+            .window()
+            .set_size(LogicalSize::new(900.0, 700.0));
+        app.wait();
+        app.shows(html);
+
+        switch();
+        app.shows("two");
+        switch();
+        app.shows(html);
+        app.select(1);
+        app.shows("one");
+        app.select(0);
+        app.shows("two");
+
+        switch();
+        app.shows(html);
+        app.view.close();
+        app.view.on_event(HOTKEY);
+        app.until("the rows", |app| app.lines().len() == 2);
+        if WITH_LARGE_PREVIEW.contains(&look) {
+            app.view.run("preview", false);
+        }
+        app.shows("two");
+    }
+}
+
+#[test]
+fn a_clip_without_html_says_so_and_keeps_its_preview() {
+    let app = open(Look::Glide, &["one"]);
+    app.copy_as(vec![format("text/plain", "two")]);
+    assert!(app.view.run("show-source", false));
+    app.until("the reason", |app| {
+        app.window().get_notice() == "This clip has no HTML."
+    });
+    app.shows("two");
 }

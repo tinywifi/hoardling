@@ -273,6 +273,8 @@ pub struct View {
     receiver: RefCell<Option<String>>,
     /// With the time that its preview tells and the search that is marked in it.
     previewed: Cell<Option<(ClipId, i64, u64)>>,
+    /// The preview shows the HTML of this clip.
+    source_of: Cell<Option<ClipId>>,
     /// The ticket of the list that began the search.
     searched_at: Cell<u64>,
     /// The last list that was asked for. Answers with another number are too late.
@@ -399,6 +401,7 @@ impl View {
             anchor: Cell::default(),
             receiver: RefCell::default(),
             previewed: Cell::default(),
+            source_of: Cell::default(),
             searched_at: Cell::default(),
             ticket: Cell::default(),
             search: Cell::default(),
@@ -1039,6 +1042,7 @@ impl View {
         self.pictures.clear();
         self.anchor.take();
         self.previewed.take();
+        self.source_of.take();
         self.waiting.take();
         // A sentence among it is told when the window opens again.
         if !self.held_back.borrow().is_empty() {
@@ -2247,6 +2251,9 @@ impl View {
         }
         if wanted.map(|(id, ..)| id) != before.map(|(id, ..)| id) {
             window.global::<Clips>().set_zoom(1);
+            // It can be asked for before the preview opens.
+            let same = |id: &ClipId| wanted.is_some_and(|(shown, ..)| shown == *id);
+            self.source_of.set(self.source_of.get().filter(same));
         }
         match wanted {
             Some((id, ..)) => self.look_up(&window, id),
@@ -2255,6 +2262,25 @@ impl View {
     }
 
     fn look_up(&self, window: &MainWindow, id: ClipId) {
+        let sought = self.rows().and_then(|rows| rows.sought());
+        if self.source_of.get() == Some(id) {
+            self.send(Job::Read(Box::new(move |store| {
+                let source = store.map(|store| {
+                    let formats = store.formats(id).map_err(|e| e.to_string())?;
+                    let mut source = Preview::source(&formats);
+                    if let Some((source, sought)) = source.as_mut().zip(sought) {
+                        sought.mark(source);
+                    }
+                    Ok::<_, String>(source)
+                });
+                Box::new(move |view| match source {
+                    Some(Ok(source)) => view.on_source(id, source),
+                    Some(Err(why)) => view.tell(&sentence(&why)),
+                    None => {}
+                })
+            })));
+            return;
+        }
         let zoom = window.global::<Clips>().get_zoom() as u32;
         let side = |room: f32| (room as u32 * zoom).min(LONGEST_SIDE.max(room as u32));
         self.send(Job::Preview {
@@ -2263,7 +2289,7 @@ impl View {
                 side(window.get_preview_width()),
                 side(window.get_preview_height()),
             ),
-            sought: self.rows().and_then(|rows| rows.sought()),
+            sought,
         });
     }
 
@@ -2299,6 +2325,39 @@ impl View {
         }
     }
 
+    /// The HTML of this clip takes the place of its text in the preview, and goes again.
+    pub(crate) fn show_source(&self, here: &Here) {
+        let Some((window, row)) = self.window().zip(here.clips.first()) else {
+            return;
+        };
+        let back = self.source_of.get() == Some(row.id);
+        self.source_of.set(Some(row.id).filter(|_| !back));
+        if !window.global::<Clips>().get_wants_preview() {
+            shape::run(&window, "preview");
+        } else if self.is_previewed(row.id) {
+            self.look_up(&window, row.id);
+        }
+    }
+
+    fn on_source(&self, id: ClipId, source: Option<Preview>) {
+        let window = self.window().filter(|_| self.is_previewed(id));
+        let Some(window) = window.filter(|_| self.source_of.get() == Some(id)) else {
+            return;
+        };
+        let Some(source) = source else {
+            self.source_of.take();
+            self.tell(&self.lang().say("list.no-html", &[]));
+            // Nothing was shown yet if the preview has opened for this.
+            self.look_up(&window, id);
+            return;
+        };
+        let Some(row) = self.row(id) else { return };
+        let lang = self.lang();
+        let mut data = preview_data(&row, source, true, &lang);
+        data.detail = lang.say("list.html", &[("detail", &data.detail)]).into();
+        window.set_preview(data);
+    }
+
     fn is_previewed(&self, id: ClipId) -> bool {
         self.previewed.get().is_some_and(|(shown, ..)| shown == id)
     }
@@ -2312,6 +2371,9 @@ impl View {
         let Some(window) = self.window().filter(|_| self.is_previewed(id)) else {
             return;
         };
+        if self.source_of.get() == Some(id) {
+            return;
+        }
         let Some(row) = self.row(id) else { return };
         let fixed_width = self.loaded.borrow().settings.fixed_width;
         window.set_preview(preview_data(&row, preview, fixed_width, &self.lang()));
@@ -2416,6 +2478,7 @@ impl View {
         self.pictures.clear();
         self.anchor.take();
         self.previewed.take();
+        self.source_of.take();
         self.waiting.take();
         self.clicked.set(false);
         // No key waits for the next rows, which can take minutes, and they start at the top.

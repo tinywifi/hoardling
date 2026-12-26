@@ -76,6 +76,17 @@ impl Preview {
             Kind::Other => Preview::default(),
         })
     }
+
+    /// The HTML of a clip in place of its text. `None` for a clip without any.
+    pub fn source(formats: &[Format]) -> Option<Preview> {
+        let html = formats.iter().find(|f| f.name == "text/html")?;
+        let html = String::from_utf8_lossy(&html.data);
+        Some(Preview {
+            size: Size::Characters(html.chars().count()),
+            content: Content::Text(shortened(&html)),
+            ..Default::default()
+        })
+    }
 }
 
 fn data<'a>(clip: &'a Capture, name: &str) -> Cow<'a, str> {
@@ -83,15 +94,18 @@ fn data<'a>(clip: &'a Capture, name: &str) -> Cow<'a, str> {
     String::from_utf8_lossy(found.map_or(&[], |f| &f.data))
 }
 
+fn shortened(text: &str) -> String {
+    if text.len() <= LONGEST_TEXT {
+        return text.to_string();
+    }
+    let end = text.floor_char_boundary(LONGEST_TEXT);
+    format!("{}\n…", &text[..end])
+}
+
 fn text(text: &str) -> Preview {
-    let content = if text.len() > LONGEST_TEXT {
-        let end = text.floor_char_boundary(LONGEST_TEXT);
-        Content::Text(format!("{}\n…", &text[..end]))
-    } else {
-        match hex_colour(text) {
-            Some(rgba) => Content::Colour(text.trim().to_string(), rgba),
-            None => Content::Text(text.to_string()),
-        }
+    let content = match hex_colour(text) {
+        Some(rgba) => Content::Colour(text.trim().to_string(), rgba),
+        None => Content::Text(shortened(text)),
     };
     Preview {
         size: Size::Characters(text.chars().count()),
@@ -326,6 +340,24 @@ mod tests {
             panic!("{:?}", preview.content);
         };
         assert_eq!(shown, format!("{}\n…", &text[..LONGEST_TEXT - 1]));
+    }
+
+    #[test]
+    fn the_source_of_a_clip_is_its_html() {
+        let format = |name: &str, data: &str| Format {
+            name: name.into(),
+            data: data.into(),
+        };
+        let both = [format("text/plain", "one"), format("text/html", "<b>é</b>")];
+        let source = Preview::source(&both).unwrap();
+        assert_eq!(source.size, Size::Characters(8));
+        assert!(matches!(source.content, Content::Text(text) if text == "<b>é</b>"));
+        assert!(Preview::source(&both[..1]).is_none());
+
+        let long = [format("text/html", &"a".repeat(LONGEST_TEXT + 1))];
+        let source = Preview::source(&long).unwrap();
+        assert_eq!(source.size, Size::Characters(LONGEST_TEXT + 1));
+        assert!(matches!(source.content, Content::Text(text) if text.ends_with("a\n…")));
     }
 
     #[test]

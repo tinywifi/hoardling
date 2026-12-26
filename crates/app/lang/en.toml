@@ -77,9 +77,11 @@ other = "{count} clips selected"
 [say.list]
 blank = "(blank)"
 found = "{found} of {all}"
+html = "HTML source, {detail}"
 rgb = "RGB {red}, {green}, {blue}"
 line-break = "Ends with a line break"
 match = "Match {at} of {all}"
+no-html = "This clip has no HTML."
 pixels = "{width} × {height}"
 
 [say.list.files]

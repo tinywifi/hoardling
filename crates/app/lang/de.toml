@@ -98,9 +98,11 @@ other = "{count} Clips ausgewählt"
 [say.list]
 blank = "(leer)"
 found = "{found} von {all}"
+html = "HTML-Quelltext, {detail}"
 rgb = "RGB {red}, {green}, {blue}"
 line-break = "Endet mit einem Zeilenumbruch"
 match = "Treffer {at} von {all}"
+no-html = "Dieser Clip hat kein HTML."
 pixels = "{width} × {height}"
 
 [say.list.files]

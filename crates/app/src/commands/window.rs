@@ -48,6 +48,11 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| view.zoom(),
     },
     Command {
+        id: "show-source",
+        applies: one_clip,
+        run: |view, here| view.show_source(here),
+    },
+    Command {
         id: "quit",
         applies: always,
         run: |view, _| view.quit(),
