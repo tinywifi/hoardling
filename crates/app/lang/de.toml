@@ -91,6 +91,75 @@ other = "{count} Treffer"
 one = "Mindestens {count} Treffer"
 other = "Mindestens {count} Treffer"
 
+[say.picked]
+one = "{count} Clip ausgewählt"
+other = "{count} Clips ausgewählt"
+
+[say.list]
+blank = "(leer)"
+found = "{found} von {all}"
+rgb = "RGB {red}, {green}, {blue}"
+line-break = "Endet mit einem Zeilenumbruch"
+match = "Treffer {at} von {all}"
+pixels = "{width} × {height}"
+
+[say.list.files]
+one = "{count} Datei"
+other = "{count} Dateien"
+
+[say.place]
+all = "Alle"
+kept = "Behalten"
+text = "Text"
+code = "Code"
+link = "Links"
+image = "Bilder"
+files = "Dateien"
+
+[say.do]
+paste = "Einfügen"
+paste-into = "In {app} einfügen"
+paste-plain = "Nur Text einfügen"
+paste-paths = "Pfade einfügen"
+keep = "Behalten"
+stop-keeping = "Nicht mehr behalten"
+delete = "Entfernen"
+preview = "Vorschau"
+places = "Orte"
+commands = "Befehle"
+actions = "Aktionen"
+clear = "Suche leeren"
+close = "Schließen"
+
+[say.do-several.keep]
+one = "{count} behalten"
+other = "{count} behalten"
+
+[say.do-several.stop-keeping]
+one = "{count} nicht mehr behalten"
+other = "{count} nicht mehr behalten"
+
+[say.do-several.delete]
+one = "{count} entfernen"
+other = "{count} entfernen"
+
+[say.age]
+now = "jetzt"
+just-now = "gerade eben"
+minute = "m"
+hour = "h"
+day = "T"
+week = "W"
+year = "J"
+
+[say.age.weeks]
+one = "vor {count} Woche"
+other = "vor {count} Wochen"
+
+[say.age.years]
+one = "vor {count} Jahr"
+other = "vor {count} Jahren"
+
 [say.choice.hotkey-again]
 close = "Fenster schließen"
 next = "Zum nächsten Clip gehen"

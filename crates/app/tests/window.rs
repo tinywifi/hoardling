@@ -5,11 +5,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::cues::{hints, key_hint, row_keys, spans, wrap_code};
+use hoardling::cues::{hints, key_hint, primary, row_keys, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
+use hoardling::lang::Lang;
 use hoardling::{
-    ClipRow, KeyHint, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme,
+    ClipRow, Clips, KeyHint, LookName, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind,
+    Theme,
 };
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery};
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
@@ -133,8 +135,15 @@ impl Fixture {
         self.calls.take()
     }
 
+    /// As the app does it.
+    fn show_keys(&self) {
+        self.window.set_keys(self.hints());
+        let paste = primary(None, &self.keys, &Lang::new("en", &[]));
+        self.window.global::<Clips>().set_primary(paste);
+    }
+
     fn texts(&self) -> Vec<String> {
-        self.window.set_keys(hints(&self.window, &self.keys));
+        self.show_keys();
         self.with_role(AccessibleRole::Text)
             .iter()
             .filter_map(|text| text.accessible_label())
@@ -146,9 +155,20 @@ impl Fixture {
         self.window.set_rows(ModelRc::new(VecModel::from(rows)));
     }
 
+    fn hints(&self) -> ModelRc<KeyHint> {
+        let open = self.window.get_selected() as usize;
+        let rows = self.window.get_rows();
+        let rows = rows.iter().enumerate();
+        let picked = rows.filter(|(at, row)| row.marked || *at == open);
+        let picked: Vec<ClipRow> = picked.map(|(_, row)| row).collect();
+        let searches = !self.window.get_query().is_empty();
+        let english = Lang::new("en", &[]);
+        hints(&picked, searches, LookName::Sheet, &self.keys, &english)
+    }
+
     /// What the footer offers.
     fn actions(&self) -> String {
-        let hints = hints(&self.window, &self.keys);
+        let hints = self.hints();
         let actions = hints.iter().map(|hint| hint.action);
         actions.collect::<Vec<_>>().join(", ")
     }
@@ -199,6 +219,7 @@ impl Fixture {
 fn clips(count: usize) -> Vec<ClipRow> {
     (1..=count)
         .map(|n| ClipRow {
+            id: n.to_string().into(),
             age: "3".into(),
             age_unit: "m".into(),
             spoken_age: "3 minutes ago".into(),
@@ -327,14 +348,21 @@ fn keys_can_be_changed() {
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), []);
 
-    let texts = fixture.texts();
+    fixture.show_keys();
     let paste = if cfg!(target_os = "macos") {
         Key::Meta
     } else {
         Key::Control
     };
-    assert!(texts.contains(&"Ctrl+Insert".into()));
-    assert!(!texts.contains(&"remove".into()));
+    let buttons = fixture.with_role(AccessibleRole::Button);
+    let key_of = |label: &str| {
+        let button = buttons
+            .iter()
+            .find(|button| button.accessible_label().is_some_and(|l| l == label))?;
+        button.accessible_description()
+    };
+    assert!(key_of("Paste").unwrap().starts_with("Ctrl+Insert "));
+    assert_eq!(key_of("Remove"), None);
     fixture.press_with(paste, Key::Insert);
     assert_eq!(fixture.calls(), [Call::Chosen(1, false)]);
 }
@@ -650,6 +678,132 @@ fn clicking_selects_and_double_clicking_chooses() {
 }
 
 #[test]
+fn changing_look_keeps_the_search_and_picks() {
+    let mut rows = clips(30);
+    rows[17].marked = true;
+    let fixture = Fixture::new(rows);
+    let window = &fixture.window;
+    fixture.type_text("note");
+    window.set_selected(17);
+    for look in [
+        LookName::Menu,
+        LookName::Still,
+        LookName::Inset,
+        LookName::Sheet,
+    ] {
+        window.global::<Theme>().set_look(look);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(10));
+        assert!(window.get_searching());
+        assert_eq!(window.get_query(), "note");
+        assert_eq!(window.get_selected(), 17);
+        assert!(window.get_rows().row_data(17).unwrap().marked);
+        assert_eq!(window.get_preview_width() > 0.0, look == LookName::Sheet);
+        let search = ElementHandle::find_by_accessible_label(window, "Search clips")
+            .next()
+            .unwrap();
+        assert_eq!(
+            search.absolute_position().y > 200.,
+            matches!(look, LookName::Still | LookName::Inset)
+        );
+        assert_eq!(fixture.with_role(AccessibleRole::List).len(), 1);
+        assert!(
+            fixture
+                .built_rows()
+                .iter()
+                .any(|r| r.accessible_item_index() == Some(17))
+        );
+    }
+}
+
+#[test]
+fn still_moves_towards_older_clips_on_up() {
+    let fixture = Fixture::new(clips(40));
+    fixture.window.global::<Theme>().set_look(LookName::Still);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(5));
+    let run = |command: &str| {
+        fixture.window.invoke_run(command.into());
+        fixture.window.get_selected()
+    };
+    assert_eq!(run("up"), 1);
+    assert!(run("page-up") > 1);
+    assert_eq!(run("page-down"), 1);
+    assert_eq!(run("first"), 39);
+    assert_eq!(run("down"), 38);
+    assert_eq!(run("last"), 0);
+    assert_eq!(run("paste-row:1"), 0);
+    assert_eq!(fixture.calls(), [Call::Chosen(0, false)]);
+}
+
+#[test]
+fn the_growing_row_keeps_both_clicks_from_either_direction() {
+    let fixture = Fixture::new(clips(20));
+    fixture.window.global::<Theme>().set_look(LookName::Menu);
+    fixture.window.set_selected(3);
+    for index in [1, 5] {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        let rows = fixture.built_rows();
+        let row = &rows[index];
+        let y = row.absolute_position().y + row.size().height / 2.0;
+        fixture.click(60.0, y);
+        assert_eq!(fixture.window.get_selected(), index as i32);
+        assert!(fixture.built_rows()[index].size().height > rows[0].size().height);
+        fixture.click(60.0, y);
+        assert_eq!(fixture.calls(), [Call::Chosen(index as i32, false)]);
+    }
+}
+
+#[test]
+fn two_clicks_on_different_clips_in_the_same_slot_do_not_paste() {
+    let fixture = Fixture::new(clips(3));
+    let row = &fixture.built_rows()[0];
+    let y = row.absolute_position().y + 10.;
+    fixture.click(60., y);
+    let mut rows = clips(3);
+    rows.swap(0, 1);
+    fixture.window.set_rows(ModelRc::new(VecModel::from(rows)));
+    fixture.click(60., y);
+    assert!(fixture.calls().is_empty());
+}
+
+#[test]
+fn a_page_and_its_digits_allow_for_the_taller_selection() {
+    let fixture = Fixture::new(clips(50));
+    fixture.window.global::<Theme>().set_look(LookName::Menu);
+    fixture.send(WindowEvent::Resized {
+        size: LogicalSize::new(480.0, 260.0),
+    });
+    let list = &fixture.with_role(AccessibleRole::List)[0];
+    let rows = fixture.built_rows();
+    let full =
+        1 + ((list.size().height - rows[0].size().height) / rows[1].size().height).floor() as i32;
+    assert!((2..9).contains(&full));
+    fixture
+        .window
+        .invoke_run(format!("paste-row:{}", full + 1).into());
+    assert!(fixture.calls().is_empty());
+    fixture.window.invoke_run("page-down".into());
+    assert_eq!(fixture.window.get_selected(), full - 1);
+    fixture.window.invoke_run("last".into());
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(10));
+    let rows = fixture.built_rows();
+    let bottom = list.absolute_position().y + list.size().height;
+    let last = rows
+        .iter()
+        .find(|r| r.accessible_item_index() == Some(49))
+        .unwrap();
+    assert!(last.absolute_position().y + last.size().height <= bottom + 0.5);
+    let first = rows
+        .iter()
+        .filter(|r| r.absolute_position().y >= list.absolute_position().y - 0.5)
+        .filter_map(|r| r.accessible_item_index())
+        .min()
+        .unwrap() as i32;
+    assert_eq!(first, 50 - full);
+    fixture.window.invoke_run("paste-row:1".into());
+    assert_eq!(fixture.calls(), [Call::Chosen(first, false)]);
+}
+
+#[test]
 fn empty_history_says_so() {
     let fixture = Fixture::new(Vec::new());
     assert!(fixture.texts().contains(&"Nothing copied yet".into()));
@@ -680,6 +834,8 @@ fn of_kind(kind: PreviewKind) -> ClipRow {
     }
 }
 
+const WAYS: &str = "Preview, Places, Commands, Actions, Close";
+
 #[test]
 fn footer_follows_the_selected_clip() {
     use PreviewKind::{Code, Colour, Files, Image, Nothing, Prose};
@@ -689,31 +845,27 @@ fn footer_follows_the_selected_clip() {
         "Ctrl"
     };
     let fixture = Fixture::new(Vec::new());
-    assert_eq!(fixture.actions(), "close");
+    assert_eq!(fixture.actions(), "Places, Commands, Close");
     for (kind, pinned, actions) in [
-        (Prose, false, "paste, paste plain, keep, remove, close"),
-        (
-            Prose,
-            true,
-            "paste, paste plain, stop keeping, remove, close",
-        ),
-        (Code, false, "paste, paste plain, keep, remove, close"),
-        (Colour, false, "paste, paste plain, keep, remove, close"),
-        (Files, false, "paste, paste paths, keep, remove, close"),
-        (Image, false, "paste, keep, remove, close"),
-        (Nothing, false, "paste, keep, remove, close"),
+        (Prose, false, "Paste plain, Keep, Remove"),
+        (Prose, true, "Paste plain, Stop keeping, Remove"),
+        (Code, false, "Paste plain, Keep, Remove"),
+        (Colour, false, "Paste plain, Keep, Remove"),
+        (Files, false, "Paste paths, Keep, Remove"),
+        (Image, false, "Keep, Remove"),
+        (Nothing, false, "Keep, Remove"),
     ] {
         let mut row = of_kind(kind);
         row.pinned = pinned;
         fixture.set_rows(vec![of_kind(Prose), row]);
         fixture.window.set_selected(1);
-        assert_eq!(fixture.actions(), actions, "{kind:?}");
+        assert_eq!(fixture.actions(), format!("{actions}, {WAYS}"), "{kind:?}");
         assert!(fixture.texts().contains(&format!("{ctrl}+K")));
     }
 
     fixture.set_rows(Vec::new());
     fixture.type_text("a");
-    assert_eq!(fixture.actions(), "clear search");
+    assert_eq!(fixture.actions(), "Places, Commands, Clear search");
 }
 
 #[test]
@@ -721,26 +873,10 @@ fn footer_speaks_of_all_selected_clips() {
     use PreviewKind::{Code, Files, Image, Prose};
     let fixture = Fixture::new(Vec::new());
     for (kinds, kept, actions) in [
-        (
-            [Prose, Code, Prose],
-            [false; 3],
-            "paste 3, paste plain 3, keep 3, remove 3, close",
-        ),
-        (
-            [Files; 3],
-            [true; 3],
-            "paste 3, paste paths 3, stop keeping 3, remove 3, close",
-        ),
-        (
-            [Prose, Files, Prose],
-            [true, true, false],
-            "paste 3, remove 3, close",
-        ),
-        (
-            [Prose, Image, Prose],
-            [false; 3],
-            "paste 3, keep 3, remove 3, close",
-        ),
+        ([Prose, Code, Prose], [false; 3], "Keep 3, Remove 3"),
+        ([Files; 3], [true; 3], "Stop keeping 3, Remove 3"),
+        ([Prose, Files, Prose], [true, true, false], "Remove 3"),
+        ([Prose, Image, Prose], [false; 3], "Keep 3, Remove 3"),
     ] {
         let mut rows: Vec<ClipRow> = kinds.map(of_kind).into();
         for (row, pinned) in rows.iter_mut().zip(kept) {
@@ -752,7 +888,7 @@ fn footer_speaks_of_all_selected_clips() {
         rows[1].marked = false;
         fixture.set_rows(rows);
         fixture.window.set_selected(1);
-        assert_eq!(fixture.actions(), actions);
+        assert_eq!(fixture.actions(), format!("{actions}, {WAYS}"));
     }
 }
 
@@ -924,6 +1060,8 @@ fn a_number_pastes_the_clip_in_that_row() {
         // These bring a row exactly to one of the edges.
         for command in ["last", "page-up", "page-up", "page-down", "first"] {
             fixture.window.invoke_run(command.into());
+            // The active arrangement follows a request at the next event loop turn.
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
             moves.take();
             check(height, command);
         }

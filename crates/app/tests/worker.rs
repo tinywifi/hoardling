@@ -1,5 +1,7 @@
 use hoardling::clipboard::Aim;
 use hoardling::lang::Lang;
+use hoardling::listing::Wanted;
+use hoardling::log;
 use hoardling::preview::Content;
 use hoardling::recording::Recording;
 use hoardling::settings::Settings;
@@ -51,9 +53,7 @@ impl Worker {
     fn list(&self, input: &str) -> Vec<Row> {
         self.send(list(input, 7));
         match self.next() {
-            Reply::Rows {
-                ticket: 7, rows, ..
-            } => rows,
+            Reply::Rows { ticket: 7, listing } => listing.rows,
             _ => panic!("no rows for {input}"),
         }
     }
@@ -105,10 +105,19 @@ fn now() -> i64 {
 }
 
 fn list(input: &str, ticket: u64) -> Job {
-    Job::List {
+    let wanted = Wanted {
         input: input.into(),
         limit: 100,
-        ticket,
+        ..Wanted::default()
+    };
+    Job::List { wanted, ticket }
+}
+
+fn preview(id: ClipId) -> Job {
+    Job::Preview {
+        id,
+        room: ROOM,
+        sought: None,
     }
 }
 
@@ -142,7 +151,7 @@ fn stale_searches_are_dropped() {
     for ticket in 2..=5 {
         jobs.send(list("a", ticket)).unwrap();
         let id = ClipId(ticket as i64);
-        jobs.send(Job::Preview { id, room: ROOM }).unwrap();
+        jobs.send(preview(id)).unwrap();
     }
     jobs.send(Job::Stop).unwrap();
     drop(go);
@@ -270,7 +279,7 @@ fn previews_are_made_from_the_stored_clip() {
     let worker = Worker::new(&Settings::default());
     worker.store(&[("text/plain", b"one\ntwo")]);
     let id = worker.list("")[0].id;
-    worker.send(Job::Preview { id, room: ROOM });
+    worker.send(preview(id));
     match worker.next() {
         Reply::Preview(of, preview) => {
             assert_eq!(of, id);
@@ -293,7 +302,7 @@ fn a_paste_does_not_wait_for_a_preview() {
     let worker = Worker::new(&Settings::default());
     worker.store(&[("image/png", &png)]);
     let id = worker.list("")[0].id;
-    worker.send(Job::Preview { id, room: ROOM });
+    worker.send(preview(id));
     worker.send(paste(id, false));
     assert!(matches!(worker.next(), Reply::Ready(..)));
     assert!(matches!(worker.next(), Reply::Changed));
@@ -302,12 +311,9 @@ fn a_paste_does_not_wait_for_a_preview() {
     // One that is no longer wanted does not come back.
     worker.store(&[("text/plain", b"one")]);
     let text = worker.list("")[0].id;
-    worker.send(Job::Preview { id, room: ROOM });
+    worker.send(preview(id));
     thread::sleep(Duration::from_millis(50));
-    worker.send(Job::Preview {
-        id: text,
-        room: ROOM,
-    });
+    worker.send(preview(text));
     assert!(matches!(worker.next(), Reply::Preview(of, _) if of == text));
 }
 
@@ -479,6 +485,10 @@ fn copies_wait_while_the_history_is_closed() {
     assert!(matches!(worker.next(), Reply::NotPasted(..)));
     worker.send(Job::With(Box::new(|_| panic!("there is no history"))));
     assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
+    let second = Job::Reopen(Box::new(|| panic!("there is one at work")));
+    worker.send(Job::OrElse(Box::new(second), nothing()));
+    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
+    assert!(matches!(worker.next(), Reply::Then(_)));
     drop(go_on);
     assert!(matches!(worker.next(), Reply::Then(_)));
     for _ in 0..4 {
@@ -530,6 +540,22 @@ fn work_that_breaks_off_does_not_take_the_worker_with_it() {
     assert!(matches!(worker.next(), Reply::NoHistory));
     worker.send(Job::Stop);
     assert!(matches!(worker.next(), Reply::Stopped));
+}
+
+#[test]
+fn work_that_comes_after_the_end_is_in_the_log() {
+    let worker = Worker::new(&Settings::default());
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    worker.send(Job::With(Box::new(move |_| {
+        let _ = may_go_on.recv();
+        nothing()
+    })));
+    worker.send(Job::Stop);
+    worker.send(copy(&[("text/plain", b"late")]));
+    drop(go_on);
+    while !matches!(worker.next(), Reply::Stopped) {}
+    let lines = log::recent();
+    assert!(lines.iter().any(|line| line.contains("may be lost")));
 }
 
 #[test]

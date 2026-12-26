@@ -449,7 +449,7 @@ fn split_chord(chord: &str) -> (&str, &str) {
     chord.split_at(chord[..last].rfind('+').map_or(0, |plus| plus + 1))
 }
 
-fn split(id: &str) -> (&str, &str) {
+pub(crate) fn split(id: &str) -> (&str, &str) {
     id.split_at(id.find(':').unwrap_or(id.len()))
 }
 

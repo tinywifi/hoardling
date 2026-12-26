@@ -455,7 +455,8 @@ export global Commands {
     callback chosen(id: string);
 
     // Belongs after every change of the rows. `row` is where the one with `marked-id` stands now, or
-    // -1, also when the list opens. `best` is the one to mark instead, and for whoever types.
+    // -1, also when the list opens. `best` is the one to mark instead, and for whoever types. With -1 none is
+    // marked until a person moves.
     public function settle(row: int, best: int, typing: bool) {
         self.marked = typing || row < 0 ? best : row;
         if typing || row < 0 {

@@ -122,9 +122,10 @@ impl List {
 
 /// `state` is not borrowed any more when the screen says where the mark went.
 fn settle(frame: &MainWindow, state: &RefCell<List>, typing: bool) {
+    let opens = !state.borrow().open;
     let commands = frame.global::<Commands>();
     let row = state.borrow_mut().fill(&commands.get_marked_id());
-    commands.invoke_settle(row, 0, typing);
+    commands.invoke_settle(row, if opens || typing { 0 } else { -1 }, typing);
 }
 
 struct Fixture {
@@ -516,8 +517,12 @@ fn the_mark_stays_on_its_command_when_the_list_changes() {
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), std::slice::from_ref(&kept));
 
-    // Gone itself, the best one takes its place.
+    // Gone itself, none takes its place, or Enter would run something else.
     fixture.change(|id| if id == kept { Applies::No } else { applies(id) });
+    assert_eq!(fixture.marked(), "");
+    fixture.press(Key::Return);
+    assert!(fixture.calls().is_empty());
+    fixture.press(Key::DownArrow);
     assert_eq!(fixture.marked(), fixture.ids()[0]);
 }
 

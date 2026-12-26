@@ -1,53 +1,97 @@
 use crate::direction::is_rtl;
 use crate::help;
 use crate::keymap::{Keymap, readable};
-use crate::{ClipRow, KeyHint, MainWindow, PreviewKind, Span, WrappedCode, wrap};
+use crate::lang::Lang;
+use crate::{ClipRow, KeyHint, LookName, PreviewKind, Span, WrappedCode, wrap};
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::ops::Range;
 use std::time::Duration;
 
-/// The keys that do something for the selected clips, the most important first. Ask again when the
-/// rows, the selection or the search changed.
-pub fn hints(window: &MainWindow, keys: &Keymap) -> ModelRc<KeyHint> {
-    let current = usize::try_from(window.get_selected()).ok();
-    let rows = window.get_rows();
-    let picked: Vec<ClipRow> = rows
-        .iter()
-        .enumerate()
-        .filter(|(at, row)| row.marked || current == Some(*at))
-        .map(|(_, row)| row)
-        .collect();
+/// What else can be done with the picked clips, the most important first, and after that the ways from
+/// the list to somewhere else. `primary` has what Enter does. Ask again when the clips or the search
+/// changed.
+pub fn hints(
+    picked: &[ClipRow],
+    searches: bool,
+    look: LookName,
+    keys: &Keymap,
+    lang: &Lang,
+) -> ModelRc<KeyHint> {
     let all = |test: fn(&ClipRow) -> bool| !picked.is_empty() && picked.iter().all(test);
-
     let text = all(|row| {
         use PreviewKind::{Code, Colour, Prose};
         matches!(row.kind, Prose | Code | Colour)
     });
     let files = all(|row| row.kind == PreviewKind::Files);
     let kept = all(|row| row.pinned);
-    let plain = if files { "paste paths" } else { "paste plain" };
-    let keep = if kept { "stop keeping" } else { "keep" };
-    let clear = if window.get_query().is_empty() {
-        "close"
-    } else {
-        "clear search"
-    };
-    let commands = [
-        ("paste", "paste", !picked.is_empty()),
-        ("paste-plain", plain, text || files),
+    let plain = if files { "paste-paths" } else { "paste-plain" };
+    let keep = if kept { "stop-keeping" } else { "keep" };
+    let actions = [
+        ("paste-plain", plain, picked.len() == 1 && (text || files)),
         ("keep", keep, kept || all(|row| !row.pinned)),
-        ("delete", "remove", !picked.is_empty()),
-        ("clear", clear, true),
+        ("delete", "delete", !picked.is_empty()),
+        ("preview", "preview", !picked.is_empty()),
     ];
-    let shown = commands
-        .into_iter()
-        .filter(|(_, _, applies)| *applies)
-        .map(|(id, action, _)| match picked.len() {
-            count @ 2.. if id != "clear" => key_hint(id, &format!("{action} {count}"), keys),
-            _ => key_hint(id, action, keys),
-        })
-        .filter(|hint| !hint.key.is_empty());
-    ModelRc::new(shown.collect::<VecModel<_>>())
+    let actions = actions.into_iter().filter(|(_, _, applies)| *applies);
+    let actions = actions.map(|(id, does, _)| match picked.len() as u64 {
+        count @ 2.. if id != "preview" => {
+            let does = lang.count(&format!("do-several.{does}"), count, &[]);
+            translated(id, &does, keys, lang)
+        }
+        _ => translated(id, &lang.say(&format!("do.{does}"), &[]), keys, lang),
+    });
+    let mut hints: Vec<KeyHint> = actions.filter(|hint| !hint.key.is_empty()).collect();
+
+    // These keys are not in the table of keys, so nobody can change them.
+    let way = |id: &str, key: String| {
+        let mut hint = translated(id, &lang.say(&format!("do.{id}"), &[]), keys, lang);
+        if hint.key.is_empty() {
+            hint.key = key.into();
+        }
+        if hint.label.is_empty() {
+            hint.label = hint.action.clone();
+        }
+        hint
+    };
+    hints.push(way("places", readable("Shift+Tab")));
+    hints.push(way("commands", ">".into()));
+    if !picked.is_empty() {
+        hints.push(way("actions", readable("Tab")));
+    }
+    let does = if searches { "clear" } else { "close" };
+    let clear = translated("clear", &lang.say(&format!("do.{does}"), &[]), keys, lang);
+    if !clear.key.is_empty() {
+        // Still draws this one in another place.
+        let id = if look == LookName::Still {
+            does
+        } else {
+            "clear"
+        };
+        hints.push(KeyHint {
+            id: id.into(),
+            ..clear
+        });
+    }
+    ModelRc::new(VecModel::from(hints))
+}
+
+/// What Enter does, with the name of the program that gets the clip if that is known.
+pub fn primary(receiver: Option<&str>, keys: &Keymap, lang: &Lang) -> KeyHint {
+    let does = match receiver {
+        Some(app) => lang.say("do.paste-into", &[("app", app)]),
+        None => lang.say("do.paste", &[]),
+    };
+    translated("paste", &does, keys, lang)
+}
+
+/// `key_hint` with the words of the command in the language of the person.
+fn translated(id: &str, action: &str, keys: &Keymap, lang: &Lang) -> KeyHint {
+    let words = help::entry(id).map_or(("", ""), |entry| (lang.label(entry), lang.text(entry)));
+    KeyHint {
+        label: words.0.into(),
+        description: words.1.into(),
+        ..key_hint(id, action, keys)
+    }
 }
 
 /// The words of a command and its key, if it has one that works. `settings` of the window takes one, with
@@ -57,6 +101,7 @@ pub fn key_hint(id: &str, action: &str, keys: &Keymap) -> KeyHint {
     let works = keys.command(chord) == Some(id);
     let (label, description) = help::entry(id).map_or(("", ""), |entry| (entry.label, entry.text));
     KeyHint {
+        id: id.into(),
         key: if works {
             readable(chord)
         } else {
@@ -91,27 +136,26 @@ pub fn row_keys(keys: &Keymap) -> ModelRc<SharedString> {
 }
 
 /// Fills in how long ago a clip was used.
-pub fn set_age(row: &mut ClipRow, age: Duration) {
+pub fn set_age(row: &mut ClipRow, age: Duration, lang: &Lang) {
     let minutes = age.as_secs() / 60;
     let days = minutes / 1440;
-    let (number, unit, word) = match minutes {
+    let (number, unit, spoken) = match minutes {
         0 => {
-            row.age = "now".into();
+            row.age = lang.say("age.now", &[]).into();
             row.age_unit = SharedString::new();
-            row.spoken_age = "just now".into();
+            row.spoken_age = lang.say("age.just-now", &[]).into();
             return;
         }
-        1..60 => (minutes, "m", "minute"),
-        60..1440 => (minutes / 60, "h", "hour"),
-        _ if days < 14 => (days, "d", "day"),
-        _ if days < 52 * 7 => (days / 7, "w", "week"),
+        1..60 => (minutes, "minute", "transfer.age.minutes"),
+        60..1440 => (minutes / 60, "hour", "transfer.age.hours"),
+        _ if days < 14 => (days, "day", "transfer.age.days"),
+        _ if days < 52 * 7 => (days / 7, "week", "age.weeks"),
         // 52 weeks are a day short of a year.
-        _ => ((days / 365).max(1), "y", "year"),
+        _ => ((days / 365).max(1), "year", "age.years"),
     };
-    let plural = if number == 1 { "" } else { "s" };
     row.age = number.to_string().into();
-    row.age_unit = unit.into();
-    row.spoken_age = format!("{number} {word}{plural} ago").into();
+    row.age_unit = lang.say(&format!("age.{unit}"), &[]).into();
+    row.spoken_age = lang.count(spoken, number, &[]).into();
 }
 
 /// Every match has a mark of its own to draw.
@@ -362,7 +406,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn enter_names_the_program_that_gets_the_clip() {
+        let keys = Keymap::default();
+        let says = |code: &str, receiver| {
+            let hint = primary(receiver, &keys, &Lang::new(code, &[]));
+            assert_eq!(
+                (hint.id.as_str(), hint.key.as_str()),
+                ("paste", &*readable("Enter"))
+            );
+            hint.action
+        };
+        assert_eq!(says("en", Some("Outlook")), "Paste into Outlook");
+        assert_eq!(says("de", Some("Outlook")), "In Outlook einfügen");
+        assert_eq!(says("en", None), "Paste");
+    }
+
+    #[test]
     fn ages_have_one_rule() {
+        let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
         const DAY: u64 = 24 * 60;
         for (minutes, age, spoken) in [
             (0, "now", "just now"),
@@ -379,10 +440,20 @@ mod tests {
             (2 * 365 * DAY, "2y", "2 years ago"),
         ] {
             let mut row = ClipRow::default();
-            set_age(&mut row, Duration::from_secs(minutes * 60 + 59));
+            let since = Duration::from_secs(minutes * 60 + 59);
+            set_age(&mut row, since, &en);
             assert_eq!(format!("{}{}", row.age, row.age_unit), age);
             assert_eq!(row.spoken_age, spoken);
+            // There is room for one letter.
+            set_age(&mut row, since, &de);
+            assert!(row.age_unit.chars().count() < 2);
         }
+        let mut row = ClipRow::default();
+        set_age(&mut row, Duration::from_secs(14 * DAY * 60), &de);
+        assert_eq!(
+            (row.age_unit.as_str(), row.spoken_age.as_str()),
+            ("W", "vor 2 Wochen")
+        );
     }
 
     #[test]

@@ -1,18 +1,17 @@
 use crate::clipboard::Aim;
 use crate::health::NotSaved;
+use crate::listing::{Head, Listing, Rest, Sought, Wanted, list};
 use crate::log;
-use crate::preview::Preview;
+use crate::preview::{Picture, Preview};
 use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
-use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Found, Query, Row, Store,
-};
+use hoardling_core::{Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Store};
 use hoardling_sys::Copied;
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{io, mem};
@@ -29,24 +28,37 @@ const MOST_UNSAVED: usize = 128 << 20;
 /// How often the worker looks whether the work on the closed history is done.
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 const NOT_OPEN: &str = "the history is not open";
+/// For the log, since nobody can be told any more.
+pub(crate) const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
 
 /// Nobody but the worker has the history open while this runs. It gives the history to go on with,
-/// or none when that one has to stay closed.
+/// or none when that one has to stay closed. A panic in it ends the released Hoardling at once, and so
+/// can the computer: at every moment it has to leave a history that opens at the next start.
 pub type Reopening = Box<dyn FnOnce() -> (Option<Store>, Call) + Send>;
+
+/// It gets `None` while the history is not open.
+pub type Look = Box<dyn FnOnce(Option<&Store>) -> Call + Send>;
 
 pub enum Job {
     /// With the rules that it was read with.
     Capture(Box<Copied>, Arc<Recording>),
     /// Only the newest list that is waiting is made. The answer carries its ticket.
     List {
-        input: String,
-        limit: u32,
+        wanted: Wanted,
         ticket: u64,
     },
     Preview {
         id: ClipId,
         /// What an image can fill, in pixels.
         room: (u32, u32),
+        sought: Option<Arc<Sought>>,
+    },
+    /// For a row of the list. Every other job goes before it, and it is left out once nobody holds
+    /// `wanted` any more.
+    Picture {
+        id: ClipId,
+        scale: f32,
+        wanted: Weak<()>,
     },
     Paste {
         id: ClipId,
@@ -60,8 +72,16 @@ pub enum Job {
     /// `Store::delete_now` or `Store::end_undo`, or the text stays in the file for a while.
     Purge,
     /// Work that one part of the app brings along. What it gives back is called on the UI thread. It
-    /// holds up every other job, copies too.
+    /// holds up every other job, copies too, and nothing limits what waits behind it. So work of more than
+    /// a second belongs into `Reopen` or into steps that send the next one. A panic in it ends the released
+    /// Hoardling at once.
     With(Box<dyn FnOnce(&mut Store) -> Call + Send>),
+    /// Work that only looks, for a page that wants to know something. Unlike `With` it does not count as a
+    /// change: a page that asks again after each `Changed` would never come to rest.
+    Read(Look),
+    /// The job in it, for a page that waits until it is done. If the job was refused, mostly because the
+    /// history is not open, the reason is told and then this is called on the UI thread.
+    OrElse(Box<Job>, Call),
     /// Closes the history, does the work on a thread of its own and goes on with the history that
     /// comes out of it. Copies wait for that one.
     Reopen(Reopening),
@@ -74,11 +94,13 @@ pub enum Job {
 pub enum Reply {
     Rows {
         ticket: u64,
-        rows: Vec<Row>,
-        /// The search did not get to the end of every clip.
-        cut_short: bool,
-        /// How many there are in the whole history.
-        clips: u64,
+        listing: Listing,
+    },
+    /// Of the rows from this one on, for a list that came without them.
+    Heads {
+        ticket: u64,
+        from: usize,
+        heads: Vec<Option<Head>>,
     },
     /// The list with this ticket could not be made.
     NoRows {
@@ -86,6 +108,8 @@ pub enum Reply {
         why: String,
     },
     Preview(ClipId, Preview),
+    /// `None` when the clip is no image after all.
+    Picture(ClipId, Option<Picture>),
     /// The clip to paste.
     Ready(Vec<Format>, Aim),
     /// Comes in place of `Ready`, with the time when the clip was chosen.
@@ -132,7 +156,7 @@ impl Default for Pace {
 }
 
 fn spawn_with(
-    mut store: Store,
+    store: Store,
     settings: &Settings,
     pace: Pace,
     reply: impl Fn(Reply) + Send + 'static,
@@ -143,10 +167,13 @@ fn spawn_with(
         reply,
         tidy: new_tidy(&pace, settings),
         told_of_damage: false,
+        undo_ended: None,
         expired_until: i64::MIN,
         unsaved: VecDeque::new(),
         not_kept: 0,
         try_at: None,
+        rest: None,
+        pictures: Vec::new(),
         pace,
         settings: settings.clone(),
     };
@@ -154,9 +181,6 @@ fn spawn_with(
     thread::Builder::new()
         .name("history".into())
         .spawn(move || {
-            // What earlier runs deleted is not brought back. If this fails, the purge that comes next
-            // leaves the newest of it, and another one follows.
-            let _ = store.end_undo();
             worker.go_on_with(store);
             worker.run(&queue);
         })?;
@@ -182,6 +206,8 @@ struct Worker<F> {
     reply: F,
     tidy: Tidy,
     told_of_damage: bool,
+    /// What the history before had given up for good. `None` for the first one of a run.
+    undo_ended: Option<i64>,
     /// The time of the last expiry by the clock.
     expired_until: i64,
     /// The copies that are not in the history yet.
@@ -189,8 +215,17 @@ struct Worker<F> {
     /// How many there was no room for while the history was closed.
     not_kept: usize,
     try_at: Option<Instant>,
+    /// What the newest list came without.
+    rest: Option<Rest>,
+    pictures: Vec<WaitingPicture>,
     pace: Pace,
     settings: Settings,
+}
+
+struct WaitingPicture {
+    id: ClipId,
+    scale: f32,
+    wanted: Weak<()>,
 }
 
 struct Unsaved {
@@ -209,6 +244,13 @@ impl<F: Fn(Reply)> Worker<F> {
                 self.end_work();
             }
             let Some(job) = waiting.pop_front() else {
+                let waits = || {
+                    waiting.extend(queue.try_iter());
+                    !waiting.iter().all(is_picture)
+                };
+                if self.catch_up(waits) {
+                    continue;
+                }
                 match next(queue, self.due()) {
                     Ok(job) => waiting.push_back(job),
                     Err(RecvTimeoutError::Timeout) if self.store.is_none() => {}
@@ -223,6 +265,10 @@ impl<F: Fn(Reply)> Worker<F> {
             if is_outdated(&job, &waiting) {
                 continue;
             }
+            let (job, or_else) = match job {
+                Job::OrElse(job, call) => (*job, Some(call)),
+                job => (job, None),
+            };
             let now = Instant::now();
             match job {
                 Job::Stop => break,
@@ -231,24 +277,32 @@ impl<F: Fn(Reply)> Worker<F> {
                 Job::Purge => self.tidy.purge_now(now),
                 _ => self.tidy.disturbed(now),
             }
-            if let Job::Preview { id, room } = job {
+            if let Job::Preview { id, room, sought } = job {
                 let waits = || {
                     waiting.extend(queue.try_iter());
-                    !waiting.is_empty()
+                    !waiting.iter().all(is_picture)
                 };
-                let made = self.preview(id, room, waits);
+                let made = self.preview(id, room, sought.as_deref(), waits);
                 if !made && !waiting.iter().any(is_preview) {
-                    waiting.push_back(Job::Preview { id, room });
+                    waiting.push_back(Job::Preview { id, room, sought });
                 }
                 continue;
             }
             if let Err(why) = self.work(job) {
                 (self.reply)(Reply::Problem(why));
+                if let Some(call) = or_else {
+                    (self.reply)(Reply::Then(call));
+                }
             }
         }
         self.end_work();
         self.save_the_rest();
         drop(self.store);
+        // Such as the next step of longer work, which did not know of the end.
+        waiting.extend(queue.try_iter());
+        if waiting.iter().any(is_missed) {
+            log::note("history", ENDED_EARLY);
+        }
         (self.reply)(Reply::Stopped);
     }
 
@@ -265,6 +319,12 @@ impl<F: Fn(Reply)> Worker<F> {
 
     fn go_on_with(&mut self, mut store: Store) {
         store.set_max_clip_bytes(max_clip_bytes(&self.settings));
+        match self.undo_ended {
+            Some(ended) => store.end_undo_until(ended),
+            // What earlier runs deleted is not brought back. If this fails, the purge that comes next
+            // leaves the newest of it, and another one follows.
+            None => drop(store.end_undo()),
+        }
         self.store = Some(store);
         self.told_of_damage = false;
         // What stopped the clean-up of the one before does not have to stop this one.
@@ -276,6 +336,9 @@ impl<F: Fn(Reply)> Worker<F> {
             return Err(not_done());
         }
         let store = self.store.take();
+        // The numbers in it may belong to other clips afterwards.
+        self.rest = None;
+        self.undo_ended = store.as_ref().map(Store::undo_ended).or(self.undo_ended);
         let keeps_copies = store.is_some() || !self.unsaved.is_empty();
         let thread = thread::Builder::new().name("history-work".into());
         let done = thread.spawn(move || {
@@ -301,6 +364,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 (self.reply)(Reply::Then(call));
             }
+            // Only without `panic = "abort"`, as in the tests.
             Err(_) => {
                 let why = "The work on the history broke off, so the history is closed until Hoardling starts again";
                 (self.reply)(Reply::Problem(why.into()));
@@ -323,6 +387,8 @@ impl<F: Fn(Reply)> Worker<F> {
             let lost = format!(
                 "While the history was closed too much was copied to keep it all. Copies that are lost: {not_kept}"
             );
+            // At the end nobody hears the reply.
+            log::note("history", &lost);
             (self.reply)(Reply::NotSaved(NotSaved::Other, lost));
         }
     }
@@ -336,20 +402,23 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 Ok(())
             }
-            Job::List {
-                input,
-                limit,
-                ticket,
-            } => {
-                (self.reply)(match self.search(&input, limit) {
-                    Ok((found, clips)) => Reply::Rows {
-                        ticket,
-                        rows: found.rows,
-                        cut_short: found.cut_short,
-                        clips,
-                    },
+            Job::List { wanted, ticket } => {
+                let store = self.store.as_ref().ok_or("The history is not open");
+                let listed = store
+                    .map_err(String::from)
+                    .and_then(|store| list(store, &wanted, ticket));
+                self.rest = None;
+                (self.reply)(match listed {
+                    Ok((listing, rest)) => {
+                        self.rest = rest;
+                        Reply::Rows { ticket, listing }
+                    }
                     Err(why) => Reply::NoRows { ticket, why },
                 });
+                Ok(())
+            }
+            Job::Picture { id, scale, wanted } => {
+                self.pictures.push(WaitingPicture { id, scale, wanted });
                 Ok(())
             }
             Job::Paste { id, plain, aim } => self.paste(id, plain, aim),
@@ -360,11 +429,24 @@ impl<F: Fn(Reply)> Worker<F> {
                 deleted.ok_or_else(not_done)?.map(drop).map_err(text)
             }
             Job::With(work) => {
-                let call = work(self.store.as_mut().ok_or_else(not_done)?);
+                // It may be about the last copy.
+                self.save();
+                let store = self.store.as_mut().ok_or_else(not_done)?;
+                let call = work(store);
+                if store.take_cleared() {
+                    self.unsaved.clear();
+                }
                 // It does not say what it did.
                 self.look_for_deleted();
                 self.tidy.apply_limits(Instant::now() + self.pace.idle);
                 (self.reply)(Reply::Then(call));
+                Ok(())
+            }
+            Job::Read(work) => {
+                if self.store.is_none() {
+                    (self.reply)(Reply::Problem(not_done()));
+                }
+                (self.reply)(Reply::Then(work(self.store.as_ref())));
                 Ok(())
             }
             Job::Reopen(work) => self.begin_work(work),
@@ -378,12 +460,18 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(())
             }
             // `run` has dealt with these.
-            Job::Preview { .. } | Job::Expire | Job::Purge | Job::Stop => Ok(()),
+            Job::Preview { .. } | Job::Expire | Job::Purge | Job::OrElse(..) | Job::Stop => Ok(()),
         }
     }
 
     /// `false` when it was left for something that `waits`. It has to be made after that.
-    fn preview(&self, id: ClipId, room: (u32, u32), waits: impl FnMut() -> bool) -> bool {
+    fn preview(
+        &self,
+        id: ClipId,
+        room: (u32, u32),
+        sought: Option<&Sought>,
+        waits: impl FnMut() -> bool,
+    ) -> bool {
         let Some(store) = &self.store else {
             return true;
         };
@@ -395,10 +483,55 @@ impl<F: Fn(Reply)> Worker<F> {
             }
         };
         let made = preview.is_some();
-        if let Some(preview) = preview {
+        if let Some(mut preview) = preview {
+            if let Some(sought) = sought {
+                sought.mark(&mut preview);
+            }
             (self.reply)(Reply::Preview(id, preview));
         }
         made
+    }
+
+    /// Does one piece of what the list can wait for, until a job `waits`. `false` when nothing is left.
+    fn catch_up(&mut self, mut waits: impl FnMut() -> bool) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        if let Some(rest) = &mut self.rest {
+            let from = rest.from;
+            let heads = rest.read(store, waits);
+            let ticket = rest.ticket;
+            if rest.is_done() {
+                self.rest = None;
+            }
+            (self.reply)(Reply::Heads {
+                ticket,
+                from,
+                heads,
+            });
+            return true;
+        }
+        // The newest first, since the rows of the others may have left the screen.
+        let Some(next) = self.pictures.pop() else {
+            return false;
+        };
+        let mut waited = false;
+        let stop = || {
+            waited = waits();
+            waited || next.wanted.strong_count() == 0
+        };
+        let png = store.head(next.id, Kind::Image, usize::MAX);
+        let png = png
+            .ok()
+            .flatten()
+            .filter(|_| next.wanted.strong_count() > 0);
+        let picture = png.and_then(|png| Picture::of(&png, next.scale, stop));
+        if waited {
+            self.pictures.push(next);
+        } else {
+            (self.reply)(Reply::Picture(next.id, picture));
+        }
+        true
     }
 
     fn say(&self, sentences: impl IntoIterator<Item = String>) {
@@ -471,15 +604,6 @@ impl<F: Fn(Reply)> Worker<F> {
                 return log::note("history", &format!("{left}: {e}"));
             }
         }
-    }
-
-    fn search(&self, input: &str, limit: u32) -> Result<(Found, u64), String> {
-        let store = self.store.as_ref().ok_or("The history is not open")?;
-        let now = now_ms();
-        let query = Query::parse(input, now, hoardling_sys::utc_offset_minutes(now));
-        let query = query.map_err(|e| e.to_string())?;
-        let found = store.search_report(&query, limit).map_err(text)?;
-        Ok((found, store.clips().map_err(text)?))
     }
 
     fn paste(&mut self, id: ClipId, plain: bool, aim: Aim) -> Result<(), String> {
@@ -599,6 +723,29 @@ fn is_preview(job: &Job) -> bool {
     matches!(job, Job::Preview { .. })
 }
 
+fn is_picture(job: &Job) -> bool {
+    matches!(job, Job::Picture { .. })
+}
+
+/// Whether something is lost if the job is never done.
+fn is_missed(job: &Job) -> bool {
+    match job {
+        Job::OrElse(job, _) => is_missed(job),
+        job => matches!(
+            job,
+            Job::Capture(..) | Job::Paste { .. } | Job::Delete(_) | Job::With(_) | Job::Reopen(_)
+        ),
+    }
+}
+
+/// Whether another history can follow.
+pub(crate) fn reopens(job: &Job) -> bool {
+    match job {
+        Job::OrElse(job, _) => reopens(job),
+        job => matches!(job, Job::Reopen(_)),
+    }
+}
+
 fn is_outdated(job: &Job, later: &VecDeque<Job>) -> bool {
     let is_list = |job: &Job| matches!(job, Job::List { .. });
     is_list(job) && later.iter().any(is_list) || is_preview(job) && later.iter().any(is_preview)
@@ -704,7 +851,18 @@ mod tests {
         let damage = "ALTER TABLE clips RENAME TO gone";
         other.execute_batch(damage).unwrap();
         jobs.send(copy("two")).unwrap();
-        assert!(matches!(next(), Reply::Problem(why) if why.contains("was not saved")));
+        let problem = || match next() {
+            Reply::Problem(why) => why,
+            _ => panic!("no problem"),
+        };
+        // The clean-up of the start waited for the lock too, and may meet the damage first.
+        let first = problem();
+        let why = if first.contains("cleaned up") {
+            problem()
+        } else {
+            first
+        };
+        assert!(why.contains("was not saved"), "{why}");
     }
 
     #[test]
@@ -781,16 +939,15 @@ mod tests {
         limit(Some(0));
         limit(Some(1));
         assert!(matches!(next(), Ok(Reply::Changed)));
-        jobs.send(Job::List {
-            input: String::new(),
+        let wanted = Wanted {
             limit: 10,
-            ticket: 1,
-        })
-        .unwrap();
-        let Ok(Reply::Rows { rows, .. }) = next() else {
+            ..Wanted::default()
+        };
+        jobs.send(Job::List { wanted, ticket: 1 }).unwrap();
+        let Ok(Reply::Rows { listing, .. }) = next() else {
             panic!("no list");
         };
-        assert_eq!(rows.len(), 1);
+        assert_eq!(listing.rows.len(), 1);
     }
 
     #[test]
@@ -952,12 +1109,12 @@ mod tests {
         (dir, path, store)
     }
 
-    fn until_empty(path: &Path) {
+    fn until_empty(path: &Path, table: &str) {
         let other = rusqlite::Connection::open(path).unwrap();
-        let clips = "SELECT count(*) FROM clips";
+        let rows = format!("SELECT count(*) FROM {table}");
         let start = Instant::now();
         while other
-            .query_row(clips, [], |row| row.get::<_, u32>(0))
+            .query_row(&rows, [], |row| row.get::<_, u32>(0))
             .unwrap()
             > 0
         {
@@ -980,7 +1137,23 @@ mod tests {
         let other = rusqlite::Connection::open(&path).unwrap();
         let long_ago = "UPDATE clips SET deleted_at = 1";
         assert_eq!(other.execute(long_ago, []).unwrap(), 1, "already gone");
-        until_empty(&path);
+        until_empty(&path, "clips");
+    }
+
+    #[test]
+    fn a_deleted_group_without_clips_leaves_the_file_too() {
+        let (_dir, path, mut store) = store_with(&[]);
+        let group = store.add_group(None, "Divorce").unwrap();
+        let pace = Pace {
+            undo: Duration::from_secs(1),
+            ..Pace::default()
+        };
+        let jobs = spawn_with(store, &Settings::default(), pace, |_| {}).unwrap();
+        with(&jobs, move |store| store.remove_group(group, true).unwrap());
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let long_ago = "UPDATE clip_groups SET deleted_at = 1";
+        assert_eq!(other.execute(long_ago, []).unwrap(), 1, "already gone");
+        until_empty(&path, "clip_groups");
     }
 
     #[test]
@@ -991,7 +1164,7 @@ mod tests {
             store.set_expires_at(&[ClipId(id)], at).unwrap();
         }
         let _jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
-        until_empty(&path);
+        until_empty(&path, "clips");
     }
 
     // Any program that reads the file keeps the clean-up of an earlier delete from its end.
@@ -1005,7 +1178,95 @@ mod tests {
         let read = "BEGIN; SELECT count(*) FROM clips";
         reader.execute_batch(read).unwrap();
         let _jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
-        until_empty(&path);
+        until_empty(&path, "clips");
+    }
+
+    /// What the work gives once the worker has done it.
+    fn with<T: Send + 'static>(
+        jobs: &Sender<Job>,
+        work: impl FnOnce(&mut Store) -> T + Send + 'static,
+    ) -> T {
+        let (tell, told) = mpsc::channel();
+        let work = move |store: &mut Store| -> Call {
+            let _ = tell.send(work(store));
+            Box::new(|_| {})
+        };
+        jobs.send(Job::With(Box::new(work))).unwrap();
+        told.recv_timeout(Duration::from_secs(20))
+            .expect("the work was done")
+    }
+
+    #[test]
+    fn what_was_given_up_for_good_does_not_come_back_with_a_reopening() {
+        let (_dir, path, store) = store_with(&["secret"]);
+        let (reply, next) = receiving();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let other = with(&jobs, move |store| {
+            store.delete(&[ClipId(1)]).unwrap();
+            store.end_undo().unwrap();
+            // The purge has to wait for another program.
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            other
+        });
+        jobs.send(Job::Reopen(Box::new(move || {
+            drop(other);
+            (Some(Store::open(&path).unwrap().store), Box::new(|_| {}))
+        })))
+        .unwrap();
+        for _ in 0..2 {
+            while !matches!(next(), Reply::Then(_)) {}
+        }
+        let back = with(&jobs, |store| store.undo_delete().unwrap());
+        assert_eq!(back, None);
+    }
+
+    #[test]
+    fn a_copy_that_waits_for_another_program_is_saved_before_other_work() {
+        let (_dir, path, store) = store_with(&[]);
+        let jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        jobs.send(copy("one")).unwrap();
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 0);
+        other.execute_batch("COMMIT").unwrap();
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 1);
+    }
+
+    #[test]
+    fn a_copy_from_before_the_history_was_cleared_does_not_come_back() {
+        let (_dir, path, store) = store_with(&[]);
+        let jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        jobs.send(copy("secret")).unwrap();
+        with(&jobs, move |store| {
+            other.execute_batch("COMMIT").unwrap();
+            store.clear_history().unwrap();
+        });
+        thread::sleep(2 * TRY_AGAIN);
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 0);
+    }
+
+    #[test]
+    fn work_that_only_reads_is_told_as_no_change() {
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let pace = after(Duration::from_millis(100));
+        let store = Store::in_memory().unwrap();
+        let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
+        let next = || replies.recv_timeout(Duration::from_secs(1));
+        // From the clean-up at the start.
+        assert!(matches!(next(), Ok(Reply::Changed)));
+        jobs.send(Job::Read(Box::new(|store| {
+            store.unwrap().clips().unwrap();
+            Box::new(|_| {})
+        })))
+        .unwrap();
+        assert!(matches!(next(), Ok(Reply::Then(_))));
+        assert!(next().is_err());
     }
 
     #[test]
@@ -1024,12 +1285,8 @@ mod tests {
             jobs.send(copy(&text)).unwrap();
         }
         // The answer comes behind the copies.
-        jobs.send(Job::List {
-            input: String::new(),
-            limit: 10,
-            ticket: 1,
-        })
-        .unwrap();
+        let wanted = Wanted::default();
+        jobs.send(Job::List { wanted, ticket: 1 }).unwrap();
         assert!(matches!(next(), Reply::NoRows { ticket: 1, .. }));
         drop(go_on);
         assert!(matches!(next(), Reply::Then(_)));
@@ -1039,5 +1296,81 @@ mod tests {
         assert!(
             matches!(next(), Reply::NotSaved(NotSaved::Other, why) if why.ends_with("lost: 2"))
         );
+        assert!(log::recent().iter().any(|line| line.ends_with("lost: 2")));
+    }
+
+    #[test]
+    fn what_a_list_can_wait_for_comes_after_it() {
+        let mut store = Store::in_memory().unwrap();
+        for n in 0..100 {
+            let text = format!("{n}\nmore");
+            let clip = Capture {
+                formats: vec![Format {
+                    name: "text/plain".into(),
+                    data: text.into_bytes(),
+                }],
+                source_app: None,
+                at: n,
+                origin: Origin::default(),
+            };
+            store.add(&clip).unwrap();
+        }
+        let mut png = Vec::new();
+        let mut writer = png::Encoder::new(&mut png, 40, 40).write_header().unwrap();
+        writer.write_image_data(&[7; 1600]).unwrap();
+        writer.finish().unwrap();
+        let image = Capture {
+            formats: vec![Format {
+                name: "image/png".into(),
+                data: png,
+            }],
+            source_app: None,
+            at: 100,
+            origin: Origin::default(),
+        };
+        let Ok(Added::New(id)) = store.add(&image) else {
+            panic!("not added");
+        };
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
+
+        let wanted = Wanted {
+            limit: 1000,
+            heads: true,
+            ..Wanted::default()
+        };
+        jobs.send(Job::List { wanted, ticket: 3 }).unwrap();
+        let Reply::Rows { listing, .. } = next() else {
+            panic!("no list");
+        };
+        let mut read = listing.heads.len();
+        assert!(read < 101);
+        while read < 101 {
+            let Reply::Heads {
+                ticket,
+                from,
+                heads,
+            } = next()
+            else {
+                panic!("no heads");
+            };
+            assert_eq!((ticket, from), (3, read));
+            read += heads.len();
+        }
+
+        let holder = Arc::new(());
+        let picture = |wanted| Job::Picture {
+            id,
+            scale: 1.0,
+            wanted,
+        };
+        jobs.send(picture(Arc::downgrade(&holder))).unwrap();
+        assert!(matches!(next(), Reply::Picture(of, Some(_)) if of == id));
+        jobs.send(picture(Weak::new())).unwrap();
+        assert!(matches!(next(), Reply::Picture(of, None) if of == id));
     }
 }
