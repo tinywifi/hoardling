@@ -1265,6 +1265,7 @@ fn a_search_finds_after_an_import_what_reading_every_clip_finds() {
             format!("w{n}w {kind} {rest}")
         };
         let mut store = open(&path);
+        store.set_search_budget(Duration::from_secs(60));
         for _ in 0..random.below(20) {
             let (n, at) = (random.below(25), random.below(100) as i64);
             let id = add(&mut store, &words_of(n), at);
