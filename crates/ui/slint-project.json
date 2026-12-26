@@ -1,0 +1,4 @@
+{
+    "main": "ui/main.slint",
+    "experimental-features": ["new-with-existing-window"]
+}
