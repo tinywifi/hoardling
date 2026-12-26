@@ -275,7 +275,7 @@ export global Clips {
 
     // The last entries of `keys` lead to other parts of the window.
     public pure function is-action(id: string) -> bool {
-        return id != "places" && id != "commands" && id != "actions" && id != "clear";
+        return id != "places" && id != "commands" && id != "actions" && id != "clear" && id != "close";
     }
 
     // One of the actions was chosen, and one of the places.
