@@ -2,20 +2,44 @@ import { Theme } from "theme.slint";
 import { Label, QuietLabel, Selection } from "parts.slint";
 import { ListView, ScrollMark } from "list.slint";
 import { ClipRow, Clips, Found, KeyHint, Preview, PreviewKind, Span } from "clips.slint";
+import { Groups } from "groups.slint";
 import { Knot } from "marks.slint";
 import { TextTools } from "text.slint";
 
 // Inputs to move to Clips when the arrangements are joined.
 export global Still {
     in-out property <bool> enlarged;
+    in property <[KeyHint]> answers;
+    in property <bool> question;
+    in property <int> focused;
+    callback answer(int);
+    callback group(string);
     in property <int> picked;
-    pure callback pick-number(string) -> string;
+    in property <[string]> numbers;
     in property <[Span]> source-matches;
     in property <string> second;
     in property <int> kept;
     in property <bool> kept-only;
+    in property <KeyHint> paste: {action: @tr("Paste")};
     in property <KeyHint> clear;
     in property <KeyHint> close;
+    public function run(command: string) -> bool {
+        if root.question { return true; }
+        if command == "preview" && (root.enlarged || Clips.rows.length > 0) {
+            root.enlarged = !root.enlarged;
+            return true;
+        }
+        if root.enlarged && command.starts-with("paste-row:") { return true; }
+        if root.enlarged && command == "clear" {
+            root.enlarged = false;
+            return true;
+        }
+        if root.enlarged && (command == "page-up" || command == "page-down") {
+            Clips.scroll-by(command == "page-up" ? -1 : 1, 0);
+            return true;
+        }
+        return false;
+    }
     out property <length> step: 33px * Theme.scale;
     out property <length> open: (Clips.rows[Clips.selected].kind == PreviewKind.image ? 212px : 80px) * Theme.scale;
     out property <color> ink: Theme.bookmark ? Theme.focus : Theme.on-selected;
@@ -25,17 +49,19 @@ export global Still {
 component Action inherits TouchArea {
     in property <KeyHint> hint;
     in property <bool> primary;
+    in property <color> ink: Still.quiet;
     callback run();
     accessible-role: button;
     accessible-label: hint.action;
     accessible-description: hint.key;
-    accessible-action-default => { root.run(); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.run(); } }
     clicked => { root.run(); }
     in property <length> room: 10000px;
     width: min(root.room, key.width + words.preferred-width + 8px * Theme.scale);
     key := Rectangle {
         x: 0;
-        width: label.preferred-width + 12px * Theme.scale;
+        width: root.hint.key.is-empty ? 0px : label.preferred-width + 12px * Theme.scale;
         height: 22px * Theme.scale;
         border-radius: 5px * Theme.scale;
         background: root.primary ? (Theme.bookmark ? Theme.accent : Theme.on-selected) : transparent;
@@ -43,7 +69,7 @@ component Action inherits TouchArea {
             accessible-role: none;
             text: root.hint.key;
             font-weight: 600;
-            color: root.primary ? (Theme.bookmark ? Theme.on-accent : Theme.selected) : Still.quiet;
+            color: root.primary ? (Theme.bookmark ? Theme.on-accent : Theme.selected) : root.ink;
         }
     }
     words := QuietLabel {
@@ -51,10 +77,12 @@ component Action inherits TouchArea {
         x: key.width + 8px * Theme.scale;
         width: max(0px, parent.width - self.x);
         text: root.hint.action;
+        height: parent.height;
+        wrap: root.primary ? word-wrap : no-wrap;
         font-weight: root.primary ? 600 : 400;
-        color: root.primary ? Still.ink : Still.quiet;
+        color: root.primary ? Still.ink : root.ink;
     }
-    if self.has-hover: Rectangle {
+    if self.has-hover && self.enabled: Rectangle {
         x: words.x;
         y: (parent.height + Theme.small) / 2;
         width: words.width;
@@ -108,6 +136,7 @@ component Entry inherits Rectangle {
     in property <ClipRow> data;
     in property <int> index;
     in property <bool> selected;
+    callback picked(KeyboardModifiers);
     in property <string> number;
     property <bool> picture: selected && data.kind == PreviewKind.image;
     property <bool> code: data.kind == PreviewKind.code;
@@ -115,6 +144,10 @@ component Entry inherits Rectangle {
     property <color> quiet: selected ? Still.quiet : Theme.quiet;
     property <string> source: data.source + (data.source.is-empty || data.age.is-empty ? "" : ", ") + data.age + data.age-unit;
     changed data => { }
+    if data.pinned && !Still.kept-only && TextTools.typed.is-empty: Rectangle {
+        width: parent.width + 16px * root.s;
+        background: Theme.list;
+    }
     Selection {
         chosen: root.selected;
         ground: root.data.marked ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
@@ -144,6 +177,7 @@ component Entry inherits Rectangle {
         text: line.text;
         font-family: line.font-family;
         font-size: line.font-size;
+        wrap: line.wrap;
         cut: line.preferred-width > line.width;
         ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : Theme.found;
     }
@@ -158,13 +192,14 @@ component Entry inherits Rectangle {
         font-family: root.code ? Theme.code-font : "";
         font-size: root.code ? Theme.small : root.selected ? 15px * root.s : Theme.body;
         font-weight: root.selected && !root.code ? 600 : 400;
+        vertical-alignment: self.wrap == TextWrap.word-wrap ? top : center;
         wrap: root.selected && self.height > 20px * root.s ? word-wrap : no-wrap;
     }
     more := QuietLabel {
         x: (root.selected ? parent.width - 14px * root.s : min(app.x - 8px * root.s, parent.width - 132px * root.s)) - self.width - (root.data.pinned ? 26px * root.s : 0px);
         y: line.y;
         height: line.height;
-        text: root.data.more.is-empty ? "" : "+" + root.data.more;
+        text: root.data.more.is-empty || (root.selected && !Still.second.is-empty) ? "" : "+" + root.data.more;
         color: root.quiet;
         accessible-role: none;
     }
@@ -189,8 +224,17 @@ component Entry inherits Rectangle {
     }
     touch := TouchArea {
         property <KeyboardModifiers> held;
-        pointer-event(event) => { self.held = event.modifiers; }
-        clicked => { Clips.click(root.index, self.held); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                self.held = event.modifiers;
+                self.pressed-id = root.data.id;
+            }
+        }
+        enabled: !Still.question;
+        property <string> pressed-id;
+        clicked => {
+            if self.pressed-id == root.data.id { root.picked(self.held); }
+        }
     }
     if selected: Rectangle {
         if root.picture || !Still.second.is-empty || Still.picked > 1: Label {
@@ -201,7 +245,7 @@ component Entry inherits Rectangle {
             accessible-role: none;
             text: Still.picked > 1 ? @tr("{} clips, in the order you picked them", Still.picked)
                 : root.picture ? root.data.size : Still.second;
-            color: root.quiet;
+            color: root.code ? Theme.on-selected : root.quiet;
             font-size: root.code || root.picture ? Theme.small : Theme.body;
             font-family: root.code ? Theme.code-font : "";
         }
@@ -219,25 +263,27 @@ component Entry inherits Rectangle {
             QuietLabel {
                 width: parent.width;
                 text: root.source;
-                color: root.quiet;
+                color: Still.source-matches.length > 0 ? Theme.on-selected : root.quiet;
                 accessible-role: none;
             }
         }
         if Still.picked > 1: Action {
-            x: line.x;
+            x: 44px * root.s;
             y: paste.y;
             height: paste.height;
             visible: self.x + self.width < paste.x;
             hint: Still.clear;
+            enabled: !Still.question;
             run => { Clips.command("clear"); }
         }
         paste := Action {
             x: parent.width - self.width - 14px * root.s;
             y: parent.height - 36px * root.s;
             height: 34px * root.s;
+            enabled: !Still.question;
             primary: true;
             room: parent.width - 28px * root.s;
-            hint: Clips.keys[0];
+            hint: Still.paste;
             run => { Clips.chosen(root.index, false); }
         }
     }
@@ -245,6 +291,7 @@ component Entry inherits Rectangle {
 
 component History inherits Rectangle {
     property <length> extra: Still.open - Still.step;
+    // Only the visual slots run backwards. Every index that crosses Clips is newest-first.
     property <int> last-index: Clips.rows.length - 1;
     property <int> current: root.last-index - Clips.selected;
     property <int> capacity: max(1, floor((root.height - root.extra) / Still.step));
@@ -258,7 +305,11 @@ component History inherits Rectangle {
 
     property <int> reveals: Clips.reveals;
     property <int> page: root.capacity;
-    changed page => { Clips.page = root.page; }
+    changed page => {
+        Clips.page = root.page;
+        if Clips.follow { root.show-selection(); }
+    }
+    changed last-index => { Clips.asked += 1; }
     changed reveals => { root.show-selection(); }
     init => {
         Clips.page = root.page;
@@ -305,6 +356,8 @@ component History inherits Rectangle {
             property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
             property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == Clips.rows.length - 1) ? (self.top + entry.y + entry.height < clips.height + 1px ? index : index - 1) : -1;
             width: clips.width;
+            padding-left: 8px * Theme.scale;
+            padding-right: 8px * Theme.scale;
             init => {
                 root.built += 1;
                 self.serial = root.built;
@@ -322,13 +375,23 @@ component History inherits Rectangle {
                 selected: row.position == Clips.selected;
                 number: Clips.control-held && Clips.numbered && row.position >= Clips.first-row
                     && row.position <= Clips.last-row ? Clips.row-keys[row.position - Clips.first-row]
-                    : row.item.marked ? Still.pick-number(row.item.id) : "";
+                    : row.item.marked ? Still.numbers[row.position] : "";
+                picked(modifiers) => {
+                    // A picture above this row gives back four rows when it closes.
+                    let adjust = self.index < Clips.selected && Still.open > 80px * Theme.scale;
+                    let before = Still.open;
+                    Clips.click(self.index, modifiers);
+                    if adjust && Still.open < before {
+                        clips.content-y = min(0px, clips.content-y + before - Still.open);
+                    }
+                }
                 accessible-role: list-item;
                 accessible-label: Clips.label-of(row.item);
                 accessible-item-index: row.position;
                 accessible-item-selectable: true;
                 accessible-item-selected: self.selected || row.item.marked;
                 accessible-action-default => {
+                    if Still.question { return; }
                     Clips.pick(row.position, { shift: false });
                     Clips.chosen(row.position, false);
                 }
@@ -336,7 +399,7 @@ component History inherits Rectangle {
         }
     }
     ScrollMark {
-        x: parent.width - Theme.rail + 8px * Theme.scale;
+        x: parent.width - Theme.rail;
         width: Theme.rail;
         height: clips.height;
         inset: 2px;
@@ -347,16 +410,256 @@ component History inherits Rectangle {
     }
 }
 
+component LargePreview inherits Rectangle {
+    property <int> scrolls: Clips.scrolls;
+    changed scrolls => {
+        pane.scroll-by(Clips.scroll-pages, Clips.scroll-lines);
+        Clips.scroll-pages = 0;
+        Clips.scroll-lines = 0;
+    }
+    property <physical-length> room-width: max(0px, pane.image-width);
+    property <physical-length> room-height: max(0px, pane.image-height);
+    changed room-width => { Clips.preview-width = root.room-width; }
+    changed room-height => { Clips.preview-height = root.room-height; }
+    init => {
+        Clips.scroll-pages = 0;
+        Clips.scroll-lines = 0;
+        Clips.preview-width = root.room-width;
+        Clips.preview-height = root.room-height;
+    }
+    background: Theme.sheet;
+    header := Rectangle {
+        y: 0;
+        height: 36px * Theme.scale;
+        background: Theme.list;
+        Symbol {
+            x: 18px * Theme.scale;
+            data: Clips.rows[Clips.selected];
+            ink: Theme.quiet;
+        }
+        Label {
+            x: 52px * Theme.scale;
+            width: max(0px, close.x - self.x - Theme.gap);
+            text: Clips.rows[Clips.selected].line;
+            font-weight: 600;
+        }
+        close := Action {
+            x: parent.width - self.width - 20px * Theme.scale;
+            hint: Still.close;
+            ink: Theme.focus;
+            run => { Still.enlarged = false; }
+        }
+    }
+    pane := Preview {
+        x: 12px * Theme.scale;
+        width: parent.width - self.x;
+        y: header.height;
+        height: max(0px, bar.y - self.y);
+        data: Clips.preview;
+        wrap-code(text, matches, columns) => { return Clips.wrap-code(text, matches, columns); }
+    }
+    bar := Selection {
+        chosen: true;
+        x: 8px * Theme.scale;
+        width: parent.width - 2 * self.x;
+        height: 50px * Theme.scale;
+        y: parent.height - self.height;
+        QuietLabel {
+            x: 14px * Theme.scale;
+            width: max(0px, paste.x - self.x - Theme.gap);
+            text: @tr("{} of {}", Clips.selected + 1, Clips.rows.length);
+            color: Still.quiet;
+        }
+        paste := Action {
+            x: parent.width - self.width - 14px * Theme.scale;
+            room: parent.width - 28px * Theme.scale;
+            enabled: !Still.question;
+            primary: true;
+            hint: Still.paste;
+            run => { Clips.chosen(Clips.selected, false); }
+        }
+    }
+}
+
+component Message inherits Rectangle {
+    background: Theme.sheet;
+    accessible-role: groupbox;
+    accessible-label: Clips.notice;
+    accessible-live-region: Still.question ? assertive : polite;
+    Label {
+        x: 18px * Theme.scale;
+        width: parent.width - 2 * self.x;
+        y: 0;
+        height: parent.height - actions.height;
+        text: Clips.notice;
+        wrap: word-wrap;
+        font-weight: 600;
+    }
+    actions := HorizontalLayout {
+        x: 16px * Theme.scale;
+        y: parent.height - self.height - 3px * Theme.scale;
+        height: Still.answers.length > 0 ? 31px * Theme.scale : 0px;
+        spacing: Theme.gap;
+        alignment: start;
+        for hint[i] in Still.answers: Action {
+            hint: hint;
+            ink: Still.question ? (i == 0 ? Theme.text : Theme.danger) : Theme.focus;
+            run => { Still.answer(i); }
+            if Still.question && Still.focused == i: Rectangle {
+                width: parent.width + 12px * Theme.scale;
+                border-width: 2px;
+                border-color: Theme.focus;
+                border-radius: Theme.radius;
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - Theme.stroke;
+        height: Theme.stroke;
+        background: Theme.line;
+    }
+}
+
 export component StillPage inherits Rectangle {
+    property <bool> enlarged: Still.enlarged && Clips.rows.length > 0;
+    property <length> space: 8px * Theme.scale;
+    property <length> message: Clips.notice.is-empty ? 0px
+        : min(2 * Still.step, max(0px, root.height - root.space - (root.enlarged ? 120px * Theme.scale : Still.open)));
+    property <length> group-height: 38px * Theme.scale;
+    property <int> groups: Still.kept-only && !root.enlarged
+        ? min(Groups.rows.length + 1, max(0, floor((root.height - root.message - root.space - Still.open) / root.group-height))) : 0;
+    changed enlarged => { Clips.wants-preview = root.enlarged; }
     init => {
         Clips.search-left = 52px * Theme.scale;
         Clips.search-right = Theme.gap;
-        Clips.wants-preview = false;
+        Clips.wants-preview = root.enlarged;
+    }
+    if root.groups > 0: Rectangle {
+        y: root.message;
+        height: root.groups * root.group-height;
+        background: Theme.list;
+        for i in root.groups: TouchArea {
+            y: i * root.group-height;
+            height: root.group-height;
+            accessible-role: button;
+            accessible-label: name.text;
+            accessible-action-default => { self.open(); }
+            clicked => { self.open(); }
+            function open() {
+                if i == 0 { Clips.command("open-group"); }
+                else { Still.group(Groups.rows[i - 1].id); }
+            }
+            Rectangle { background: parent.has-hover ? Theme.hover : transparent; }
+            name := Label {
+                x: 20px * Theme.scale;
+                width: parent.width - 2 * self.x - count.width;
+                text: i == 0 ? @tr("All groups") : Groups.rows[i - 1].label;
+                font-weight: i == 0 ? 600 : 400;
+            }
+            count := QuietLabel {
+                x: parent.width - self.width - 20px * Theme.scale;
+                text: i == 0 || !TextTools.typed.is-empty ? "" : Groups.rows[i - 1].number;
+            }
+        }
     }
     History {
-        x: 8px * Theme.scale;
-        width: parent.width - 2 * self.x;
-        y: 0;
-        height: parent.height - self.x;
+        visible: !root.enlarged && Clips.rows.length > 0;
+        y: root.message + root.groups * root.group-height;
+        height: parent.height - self.y - root.space;
+    }
+    if root.enlarged: LargePreview {
+        y: root.message;
+        height: parent.height - self.y - root.space;
+    }
+    if !Clips.nothing.is-empty: Rectangle {
+        height: 84px * Theme.scale;
+        y: parent.height - self.height - root.space;
+        Label {
+            x: 20px * Theme.scale;
+            y: 6px * Theme.scale;
+            height: 32px * Theme.scale;
+            font-size: 16px * Theme.scale;
+            font-weight: 600;
+            text: Clips.nothing;
+        }
+        if TextTools.typed.is-empty: Label {
+            x: 20px * Theme.scale;
+            width: max(0px, action.x - self.x - Theme.gap);
+            y: action.y;
+            height: action.height;
+            text: @tr("Copy text or a picture to see it here.");
+            color: Theme.quiet;
+        }
+        action := Action {
+            x: TextTools.typed.is-empty ? parent.width - self.width - 20px * Theme.scale : 16px * Theme.scale;
+            y: 36px * Theme.scale;
+            height: 32px * Theme.scale;
+            hint: TextTools.typed.is-empty ? {action: @tr("Import from Ditto")} : Still.clear;
+            ink: Theme.focus;
+            run => { Clips.command(TextTools.typed.is-empty ? "import-ditto" : "clear"); }
+        }
+    }
+    if root.message > 0px: Message { y: 0; height: root.message; }
+}
+
+// The window puts its one text input over the field and keeps its own Settings button.
+export component StillSearch inherits Rectangle {
+    property <float> s: Theme.scale;
+    property <bool> searching: !TextTools.typed.is-empty;
+    in property <string> commands: @tr("Commands");
+    in property <string> kept-label: root.searching || Still.kept == 0 ? @tr("Kept") : @tr("Kept {}", Still.kept);
+    out property <length> right: hint.x - Theme.gap;
+    background: Theme.list;
+    field := Rectangle {
+        x: 8px * root.s;
+        width: kept.x - self.x - 4px * root.s;
+        height: 40px * root.s;
+        background: Theme.sheet;
+        border-width: Theme.stroke;
+        border-color: Theme.control-line;
+        border-radius: Theme.field-radius;
+        Path {
+            x: 10px * root.s;
+            height: 20px * root.s;
+            width: self.height;
+            viewbox-width: 20;
+            viewbox-height: 20;
+            stroke: Theme.quiet;
+            stroke-width: 1.55px * root.s;
+            stroke-line-cap: round;
+            commands: "M14 8.5A5.5 5.5 0 1 1 3 8.5A5.5 5.5 0 1 1 14 8.5M13 13L17.5 17.5";
+        }
+    }
+    hint := Action {
+        x: field.x + field.width - self.width - 12px * root.s;
+        height: field.height;
+        ink: Theme.quiet;
+        enabled: !root.searching && !Still.question;
+        hint: root.searching ? {action: Clips.count} : {key: ">", action: root.commands};
+        run => { Clips.command("commands"); }
+    }
+    kept := TouchArea {
+        enabled: !Still.question;
+        x: parent.width - 48px * root.s - self.width;
+        width: max(92px * root.s, name.preferred-width + 40px * root.s);
+        accessible-role: button;
+        accessible-label: name.text;
+        clicked => { self.switch-list(); }
+        accessible-action-default => { self.switch-list(); }
+        function switch-list() {
+            Clips.command(Still.kept-only ? "show-in-history" : "show-kept");
+        }
+        if !Still.kept-only: Knot {
+            x: 8px * root.s;
+            width: 17px * root.s;
+            ink: Theme.quiet;
+            accessible-role: none;
+        }
+        name := Label {
+            x: (Still.kept-only ? 16px : 31px) * root.s;
+            text: Still.kept-only ? @tr("All {}", Clips.count)
+                : root.kept-label;
+            color: parent.has-hover ? Theme.focus : Theme.text;
+        }
     }
 }
