@@ -91,6 +91,7 @@ component GlideRow inherits Rectangle {
             spans: root.data.matches;
             font-family: title.font-family;
             font-size: title.font-size;
+            font-weight: title.font-weight;
             cut: title.preferred-width > title.width;
             ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : Theme.found;
         }
