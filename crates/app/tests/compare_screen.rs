@@ -2,21 +2,22 @@
 // with a deprecated constant.
 #![allow(deprecated)]
 
-#[path = "clip_screens/changes.rs"]
-mod changes;
 mod clip_screens;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use changes::ChangeRows;
 use clip_screens::*;
-use hoardling::edit_view::{Comparison, comparison};
+use hoardling::direction::is_rtl;
+use hoardling::edit_view::{Comparison, Row, Rows, comparison, folded_sentence};
 use hoardling::lang::Lang;
+use hoardling_core::compare::{Change, compare};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::language::ColorScheme;
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, ModelTracker, SharedString, StyledText, VecModel};
+use unicode_segmentation::UnicodeSegmentation;
 
 slint::slint! {
     import { Theme } from "../../ui/ui/theme.slint";
@@ -64,13 +65,8 @@ const NEW_ARABIC: &str =
 const OLD_CODE: &str = "use std::collections::HashMap;\n\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split(' ') {\n        *counts.entry(word.to_string()).or_insert(0) += 1;\n    }\n    counts\n}\n\npub fn most_common(text: &str) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1));\n    words\n}\n";
 const NEW_CODE: &str = "use std::collections::HashMap;\n\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        let word = word.trim_matches(|c: char| !c.is_alphanumeric());\n        if word.is_empty() {\n            continue;\n        }\n        *counts.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    counts\n}\n\npub fn most_common(text: &str, limit: usize) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1));\n    words.truncate(limit);\n    words\n}\n";
 
-fn help([label, description, cost]: [SharedString; 3]) -> Help {
-    Help {
-        label,
-        description,
-        cost,
-    }
-}
+include!("../src/screens/compare_desk.rs");
+include!("../src/screens/changes_desk.rs");
 
 struct Fixture {
     stage: Stage,
@@ -86,19 +82,10 @@ impl Fixture {
 
     fn on_this_platform(old: &str, new: &str, lang: &'static str) -> Fixture {
         let stage = Stage::new().unwrap();
-        let words = Lang::new(lang, &[]);
         let screen = stage.global::<Compare>();
-        let say = |key: &str| help(control(&words, &format!("compare.{key}"), &[]));
-        screen.set_lines(say("lines"));
-        screen.set_previous(say("previous"));
-        screen.set_next(say("next"));
+        set_words(&screen, Arc::new(Lang::new(lang, &[])));
         screen.set_left_name("Yesterday, 16:42".into());
         screen.set_right_name("Today, 09:15".into());
-        screen.on_place(move |present, count| {
-            let [number, count] = [present + 1, count].map(|n| words.number(n.max(0) as u64));
-            let values = [("number", &*number), ("count", &*count)];
-            words.say("compare.place", &values).into()
-        });
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
         let around = stage.global::<Around>();
@@ -115,19 +102,8 @@ impl Fixture {
     /// What the feature does with two clips.
     fn load(&self, old: &str, new: &str) {
         let screen = self.stage.global::<Compare>();
-        let lang = Lang::new(self.lang, &[]);
-        let rows = match comparison(Some(old), Some(new)) {
-            Comparison::NoRows(why) => {
-                screen.set_sentence(why.sentence(&lang).into());
-                return;
-            }
-            Comparison::Rows(rows) => ChangeRows::new(rows, lang),
-        };
-        screen.set_sentence("".into());
-        screen.set_note(rows.note().unwrap_or_default().into());
-        screen.set_changes(ModelRc::new(VecModel::from(rows.firsts().to_vec())));
-        screen.set_present(0);
-        screen.set_rows(ModelRc::new(rows));
+        let lang = Arc::new(Lang::new(self.lang, &[]));
+        fill(&screen, comparison(Some(old), Some(new)), &lang);
         wait(1);
     }
 
@@ -136,7 +112,7 @@ impl Fixture {
         let Comparison::Rows(rows) = comparison(Some(old), Some(new)) else {
             panic!("they differ");
         };
-        let rows = ChangeRows::new(rows, Lang::new("en", &[]));
+        let rows = ChangeRows::new(rows, Arc::new(Lang::new("en", &[])));
         let firsts = VecModel::from(rows.firsts().to_vec());
         self.stage.set_changes(ModelRc::new(firsts));
         self.stage.set_rows(ModelRc::new(rows));
@@ -364,13 +340,7 @@ fn long_words_and_lines_stay_in_a_small_window() {
             screen.set_previous(long(screen.get_previous()));
             screen.set_next(long(screen.get_next()));
         }
-        let say = |key: &str| {
-            help(control(
-                &Lang::new("de", &[]),
-                &format!("compare.{key}"),
-                &[],
-            ))
-        };
+        let say = |key: &str| control(&Lang::new("de", &[]), &format!("compare.{key}"));
         screen.set_previous(say("previous"));
         screen.set_next(say("next"));
     }

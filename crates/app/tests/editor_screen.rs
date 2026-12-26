@@ -3,14 +3,12 @@
 #![allow(deprecated)]
 
 mod clip_screens;
-#[path = "clip_screens/draft.rs"]
-mod draft;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use clip_screens::*;
-use draft::Draft;
+use hoardling::draft::Draft;
 use hoardling::edit_view::{self, Find};
 use hoardling::external;
 use hoardling::lang::Lang;

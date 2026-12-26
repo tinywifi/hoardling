@@ -1,16 +1,6 @@
-//! Fills `Changes` of `changes.slint` from a comparison: puts a removed line beside the added one
-//! that took its place, and marks the words that differ between them.
-//!
-//! It needs the types that Slint makes from `ChangeRow`, and nothing else of a window. The feature
-//! moves this file to `src/` as it is.
-
-use hoardling::edit_view::{Row, Rows, folded_sentence};
-use hoardling::lang::Lang;
-use hoardling_core::compare::{Change, compare};
-use slint::{Model, ModelTracker, StyledText};
-use unicode_segmentation::UnicodeSegmentation;
-
-use super::{ChangeKind, ChangeLine, ChangeRow};
+// Fills `Changes` of `changes.slint` from a comparison: puts a removed line beside the added one that
+// took its place, and marks the words that differ between them. `compare.rs` includes it for the app, and
+// the tests of the screens for their own windows, so it has no imports.
 
 /// Places in `Rows`.
 #[derive(Clone, Copy)]
@@ -28,11 +18,11 @@ pub struct ChangeRows {
     rows: Rows,
     shown: Vec<Shown>,
     firsts: Vec<i32>,
-    lang: Lang,
+    lang: Arc<Lang>,
 }
 
 impl ChangeRows {
-    pub fn new(rows: Rows, lang: Lang) -> ChangeRows {
+    pub fn new(rows: Rows, lang: Arc<Lang>) -> ChangeRows {
         let (mut shown, mut firsts) = (Vec::new(), Vec::new());
         let (mut old, mut new) = (Vec::new(), Vec::new());
         for index in 0..=rows.len() {
@@ -114,14 +104,6 @@ struct Line<'a> {
     text: &'a str,
     /// Whether something is left out before it and after it.
     cut: (bool, bool),
-}
-
-/// The same as `hoardling::direction::is_rtl`, which is on `work/window-look`. Take that one.
-fn is_rtl(text: &str) -> bool {
-    let first = text.chars().find(|c| c.is_alphabetic());
-    first.is_some_and(|c| {
-        matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x10800..=0x10fff | 0x1e800..=0x1efff)
-    })
 }
 
 impl Line<'_> {
@@ -450,11 +432,10 @@ fn only_the_words_that_differ_are_marked() {
 
 #[cfg(test)]
 fn compared(old: &str, new: &str) -> ChangeRows {
-    use hoardling::edit_view::{Comparison, comparison};
     let Comparison::Rows(rows) = comparison(Some(old), Some(new)) else {
         panic!("they differ");
     };
-    ChangeRows::new(rows, Lang::new("en", &[]))
+    ChangeRows::new(rows, Arc::new(Lang::new("en", &[])))
 }
 
 #[test]
