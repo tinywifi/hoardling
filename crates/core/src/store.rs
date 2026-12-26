@@ -1503,8 +1503,11 @@ pub(crate) fn format_set(
         .collect()
 }
 
-// Takes back that a clip was deleted, if it was.
+// Takes back that a clip was deleted, if it was. Without the mark "keep" the next expiry would
+// remove what a group protected that is still deleted.
 pub(crate) const BRING_BACK: &str = "deleted_at = NULL,
+    keep = keep OR EXISTS
+        (SELECT 1 FROM clip_groups g WHERE g.id = group_id AND g.deleted_at IS NOT NULL),
     group_id = (SELECT g.id FROM clip_groups g WHERE g.id = group_id AND g.deleted_at IS NULL)";
 
 pub(crate) fn add_in(
