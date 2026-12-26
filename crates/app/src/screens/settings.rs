@@ -548,8 +548,11 @@ fn faults(view: &View) -> Vec<Fault> {
             id: "autostart",
             on: Some(login.shows_on),
             sentence: match &login.failed {
-                Some((what, why)) => format!("{what} {}", sentence(why)),
-                None => note.into(),
+                Some((what, why)) => {
+                    let said = format!("{what} {}", sentence(why));
+                    lang.english(&said).into()
+                }
+                None => lang.english(note).into(),
             },
         });
     }
@@ -561,7 +564,7 @@ fn faults(view: &View) -> Vec<Fault> {
         faults.extend(note.map(|note| Fault {
             id: "elevated-mode",
             on: None,
-            sentence: note.into(),
+            sentence: lang.english(note).into(),
         }));
     }
     faults

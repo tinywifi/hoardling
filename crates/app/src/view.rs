@@ -3,7 +3,6 @@ use crate::clipboard::{self, Aim, Chosen, Done, Order, Requests, is_late};
 use crate::commands::paste::{Pastes, copy_and_stay, takes_found};
 use crate::commands::{self, Here};
 use crate::cues;
-use crate::data_folder::told;
 use crate::direction::is_rtl;
 use crate::groups_view::{self, Groups, Pick};
 use crate::hands;
@@ -32,7 +31,7 @@ use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, ClickDoes, Loaded, OpenOn, Settings};
 use crate::settings_view::{State, Unsaved, keep_old_limits, section_of, sections};
 use crate::shape;
-use crate::startup::{LoginEntry, check_login_entry};
+use crate::startup::{LoginEntry, check_login_entry, is_portable};
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
     Clips, Describe, Frame, KeyHint, MainWindow, PickRow, Place, PreviewData, PreviewFile,
@@ -189,7 +188,9 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
         return None;
     };
     window.set_loading(true);
-    window.set_notice(sentence(why).into());
+    let lang = Lang::new("system", &ui_languages());
+    let _ = slint::select_bundled_translation(lang.code());
+    window.set_notice(lang.english(&sentence(why)).as_ref().into());
     let on_escape = quit.clone();
     window.on_key(move |text, _, _| {
         let is_escape = text == SharedString::from(Key::Escape);
@@ -247,6 +248,8 @@ pub struct View {
     /// It stays for a while after it was closed.
     window: RefCell<Option<MainWindow>>,
     put_away: Timer,
+    theme_timer: Timer,
+    theme_stamp: Cell<Option<(SystemTime, u64)>>,
     size: Cell<Option<PhysicalSize>>,
     /// The window is open and another app has the focus.
     behind: Cell<bool>,
@@ -406,6 +409,8 @@ impl View {
             front: RefCell::default(),
             window: RefCell::default(),
             put_away: Timer::default(),
+            theme_timer: Timer::default(),
+            theme_stamp: Cell::default(),
             size: Cell::default(),
             behind: Cell::default(),
             page: RefCell::default(),
@@ -467,10 +472,10 @@ impl View {
     fn start(&self, rule_problem: Option<String>) {
         let loaded = self.loaded.borrow();
         if let Some(problem) = &loaded.problem {
-            self.tell(
-                Cause::SettingsProblem,
-                &sentence(&format!("About the settings: {problem}")),
-            );
+            let lang = self.lang();
+            let problems: Vec<_> = problem.split("; ").map(|one| lang.english(one)).collect();
+            let said = format!("About the settings: {}", problems.join("; "));
+            self.tell(Cause::SettingsProblem, &sentence(&said));
         }
         if loaded.pause_recording {
             let why = self.lang().say("screens.unread-settings", &[]);
@@ -521,7 +526,14 @@ impl View {
             self.tell(Cause::Started, &said);
         }
         if let Some(folder) = &folder {
-            self.tell(Cause::OpenFolder, &told(folder));
+            let lang = self.lang();
+            let (said, why) = (folder.sentence(&lang), folder.reason());
+            let mut said = format!("{said} {}", folder.todo(&lang, is_portable()));
+            if !why.is_empty() {
+                let why = lang.say("status.reason", &[("reason", &lang.english(why))]);
+                said = format!("{said} {why}");
+            }
+            self.tell(Cause::OpenFolder, &said);
         }
         self.held.borrow_mut().folder = folder;
         if let Some(old) = old {
@@ -644,6 +656,7 @@ impl View {
         }
         if settings.language != old.language {
             self.lang.replace(language(&settings));
+            self.name_the_tray();
         }
         self.gate
             .control_on
@@ -657,13 +670,14 @@ impl View {
         if settings.autostart != old.autostart {
             self.switch_login_entry(settings.autostart);
         }
+        let mut fault = None;
         if let Some(window) = &*self.window.borrow() {
             let look = window.global::<Theme>().get_look();
             if settings.look != old.look {
                 shape::fold(window);
                 window.global::<Clips>().invoke_forget();
             }
-            dress(window, &settings);
+            fault = Some(dress(window, &settings, &self.lang()));
             if settings.look != old.look {
                 shape::change_look(window, look);
             }
@@ -681,6 +695,10 @@ impl View {
         self.follow_system(&old, &settings, saved.is_ok());
         self.send(Job::Settings(Box::new(settings)));
         self.follow(News::Settings);
+        if let Some(fault) = fault {
+            self.theme_fault(fault);
+            self.follow_theme();
+        }
         saved.is_ok()
     }
 
@@ -763,13 +781,12 @@ impl View {
     /// Asks the system to tell when the session ends and when the computer wakes up. Belongs to the main thread, and nothing is
     /// told any more once the view is gone.
     pub fn watch_the_session(self: &Rc<Self>) {
+        self.name_the_tray();
         let weak = Rc::downgrade(self);
         let changed = move |_| {
             if let Some(view) = weak.upgrade() {
                 (view.post)(Box::new(|view| {
-                    if let Some(window) = &*view.window.borrow() {
-                        crate::themes::apply(window, &view.loaded.borrow().settings);
-                    }
+                    view.colour_again();
                 }));
             }
         };
@@ -1050,6 +1067,7 @@ impl View {
             }
             let _ = window.show();
             self.draw_notice();
+            self.follow_theme();
             self.platform.come_forward();
             self.behind.set(false);
         }
@@ -1057,7 +1075,8 @@ impl View {
 
     fn build(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
         let window = MainWindow::new()?;
-        dress(&window, &self.loaded.borrow().settings);
+        let fault = dress(&window, &self.settings(), &self.lang());
+        self.theme_fault(fault);
         // Without an answer a preview of code stays empty.
         window.global::<Clips>().on_wrap_code(cues::wrap_code);
         let weak = Rc::downgrade(self);
@@ -1767,14 +1786,14 @@ impl View {
     pub(crate) fn tell_at_once(&self, text: &str) {
         if !self.is_open() {
             // It is gone after two seconds, so the window says it once more.
-            let _ = notice::show(text);
+            let _ = notice::show(&self.lang().english(text));
         }
         self.tell(Cause::NotPasted, text);
     }
 
     /// For what is worth a word and is old news when the window opens the next time.
     pub(crate) fn remark(&self, text: &str) {
-        if self.is_open() || notice::show(text).is_err() {
+        if self.is_open() || notice::show(&self.lang().english(text)).is_err() {
             self.tell(Cause::Done, text);
         }
     }
@@ -3010,14 +3029,17 @@ fn settling_time() -> Duration {
     SETTLING.max(double_click_time())
 }
 
-/// What the window shows of the settings whatever is in it.
-fn dress(window: &MainWindow, settings: &Settings) {
+/// What the window shows of the settings whatever is in it. Gives the sentence about a colour file
+/// that cannot be used.
+fn dress(window: &MainWindow, settings: &Settings, lang: &Lang) -> Option<String> {
+    // The words that stand in the .slint files follow at once.
+    let _ = slint::select_bundled_translation(lang.code());
     window.global::<Theme>().set_wanted(match settings.theme {
         settings::Theme::System => ColorScheme::Unknown,
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
-    crate::themes::apply(window, settings);
+    let fault = crate::themes::apply(window, settings, lang);
     window
         .global::<crate::Sheet>()
         .set_slips(settings.paper_slips);
@@ -3030,6 +3052,7 @@ fn dress(window: &MainWindow, settings: &Settings) {
     describe.set_pause(pause.try_into().unwrap_or(i64::MAX));
     window.set_settings(cues::key_hint("settings", "", &settings.keys));
     window.set_row_keys(cues::row_keys(&settings.keys));
+    fault
 }
 
 /// Such as "12 of 140" for a search, or "1,000+ of 14,000" when there are more than it shows.
@@ -3380,3 +3403,4 @@ mod tests {
 }
 
 pub(crate) mod first;
+mod theme;

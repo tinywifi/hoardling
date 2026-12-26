@@ -131,19 +131,25 @@ fn take_over(view: &Rc<View>, plan: &Plan) {
 }
 
 fn in_words(plan: &Plan, lang: &Lang) -> String {
-    let mut parts: Vec<String> = plan.note.into_iter().map(String::from).collect();
+    let mut parts: Vec<String> = plan
+        .note
+        .into_iter()
+        .map(|n| lang.english(n).into())
+        .collect();
     parts.extend(plan.changes.iter().map(|change| {
         let label = name(change.label, lang);
         let line = format!("{label}: {} \u{2192} {}", change.old, change.new);
         match change.warning {
-            Some(warning) => format!("{line}\n{warning}"),
+            Some(warning) => format!("{line}\n{}", lang.english(warning)),
             None => line,
         }
     }));
     if !plan.left_out.is_empty() {
         parts.push(lang.say("settings.not-taken", &[]));
         let lines = plan.left_out.iter();
-        parts.extend(lines.map(|left| format!("{}: {}", name(left.label, lang), left.why)));
+        parts.extend(
+            lines.map(|left| format!("{}: {}", name(left.label, lang), lang.english(left.why))),
+        );
     }
     if !plan.unknown.is_empty() {
         let names = plan.unknown.join(", ");

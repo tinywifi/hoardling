@@ -122,11 +122,9 @@ impl View {
     }
 
     fn tell_why(&self, key: &str, why: &dyn Display) {
-        let reason = why.to_string();
-        self.tell(
-            Cause::NotDone,
-            &self.lang().say(key, &[("reason", &reason)]),
-        );
+        let (lang, why) = (self.lang(), why.to_string());
+        let reason = lang.english(&why);
+        self.tell(Cause::NotDone, &lang.say(key, &[("reason", &reason)]));
     }
 
     fn tell_of_reading(&self) {

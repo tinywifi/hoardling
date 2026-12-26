@@ -175,6 +175,8 @@ pub trait Platform {
     /// Stops telling about changes of the clipboard, or starts again with the next one. The tray
     /// shows which it is.
     fn set_paused(&self, on: bool) -> Result<(), Error>;
+    /// Open, pause and quit in the menu of the tray.
+    fn set_tray_words(&self, _words: [&str; 3]) {}
     fn set_autostart(&self, on: bool) -> Result<(), Error>;
     /// The hotkeys work without the icon too.
     fn set_tray_visible(&self, on: bool) -> Result<(), Error>;

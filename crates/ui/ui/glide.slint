@@ -353,7 +353,8 @@ component Body inherits Rectangle {
             History { }
             if !Clips.nothing.is-empty: VerticalLayout {
                 alignment: center;
-                spacing: Theme.gap;
+                // A longer language needs two lines of the sentence in the lowest window.
+                spacing: 0;
                 Label {
                     horizontal-alignment: center;
                     font-size: 21px * Theme.scale;
@@ -362,7 +363,8 @@ component Body inherits Rectangle {
                 }
                 QuietLabel {
                     horizontal-alignment: center;
-                    font-size: 15px * Theme.scale;
+                    wrap: word-wrap;
+                    font-size: Theme.body;
                     text: Clips.nothing == @tr("Nothing copied yet") ? @tr("Copy text or a picture to see it here.") : TextTools.typed.is-empty ? "" : @tr("Try a shorter search.");
                 }
             }

@@ -2290,6 +2290,7 @@ fn accents_keep_text_and_edges_visible_on_all_the_grounds() {
                 accent: hoardling::settings::Accent::Colour("teal".into()),
                 ..Settings::default()
             },
+            &Lang::new("en", &[]),
         );
         assert_eq!(t.get_accent(), rgb(0, 108, 113));
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
@@ -2396,7 +2397,7 @@ fn version_one_files_keep_their_colours_over_each_look() {
                 theme_file: Some(format!("tests/themes/{name}.toml")),
                 ..Settings::default()
             };
-            hoardling::themes::apply(&fixture.window, &settings);
+            hoardling::themes::apply(&fixture.window, &settings, &Lang::new("en", &[]));
             t.set_dye(Color::from_rgb_u8(255, 255, 0));
             assert_ne!(t.get_accent(), t.get_dye());
             let row = t.get_row();
