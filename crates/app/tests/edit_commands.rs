@@ -478,7 +478,7 @@ fn a_command_tells_that_its_clip_is_gone() {
     };
     let id = here.clips[0].id;
     app.change(move |store| store.delete(&[id]).unwrap());
-    for command in ["edit", "qr-code"] {
+    for command in ["edit", "qr-code", "counts"] {
         app.window().set_notice("".into());
         assert!(app.view.run_on(command, &here));
         app.until("the reason", |app| {
@@ -491,7 +491,7 @@ fn a_command_tells_that_its_clip_is_gone() {
 #[test]
 fn the_commands_take_only_the_clips_that_they_can_use() {
     let app = App::on_clips(&["one", "two", "three"], Settings::default());
-    for id in ["edit", "edit-outside", "find-replace", "qr-code"] {
+    for id in ["edit", "edit-outside", "find-replace", "qr-code", "counts"] {
         assert!(!app.run(id, &[]), "{id}");
         assert!(!app.run(id, &["one", "two"]), "{id}");
     }
@@ -595,6 +595,15 @@ fn a_clip_is_shown_as_a_code() {
     assert_eq!(qr.get_text(), "");
     qr.invoke_resized(400);
     assert_eq!(qr.get_code().size().width, 0);
+}
+
+#[test]
+fn the_counts_of_a_clip_are_told() {
+    let app = App::on_clips(&["one two"], Settings::default());
+    assert!(app.run("counts", &["one two"]));
+    app.until("the counts", |app| {
+        app.notice() == "7 characters, 2 words, 1 line, 7 bytes"
+    });
 }
 
 #[test]

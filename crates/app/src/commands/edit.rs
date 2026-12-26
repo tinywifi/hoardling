@@ -1,6 +1,7 @@
 use super::{Command, Here};
 use crate::Screen;
 use crate::cues::is_code;
+use crate::edit_view::counts_line;
 use crate::instance::elevated;
 use crate::palette::Applies;
 use crate::screens::compare::{ComparePage, Side};
@@ -45,6 +46,15 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, here| {
             with_text(view, here, |view, text| {
                 view.go_with(Screen::Qr, Rc::new(QrPage::new(text)));
+            });
+        },
+    },
+    Command {
+        id: "counts",
+        applies: one_text,
+        run: |view, here| {
+            with_text(view, here, |view, text| {
+                view.tell(&counts_line(&text, &view.lang()));
             });
         },
     },
