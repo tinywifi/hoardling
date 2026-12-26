@@ -4,9 +4,10 @@ mod desk;
 
 use desk::*;
 use hoardling::commands::Here;
+use hoardling::external;
 use hoardling::keymap::readable;
 use hoardling::lang::Lang;
-use hoardling::screens::editor::EditorPage;
+use hoardling::screens::editor::{self, EditorPage};
 use hoardling::settings::{OutsideEditor, Settings};
 use hoardling::worker::Job;
 use hoardling::{Editor, EditorAct, Frame, Screen};
@@ -533,6 +534,19 @@ fn find_and_replace_opens_the_editor_or_goes_to_its_search() {
     app.press(Key::Escape);
     app.left();
     assert_eq!(app.saved(), clips(&[("one two", "")]));
+}
+
+#[test]
+fn what_an_earlier_run_left_in_another_program_is_told_at_the_start() {
+    let app = App::new();
+    let file = external::folder(app.dir.path()).join("editing/old/clip.txt");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "not taken over").unwrap();
+    editor::sweep(&app.view);
+    app.view.open();
+    let notice = app.notice();
+    assert!(notice.contains("clip.txt"), "{notice}");
+    assert!(file.exists());
 }
 
 fn with_programs(text: Option<&Path>, image: Option<&Path>) -> Settings {

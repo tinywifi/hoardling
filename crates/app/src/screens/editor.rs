@@ -704,3 +704,17 @@ fn wipe(editor: &Editor) {
     editor.set_searching(false);
     editor.set_outside("".into());
 }
+
+/// Comes once at the start. What an earlier run left of clips in other programs is removed, except for
+/// changes that it did not take over.
+pub fn sweep(view: &View) {
+    let most = max_clip_bytes(&view.settings());
+    match external::sweep(&external::folder(&view.dir), most) {
+        Ok(files) => {
+            if let Some(left) = left_sentence(&files, &view.lang()) {
+                view.tell(&left);
+            }
+        }
+        Err(e) => log::note("editor", &format!("old files were not removed: {e}")),
+    }
+}

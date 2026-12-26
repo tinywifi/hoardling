@@ -5,6 +5,7 @@ use hoardling::cli_output;
 use hoardling::data_folder::HISTORY;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
+use hoardling::screens::editor;
 use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
@@ -169,6 +170,7 @@ fn start(
             old.display()
         ));
     }
+    editor::sweep(&view);
     view.install();
     view.watch_the_session();
     view.watch_the_front();
