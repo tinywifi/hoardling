@@ -754,7 +754,7 @@ fn use_copy(db: &Path) -> Result<(), LockError> {
 // |                             |                                 | history                        |
 // | a readable one              | `.old`, encrypted, and no `.new`| deleted, and `.key` with it:   |
 // |                             |                                 | the encryption was turned off  |
-// | a readable one              | `.new`, encrypted or incomplete | deleted: the swap never came   |
+// | a readable one              | `.new`, encrypted               | deleted: the swap never came   |
 // | a readable one              | any other `.old` or `.new`      | set aside, see `keep_copies`:  |
 // |                             |                                 | the history was put here later |
 //
@@ -803,27 +803,28 @@ pub(crate) fn delete_copies(db: &Path, key: &DbKey) {
     settle_folder(db);
 }
 
-/// The complete readable copy that a change has left beside an encrypted history, for the caller to
-/// rename. Any other copy has a name of its own by then.
+/// The readable copy that a change has left beside an encrypted history, for the caller to rename. Any
+/// other copy has a name of its own by then.
 pub(crate) fn readable_copy(db: &Path) -> Result<Option<PathBuf>, LockError> {
-    let mut found = None;
-    // The later one, if there are two.
-    for copy in [".new", ".old"].map(|suffix| beside(db, suffix)) {
-        if found.is_none() && is_complete(&copy)? {
-            found = Some(copy);
-        }
-    }
+    // One that was never finished often has all the clips, because the search index comes after them.
+    let found = complete_copy(db).or_else(|| {
+        [".new", ".old"]
+            .map(|suffix| beside(db, suffix))
+            .into_iter()
+            .find(|copy| is_ordinary(copy) && is_plain(copy).unwrap_or(true))
+    });
     keep_copies(db, found.as_deref())?;
     Ok(found)
 }
 
-// Gives the complete copies names of their own, as `Store::set_aside` does, so that nothing deletes
-// them, and `plain_copy` names the readable ones. For when the history at this place is not the one
-// that they were made from.
+// Gives the copies names of their own, as `Store::set_aside` does, so that nothing deletes them, and
+// `plain_copy` names the readable ones. For when the history at this place is not the one that they
+// were made from.
 fn keep_copies(db: &Path, but: Option<&Path>) -> Result<(), LockError> {
     let (old, new) = (beside(db, ".old"), beside(db, ".new"));
     let old = Some(old).filter(|old| is_ordinary(old) && is_history(old).unwrap_or(true));
-    let copies = old.into_iter().chain(is_complete(&new)?.then_some(new));
+    let new = Some(new).filter(|new| is_ordinary(new) && is_plain(new).unwrap_or(true));
+    let copies = old.into_iter().chain(new);
     for copy in copies.filter(|copy| Some(&**copy) != but) {
         let kept = free_name(db, "kept");
         if is_plain(&copy)? {

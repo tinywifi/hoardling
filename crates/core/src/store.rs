@@ -536,8 +536,10 @@ impl Store {
         let key = again()?;
         let copy = lock::readable_copy(path)?;
         let kept = set_aside_with_key(path, why)?;
-        if let Some(kept) = &kept {
-            take_along(copy, kept)?;
+        if let Some(copy) = copy {
+            // Only this copy can be left of the history.
+            let name = kept.clone().unwrap_or_else(|| free_name(path, "kept"));
+            take_along(&copy, &name)?;
         }
         let damaged = || last_aside(path).filter(|last| last.damaged);
         let aside = kept.or_else(|| Some(damaged()?.path));
@@ -650,8 +652,10 @@ impl Store {
     /// those say nothing about the history. If a change was cut short, this puts it
     /// in order first, as every opening does, and can fail in the same way.
     ///
-    /// A complete readable copy that a change has left goes along. It has the new
-    /// name with `.readable` behind it, and can be all that anybody can still read.
+    /// A readable copy that a change has left goes along. It has the new name with
+    /// `.readable` behind it, and can be all that anybody can still read. It may
+    /// never have been finished, and [`Rescue`](crate::Rescue) gets the clips out of
+    /// such a one. If there are two, the older one has a name like that of its own.
     pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
         let is_left = |ending| with_ending(path, ending).exists();
         if !is_left(".old") && !is_left(".new") {
@@ -1987,11 +1991,9 @@ fn move_aside(path: &Path, kept: &Path) -> std::io::Result<()> {
 // The opening that follows would delete the copy beside the new history. After a crash
 // before this it becomes the history, and as the key file is still there, the next
 // start asks: `NotEncrypted`.
-fn take_along(copy: Option<PathBuf>, kept: &Path) -> std::io::Result<()> {
+fn take_along(copy: &Path, kept: &Path) -> std::io::Result<()> {
     lock::step(15);
-    copy.map_or(Ok(()), |copy| {
-        std::fs::rename(copy, with_ending(kept, ".readable"))
-    })
+    std::fs::rename(copy, with_ending(kept, ".readable"))
 }
 
 // Takes the name that `set_aside` has given a history apart: that of the history,
@@ -2605,7 +2607,7 @@ mod tests {
 
     // The page for a lost key file says: turn the encryption off now.
     #[test]
-    fn a_complete_readable_copy_is_not_deleted_while_nothing_else_opens() {
+    fn a_readable_copy_with_all_clips_is_not_deleted_while_nothing_else_opens() {
         let dir = tempfile::tempdir().unwrap();
         let path = lay_out(&after_a_crash(true), dir.path());
         let mut store = open_any(&path);
@@ -2613,8 +2615,8 @@ mod tests {
         let steps = at_each_step(&path, || assert!(store.decrypt().refused.is_none()));
         let mut lost = Vec::new();
         for (step, files) in steps {
-            // Before these the copy was not complete, and the key was only in memory.
-            if step != 3 && step != 4 {
+            // Before these the copy was not written yet, and the key was only in memory.
+            if ![2, 3, 4].contains(&step) {
                 continue;
             }
             let dir = tempfile::tempdir().unwrap();
@@ -2627,9 +2629,13 @@ mod tests {
                         // "Start a new history", as section 3 of the report says.
                         let _ = lock::clean_up(&path).unwrap();
                         let kept = Store::set_aside(&path).unwrap();
-                        assert!(previews(&Store::open(&path).unwrap().store).is_empty());
+                        let mut store = Store::open(&path).unwrap().store;
+                        assert!(previews(&store).is_empty());
                         let copy = with_ending(&kept, ".readable");
-                        previews(&Store::open(&copy).unwrap().store).len()
+                        // At step 2 it was not finished, and only a rescue opens such a one.
+                        let mut rescue = crate::Rescue::open(&copy, &store).unwrap();
+                        while rescue.step(&mut store).unwrap() {}
+                        previews(&store).len()
                     }
                     opened => previews(&opened.unwrap().store).len(),
                 }
