@@ -33,7 +33,7 @@ fn main() -> ExitCode {
         return print(give_back_win_v(), None);
     }
     let command = match cli::parse(args) {
-        Ok(Command::Help) => return print(Ok(cli::HELP.into()), None),
+        Ok(Command::Help) => return print(Ok(cli::help().into()), None),
         Ok(Command::Version) => return print(Ok(format!("{}\n", cli::VERSION).into()), None),
         Ok(command) => command,
         Err(e) => return print(Err(e), None),

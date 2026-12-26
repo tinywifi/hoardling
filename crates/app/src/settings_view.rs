@@ -453,7 +453,15 @@ impl New {
 
 /// Everything the screen lists. Every setting stands there once.
 pub fn sections(settings: &Settings, state: State, lang: &Lang) -> Vec<Section> {
-    arranged(LAYOUT, settings, state, lang)
+    let mut sections = arranged(LAYOUT, settings, state, lang);
+    for section in &mut sections {
+        for group in &mut section.groups {
+            group.items.retain(|item| !help::is_later(item.entry.id));
+        }
+        section.groups.retain(|group| !group.items.is_empty());
+    }
+    sections.retain(|section| !section.groups.is_empty());
+    sections
 }
 
 fn arranged(layout: Layout, settings: &Settings, state: State, lang: &Lang) -> Vec<Section> {
@@ -1485,6 +1493,11 @@ mod tests {
     use super::*;
     use crate::settings::CleanReplace;
     use crate::startup;
+
+    /// With what this version does not offer yet, since it has to be right too.
+    fn sections(settings: &Settings, state: State, lang: &Lang) -> Vec<Section> {
+        arranged(LAYOUT, settings, state, lang)
+    }
 
     // Naming every field: a new one does not compile until it stands here.
     macro_rules! ids {
@@ -2939,10 +2952,7 @@ mod tests {
         for id in ["outside-programs", "programs", "outside-editor"] {
             assert_eq!(held(&on, normal, id), None, "{id}");
             let note = held(&on, admin, id).unwrap();
-            assert!(
-                note.contains("scripts") && note.contains(label("edit-outside")),
-                "{note}"
-            );
+            assert!(note.contains(label("edit-outside")), "{note}");
         }
         for id in ["scheduled-backup", "scripts", "app-keystrokes"] {
             assert_eq!(held(&on, normal, id), None, "{id}");

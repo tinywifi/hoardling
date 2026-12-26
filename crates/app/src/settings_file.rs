@@ -139,8 +139,7 @@ pub struct Plan {
 
 // Every setting with its name in the file, but the one that cannot be changed.
 fn settings_of(settings: &Settings) -> impl Iterator<Item = (&'static Entry, String, Value)> {
-    help::ALL
-        .iter()
+    help::offered()
         .filter(|e| e.control != Control::None && e.id != "private-copies")
         .filter_map(|e| Some((e, e.id.replace('-', "_"), settings.get(e.id)?)))
 }
@@ -662,7 +661,8 @@ mod tests {
         let hotkey_warns = !cfg!(target_os = "macos");
         let harmless: &[&str] = if hotkey_warns { &[] } else { &["hotkey"] };
         assert_eq!(ids(&plan), harmless);
-        assert_eq!(plan.left_out.len(), 27 - usize::from(!hotkey_warns));
+        assert_eq!(plan.left_out.len(), 21 - usize::from(!hotkey_warns));
+        assert_eq!(plan.unknown.len(), 6);
         assert!(apply(&plan, &mut now).is_empty());
         if hotkey_warns {
             assert!(now == Settings::default());
@@ -889,7 +889,10 @@ mod tests {
     fn every_setting_is_in_exactly_one_list() {
         let lists = [&TAKEN[..], &LIMITS, &ACTS, &HISTORY, &OF_THIS_COMPUTER];
         let mut count = 0;
-        for (_, key, _) in settings_of(&Settings::default()) {
+        let settings = Settings::default();
+        let stored = help::ALL.iter().filter(|e| settings.get(e.id).is_some());
+        for entry in stored.filter(|e| e.id != "private-copies") {
+            let key = entry.id.replace('-', "_");
             let found = lists.iter().filter(|list| list.contains(&key.as_str()));
             assert_eq!(
                 found.count(),

@@ -104,8 +104,7 @@ impl Palette {
     ) -> Palette {
         // The command line entries are what one types in a terminal. A setting is listed also
         // while its feature is off, so that it can be found and switched on.
-        let listed = help::ALL
-            .iter()
+        let listed = help::offered()
             .filter(|e| e.area != Area::CommandLine)
             .filter(|e| e.control != Control::None || applies(e.id) == Applies::Yes)
             .map(|entry| {
@@ -302,8 +301,7 @@ mod tests {
     #[test]
     fn nothing_typed_lists_the_commands_by_area_without_settings_or_the_command_line() {
         let palette = open();
-        let wanted: Vec<&str> = help::ALL
-            .iter()
+        let wanted: Vec<&str> = help::offered()
             .filter(|e| e.control == Control::None && e.area != Area::CommandLine)
             .map(|e| e.id)
             .collect();
@@ -344,14 +342,14 @@ mod tests {
         every.sort_unstable();
         every.dedup();
         assert_eq!(every.len(), count);
-        assert!(palette.list("", &["sync"]).iter().all(|h| !h.row.setting));
+        assert!(palette.list("", &["accent"]).iter().all(|h| !h.row.setting));
     }
 
     #[test]
     fn a_feature_that_is_off_is_still_found_by_its_setting() {
-        let palette = open_in("en", |_| Applies::Because("Sync is off."));
-        let hits = palette.list("sync", &[]);
-        assert_eq!(hits[0].row.entry.id, "sync");
+        let palette = open_in("en", |_| Applies::Because("This is off."));
+        let hits = palette.list("accent", &[]);
+        assert_eq!(hits[0].row.entry.id, "accent");
         assert!(hits.iter().all(|h| h.row.setting));
         assert!(!hits[0].marks.is_empty());
     }
@@ -372,8 +370,8 @@ mod tests {
                     .all(|h| h.row.setting && !h.row.asks_more)
             );
         }
-        // "pair" only names "sync" in its description.
-        assert_eq!(ids(&palette.list("sync", &[]))[0], "sync");
+        // "text-slug" only names accents in its description.
+        assert_eq!(ids(&palette.list("accent", &[]))[0], "accent");
         // Within the settings: a label word before the inside of one, whatever help.rs says.
         let palette = only([]);
         let key = ids(&palette.list("key", &[]));
@@ -382,10 +380,10 @@ mod tests {
         assert!(place(&written, "hotkey") < place(&written, "keys"));
         assert!(place(&key, "keys") < place(&key, "hotkey"), "{key:?}");
         let mut keymap = Keymap::default();
-        keymap.bind("sync", Some("Ctrl+J")).unwrap();
+        keymap.bind("accent", Some("Ctrl+J")).unwrap();
         let lang = Lang::new("en", &[]);
         let palette = Palette::new(&lang, &keymap, |_| None, |_| Applies::Yes);
-        assert_eq!(palette.list("sync with", &[])[0].row.key, "");
+        assert_eq!(palette.list("accent", &[])[0].row.key, "");
     }
 
     #[test]
@@ -427,14 +425,14 @@ mod tests {
     #[test]
     fn a_command_that_does_not_apply_or_whose_feature_is_off_is_not_listed() {
         let palette = open_in("en", |id| match id {
-            "pair" => Applies::Because("Sync is off."),
+            "undo-delete" => Applies::Because("Nothing was deleted."),
             "paste" => Applies::No,
             _ => Applies::Yes,
         });
-        let listed = ids(&palette.list("", &["pair", "paste"]));
-        assert!(!listed.contains(&"pair") && !listed.contains(&"paste"));
+        let listed = ids(&palette.list("", &["undo-delete", "paste"]));
+        assert!(!listed.contains(&"undo-delete") && !listed.contains(&"paste"));
         assert!(listed.contains(&"quit"));
-        assert!(!ids(&palette.list("pair", &[])).contains(&"pair"));
+        assert!(!ids(&palette.list("undo", &[])).contains(&"undo-delete"));
     }
 
     #[test]
@@ -548,7 +546,7 @@ mod tests {
                 .row
                 .asks_more
         };
-        assert!(asks("move-to-group") && asks("buffer-copy") && asks("send-to"));
+        assert!(asks("move-to-group") && asks("rename-group"));
         assert!(!asks("paste") && !asks("quit"));
         for id in ASKS_MORE {
             assert!(

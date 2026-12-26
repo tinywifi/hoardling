@@ -637,6 +637,7 @@ pub fn wanted(
     // Empty means that the window has no hotkey.
     let window = (!settings.hotkey.is_empty()).then(|| (Target::Window, settings.hotkey.clone()));
     let commands = settings.command_hotkeys.iter();
+    let commands = commands.filter(|h| !help::is_later(&h.command));
     let commands = commands.map(|h| (Target::Command(h.command.clone()), h.keys.clone()));
     window.into_iter().chain(commands).chain(stored).collect()
 }
@@ -1275,10 +1276,17 @@ mod tests {
     #[test]
     fn the_table_is_filled_from_the_settings_and_what_is_stored() {
         let settings = Settings {
-            command_hotkeys: vec![CommandHotkey {
-                command: "buffer-copy:2".into(),
-                keys: "Ctrl+2".into(),
-            }],
+            command_hotkeys: vec![
+                CommandHotkey {
+                    command: "pause".into(),
+                    keys: "Ctrl+2".into(),
+                },
+                // Nothing of this version, so the key stays with the other apps.
+                CommandHotkey {
+                    command: "buffer-copy:2".into(),
+                    keys: "Ctrl+3".into(),
+                },
+            ],
             ..Settings::default()
         };
         let stored = list(&[

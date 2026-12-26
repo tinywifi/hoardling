@@ -1,3 +1,4 @@
+use crate::keymap::split;
 use crate::settings::{
     ClickDoes, DoubleClickDoes, EnterDoes, HotkeyAgain, Look, OpenAt, OpenOn, Theme,
 };
@@ -119,6 +120,52 @@ const fn setting(
 
 pub fn entry(id: &str) -> Option<&'static Entry> {
     ALL.iter().find(|e| e.id == id)
+}
+
+/// What a later version brings. Nothing a person can see names these or leads to them, and the
+/// settings among them do nothing, also when the settings file has them on. To offer one, take its
+/// id out of this list.
+const LATER: &[&str] = &[
+    "buffer-copy",
+    "buffer-paste",
+    "encrypted-database",
+    "change-password",
+    "scripts",
+    "script-log",
+    "run-script",
+    "outside-programs",
+    "programs",
+    "sync",
+    "pair",
+    "unpair",
+    "send-to",
+    "peer-send",
+    "peer-receive",
+    "sync-every-copy",
+    "never-send-apps",
+    "command-line",
+    "cli-pause",
+    "cli-resume",
+    "cli-list",
+    "cli-print",
+    "cli-search",
+    "cli-copy",
+    "cli-paste",
+    "cli-add",
+    "cli-export",
+    "cli-import",
+    "cli-backup",
+    "cli-compact",
+];
+
+/// Also for an id with something behind a colon.
+pub fn is_later(id: &str) -> bool {
+    LATER.contains(&split(id).0)
+}
+
+/// Everything that this version has.
+pub fn offered() -> impl Iterator<Item = &'static Entry> + Clone {
+    ALL.iter().filter(|entry| !is_later(entry.id))
 }
 
 // No useful upper bound, but number fields in the interface are signed 32-bit.
@@ -303,11 +350,11 @@ pub const ALL: &[Entry] = &[
     command(Area::Transfer, "import-file", "Import a Hoardling file", "Adds the clips from an export or from another Hoardling history. Clips you already have are merged.").not_measured(),
     command(Area::Transfer, "export-file", "Export clips", "Writes the selected clips, or all of them, to a file that Hoardling can import. The file is not encrypted and does not keep pins, hotkeys, expiry times or “Wipe after one paste”."),
     command(Area::Transfer, "export-text", "Export as text or CSV", "Writes text clips to one text or CSV file, and images to a folder with the time in their names. The files are not encrypted."),
-    command(Area::Transfer, "backup-now", "Back up now", "Writes a copy of the whole history to a file you choose. If the history is encrypted, a second file ending in .key goes next to it, and restoring needs both files and the password from that time.").not_measured(),
-    command(Area::Transfer, "restore-backup", "Restore a backup", "Replaces the history with a backup, and keeps the history you have now beside it. An encrypted backup needs its .key file and the password from that time.").not_measured(),
-    setting(Area::Transfer, "scheduled-backup", "Back up regularly", "Writes a copy of the history, with its .key file if it is encrypted, to a folder you choose, every day or every week, and keeps the newest few. If the history shrinks a lot, one backup from before stays as well, so if you clear it for privacy, delete the backups too.", Control::List).not_measured(),
-    command(Area::Transfer, "export-settings", "Export settings", "Writes settings, keys and rules to one file. Passwords, paired computers and what belongs to this computer, such as folders and programs, are left out."),
-    command(Area::Transfer, "import-settings", "Import settings", "Takes over settings from a file and shows what changes first. It does not turn on scripts, sync or anything that runs programs or opens this computer to others."),
+    command(Area::Transfer, "backup-now", "Back up now", "Writes a copy of the whole history to a file you choose.").not_measured(),
+    command(Area::Transfer, "restore-backup", "Restore a backup", "Replaces the history with a backup, and keeps the history you have now beside it.").not_measured(),
+    setting(Area::Transfer, "scheduled-backup", "Back up regularly", "Writes a copy of the history to a folder you choose, every day or every week, and keeps the newest few. If the history shrinks a lot, one backup from before stays as well, so if you clear it for privacy, delete the backups too.", Control::List).not_measured(),
+    command(Area::Transfer, "export-settings", "Export settings", "Writes settings, keys and rules to one file. What belongs to this computer, such as folders and programs, is left out."),
+    command(Area::Transfer, "import-settings", "Import settings", "Takes over settings from a file and shows what changes first. It does not turn on anything that runs programs or types by itself."),
     setting(Area::Sync, "sync", "Sync with your other computers", "Lets you send clips to computers you paired, over the local network and encrypted. While it is on, this computer listens for them, and others on the network can see the open port.", Control::Switch).not_measured(),
     command(Area::Sync, "pair", "Pair a computer", "Shows this computer's address, port and an eight-digit code, or takes the ones another computer shows. Each code allows one try."),
     command(Area::Sync, "unpair", "Forget a computer", "Stops sending to it and refuses what it sends."),
@@ -323,7 +370,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::System, "sound-on-copy", "Play a sound on copy", "Plays a short system sound when a clip is saved.", Control::Switch).not_measured(),
     setting(Area::System, "command-line", "Command line control", "Lets commands such as hoardling list read and change the history. Any program you run could then do the same.", Control::Switch).not_measured(),
     setting(Area::System, "update-check", "Look for updates", "Asks the download server once a day if there is a new version, and installs nothing by itself. The server sees your IP address but no clips.", Control::Switch).not_measured(),
-    setting(Area::System, "elevated-mode", "Paste into administrator windows", "Runs Hoardling as administrator to paste into administrator windows, which trusts your other programs with those rights (Windows only, asked when you start it yourself, never at sign-in). Scheduled backups, sync, editing in another program, programs for scripts and most typed commands are then off.", Control::Switch).not_measured(),
+    setting(Area::System, "elevated-mode", "Paste into administrator windows", "Runs Hoardling as administrator to paste into administrator windows, which trusts your other programs with those rights (Windows only, asked when you start it yourself, never at sign-in). Scheduled backups and editing in another program are then off.", Control::Switch).not_measured(),
     command(Area::System, "status", "Status", "Shows if recording, hotkeys and pasting work, and what to do if one of them does not."),
     command(Area::System, "quit", "Quit", "Closes Hoardling. Nothing is recorded until you start it again."),
     command(Area::CommandLine, "cli-show", "hoardling show", "Opens the window."),
@@ -342,3 +389,74 @@ pub const ALL: &[Entry] = &[
     command(Area::CommandLine, "cli-compact", "hoardling compact", "Gives the space of deleted clips back to the disk."),
     command(Area::CommandLine, "cli-quit", "hoardling quit", "Closes Hoardling."),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keymap::Keymap;
+    use crate::lang::Lang;
+    use crate::palette::{Applies, Palette};
+    use crate::settings::Settings;
+    use crate::settings_view::{self, State};
+    use crate::{Screen, commands, screens};
+
+    #[test]
+    fn nothing_leads_to_what_a_later_version_brings() {
+        let mut settings = Settings::default();
+        for id in LATER {
+            let entry = entry(id).unwrap_or_else(|| panic!("{id} is not described"));
+            if entry.control == Control::Switch {
+                // Those of each paired computer are not in the settings.
+                let _ = settings.set(id, true.into());
+            }
+        }
+        assert!(settings.sync && settings.scripts && settings.encrypted_database);
+        let state = State {
+            elevated: true,
+            lends_rights: true,
+            ..State::default()
+        };
+        for code in ["en", "de"] {
+            let lang = Lang::new(code, &[]);
+            let sections = settings_view::sections(&settings, state, &lang);
+            let palette = Palette::new(&lang, &Keymap::default(), |_| None, |_| Applies::Yes);
+            for id in LATER {
+                assert!(settings_view::item(&sections, id).is_none(), "{id}");
+                let label = lang.label(entry(id).unwrap());
+                let hits = palette.list(label, &[id]);
+                assert!(hits.iter().all(|hit| hit.row.entry.id != *id), "{id}");
+            }
+            for section in &sections {
+                assert!(section.id != "sync" && !section.groups.is_empty());
+                assert!(section.groups.iter().all(|group| !group.items.is_empty()));
+            }
+        }
+        assert!(LATER.iter().all(|id| commands::find(id).is_none()));
+        assert!(offered().all(|entry| !LATER.contains(&entry.id)));
+        for screen in [Screen::Scripts, Screen::Sync, Screen::Unlock] {
+            assert!(screens::is_later(screen), "{screen:?}");
+        }
+        assert!(is_later("run-script:tidy") && !is_later("pause"));
+    }
+
+    #[test]
+    fn no_description_names_what_a_later_version_brings() {
+        let english = ["sync", "script", "paired", "buffer", "command line", ".key"];
+        let german = [
+            "synchron",
+            "skript",
+            "gekoppelt",
+            "puffer",
+            "befehlszeile",
+            ".key",
+        ];
+        for (code, words) in [("en", english), ("de", german)] {
+            let lang = Lang::new(code, &[]);
+            for entry in offered() {
+                let said = format!("{} {}", lang.label(entry), lang.text(entry)).to_lowercase();
+                let named = words.iter().find(|word| said.contains(**word));
+                assert_eq!(named, None, "{code} {}", entry.id);
+            }
+        }
+    }
+}

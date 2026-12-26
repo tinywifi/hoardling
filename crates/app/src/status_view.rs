@@ -1356,7 +1356,7 @@ mod tests {
             ..well()
         };
         let point = points(&english(), &administrator).remove(0);
-        assert!(point.todo.contains("does not sync"));
+        assert!(point.todo.contains("no scheduled backups"));
     }
 
     #[test]

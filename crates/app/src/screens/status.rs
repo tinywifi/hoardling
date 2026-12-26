@@ -142,7 +142,9 @@ pub fn fill(window: &MainWindow, lang: &Lang, known: &Known, rows: &Rows) -> sta
     data.set_needs_attention(page.needs_attention.as_str().into());
     let points = page.points.iter().map(|point| row(lang, point));
     update(&rows.points, points.collect(), |point| &point.id);
-    let facts = page.facts.iter().map(|shown| fact(lang, shown));
+    let facts = page.facts.iter();
+    let facts = facts.filter(|shown| !crate::help::is_later(shown.id));
+    let facts = facts.map(|shown| fact(lang, shown));
     update(&rows.facts, facts.collect(), |fact| &fact.id);
     data.set_report(page.report.as_str().into());
     data.set_log_help(button(page.log.as_ref()));

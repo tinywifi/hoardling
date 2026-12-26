@@ -250,7 +250,7 @@ moment = "{day} {month} {year}, {time}"
 spared = "Kept, pinned and grouped clips and clips with a hotkey stay."
 windows-only = "Windows only."
 admin-command-line = "Hoardling is running as administrator, so it takes only show, hide and quit from the command line."
-admin-programs = "Hoardling is running as administrator, so scripts cannot start programs and “Edit in another program” is refused."
+admin-programs = "Hoardling is running as administrator, so “Edit in another program” is refused."
 admin-backup = "Scheduled backups do not run while Hoardling runs as administrator. Make a backup by hand, or quit it and start it without administrator rights."
 admin-scripts = "Hoardling runs as administrator, so your scripts do not run on a paste into an administrator window. The clip goes there unchanged."
 admin-sync = "Sync is off while Hoardling runs as administrator. Quit it and start it without administrator rights to use sync."
@@ -1740,7 +1740,7 @@ not-saved-not-writable = "New copies are not saved, because Hoardling may not wr
 damaged-in-use = "The history is damaged, so deleted clips may still be in its file, and some changes may fail."
 data-folder = "Hoardling cannot save in its data folder."
 records-without = "Hoardling records without {what}, so things you meant to leave out are saved."
-old-settings = "Hoardling could not read the old settings file and began a new one, so things you meant to leave out may be saved or sent to your other computers."
+old-settings = "Hoardling could not read the old settings file and began a new one, so things you meant to leave out may be saved."
 rules-not-allowed = "The rules under {what} do nothing, because Hoardling is not allowed to look at other apps."
 settings = "Recording is paused, because {what} could not be read."
 settings-unread = "Hoardling could not read {what}."
@@ -1773,7 +1773,7 @@ update-older = "The update server sent an older release than before, so it was n
 
 # What to do about it.
 [say.status.todo]
-folder-was-open = "Look through your settings, scripts and programs, because someone may have changed them. Restart the computer once too, because a program that has a file open can still read it."
+folder-was-open = "Look through your settings, because someone may have changed them. Restart the computer once too, because a program that has a file open can still read it."
 folder-open = "Make your account the owner of the data folder, with everything in it."
 folder-open-drive = "Quit Hoardling, move the data folder to a drive with NTFS, and set HOARDLING_DATA to its new place. Without that, Hoardling starts with an empty history."
 folder-open-drive-portable = "Quit Hoardling and move the whole folder of this copy, with the program in it, to a drive with NTFS."
@@ -1832,7 +1832,7 @@ ended-early = "Hoardling ended the last time while it was still working on the h
 
 [say.status.choice-todo]
 paused = "Nothing you copy is saved until you resume recording."
-administrator = "To be safe it therefore makes no scheduled backups, does not sync, edits no clip in another program, starts no programs for scripts, uses neither your scripts nor your own paste keys in administrator windows, and takes only show, hide and quit from the command line."
+administrator = "To be safe it therefore makes no scheduled backups, edits no clip in another program, and does not use your own paste keys in administrator windows."
 login-rights = "To paste into administrator windows, quit it and start it again."
 declined = "So it cannot paste into administrator windows. To allow it, quit it and start it again."
 removable = "Quit Hoardling before you take the drive out."

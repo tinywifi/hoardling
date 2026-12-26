@@ -16,6 +16,7 @@ pub mod text;
 pub mod transfer;
 pub mod unlock;
 
+use crate::help;
 use crate::keys::Stroke;
 use crate::lang::Lang;
 use crate::view::View;
@@ -92,6 +93,16 @@ pub trait Page: Any {
     }
 
     fn follow(&self, _: &Rc<View>, _: &MainWindow, _: News) {}
+}
+
+/// The page of something that this version does not offer yet.
+pub(crate) fn is_later(screen: Screen) -> bool {
+    help::is_later(match screen {
+        Screen::Scripts => "scripts",
+        Screen::Sync => "sync",
+        Screen::Unlock => "encrypted-database",
+        _ => return false,
+    })
 }
 
 /// The clips have none, since they are always there.

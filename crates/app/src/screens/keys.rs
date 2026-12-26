@@ -137,6 +137,7 @@ impl Listing<'_> {
                 commands.push(hotkey.command.clone());
             }
         }
+        commands.retain(|id| !help::is_later(id));
         for id in &commands {
             let target = Target::Command(id.clone());
             everywhere.push(self.global_row(&target, self.command_help(id)));
@@ -154,7 +155,7 @@ impl Listing<'_> {
             self.global_row(&owner.target, help)
         });
         let own: Vec<KeyRow> = own.collect();
-        let listed = help::ALL.iter().filter(|entry| {
+        let listed = help::offered().filter(|entry| {
             entry.control == Control::None
                 && entry.area != Area::CommandLine
                 && !entry.id.starts_with("buffer-")

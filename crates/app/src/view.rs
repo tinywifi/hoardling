@@ -209,6 +209,10 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
     Some(window)
 }
 
+fn takes_commands(settings: &Settings) -> bool {
+    settings.command_line && !help::is_later("command-line")
+}
+
 /// What the thread of the command line has to know of the view.
 #[derive(Default)]
 pub struct Gate {
@@ -386,7 +390,7 @@ impl View {
             post: Arc::new(later),
             dir: dir.to_path_buf(),
             gate: Arc::new(Gate {
-                control_on: AtomicBool::new(loaded.settings.command_line),
+                control_on: AtomicBool::new(takes_commands(&loaded.settings)),
                 ending: AtomicBool::default(),
             }),
             first: Cell::new(false),
@@ -639,7 +643,7 @@ impl View {
         }
         self.gate
             .control_on
-            .store(settings.command_line, Ordering::SeqCst);
+            .store(takes_commands(&settings), Ordering::SeqCst);
         self.follow_rules();
         // Setup already owns the exact registration it is committing.
         if !self.first.get() {
@@ -1260,6 +1264,9 @@ impl View {
     }
 
     fn set_out(self: &Rc<Self>, going: Going) {
+        if screens::is_later(going.to) {
+            return;
+        }
         if !self.is_open() {
             self.remember_target();
             return self.once_left(move |view| {

@@ -270,7 +270,7 @@ moment = "{day}.{month}.{year}, {time}"
 spared = "Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 windows-only = "Nur unter Windows."
 admin-command-line = "Hoardling läuft als Administrator und nimmt deshalb von der Befehlszeile nur show, hide und quit an."
-admin-programs = "Hoardling läuft als Administrator. Deshalb können Skripte keine Programme starten, und „In anderem Programm bearbeiten“ wird abgelehnt."
+admin-programs = "Hoardling läuft als Administrator. Deshalb wird „In anderem Programm bearbeiten“ abgelehnt."
 admin-backup = "Regelmäßige Sicherungen laufen nicht, solange Hoardling als Administrator läuft. Sichern Sie von Hand, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
 admin-scripts = "Hoardling läuft als Administrator, deshalb laufen Ihre Skripte nicht beim Einfügen in ein Administratorfenster. Der Clip kommt dort unverändert an."
 admin-sync = "Die Synchronisierung ist ausgeschaltet, solange Hoardling als Administrator läuft. Beenden Sie Hoardling und starten Sie es ohne Administratorrechte, um sie zu verwenden."
@@ -1010,19 +1010,19 @@ label = "Als Text oder CSV exportieren"
 text = "Schreibt Textclips in eine Text- oder CSV-Datei und Bilder in einen Ordner, mit der Uhrzeit im Dateinamen. Die Dateien sind nicht verschlüsselt."
 [help.backup-now]
 label = "Jetzt sichern"
-text = "Schreibt eine Kopie des ganzen Verlaufs in eine Datei Ihrer Wahl. Ist der Verlauf verschlüsselt, kommt eine zweite Datei mit der Endung .key daneben, und zum Wiederherstellen brauchen Sie beide Dateien und das damalige Passwort."
+text = "Schreibt eine Kopie des ganzen Verlaufs in eine Datei Ihrer Wahl."
 [help.restore-backup]
 label = "Sicherung wiederherstellen"
-text = "Ersetzt den Verlauf durch eine Sicherung und bewahrt den jetzigen Verlauf daneben auf. Für eine verschlüsselte Sicherung brauchen Sie ihre .key-Datei und das damalige Passwort."
+text = "Ersetzt den Verlauf durch eine Sicherung und bewahrt den jetzigen Verlauf daneben auf."
 [help.scheduled-backup]
 label = "Regelmäßig sichern"
-text = "Schreibt täglich oder wöchentlich eine Kopie des Verlaufs, bei einem verschlüsselten Verlauf mit seiner .key-Datei, in einen Ordner Ihrer Wahl und behält nur die neuesten davon. Schrumpft der Verlauf stark, bleibt außerdem eine Sicherung von vorher erhalten; wenn Sie ihn aus Datenschutzgründen leeren, löschen Sie deshalb auch die Sicherungen."
+text = "Schreibt täglich oder wöchentlich eine Kopie des Verlaufs in einen Ordner Ihrer Wahl und behält nur die neuesten davon. Schrumpft der Verlauf stark, bleibt außerdem eine Sicherung von vorher erhalten; wenn Sie ihn aus Datenschutzgründen leeren, löschen Sie deshalb auch die Sicherungen."
 [help.export-settings]
 label = "Einstellungen exportieren"
-text = "Schreibt Einstellungen, Tasten und Regeln in eine Datei. Passwörter, gekoppelte Computer und was zu diesem Computer gehört, etwa Ordner und Programme, bleiben außen vor."
+text = "Schreibt Einstellungen, Tasten und Regeln in eine Datei. Was zu diesem Computer gehört, etwa Ordner und Programme, bleibt außen vor."
 [help.import-settings]
 label = "Einstellungen importieren"
-text = "Übernimmt Einstellungen aus einer Datei und zeigt vorher, was sich ändert. Skripte, die Synchronisierung und alles, was Programme ausführt oder diesen Computer für andere öffnet, werden dabei nicht eingeschaltet."
+text = "Übernimmt Einstellungen aus einer Datei und zeigt vorher, was sich ändert. Was Programme ausführt oder von selbst tippt, wird dabei nicht eingeschaltet."
 [help.sync]
 label = "Clips synchronisieren"
 text = "Damit können Sie Clips verschlüsselt über das lokale Netzwerk an Ihre gekoppelten Computer senden. Solange die Synchronisierung eingeschaltet ist, wartet dieser Computer auf Verbindungen, und andere im Netzwerk können den offenen Port sehen."
@@ -1070,7 +1070,7 @@ label = "Nach Updates suchen"
 text = "Fragt einmal täglich den Download-Server nach einer neuen Version und installiert nichts von selbst. Der Server sieht Ihre IP-Adresse, aber keine Clips."
 [help.elevated-mode]
 label = "In Administratorfenster einfügen"
-text = "Führt Hoardling als Administrator aus, um auch in Fenster von Programmen einzufügen, die als Administrator laufen (nur unter Windows); damit vertrauen Sie diese Rechte auch Ihren anderen Programmen an. Windows fragt nur nach, wenn Sie Hoardling selbst starten, nie beim Anmelden; regelmäßige Sicherungen, die Synchronisierung, andere Programme zum Bearbeiten und für Skripte und die meisten Befehle der Befehlszeile sind dann ausgeschaltet."
+text = "Führt Hoardling als Administrator aus, um auch in Fenster von Programmen einzufügen, die als Administrator laufen (nur unter Windows); damit vertrauen Sie diese Rechte auch Ihren anderen Programmen an. Windows fragt nur nach, wenn Sie Hoardling selbst starten, nie beim Anmelden; regelmäßige Sicherungen und das Bearbeiten in anderen Programmen sind dann ausgeschaltet."
 [help.status]
 label = "Status"
 text = "Zeigt, ob Aufzeichnung, Tastenkürzel und Einfügen funktionieren, und was zu tun ist, wenn etwas davon nicht funktioniert."
@@ -2393,7 +2393,7 @@ not-saved-not-writable = "Neue Kopien werden nicht gespeichert, weil Hoardling n
 damaged-in-use = "Der Verlauf ist beschädigt. Gelöschte Clips können noch in seiner Datei stehen, und manche Änderungen schlagen vielleicht fehl."
 data-folder = "Hoardling kann nicht in seinem Datenordner speichern."
 records-without = "Hoardling zeichnet ohne {what} auf und speichert daher auch, was Sie ausschließen wollten."
-old-settings = "Hoardling konnte die alte Einstellungsdatei nicht lesen und hat eine neue begonnen. Daher wird womöglich gespeichert oder an Ihre anderen Computer gesendet, was Sie ausschließen wollten."
+old-settings = "Hoardling konnte die alte Einstellungsdatei nicht lesen und hat eine neue begonnen. Daher wird womöglich gespeichert, was Sie ausschließen wollten."
 rules-not-allowed = "Die Regeln unter {what} bewirken nichts, weil Hoardling andere Apps nicht ansehen darf."
 settings = "Die Aufzeichnung ist angehalten, weil Hoardling {what} nicht lesen konnte."
 settings-unread = "Hoardling konnte {what} nicht lesen."
@@ -2425,7 +2425,7 @@ elevation-failed = "Windows konnte Hoardling nicht als Administrator starten, da
 update-older = "Der Update-Server hat eine ältere Version als zuvor gemeldet, daher wurde sie nicht verwendet."
 
 [say.status.todo]
-folder-was-open = "Sehen Sie Ihre Einstellungen, Skripte und Programme durch, weil jemand sie geändert haben kann. Starten Sie auch den Computer einmal neu, weil ein Programm, das eine Datei geöffnet hat, sie weiterhin lesen kann."
+folder-was-open = "Sehen Sie Ihre Einstellungen durch, weil jemand sie geändert haben kann. Starten Sie auch den Computer einmal neu, weil ein Programm, das eine Datei geöffnet hat, sie weiterhin lesen kann."
 folder-open = "Machen Sie Ihr Konto zum Besitzer des Datenordners mit allem, was darin liegt."
 folder-open-drive = "Beenden Sie Hoardling, verschieben Sie den Datenordner auf ein Laufwerk mit NTFS und setzen Sie HOARDLING_DATA auf den neuen Ort. Sonst beginnt Hoardling mit einem leeren Verlauf."
 folder-open-drive-portable = "Beenden Sie Hoardling und verschieben Sie den ganzen Ordner dieser Kopie samt dem Programm auf ein Laufwerk mit NTFS."
@@ -2483,7 +2483,7 @@ ended-early = "Hoardling wurde beim letzten Mal beendet, während es noch am Ver
 
 [say.status.choice-todo]
 paused = "Was Sie kopieren, wird erst wieder gespeichert, wenn Sie die Aufzeichnung fortsetzen."
-administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, synchronisiert nicht, öffnet keine Clips in anderen Programmen, startet keine Programme für Skripte, verwendet in Administratorfenstern weder Ihre Skripte noch Ihre eigenen Tasten zum Einfügen und nimmt von der Befehlszeile nur show, hide und quit an."
+administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, öffnet keine Clips in anderen Programmen und verwendet in Administratorfenstern nicht Ihre eigenen Tasten zum Einfügen."
 login-rights = "Um in Administratorfenster einzufügen, beenden Sie es und starten Sie es neu."
 declined = "Daher kann es nicht in Administratorfenster einfügen. Um das zu erlauben, beenden Sie es und starten Sie es neu."
 removable = "Beenden Sie Hoardling, bevor Sie ihn entfernen."
