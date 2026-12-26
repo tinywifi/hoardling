@@ -1,6 +1,6 @@
 //! Shows the window with made-up clips.
 //!
-//! cargo run --example window -- --theme dark --clips 1000 --select 5 --notice ""
+//! cargo run --example window -- --look still --size 480x346 --theme dark --clips 1000 --select 5
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,11 +9,15 @@ use std::time::Duration;
 use hoardling::cues::{file_row, hints, is_code, key_hint, row_keys, set_age, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
-use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Span, Theme};
+use hoardling::settings::{Look, Settings};
+use hoardling::{
+    ClipRow, Clips, MainWindow, PreviewData, PreviewFile, PreviewKind, Span, Theme, hands, opening,
+    shape, themes,
+};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
-    Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer,
-    TimerMode, VecModel, Weak,
+    Color, ComponentHandle, Image, LogicalSize, MapModel, Model, ModelRc, Rgb8Pixel,
+    SharedPixelBuffer, Timer, TimerMode, VecModel, Weak,
 };
 
 #[derive(Clone)]
@@ -29,6 +33,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut notice = String::new();
     let mut query = String::new();
     let mut theme = ColorScheme::Unknown;
+    let mut look = Look::Menu;
+    let mut size = None;
     let mut args = std::env::args().skip(1);
     while let (Some(name), Some(value)) = (args.next(), args.next()) {
         match name.as_str() {
@@ -36,6 +42,15 @@ fn main() -> Result<(), slint::PlatformError> {
             "--select" => selected = value.parse().ok(),
             "--notice" => notice = value,
             "--search" => query = value,
+            "--look" => {
+                let known = Look::ALL.into_iter().find(|look| look.name() == value);
+                look = known.expect("--look takes the name of one");
+            }
+            "--size" => {
+                let sides = value.split_once('x');
+                let sides = sides.and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                size = Some(sides.expect("--size takes two numbers, as in 480x346"));
+            }
             "--theme" if value == "dark" => theme = ColorScheme::Dark,
             "--theme" if value == "light" => theme = ColorScheme::Light,
             _ => panic!("unknown option {name} {value}"),
@@ -44,11 +59,19 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let window = MainWindow::new()?;
     window.global::<Theme>().set_wanted(theme);
+    let settings = Settings {
+        look,
+        ..Settings::default()
+    };
+    themes::apply(&window, &settings);
     window.set_notice(notice.into());
     window.set_row_keys(row_keys(&Keymap::default()));
     window.set_settings(key_hint("settings", "", &Keymap::default()));
-    window.on_command(|id| println!("command {id}"));
-    window.on_wrap_code(wrap_code);
+    window
+        .global::<Clips>()
+        .on_command(|id| println!("command {id}"));
+    window.global::<Clips>().on_wrap_code(wrap_code);
+    window.global::<Clips>().on_backwards(shape::backwards);
     let mut clips = sample_clips(count);
     for (id, clip) in clips.iter_mut().enumerate() {
         clip.id = id;
@@ -68,20 +91,22 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_query(query.into());
 
     let of = demo.clone();
-    window.on_key(move |text, held, _| of.on_key(&text, &held));
+    window.on_key(move |text, held, repeated| of.on_key(&text, &held, repeated));
     let of = demo.clone();
-    window.on_search(move |query| {
+    window.global::<Clips>().on_search(move |query| {
         of.search(&query, 0);
         of.say_matches(&query);
     });
     let of = demo.clone();
-    window.on_removed(move |_| of.remove());
+    window.global::<Clips>().on_removed(move |_| of.remove());
     let of = demo.clone();
-    window.on_moved(move |index, held| of.mark(index, &held));
+    window
+        .global::<Clips>()
+        .on_moved(move |index, held| of.mark(index, &held));
     let of = demo.clone();
     window.on_preview_resized(move || of.show_preview());
     let of = demo.clone();
-    window.on_chosen(move |index, plain| {
+    window.global::<Clips>().on_chosen(move |index, plain| {
         println!("paste {index}{}", if plain { " as plain text" } else { "" });
         let _ = of.window.unwrap().hide();
     });
@@ -90,7 +115,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = of.window.unwrap().hide();
     });
 
-    window.run()
+    window.show()?;
+    let of_look = opening::normal(window.global::<Theme>().get_look(), 1.0);
+    let (width, height) = size.unwrap_or((of_look.width as f32, of_look.height as f32));
+    window.window().set_size(LogicalSize::new(width, height));
+    slint::run_event_loop()?;
+    window.hide()
 }
 
 struct Demo {
@@ -104,9 +134,11 @@ struct Demo {
 }
 
 impl Demo {
-    fn on_key(&self, text: &str, held: &KeyboardModifiers) -> bool {
-        let run = |id: &str| self.window.unwrap().invoke_run(id.into());
-        Keymap::default().pressed(text, held).is_some_and(run)
+    fn on_key(&self, text: &str, held: &KeyboardModifiers, repeated: bool) -> bool {
+        let window = self.window.unwrap();
+        let run = |id: &str| shape::run(&window, id);
+        hands::take(&window, text, held, repeated)
+            || Keymap::default().pressed(text, held).is_some_and(run)
     }
 
     fn search(&self, query: &str, selected: i32) {
