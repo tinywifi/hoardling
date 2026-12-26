@@ -3,6 +3,7 @@ use crate::Screen;
 use crate::cues::is_code;
 use crate::edit_view::counts_line;
 use crate::instance::elevated;
+use crate::notice_queue::Cause;
 use crate::palette::Applies;
 use crate::screens::compare::{ComparePage, Side};
 use crate::screens::editor::{EditorPage, Found, Way, into_text};
@@ -54,7 +55,7 @@ pub(super) const COMMANDS: &[Command] = &[
         applies: one_text,
         run: |view, here| {
             with_text(view, here, |view, text| {
-                view.tell(&counts_line(&text, &view.lang()));
+                view.tell(Cause::Done, &counts_line(&text, &view.lang()));
             });
         },
     },
@@ -153,8 +154,8 @@ fn look_up<T: Send + 'static>(
         Box::new(move |view| match found {
             _ if !view.is_open() || view.shown() != Screen::Clips => {}
             Some(Ok(Some(found))) => then(view, found),
-            Some(Ok(None)) => view.tell(GONE),
-            Some(Err(e)) => view.tell(&sentence(&e.to_string())),
+            Some(Ok(None)) => view.tell(Cause::NotDone, GONE),
+            Some(Err(e)) => view.tell(Cause::NotDone, &sentence(&e.to_string())),
             // The person has heard that the history is not open.
             None => {}
         })

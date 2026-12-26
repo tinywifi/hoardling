@@ -20,6 +20,8 @@ component Action inherits TouchArea {
     callback run();
     accessible-role: button;
     accessible-label: hint.action;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-description: hint.key;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.run(); } }
@@ -41,6 +43,8 @@ component Action inherits TouchArea {
         }
     }
     words := QuietLabel {
+        // As in `FoundLabel`.
+        changed accessible-label => { }
         accessible-role: none;
         x: key.width + 8px * Theme.scale;
         width: max(0px, parent.width - self.x);
@@ -393,38 +397,45 @@ component Message inherits Rectangle {
     background: Theme.sheet;
     accessible-role: groupbox;
     accessible-label: Clips.notice;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-live-region: Clips.question ? assertive : polite;
-    Label {
-        x: 18px * Theme.scale;
-        width: parent.width - 2 * self.x;
-        y: 0;
-        height: parent.height - actions.height;
-        text: Clips.notice;
-        wrap: word-wrap;
-        font-weight: 600;
-    }
-    actions := HorizontalLayout {
-        x: (Clips.question ? 26px : 16px) * Theme.scale;
-        y: parent.height - self.height - (Clips.question ? 5px : 3px) * Theme.scale;
-        height: Clips.answers.length > 0 ? 31px * Theme.scale : 0px;
-        spacing: Clips.question ? 26px * Theme.scale : Theme.gap;
-        alignment: start;
-        for hint[i] in Clips.answers: Action {
-            hint: hint;
-            ink: Clips.question ? (i == 0 ? Theme.text : Theme.danger) : Theme.focus;
-            run => { Clips.answered(i); }
-            if Clips.answer == i: Rectangle {
-                width: parent.width + 20px * Theme.scale;
-                border-width: 2px;
-                border-color: Theme.focus;
-                border-radius: Theme.radius;
+    TouchArea {
+        changed has-hover => { Clips.notice-pointed = self.has-hover; }
+        Label {
+            // As in `FoundLabel`.
+            changed accessible-label => { }
+            x: 18px * Theme.scale;
+            width: parent.width - 2 * self.x;
+            y: 0;
+            height: parent.height - actions.height;
+            text: Clips.notice;
+            wrap: word-wrap;
+            font-weight: 600;
+        }
+        actions := HorizontalLayout {
+            x: (Clips.question ? 26px : 16px) * Theme.scale;
+            y: parent.height - self.height - (Clips.question ? 5px : 3px) * Theme.scale;
+            height: Clips.answers.length > 0 ? 31px * Theme.scale : 0px;
+            spacing: Clips.question ? 26px * Theme.scale : Theme.gap;
+            alignment: start;
+            for hint[i] in Clips.answers: Action {
+                hint: hint;
+                ink: Clips.question ? (i == 0 ? Theme.text : Theme.danger) : Theme.focus;
+                run => { Clips.answered(i); }
+                if Clips.answer == i: Rectangle {
+                    width: parent.width + 20px * Theme.scale;
+                    border-width: 2px;
+                    border-color: Theme.focus;
+                    border-radius: Theme.radius;
+                }
             }
         }
-    }
-    Rectangle {
-        y: parent.height - Theme.stroke;
-        height: Theme.stroke;
-        background: Theme.line;
+        Rectangle {
+            y: parent.height - Theme.stroke;
+            height: Theme.stroke;
+            background: Theme.line;
+        }
     }
 }
 

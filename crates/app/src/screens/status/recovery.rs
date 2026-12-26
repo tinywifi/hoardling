@@ -4,6 +4,7 @@
 use crate::data_folder::HISTORY;
 use crate::health::{Event, NotSaved};
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::screens::News;
 use crate::screens::commands::{answer, fitting};
 use crate::status_view::Act;
@@ -86,7 +87,11 @@ fn say(lang: &Lang, key: &str, values: &[(&str, &str)]) -> String {
 }
 
 fn tell(view: &View, key: &str, values: &[(&str, &str)]) {
-    view.tell(&say(&view.lang(), key, values));
+    let cause = match key {
+        "running" | "deleted" => Cause::Done,
+        _ => Cause::NotDone,
+    };
+    view.tell(cause, &say(&view.lang(), key, values));
 }
 
 /// For the history that the start has found set aside. `began` is when it went to look.
@@ -114,7 +119,10 @@ pub(crate) fn at_start(view: &Rc<View>, old: PathBuf, began: SystemTime) {
 }
 
 fn tell_of(view: &View) {
-    view.tell(&view.lang().say("screens.old-history", &[]));
+    view.tell(
+        Cause::NewHistory,
+        &view.lang().say("screens.old-history", &[]),
+    );
 }
 
 /// An empty history can be the wish of the person, who has deleted everything since.
@@ -201,7 +209,7 @@ fn leave(view: &Rc<View>) {
                 view.held.borrow_mut().old_history = next;
                 view.show_status();
             }
-            Err(e) => view.tell(&format!("{}.", reason(&e))),
+            Err(e) => view.tell(Cause::NotDone, &format!("{}.", reason(&e))),
         })
     })));
 }
@@ -293,7 +301,7 @@ impl Went {
                 }
                 view.show_status();
                 ask_to_delete(view);
-                view.tell(&said);
+                view.tell(Cause::Done, &said);
             }
             Went::Unreadable(old, next) => {
                 view.held.borrow_mut().old_history = next;

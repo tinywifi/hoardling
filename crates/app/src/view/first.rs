@@ -4,6 +4,7 @@ use super::{View, WIN_V, WINDOW_KEY, dress};
 use crate::hotkeys;
 use crate::keys::Stroke;
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::screens::{Head, Page};
 use crate::settings::{Accent, Look, Settings, Theme as Mode};
 use crate::{Clips, KeyHint, KeyList, MainWindow, Screen, Start, Theme};
@@ -56,12 +57,12 @@ impl Setup {
     fn release(&self, v: &View) {
         if let Some(id) = self.trial.take() {
             if let Err(e) = v.platform.clear_hotkey(id) {
-                v.tell(&e.to_string());
+                v.tell(Cause::NotDone, &e.to_string());
             }
             if id == WIN_V
                 && let Err(e) = v.platform.give_back_win_v()
             {
-                v.tell(&crate::startup::win_v_failed(&e));
+                v.tell(Cause::WinVNotChanged, &crate::startup::win_v_failed(&e));
             }
         }
     }
@@ -114,7 +115,7 @@ impl Setup {
             }
             v.platform.set_hotkey(id, &chord).map_err(|e| {
                 if let Err(err) = v.platform.give_back_win_v() {
-                    v.tell(&crate::startup::win_v_failed(&err));
+                    v.tell(Cause::WinVNotChanged, &crate::startup::win_v_failed(&err));
                 }
                 match e {
                     hoardling_sys::Error::Hotkey(_, hoardling_sys::HotkeyProblem::Taken) => {
@@ -523,7 +524,7 @@ impl Setup {
                     },
                     Err(e) => {
                         page.pictures.stop();
-                        v.tell(&e.to_string());
+                        v.tell(Cause::NotDone, &e.to_string());
                         return;
                     }
                 }

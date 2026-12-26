@@ -249,6 +249,8 @@ component Target inherits TouchArea {
     in property <string> name;
     accessible-role: button;
     accessible-label: root.name;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
 }
@@ -459,6 +461,8 @@ component Hint inherits Target {
             color: root.strong ? Theme.focus : Theme.quiet;
         }
         Label {
+            // As in `FoundLabel`.
+            changed accessible-label => { }
             text: root.hint.action;
             font-weight: root.strong ? 600 : 400;
             color: Clips.question ? Theme.danger : root.strong ? Theme.focus : Theme.quiet;
@@ -492,6 +496,8 @@ export component GlideFooter inherits Rectangle {
             else { Clips.command(Clips.primary.id); }
         }
         Label {
+            // As in `FoundLabel`.
+            changed accessible-label => { }
             x: 0;
             width: parent.width - 46px * Theme.scale;
             height: parent.height;
@@ -508,6 +514,8 @@ export component GlideFooter inherits Rectangle {
             }
         }
         verb := Label {
+            // As in `FoundLabel`.
+            changed accessible-label => { }
             visible: false;
             text: root.primary.action;
             font-size: 15px * Theme.scale;
@@ -542,23 +550,28 @@ export component GlideFooter inherits Rectangle {
     Rectangle {
         x: root.inset;
         width: action.x - self.x - Theme.gap;
-        if !Clips.notice.is-empty: HorizontalLayout {
-            spacing: Theme.gap;
-            alignment: start;
-            Label {
-                min-width: 0px;
-                wrap: word-wrap;
-                font-weight: Clips.question ? 600 : 400;
-                text: Clips.notice;
-                accessible-live-region: polite;
-            }
-            // Cancel already occupies the primary button.
-            for n in max(0, Clips.answers.length - (Clips.question ? 1 : 0)): Hint {
-                property <int> index: n + (Clips.question ? 1 : 0);
-                strong: true;
-                focused: Clips.answer == self.index;
-                hint: Clips.answers[self.index];
-                clicked => { Clips.answered(self.index); }
+        if !Clips.notice.is-empty: TouchArea {
+            changed has-hover => { Clips.notice-pointed = self.has-hover; }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                alignment: start;
+                Label {
+                    // As in `FoundLabel`.
+                    changed accessible-label => { }
+                    min-width: 0px;
+                    wrap: word-wrap;
+                    font-weight: Clips.question ? 600 : 400;
+                    text: Clips.notice;
+                    accessible-live-region: polite;
+                }
+                // Cancel already occupies the primary button.
+                for n in max(0, Clips.answers.length - (Clips.question ? 1 : 0)): Hint {
+                    property <int> index: n + (Clips.question ? 1 : 0);
+                    strong: true;
+                    focused: Clips.answer == self.index;
+                    hint: Clips.answers[self.index];
+                    clicked => { Clips.answered(self.index); }
+                }
             }
         }
         if Clips.notice.is-empty && !root.empty: hints := HorizontalLayout {

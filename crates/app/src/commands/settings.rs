@@ -3,6 +3,7 @@ use crate::Screen;
 use crate::data_folder::HISTORY;
 use crate::help;
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::screens::commands::{answer, fitting};
 use crate::screens::settings::{on_disk, refresh};
 use crate::settings_file::{Plan, apply, export, read};
@@ -39,14 +40,17 @@ pub(super) const COMMANDS: &[Command] = &[
 ];
 
 fn compact(view: &Rc<View>) {
-    view.tell(&view.lang().say("settings.compacting", &[]));
+    view.tell(Cause::Done, &view.lang().say("settings.compacting", &[]));
     let path = view.dir.join(HISTORY);
     view.send(Job::Compact(Box::new(move |_| {
         let bytes = on_disk(&path).unwrap_or(0);
         Box::new(move |view| {
             let lang = view.lang();
             let size = size(&lang, bytes);
-            view.tell(&lang.say("settings.compacted", &[("size", &size)]));
+            view.tell(
+                Cause::Done,
+                &lang.say("settings.compacted", &[("size", &size)]),
+            );
             refresh(view);
         })
     })));
@@ -58,8 +62,13 @@ fn export_settings(view: &Rc<View>) {
         let written = export(&settings, &path);
         Box::new(move |view| {
             let path = path.display().to_string();
-            let done = || view.lang().say("settings.exported", &[("path", &path)]);
-            view.tell(&written.map_or_else(|why| why, |()| done()));
+            match written {
+                Ok(()) => {
+                    let done = view.lang().say("settings.exported", &[("path", &path)]);
+                    view.tell(Cause::Done, &done);
+                }
+                Err(why) => view.tell(Cause::NotDone, &why),
+            }
         })
     });
 }
@@ -70,7 +79,7 @@ fn import_settings(view: &Rc<View>) {
         let plan = read(&path, &settings);
         Box::new(move |view| match plan {
             Ok(plan) => ask_about(view, plan),
-            Err(why) => view.tell(&why),
+            Err(why) => view.tell(Cause::NotDone, &why),
         })
     });
 }
@@ -78,7 +87,7 @@ fn import_settings(view: &Rc<View>) {
 fn ask_about(view: &Rc<View>, plan: Plan) {
     let lang = view.lang();
     if plan.changes.is_empty() && plan.left_out.is_empty() && plan.unknown.is_empty() {
-        return view.tell(&lang.say("settings.nothing-new", &[]));
+        return view.tell(Cause::Done, &lang.say("settings.nothing-new", &[]));
     }
     // All of it stands beside the yes, so that nobody agrees to something that is only in another row.
     let text = in_words(&plan, &lang);
@@ -118,7 +127,7 @@ fn take_over(view: &Rc<View>, plan: &Plan) {
         let stay = lang.say("settings.changed-since", &[("settings", &names.join(", "))]);
         said = format!("{said} {stay}");
     }
-    view.tell(&said);
+    view.tell(Cause::Done, &said);
 }
 
 fn in_words(plan: &Plan, lang: &Lang) -> String {
@@ -190,5 +199,10 @@ fn with_file(
 
 fn not_chosen(why: impl Display) -> Call {
     let why = why.to_string();
-    Box::new(move |view| view.tell(&view.lang().say("settings.not-chosen", &[("why", &why)])))
+    Box::new(move |view| {
+        view.tell(
+            Cause::NotDone,
+            &view.lang().say("settings.not-chosen", &[("why", &why)]),
+        )
+    })
 }

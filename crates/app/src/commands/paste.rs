@@ -3,6 +3,7 @@
 use super::{Command, Here};
 use crate::clipboard::{Aim, Line, Order, What, is_late};
 use crate::help;
+use crate::notice_queue::Cause;
 use crate::palette::Applies;
 use crate::paste_run::{TypingQuestion, file_paths, questions, typing_question};
 use crate::screens::News;
@@ -293,7 +294,7 @@ fn begin(view: &Rc<View>, here: &Here, what: What, then: Then) {
                         });
                     }
                 }
-                Err(e) => view.tell(&begun.order.not_done(&e.to_string())),
+                Err(e) => view.tell(Cause::NotPasted, &begun.order.not_done(&e.to_string())),
             }
         })
     })));
@@ -455,12 +456,14 @@ fn make_template(view: &Rc<View>, here: &Here) {
         let done = clips.iter().try_for_each(|id| store.set_template(*id, on));
         Box::new(move |view| {
             let key = if on { "template-on" } else { "template-off" };
-            view.tell(&match done {
-                Ok(()) => view.lang().say(&format!("paste.{key}"), &[]),
-                Err(e) => view
-                    .lang()
-                    .say("paste.not-changed", &[("why", &e.to_string())]),
-            });
+            let lang = view.lang();
+            match done {
+                Ok(()) => view.tell(Cause::Done, &lang.say(&format!("paste.{key}"), &[])),
+                Err(e) => {
+                    let why = lang.say("paste.not-changed", &[("why", &e.to_string())]);
+                    view.tell(Cause::NotDone, &why);
+                }
+            }
             view.follow(News::Clips);
         })
     })));
@@ -468,7 +471,10 @@ fn make_template(view: &Rc<View>, here: &Here) {
 
 fn open_folder(view: &Rc<View>, here: &Here) {
     if crate::instance::elevated() {
-        return view.tell(&view.lang().say("paste.no-programs", &[]));
+        return view.tell(
+            Cause::CommandRefused,
+            &view.lang().say("paste.no-programs", &[]),
+        );
     }
     let Some(id) = here.clips.first().map(|row| row.id) else {
         return;
@@ -485,7 +491,10 @@ fn open_folder(view: &Rc<View>, here: &Here) {
             // That has been told.
             None => {}
             Some(Ok(path)) if path.is_empty() => {
-                view.tell(&view.lang().say("paste.no-path", &[]));
+                view.tell(
+                    Cause::CommandRefused,
+                    &view.lang().say("paste.no-path", &[]),
+                );
             }
             Some(Ok(path)) => mark(view, path.into()),
             Some(Err(e)) => not_opened(view, &e.to_string()),
@@ -510,5 +519,8 @@ fn mark(view: &Rc<View>, path: PathBuf) {
 }
 
 fn not_opened(view: &View, why: &str) {
-    view.tell(&view.lang().say("paste.not-opened", &[("why", why)]));
+    view.tell(
+        Cause::NotDone,
+        &view.lang().say("paste.not-opened", &[("why", why)]),
+    );
 }

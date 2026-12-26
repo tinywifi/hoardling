@@ -2,6 +2,7 @@ use hoardling::clipboard::Stored;
 use hoardling::lang::Lang;
 use hoardling::listing::Wanted;
 use hoardling::log;
+use hoardling::notice_queue::Cause;
 use hoardling::preview::Content;
 use hoardling::recording::Recording;
 use hoardling::settings::{KindLimits, Settings};
@@ -259,7 +260,7 @@ fn too_large_a_copy_is_told() {
     });
     worker.send(copy(&[("text/plain", &vec![b'a'; (1 << 20) + 1])]));
     match worker.next() {
-        Reply::Problem(text) => assert!(text.contains("1 MB"), "{text}"),
+        Reply::Problem(_, text) => assert!(text.contains("1 MB"), "{text}"),
         _ => panic!("nothing was said"),
     }
     assert!(worker.list("").is_empty());
@@ -276,7 +277,7 @@ fn a_copy_must_fit_into_the_whole_history() {
     let is_refused = |worker: &Worker| {
         worker.send(copy(&[("text/plain", &large)]));
         match worker.next() {
-            Reply::Problem(text) => {
+            Reply::Problem(_, text) => {
                 assert!(text.contains("larger than 1 MB"), "{text}");
                 true
             }
@@ -755,7 +756,7 @@ fn the_end_of_a_clean_up_that_was_asked_for_is_told_when_the_file_is_small() {
 
     worker.send(Job::Reopen(Box::new(|| (None, nothing()))));
     worker.send(look());
-    while !matches!(worker.next(), Reply::Problem(why) if why.contains("not done")) {}
+    while !matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")) {}
     assert!(told.try_recv().is_err());
 }
 
@@ -786,10 +787,10 @@ fn copies_wait_while_the_history_is_closed() {
     assert!(matches!(worker.next(), Reply::NoRows { ticket: 7, .. }));
     assert!(worker.read(ClipId(1)).is_err());
     worker.send(Job::With(Box::new(|_| panic!("there is no history"))));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")));
     let second = Job::Reopen(Box::new(|| panic!("there is one at work")));
     worker.send(Job::OrElse(Box::new(second), nothing()));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")));
     assert!(matches!(worker.next(), Reply::Then(_)));
     drop(go_on);
     assert!(matches!(worker.next(), Reply::Then(_)));
@@ -814,7 +815,7 @@ fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
     drop(go_on);
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.ends_with("wait for it: 1")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.ends_with("wait for it: 1")));
 
     // From here on the window says that nothing is recorded.
     worker.send(copy(&[("text/plain", b"a password")]));
@@ -822,7 +823,7 @@ fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
     worker.send(Job::Reopen(Box::new(|| (None, nothing()))));
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.ends_with("wait for it: 1")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.ends_with("wait for it: 1")));
     worker.send(Job::Reopen(Box::new(|| {
         (Store::in_memory().ok(), nothing())
     })));
@@ -865,7 +866,7 @@ fn a_damaged_history_is_told_and_a_new_one_ends_it() {
 fn work_that_breaks_off_does_not_take_the_worker_with_it() {
     let worker = Worker::new(&Settings::default());
     worker.send(Job::Reopen(Box::new(|| panic!("on purpose"))));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("broke off")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("broke off")));
     assert!(matches!(worker.next(), Reply::Changed));
     worker.send(copy(&[("text/plain", b"lost")]));
     assert!(matches!(worker.next(), Reply::NoHistory));
@@ -1074,9 +1075,10 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
     let other = rusqlite::Connection::open(&path).unwrap();
     other.execute_batch(refuse).unwrap();
     worker.send(marked_by("Vault", start));
-    let Reply::Problem(why) = worker.next() else {
+    let Reply::Problem(cause, why) = worker.next() else {
         panic!("nothing was said");
     };
+    assert_eq!(cause, Cause::PrivateNotRemoved);
     let said =
         "A copy that was marked as private could not be removed, so it is still in the history: ";
     assert!(
@@ -1084,6 +1086,12 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
         "{why}"
     );
     assert_eq!(worker.lines(""), ["secret"]);
+
+    other
+        .execute_batch("DROP TRIGGER refuse; DELETE FROM clips")
+        .unwrap();
+    assert!(worker.lines("").is_empty());
+    assert!(matches!(worker.next(), Reply::PrivateRemoved));
 }
 
 /// Goes on with this history once the sender is gone.
@@ -1175,7 +1183,7 @@ fn work_on_the_history_does_not_begin_while_a_private_clip_is_in_it() {
     worker.send(Job::Reopen(Box::new(|| panic!("it would find the clip"))));
     // The window has taken its clips away for the work.
     assert!(matches!(worker.next(), Reply::Changed));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("was not done")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("was not done")));
     lock.execute_batch("COMMIT").unwrap();
     assert!(matches!(worker.next(), Reply::Changed));
     let (tell, seen) = mpsc::channel();
@@ -1213,7 +1221,7 @@ fn work_on_the_history_begins_if_only_a_fault_keeps_a_private_clip_in_it() {
         (Some(Store::open(&path).unwrap().store), nothing())
     })));
     let said = "could not be removed, so it is still in the history";
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains(said)));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains(said)));
     assert!(matches!(worker.next(), Reply::Then(_)));
     // The work is done, and then the clip is gone after all.
     for _ in 0..2 {

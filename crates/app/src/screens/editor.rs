@@ -8,6 +8,7 @@ use crate::help::entry;
 use crate::keymap::readable;
 use crate::lang::Lang;
 use crate::log;
+use crate::notice_queue::Cause;
 use crate::settings::Settings;
 use crate::view::{Call, Gate, View, sentence};
 use crate::worker::{Job, max_clip_bytes, now_ms};
@@ -323,12 +324,8 @@ impl EditorPage {
         }
     }
 
-    /// Comes behind the list of clips. Without a history that one says something too, and only the last
-    /// sentence stays in the window.
     fn tell_unsaved(&self, view: &View) {
-        view.send(Job::Read(Box::new(|_| {
-            Box::new(|view| view.tell(&view.lang().say("editor.not-saved", &[])))
-        })));
+        view.tell(Cause::NotDone, &view.lang().say("editor.not-saved", &[]));
     }
 
     fn on_wish(&self, view: &Rc<View>, wish: Wish) {
@@ -341,7 +338,7 @@ impl EditorPage {
                     match came {
                         Ok(Some(came)) => page.on_answer(view, came),
                         Ok(None) => {}
-                        Err(e) => view.tell(&sentence(&format!("Not {what}: {e}"))),
+                        Err(e) => view.tell(Cause::NotDone, &sentence(&format!("Not {what}: {e}"))),
                     }
                     view.let_go();
                 }
@@ -424,7 +421,7 @@ impl EditorPage {
             }
             Err(e) => {
                 self.go_back(view);
-                view.tell(&e.sentence(&view.lang()));
+                view.tell(Cause::NotDone, &e.sentence(&view.lang()));
             }
         }
     }
@@ -486,7 +483,7 @@ impl EditorPage {
     fn note(&self, view: &View, text: &str) {
         match self.window(view) {
             Some(window) => window.global::<Editor>().set_note(text.into()),
-            None => view.tell(text),
+            None => view.tell(Cause::NotDone, text),
         }
     }
 
@@ -528,7 +525,7 @@ impl EditorPage {
         let left = left_sentence(files, &view.lang());
         let said: Vec<String> = self.ended.take().into_iter().chain(left).collect();
         if !said.is_empty() {
-            view.tell(&said.join(" "));
+            view.tell(Cause::NotDone, &said.join(" "));
         }
         view.let_go();
     }
@@ -713,7 +710,7 @@ pub fn sweep(view: &View) {
     match external::sweep(&external::folder(&view.dir), most) {
         Ok(files) => {
             if let Some(left) = left_sentence(&files, &view.lang()) {
-                view.tell(&left);
+                view.tell(Cause::NotDone, &left);
             }
         }
         Err(e) => log::note("editor", &format!("old files were not removed: {e}")),

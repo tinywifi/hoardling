@@ -17,6 +17,8 @@ use crate::lang::Lang;
 use crate::limits;
 use crate::listing::{self, Listing, MOST_ROWS, Wanted};
 use crate::log;
+use crate::notice_queue::{Cause, Notice};
+use crate::notice_view::{self, NoticeView};
 use crate::palette::{Applies, MOST_RECENT};
 use crate::pictures::Pictures;
 use crate::preview::{Content, Picture, Preview, Size};
@@ -297,8 +299,10 @@ pub struct View {
     in_window: RefCell<Option<(String, Instant)>>,
     pub(crate) pastes: Pastes,
     saying: Timer,
-    /// What to say when the window opens.
-    notice: RefCell<String>,
+    /// What there is to say, and what of it is in the window.
+    notices: NoticeView,
+    /// While an answered question leaves its screen.
+    answering: Cell<bool>,
     /// What the status screen shows.
     pub health: RefCell<Health>,
     pub(crate) held: RefCell<Held>,
@@ -427,7 +431,8 @@ impl View {
             in_window: RefCell::default(),
             pastes: Pastes::default(),
             saying: Timer::default(),
-            notice: RefCell::default(),
+            notices: NoticeView::default(),
+            answering: Cell::default(),
             health: RefCell::default(),
             held: RefCell::default(),
             system_keys: system_keys::SystemKeys::default(),
@@ -456,13 +461,17 @@ impl View {
     fn start(&self, rule_problem: Option<String>) {
         let loaded = self.loaded.borrow();
         if let Some(problem) = &loaded.problem {
-            self.tell(&sentence(&format!("About the settings: {problem}")));
+            self.tell(
+                Cause::SettingsProblem,
+                &sentence(&format!("About the settings: {problem}")),
+            );
         }
         if loaded.pause_recording {
-            self.tell(&self.lang().say("screens.unread-settings", &[]));
+            let why = self.lang().say("screens.unread-settings", &[]);
+            self.tell(Cause::UnreadSettings, &why);
         }
         if let Some(problem) = &rule_problem {
-            self.tell(problem);
+            self.tell(Cause::BrokenRule, problem);
         }
         if loaded.pause_recording || rule_problem.is_some() {
             self.stop_recording();
@@ -502,10 +511,11 @@ impl View {
             self.held.borrow_mut().ended_early = true;
             let lang = self.lang();
             let part = |key: &str| lang.say(&format!("status.{key}.ended-early"), &[]);
-            self.tell(&format!("{} {}", part("choice"), part("choice-todo")));
+            let said = format!("{} {}", part("choice"), part("choice-todo"));
+            self.tell(Cause::Started, &said);
         }
         if let Some(folder) = &folder {
-            self.tell(&told(folder));
+            self.tell(Cause::OpenFolder, &told(folder));
         }
         self.held.borrow_mut().folder = folder;
         if let Some(old) = old {
@@ -602,7 +612,12 @@ impl View {
         limits::keep(&self.dir, &settings);
         if let Err(e) = &saved {
             let said = unsaved.sentence(&self.lang()).unwrap_or_default();
-            self.tell(&format!("{said} {}", sentence(&e.to_string())));
+            self.tell(
+                Cause::SettingsNotSaved,
+                &format!("{said} {}", sentence(&e.to_string())),
+            );
+        } else {
+            self.end_notice(Cause::SettingsNotSaved);
         }
         self.heard(match &saved {
             Ok(damaged_one_is_aside) => {
@@ -665,13 +680,13 @@ impl View {
         let problem = recording.problem();
         self.clipboard.set_recording(Arc::new(recording));
         let old = self.broken_rule.take();
-        if let Some(old) = &old {
-            self.take_back(old);
+        if old.is_some() {
+            self.end_notice(Cause::BrokenRule);
         }
         match problem {
             Some(problem) if old.is_some() || !self.paused.get() => {
                 self.stop_recording();
-                self.tell(&problem);
+                self.tell(Cause::BrokenRule, &problem);
                 self.broken_rule.replace(Some(problem));
             }
             None if old.is_some() => self.pause(false),
@@ -683,6 +698,8 @@ impl View {
     /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker did
     /// not see the time go by in which clips had to leave.
     pub fn on_woke(self: &Rc<Self>) {
+        self.notices.woke();
+        self.draw_notice();
         self.send(Job::Purge);
         self.register_keys_again();
         self.look_for_missed(|change| health::Event::Woke { change });
@@ -697,7 +714,7 @@ impl View {
         if self.heard(look(change)) == Action::RestartListener && !self.listen_again() {
             let missing = self.health.borrow().status().listener.clone();
             if let Some(problem) = missing {
-                self.tell(&problem.sentence(&self.lang()));
+                self.tell(Cause::RecordingNotResumed, &problem.sentence(&self.lang()));
             }
         }
     }
@@ -709,6 +726,9 @@ impl View {
             return false;
         }
         let listens = self.platform.set_paused(false).is_ok();
+        if listens {
+            self.end_notice(Cause::RecordingNotResumed);
+        }
         self.heard(if listens {
             self.clipboard.read();
             health::Event::ListenerStarted
@@ -764,9 +784,12 @@ impl View {
         });
         match watches {
             Ok(watches) => drop(self.watches.replace(Some(watches))),
-            Err(e) => self.tell(&sentence(&format!(
-                "Hoardling cannot tell when the computer sleeps or shuts down, so hotkeys may stop working after sleep, and a copy made right before the end can be lost: {e}"
-            ))),
+            Err(e) => self.tell(
+                Cause::SessionNotWatched,
+                &sentence(&format!(
+                    "Hoardling cannot tell when the computer sleeps or shuts down, so hotkeys may stop working after sleep, and a copy made right before the end can be lost: {e}"
+                )),
+            ),
         }
     }
 
@@ -780,9 +803,12 @@ impl View {
         };
         match front::watch(Box::new(changed)) {
             Ok(watch) => drop(self.front.replace(Some(watch))),
-            Err(e) => self.tell(&sentence(&format!(
-                "Hoardling cannot tell which app is in front. After its settings were open, a clip can go into the app that was used before them: {e}"
-            ))),
+            Err(e) => self.tell(
+                Cause::FrontNotWatched,
+                &sentence(&format!(
+                    "Hoardling cannot tell which app is in front. After its settings were open, a clip can go into the app that was used before them: {e}"
+                )),
+            ),
         }
     }
 
@@ -816,7 +842,8 @@ impl View {
                 post(Box::new(|view| view.on_login_entry(found)));
             });
         if let Err(e) = asked {
-            self.tell(&format!("The start at login could not be checked: {e}."));
+            let why = format!("The start at login could not be checked: {e}.");
+            self.tell(Cause::LoginNotChecked, &why);
         }
     }
 
@@ -826,7 +853,7 @@ impl View {
         if let Some(note) = self.check_login(found)
             && self.shown() != Screen::Settings
         {
-            self.tell(note);
+            self.tell(Cause::LoginEntry, note);
         }
     }
 
@@ -835,7 +862,9 @@ impl View {
         let wanted = self.loaded.borrow().settings.autostart;
         let checked = check_login_entry(wanted, found, |on| self.platform.set_autostart(on));
         if let Some((what, why)) = &checked.failed {
-            self.tell(&format!("{what} {}", sentence(why)));
+            self.tell(Cause::LoginEntry, &format!("{what} {}", sentence(why)));
+        } else {
+            self.end_notice(Cause::LoginEntry);
         }
         let note = checked.note;
         self.held.borrow_mut().login = Some(checked);
@@ -850,7 +879,7 @@ impl View {
         if is_ours {
             return self.platform.set_hotkey(WIN_V, "Win+V");
         }
-        self.tell(&self.lang().say("note.win-v-waits", &[]));
+        self.tell(Cause::WinV, &self.lang().say("note.win-v-waits", &[]));
         Ok(())
     }
 
@@ -1006,9 +1035,9 @@ impl View {
             if !window.window().is_visible() {
                 window.global::<Clips>().set_away(false);
                 window.set_loading(true);
-                window.set_notice(self.notice.take().into());
             }
             let _ = window.show();
+            self.draw_notice();
             self.platform.come_forward();
             self.behind.set(false);
         }
@@ -1019,6 +1048,18 @@ impl View {
         dress(&window, &self.loaded.borrow().settings);
         // Without an answer a preview of code stays empty.
         window.global::<Clips>().on_wrap_code(cues::wrap_code);
+        let weak = Rc::downgrade(self);
+        window.global::<Clips>().on_answered(move |index| {
+            if let Some(view) = weak.upgrade() {
+                view.on_answered(index);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        window.global::<Clips>().on_reading_changed(move || {
+            if let Some(view) = weak.upgrade() {
+                view.draw_notice();
+            }
+        });
         window.global::<Clips>().on_backwards(shape::backwards);
         if let Some(size) = self.size.get() {
             window.window().set_size(size);
@@ -1102,12 +1143,15 @@ impl View {
         window.set_keys(ModelRc::default());
         window.set_query("".into());
         window.set_status("".into());
+        // It names the program that was in front.
+        let keys = &self.loaded.borrow().settings.keys;
+        let primary = cues::primary(None, keys, &self.lang());
+        window.global::<Clips>().set_primary(primary);
         forget_places(&window);
         self.groups.close(&window, &self.lang());
         self.saying.stop();
-        // It can name a rule, and that can be a password.
-        window.set_notice("".into());
-        self.tell_of_reading();
+        self.notices.clear_window(&window);
+        self.draw_notice();
         let post = self.post.clone();
         self.put_away
             .start(TimerMode::SingleShot, PUT_AWAY, move || {
@@ -1230,7 +1274,7 @@ impl View {
             self.set_place(&frame, to, &going.at);
             return frame.set_asks(frame.get_asks() + 1);
         }
-        window.set_notice("".into());
+        self.end_passing();
         let on_the_way = self.going.replace(Some(going)).is_some();
         if from == Screen::Clips && !on_the_way {
             let text = window.get_query();
@@ -1336,6 +1380,9 @@ impl View {
         }
         frame.set_asked_by_screen(!self.way_back.borrow().is_empty());
         frame.set_shown(going.to);
+        if going.to == Screen::Status {
+            self.end_notice(Cause::NewHistory);
+        }
         frame.set_turn(format!("{:?} {}", going.to, self.turns.get()).into());
         if self.is_open() {
             self.settling
@@ -1420,10 +1467,10 @@ impl View {
         let same = |open: Rc<dyn Page>| std::ptr::addr_eq(Rc::as_ptr(&open), Rc::as_ptr(page));
         if self.page().is_some_and(same) && self.going.borrow().is_none() {
             let Some(window) = self.window() else { return };
-            // The way back takes away what was said before it.
-            let told = window.get_notice();
+            // The way back takes away what was said before it, but not what the answer told.
+            self.answering.set(true);
             self.go_back();
-            window.set_notice(told);
+            self.answering.set(false);
         }
     }
 
@@ -1504,7 +1551,7 @@ impl View {
                 }));
             });
         if started.is_err() {
-            self.tell(&self.lang().say("status.not-done", &[]));
+            self.tell(Cause::NotDone, &self.lang().say("status.not-done", &[]));
         }
     }
 
@@ -1541,6 +1588,7 @@ impl View {
         self.held.borrow_mut().paused = true;
         self.stop_recording();
         self.tell_recording();
+        self.tell(Cause::Paused, &self.lang().say("notices.paused", &[]));
     }
 
     /// "Record anyway": the person has decided to go on without the settings that could not be read.
@@ -1582,9 +1630,19 @@ impl View {
         match again {
             Ok(change) => {
                 self.heard(health::Event::Seen { change });
+                for cause in [
+                    Cause::Paused,
+                    Cause::UnreadSettings,
+                    Cause::BrokenRule,
+                    Cause::RecordingNotResumed,
+                ] {
+                    self.end_notice(cause);
+                }
             }
-            Err(why) => {
-                self.tell(&why);
+            Err((cause, why)) => {
+                self.tell(cause, &why);
+                self.notices.bring(cause);
+                self.draw_notice();
                 // The menu may have changed its mark by itself.
                 let _ = self.platform.set_paused(true);
             }
@@ -1592,30 +1650,29 @@ impl View {
     }
 
     /// Gives the number of the last change that belongs to the pause.
-    fn record_again(&self) -> Result<i64, String> {
+    fn record_again(&self) -> Result<i64, (Cause, String)> {
         let loaded = self.loaded.borrow();
         if loaded.pause_recording {
-            return Err(self.lang().say("screens.unread-settings", &[]));
+            let why = self.lang().say("screens.unread-settings", &[]);
+            return Err((Cause::UnreadSettings, why));
         }
         if self.is_history_gone() {
             let (problem, lang) = (Problem::NotSaved(NotSaved::Other), self.lang());
-            return Err(format!(
-                "{} {}",
-                problem.sentence(&lang),
-                problem.todo(&lang)
-            ));
+            let why = format!("{} {}", problem.sentence(&lang), problem.todo(&lang));
+            return Err((Cause::NotSaved, why));
         }
         let recording = Recording::new(&loaded, self.lang());
         if let Some(problem) = recording.problem() {
             self.broken_rule.replace(Some(problem.clone()));
-            return Err(problem);
+            return Err((Cause::BrokenRule, problem));
         }
         // Taken after the start it could be that of a copy whose event is on its way.
         let number = self.platform.clipboard().number();
         if let Err(e) = self.platform.set_paused(false) {
             self.held.borrow_mut().paused = true;
             self.heard(health::Event::ListenerFailed(ListenerFault::NotStarted));
-            return Err(sentence(&format!("Copies are still not recorded: {e}")));
+            let why = sentence(&format!("Copies are still not recorded: {e}"));
+            return Err((Cause::RecordingNotResumed, why));
         }
         self.clipboard.resume(number, Arc::new(recording));
         self.paused.set(false);
@@ -1681,58 +1738,97 @@ impl View {
         let _ = slint::quit_event_loop();
     }
 
-    /// Says one sentence in the footer, now or when the window opens the next time.
-    pub fn tell(&self, text: &str) {
-        match self.window() {
-            Some(window) if self.is_held(&window) => {
-                let text = text.to_string();
-                self.hold_back(Box::new(move |view| view.tell(&text)));
-            }
-            Some(window) => window.set_notice(text.into()),
-            None => {
-                let mut notice = self.notice.borrow_mut();
-                if notice.contains(text) {
-                    return;
-                }
-                if !notice.is_empty() {
-                    notice.push(' ');
-                }
-                notice.push_str(text);
-            }
-        }
+    /// Says one sentence, now or when the window opens the next time. A second one with the same
+    /// cause takes its place.
+    pub fn tell(&self, cause: Cause, text: &str) {
+        let _ = self.notify(notice_view::notice(cause, text));
     }
 
-    /// `tell` for what the person has to know now, also without our window.
+    /// `tell` for a paste that did not work, which the person has to know now, also without our window.
     pub(crate) fn tell_at_once(&self, text: &str) {
         if !self.is_open() {
             // It is gone after two seconds, so the window says it once more.
             let _ = notice::show(text);
         }
-        self.tell(text);
+        self.tell(Cause::NotPasted, text);
     }
 
     /// For what is worth a word and is old news when the window opens the next time.
     pub(crate) fn remark(&self, text: &str) {
         if self.is_open() || notice::show(text).is_err() {
-            self.tell(text);
+            self.tell(Cause::Done, text);
         }
     }
 
-    /// For something that was told and is not so any more.
-    fn take_back(&self, text: &str) {
-        let without = |said: &str| {
-            let left = said.replace(text, "");
-            left.split_whitespace().collect::<Vec<_>>().join(" ")
-        };
-        if let Some(window) = self.window() {
-            if self.is_held(&window) {
-                let text = text.to_string();
-                return self.hold_back(Box::new(move |view| view.take_back(&text)));
-            }
-            window.set_notice(without(&window.get_notice()).into());
+    /// `false` when a question of the same cause still waits. Then do not remember what this one
+    /// asks about.
+    #[must_use]
+    pub fn notify(&self, notice: Notice) -> bool {
+        let taken = self.notices.put(notice);
+        self.draw_notice();
+        taken
+    }
+
+    /// For something that is over, solved or not so any more.
+    pub fn end_notice(&self, cause: Cause) {
+        self.notices.end(cause);
+        self.draw_notice();
+    }
+
+    /// What was said about a search or a command goes with the next one.
+    fn end_passing(&self) {
+        if self.answering.get() {
+            return;
         }
-        let left = without(&self.notice.borrow());
-        self.notice.replace(left);
+        for cause in [
+            Cause::CommandRefused,
+            Cause::SearchFailed,
+            Cause::SearchCutShort,
+            Cause::NotPasted,
+        ] {
+            self.notices.end(cause);
+        }
+        self.draw_notice();
+    }
+
+    /// How long until the notice in the window changes by itself.
+    pub fn notice_due(&self) -> Option<Duration> {
+        self.notices.due()
+    }
+
+    fn draw_notice(&self) {
+        let window = self.window();
+        let frozen = window.as_ref().is_some_and(|window| self.is_held(window));
+        let post = self.post.clone();
+        let again = move || post(Box::new(|view| view.draw_notice()));
+        let loaded = self.loaded.borrow();
+        self.notices.draw(
+            window.as_ref(),
+            frozen,
+            &self.lang(),
+            &loaded.settings.keys,
+            settling_time(),
+            again,
+        );
+    }
+
+    fn on_answered(self: &Rc<Self>, index: i32) {
+        let Some((cause, id)) = self.notices.answered(index, self.is_open()) else {
+            return;
+        };
+        // Before what the button does, which can bring a notice of the same cause.
+        if id != "more" && matches!(cause, Cause::Question(_) | Cause::Deleted) {
+            self.notices.end(cause);
+        }
+        match id.as_str() {
+            "more" => self.notices.step(),
+            "status" => self.go(Screen::Status, ""),
+            "settings" => self.go(Screen::Settings, ""),
+            "cancel" => {}
+            "dismiss" => self.notices.end(cause),
+            id => drop(self.run_on(id, &self.marked())),
+        }
+        self.draw_notice();
     }
 
     /// The digits at the rows, or the button of the mouse on one of them, are for the clips that the
@@ -1749,6 +1845,7 @@ impl View {
         for call in self.held_back.take() {
             call(self);
         }
+        self.draw_notice();
     }
 
     fn on_reply(self: &Rc<Self>, reply: Reply) {
@@ -1778,16 +1875,21 @@ impl View {
             Reply::Saved => self.on_saved(),
             Reply::Damaged(damaged) => {
                 self.held.borrow_mut().damaged = damaged;
+                if !damaged {
+                    self.end_notice(Cause::HistoryDamaged);
+                }
                 self.show_status();
             }
             Reply::Then(call) => call(self),
-            Reply::Problem(text) => self.tell(&sentence(&text)),
+            Reply::Problem(cause, text) => self.tell(cause, &sentence(&text)),
+            Reply::PrivateRemoved => self.end_notice(Cause::PrivateNotRemoved),
             Reply::NotSaved(why, text) => self.not_saved(why, &text),
             // A locked history says so in the window, for as long as it is locked.
             Reply::NoHistory if self.no_history.get() => {}
             Reply::NoHistory => {
                 self.on_history_gone();
-                self.tell("The last copy was not saved: the history is not open.");
+                let why = "The last copy was not saved: the history is not open.";
+                self.tell(Cause::NotSaved, why);
             }
             Reply::Stopped => {
                 let _ = slint::quit_event_loop();
@@ -1826,12 +1928,14 @@ impl View {
             let _ = held.notices.copied(&self.lang(), shows, sounds, now).give();
         }
         self.heard(health::Event::Saved);
+        self.end_notice(Cause::NotSaved);
+        self.end_notice(Cause::HistoryClosed);
         self.follow(News::Clips);
     }
 
     fn not_saved(&self, why: NotSaved, text: &str) {
         self.heard(health::Event::NotSaved(why));
-        self.tell(&sentence(text));
+        self.tell(Cause::NotSaved, &sentence(text));
     }
 
     fn on_clipboard(self: &Rc<Self>, done: Done) {
@@ -1844,18 +1948,21 @@ impl View {
                 let text = only_copied(&self.lang(), why);
                 self.on_blocked(why, &text, chosen);
             }
-            Done::Pasted(pasted, _) => drop(self.heard(health::Event::Pasted(pasted))),
+            Done::Pasted(pasted, _) => {
+                self.heard(health::Event::Pasted(pasted));
+                self.end_notice(Cause::NotPasted);
+            }
             Done::NotAllowed(text, chosen) => {
                 self.on_blocked(Blocked::NeedsPermission, &text, chosen);
             }
             Done::Failed(text, chosen) => self.explain(&text, chosen, false),
             Done::Remark(text) => self.remark(&text),
             Done::Written(written) => {
-                let said = match written {
-                    Ok(()) => "status.copied",
-                    Err(_) => "status.not-done",
+                let (cause, said) = match written {
+                    Ok(()) => (Cause::Done, "status.copied"),
+                    Err(_) => (Cause::NotDone, "status.not-done"),
                 };
-                self.tell(&self.lang().say(said, &[]));
+                self.tell(cause, &self.lang().say(said, &[]));
             }
             Done::Then(call) => call(self),
             Done::NotRead(e) => {
@@ -1863,7 +1970,7 @@ impl View {
                     Error::Busy => ListenerFault::ClipboardBusy,
                     _ => ListenerFault::NotRead,
                 }));
-                self.tell(&not_read(&e));
+                self.tell(Cause::CopyNotSaved, &not_read(&e));
             }
             Done::Copied {
                 change,
@@ -1879,7 +1986,7 @@ impl View {
                     health::Event::Copied { change }
                 });
                 if let Some(rule) = rule {
-                    self.tell(&rule);
+                    self.tell(Cause::CopyLeftOut, &rule);
                 }
             }
         }
@@ -1904,7 +2011,7 @@ impl View {
         if !chosen.here || is_late(chosen.at) {
             return self.tell_at_once(&sentence(text));
         }
-        self.tell(&sentence(text));
+        self.tell(Cause::NotPasted, &sentence(text));
         if same_target {
             self.show();
         } else {
@@ -2036,7 +2143,7 @@ impl View {
         let settling = self.is_too_soon() && id != "clear" && !MOVES.contains(&id);
         let Some(page) = self.page() else {
             if id == "clear" && self.stop_reading() {
-                self.tell(&self.lang().say("images.stopped", &[]));
+                self.tell(Cause::Done, &self.lang().say("images.stopped", &[]));
                 return true;
             }
             return settling || self.run_in_list(&window, id) || self.run_on(id, &self.marked());
@@ -2071,7 +2178,9 @@ impl View {
         match (command.applies)(self, &here) {
             Applies::Yes => (command.run)(self, &here),
             Applies::No => return false,
-            Applies::Because(why) => self.tell(&self.lang().say(why, &[])),
+            Applies::Because(why) => {
+                self.tell(Cause::CommandRefused, &self.lang().say(why, &[]));
+            }
         }
         true
     }
@@ -2374,7 +2483,7 @@ impl View {
         if let Some(window) = self.window() {
             let text = window.get_query();
             if let Some(page) = self.page() {
-                window.set_notice("".into());
+                self.end_passing();
                 page.typed(self, &window, &text);
                 return self.keys_changed();
             }
@@ -2395,8 +2504,8 @@ impl View {
         self.waiting.take();
         self.saying.stop();
         self.refresh();
+        self.end_passing();
         if let Some(window) = self.window() {
-            window.set_notice("".into());
             self.show_keys(&window);
         }
     }
@@ -2459,11 +2568,10 @@ impl View {
         let cut_short = listing.cut_short;
         self.show_numbers(&window, &mut listing, searched);
         window.set_loading(false);
-        // Any other sentence is about something the person did since, so it stays.
-        match (cut_short, window.get_notice().as_str()) {
-            (true, "") => window.set_notice(CUT_SHORT.into()),
-            (false, CUT_SHORT) => window.set_notice("".into()),
-            _ => {}
+        if cut_short {
+            self.tell(Cause::SearchCutShort, CUT_SHORT);
+        } else {
+            self.end_notice(Cause::SearchCutShort);
         }
         match self.rows().filter(|_| !searched) {
             Some(rows) => {
@@ -2576,7 +2684,7 @@ impl View {
             // The clip that it was meant for is not known.
             self.run_on("commands", &Here::default());
         }
-        self.tell(&sentence(why));
+        self.tell(Cause::SearchFailed, &sentence(why));
     }
 
     fn preview(&self) {
@@ -2752,7 +2860,7 @@ impl View {
         window.set_selected(at as i32);
         rows.open(at);
         self.show_picked(&window, &rows);
-        window.set_notice("".into());
+        self.end_passing();
         self.show_keys(&window);
     }
 
@@ -2787,6 +2895,8 @@ impl View {
             self.groups.close(&window, &self.lang());
             window.set_loading(true);
         }
+        self.notices.lock();
+        self.draw_notice();
         // Rows of the old history among it are dropped by their number.
         self.later(|view| view.let_rows_move());
     }
@@ -3022,13 +3132,47 @@ mod tests {
             for (at, here) in [(now - Duration::from_secs(3), true), (now, false)] {
                 view.on_clipboard(answer(Chosen { at, here }));
                 assert!(!view.is_open());
-                assert!(!view.notice.take().is_empty());
+                view.open();
+                assert!(!view.window().unwrap().get_notice().is_empty());
+                view.end_notice(Cause::NotPasted);
+                view.close();
             }
             let (at, here) = (Instant::now(), true);
             view.on_clipboard(answer(Chosen { at, here }));
             assert!(view.is_open());
             view.close();
         }
+    }
+
+    #[test]
+    fn a_paste_that_works_ends_what_was_said_of_one_that_did_not() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        let late = Instant::now() - Duration::from_secs(3);
+        let chosen = |at| Chosen { at, here: true };
+        view.on_clipboard(Done::Failed("it is gone".into(), chosen(late)));
+        view.on_clipboard(Done::Pasted(Pasted::Sent, chosen(Instant::now())));
+        view.open();
+        assert_eq!(view.window().unwrap().get_notice(), "");
+    }
+
+    #[test]
+    fn a_private_copy_that_stayed_is_told_until_the_person_closes_it() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.tell(Cause::PrivateNotRemoved, "Still stored.");
+        view.tell(Cause::HistoryTrouble, "Trouble.");
+        view.open();
+        let notice = || view.window().unwrap().get_notice();
+        assert_eq!(notice(), "Still stored.");
+        view.on_answered(0);
+        assert_eq!(notice(), "Trouble.");
     }
 
     #[test]

@@ -4,9 +4,11 @@
 use super::{Call, MOVES, View, WIN_V, sentence};
 use crate::commands::Here;
 use crate::health::{self, HotkeyFault, Unlogged, WhyNoHotkey};
+use crate::help;
 use crate::hotkeys::{self, Hotkeys, Press, Problem, Refusal, Slot, System, Target};
 use crate::keymap::window_warning;
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::screens::News;
 use crate::screens::keys::Keys;
 use crate::settings::{CommandHotkey, Settings};
@@ -50,7 +52,7 @@ pub(super) struct SystemKeys {
     /// It has no place in the table, since Windows has to give it up first.
     win_v: RefCell<WinV>,
     /// What the person knows about those that do not work.
-    told: RefCell<Vec<String>>,
+    told: RefCell<Vec<Missing>>,
 }
 
 impl Default for SystemKeys {
@@ -66,6 +68,10 @@ impl Default for SystemKeys {
         }
     }
 }
+
+/// The entry of a hotkey that does not work, and what there is to say about it. All hotkeys of clips and
+/// groups are one.
+type Missing = (&'static str, String);
 
 #[derive(Default)]
 enum WinV {
@@ -95,8 +101,8 @@ impl View {
         if old.win_v && !new.win_v {
             let cleared = self.platform.clear_hotkey(WIN_V);
             match self.platform.give_back_win_v().and(cleared) {
-                Ok(()) => self.tell(WIN_V_GIVEN_BACK),
-                Err(e) => self.tell(&win_v_failed(&e)),
+                Ok(()) => self.tell(Cause::WinV, WIN_V_GIVEN_BACK),
+                Err(e) => self.tell(Cause::WinVNotChanged, &win_v_failed(&e)),
             }
             self.heard(health::Event::WinVWaits(false));
         }
@@ -145,12 +151,13 @@ impl View {
                 self.system_keys.table.borrow_mut().refused(id, &why);
             }
         }
-        self.fill_keys();
+        let problems = self.fill_keys();
+        self.end_mended_keys(&problems);
         self.follow(News::Hotkeys);
     }
 
     /// Registers what should be there and is not. Gives the sentences about those that do not work.
-    pub(super) fn fill_keys(&self) -> Vec<String> {
+    pub(super) fn fill_keys(&self) -> Vec<Missing> {
         let wanted = self.wanted_keys();
         let registry = Registry(&*self.platform);
         let problems = self.system_keys.table.borrow_mut().fill(&registry, &wanted);
@@ -321,7 +328,7 @@ impl View {
                 if let Err(e) = saved {
                     let why = e.to_string();
                     let said = view.lang().say("keys.not-saved", &[("why", &why)]);
-                    view.tell(&said);
+                    view.tell(Cause::NotDone, &said);
                 }
                 view.follow(News::Hotkeys);
             })
@@ -389,7 +396,7 @@ impl View {
             let found = store.map(find);
             Box::new(move |view| match found {
                 Some(Ok(found)) => then(view, found),
-                Some(Err(e)) => view.tell(&sentence(&e.to_string())),
+                Some(Err(e)) => view.tell(Cause::NotDone, &sentence(&e.to_string())),
                 None => {}
             })
         })));
@@ -398,7 +405,10 @@ impl View {
     fn tell_nothing_to_do(&self, id: &str) {
         let lang = self.lang();
         let command = hotkeys::command_name(id, &lang).unwrap_or_else(|| id.into());
-        self.tell(&lang.say("keys.nothing-to-do", &[("command", &command)]));
+        self.tell(
+            Cause::CommandRefused,
+            &lang.say("keys.nothing-to-do", &[("command", &command)]),
+        );
     }
 
     /// A key that text fields edit with goes to the command that a person gave it to, as its recorder has
@@ -438,7 +448,7 @@ impl View {
     }
 
     /// Tells the status about these and all others that do not work.
-    fn report_keys(&self, mut problems: Vec<Problem>) -> Vec<String> {
+    fn report_keys(&self, mut problems: Vec<Problem>) -> Vec<Missing> {
         problems.extend(self.system_keys.table.borrow().problems());
         let (lang, wanted) = (self.lang(), self.wanted_keys());
         let problems = problems.into_iter();
@@ -452,18 +462,40 @@ impl View {
         }
         self.heard(health::Event::Hotkeys(faults));
         let health = self.health.borrow();
-        let problems = health.status().hotkeys.iter();
-        problems
-            .map(|p| format!("{} {}", p.sentence(&lang), p.todo(&lang)))
-            .collect()
+        let mut missing: Vec<Missing> = Vec::new();
+        for problem in &health.status().hotkeys {
+            let entry = match problem {
+                health::Problem::Hotkey(fault) => help::entry(&fault.command),
+                _ => None,
+            };
+            let id = entry.map_or("hotkeys", |entry| entry.id);
+            let said = format!("{} {}", problem.sentence(&lang), problem.todo(&lang));
+            match missing.iter_mut().find(|one| one.0 == id) {
+                Some((_, text)) => *text = format!("{text} {said}"),
+                None => missing.push((id, said)),
+            }
+        }
+        missing
     }
 
     /// Says nothing twice.
-    fn tell_of_keys(&self, problems: Vec<String>) {
+    fn tell_of_keys(&self, problems: Vec<Missing>) {
+        self.end_mended_keys(&problems);
         let told = self.system_keys.told.replace(problems.clone());
         for problem in problems.iter().filter(|p| !told.contains(p)) {
-            self.tell(problem);
+            self.tell(Cause::Hotkey(problem.0), &problem.1);
         }
+    }
+
+    /// One that is lost again later is news.
+    fn end_mended_keys(&self, problems: &[Missing]) {
+        self.system_keys.told.borrow_mut().retain(|(id, _)| {
+            let stays = problems.iter().any(|problem| problem.0 == *id);
+            if !stays {
+                self.end_notice(Cause::Hotkey(id));
+            }
+            stays
+        });
     }
 }
 

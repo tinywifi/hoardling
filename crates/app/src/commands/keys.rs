@@ -3,6 +3,7 @@ use super::{Command, always};
 use crate::Screen;
 use crate::groups_view::{self, Chosen, Groups, Label, Pick};
 use crate::hotkeys::Target;
+use crate::notice_queue::Cause;
 use crate::screens::commands::answer;
 use crate::screens::keys::Keys;
 use crate::view::{Owner, View};
@@ -58,7 +59,7 @@ fn record(view: &Rc<View>, owner: Owner) {
 fn ask_which(view: &Rc<View>, groups: Vec<Group>) {
     let lang = view.lang();
     if groups.is_empty() {
-        return view.tell(&lang.say("group-none-yet", &[]));
+        return view.tell(Cause::CommandRefused, &lang.say("group-none-yet", &[]));
     }
     let groups = Rc::new(Groups::new(groups, &groups_view::no_name().text(&lang)));
     let listed = groups.clone();

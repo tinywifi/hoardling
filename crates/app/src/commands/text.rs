@@ -1,5 +1,6 @@
 use super::{Command, Here, always};
 use crate::Screen;
+use crate::notice_queue::Cause;
 use crate::palette::Applies;
 use crate::recording::Recording;
 use crate::screens::commands::answer;
@@ -81,7 +82,7 @@ const OTHERS: [Command; 6] = [
         run: |view, here| {
             with_text(view, here, |view, from, text| {
                 if let Err(e) = split(view, from, split_lines(&text)) {
-                    view.tell(&e);
+                    view.tell(Cause::NotDone, &e);
                 }
             });
         },
@@ -163,7 +164,10 @@ fn with_text(view: &Rc<View>, here: &Here, then: fn(&Rc<View>, ClipId, String)) 
         let plain = plain.and_then(|f| String::from_utf8(f.data).ok());
         Box::new(move |view| match plain {
             Some(text) => then(view, id, text),
-            None => view.tell(&view.lang().say("text-tools.no-text", &[])),
+            None => view.tell(
+                Cause::CommandRefused,
+                &view.lang().say("text-tools.no-text", &[]),
+            ),
         })
     })));
 }
@@ -193,7 +197,7 @@ fn strip_trackers(view: &Rc<View>, _: ClipId, text: String) {
     };
     match Cleaner::compile(&[rule]).0.clean(&text, &App::default()) {
         Ok(cleaned) => paste_text(view, cleaned.unwrap_or(text)),
-        Err(_) => view.tell(&view.lang().say("text-tools.slow", &[])),
+        Err(_) => view.tell(Cause::NotDone, &view.lang().say("text-tools.slow", &[])),
     }
 }
 

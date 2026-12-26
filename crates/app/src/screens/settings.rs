@@ -7,6 +7,7 @@ use crate::health::Problem;
 use crate::instance::elevated;
 use crate::keymap::readable;
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::rules_view::{RuleProblem, compile};
 use crate::settings as stored;
 use crate::settings_view::{
@@ -114,7 +115,7 @@ fn counted(view: &Rc<View>, found: Vec<(stored::Settings, Option<u64>)>) {
     let is_known = !lasting.counting.get() && !lasting.told.get();
     if is_known && let Some((_, text)) = held_limit(&lasting.questions.borrow(), &view.lang()) {
         lasting.told.set(true);
-        view.tell(&text);
+        view.tell(Cause::HeldLimit, &text);
     }
     refresh(view);
 }

@@ -11,6 +11,7 @@ use crate::groups_view::{
 use crate::help;
 use crate::lang::Lang;
 use crate::listing::Place;
+use crate::notice_queue::Cause;
 use crate::view::{Call, View};
 use crate::worker::Job;
 use crate::{
@@ -170,7 +171,10 @@ fn job(
         let changed = matches!(&outcome, Ok(done) if done.change.is_some());
         let call: Call = Box::new(move |view| match outcome {
             Ok(done) => then(view, done),
-            Err(why) => view.tell(&format!("The groups could not be read: {why}.")),
+            Err(why) => view.tell(
+                Cause::NotDone,
+                &format!("The groups could not be read: {why}."),
+            ),
         });
         (call, changed)
     }));
@@ -235,11 +239,17 @@ fn take_over(view: &Rc<View>, done: &Done) {
         settings.active_group = path;
         view.change_settings(settings);
     }
-    for say in [&done.deleted, &done.lost, &missing].into_iter().flatten() {
-        view.tell(&say.text(&lang));
+    if let Some(say) = &done.deleted {
+        view.tell(Cause::Done, &say.text(&lang));
+    }
+    if let Some(say) = done.lost.as_ref().or(missing.as_ref()) {
+        view.tell(Cause::Groups, &say.text(&lang));
     }
     if let Some(e) = &done.failed {
-        view.tell(&format!("The groups could not be changed: {e}."));
+        view.tell(
+            Cause::NotDone,
+            &format!("The groups could not be changed: {e}."),
+        );
     }
     if matches!(done.change, Some(Change::Delete { .. })) {
         view.follow(News::Hotkeys);
@@ -269,7 +279,7 @@ pub(crate) fn leave_group(view: &View, clips: Vec<Row>) {
         |view, done| {
             take_over(view, &done);
             match &done.step {
-                Err(why) => view.tell(&why.text(&view.lang())),
+                Err(why) => view.tell(Cause::CommandRefused, &why.text(&view.lang())),
                 // The clips on the screen say which group they are in.
                 Ok(_) => view.follow(News::Clips),
             }
@@ -353,7 +363,7 @@ impl Groups {
                 Some((page, window)) => page.done(view, &window, done),
                 None => {
                     if let Err(why) = &done.step {
-                        view.tell(&why.text(&view.lang()));
+                        view.tell(Cause::CommandRefused, &why.text(&view.lang()));
                     }
                 }
             }
@@ -411,7 +421,7 @@ impl Groups {
         // These two are about the clips, and there is no list of groups for them.
         if matches!(why.key, "group-no-clip" | "group-not-grouped") {
             view.go(Screen::Clips, "");
-            return view.tell(&why.text(&view.lang()));
+            return view.tell(Cause::CommandRefused, &why.text(&view.lang()));
         }
         let screen = window.global::<crate::Groups>();
         if screen.get_step() != GroupStep::Pick {

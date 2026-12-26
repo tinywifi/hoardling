@@ -10,6 +10,7 @@ use crate::instance::elevated;
 use crate::keymap::readable;
 use crate::lang::Lang;
 use crate::log;
+use crate::notice_queue::Cause;
 use crate::notices::Notices;
 use crate::startup::{LoginCheck, LoginEntry, check_writable, is_portable, start_problems};
 use crate::status_view::{self, Act, Fact, Known, Point, Step, Words, copied, old_settings, steps};
@@ -344,7 +345,7 @@ impl Status {
             Act::Download => view.download_update(),
         };
         if !done {
-            view.tell(&view.lang().say("status.not-done", &[]));
+            view.tell(Cause::NotDone, &view.lang().say("status.not-done", &[]));
         }
     }
 }
@@ -387,7 +388,7 @@ impl Page for Status {
             if let Some(view) = of.upgrade()
                 && open::mark(&view.dir.join(log::FILE)).is_err()
             {
-                view.tell(&view.lang().say("status.not-done", &[]));
+                view.tell(Cause::NotDone, &view.lang().say("status.not-done", &[]));
             }
         });
         let (page, of) = (Rc::downgrade(&self), Rc::downgrade(view));

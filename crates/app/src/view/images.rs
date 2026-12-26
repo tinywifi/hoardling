@@ -3,6 +3,7 @@
 use super::{Call, View, sentence};
 use crate::commands::Here;
 use crate::images::{self, Finished, Outcome, Reading, SaveError};
+use crate::notice_queue::Cause;
 use crate::recording::Recording;
 use crate::screens::News;
 use crate::worker::{Job, now_ms};
@@ -85,7 +86,9 @@ impl View {
             let started = view.images.reading.borrow_mut().start(clip, formats);
             let job = match started {
                 Ok(job) => job,
-                Err(refused) => return view.tell(&refused.said(&view.lang())),
+                Err(refused) => {
+                    return view.tell(Cause::CommandRefused, &refused.said(&view.lang()));
+                }
             };
             let post = view.post.clone();
             let work = move || {
@@ -120,12 +123,17 @@ impl View {
 
     fn tell_why(&self, key: &str, why: &dyn Display) {
         let reason = why.to_string();
-        self.tell(&self.lang().say(key, &[("reason", &reason)]));
+        self.tell(
+            Cause::NotDone,
+            &self.lang().say(key, &[("reason", &reason)]),
+        );
     }
 
-    pub(super) fn tell_of_reading(&self) {
+    fn tell_of_reading(&self) {
         if self.images.reading.borrow().working().is_some() {
-            self.tell(&self.lang().say("images.reading", &[]));
+            self.tell(Cause::Reading, &self.lang().say("images.reading", &[]));
+            self.notices.bring(Cause::Reading);
+            self.draw_notice();
         }
     }
 
@@ -133,7 +141,7 @@ impl View {
     pub(super) fn stop_reading(&self) -> bool {
         let stopped = self.images.cancel_reading();
         if stopped {
-            self.take_back(&self.lang().say("images.reading", &[]));
+            self.end_notice(Cause::Reading);
         }
         stopped
     }
@@ -147,36 +155,36 @@ impl View {
 
     fn on_picture_read(&self, finished: Finished, history: u64) {
         let lang = self.lang();
-        self.take_back(&lang.say("images.reading", &[]));
+        self.end_notice(Cause::Reading);
         // The picture can have been on its way when that history was closed, too early to cancel.
         if history != self.history_number.get() {
             return;
         }
         match finished.outcome(now_ms(), &lang) {
             Outcome::Clip { picture, clip } => self.keep_text(picture, clip),
-            Outcome::NoText => self.tell(&lang.say("images.no-text", &[])),
+            Outcome::NoText => self.tell(Cause::Done, &lang.say("images.no-text", &[])),
             Outcome::Cancelled => {}
-            Outcome::Failed(why) => self.tell(&why),
+            Outcome::Failed(why) => self.tell(Cause::NotDone, &why),
         }
     }
 
     fn keep_text(&self, picture: ClipId, clip: Incoming) {
         let not_saved = self.lang().say("images.text-not-saved", &[]);
         if let Err(why) = judge_text(self, clip.capture.text().unwrap_or_default()) {
-            return self.tell(&why.unwrap_or(not_saved));
+            return self.tell(Cause::NotDone, &why.unwrap_or(not_saved));
         }
         self.send(Job::With(Box::new(move |store| {
             let added = add_text(store, picture, &clip);
             Box::new(move |view| {
                 match added {
                     Ok(Some(Added::New(_) | Added::Moved(_) | Added::Restored(_))) => {
-                        view.tell(&view.lang().say("images.text-saved", &[]));
+                        view.tell(Cause::Done, &view.lang().say("images.text-saved", &[]));
                     }
-                    Ok(Some(Added::TooLarge)) => view.tell(&not_saved),
+                    Ok(Some(Added::TooLarge)) => view.tell(Cause::NotDone, &not_saved),
                     Ok(None) => {}
                     Err(e) => {
                         let not_saved = not_saved.trim_end_matches('.');
-                        view.tell(&sentence(&format!("{not_saved}: {e}")));
+                        view.tell(Cause::NotDone, &sentence(&format!("{not_saved}: {e}")));
                     }
                 }
                 view.follow(News::Clips);
@@ -234,10 +242,10 @@ impl View {
 
     fn on_picture_saved(&self, saved: Result<(), SaveError>) {
         let lang = self.lang();
-        self.tell(&match saved {
-            Ok(()) => lang.say("images.saved", &[]),
-            Err(e) => e.said(&lang),
-        });
+        match saved {
+            Ok(()) => self.tell(Cause::Done, &lang.say("images.saved", &[])),
+            Err(e) => self.tell(Cause::NotDone, &e.said(&lang)),
+        }
     }
 }
 

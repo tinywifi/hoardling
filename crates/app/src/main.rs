@@ -6,6 +6,7 @@ use hoardling::data_folder::{HISTORY, told};
 use hoardling::health::OpenFolder;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
+use hoardling::notice_queue::Cause;
 use hoardling::screens::editor;
 use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, Rights, first_or_sent, open_history};
@@ -142,7 +143,8 @@ fn follow(started: Result<Arc<Gate>, String>, server: Server) {
     };
     if let Err(e) = listening {
         view::post(Box::new(move |view| {
-            view.tell(&format!("The command line cannot reach Hoardling: {e}."));
+            let why = format!("The command line cannot reach Hoardling: {e}.");
+            view.tell(Cause::CommandLine, &why);
         }));
     }
 }

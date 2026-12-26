@@ -3,6 +3,7 @@ use crate::groups_view::Groups;
 use crate::health::NotSaved;
 use crate::listing::{Head, Listing, Rest, Sought, Wanted, list};
 use crate::log;
+use crate::notice_queue::Cause;
 use crate::preview::{Picture, Preview};
 use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
@@ -147,7 +148,9 @@ pub enum Reply {
     Then(Call),
     /// Something else to say, mostly that it went wrong. One plain sentence without anything out of
     /// a clip, like the other one. It can name a rule, so it never goes into the log.
-    Problem(String),
+    Problem(Cause, String),
+    /// Every private copy that could not be removed is gone after all.
+    PrivateRemoved,
     /// The same, for copies that are lost.
     NotSaved(NotSaved, String),
     /// A copy is lost, because the history is closed and nothing is at work on it.
@@ -203,6 +206,7 @@ fn spawn_with(
         fresh: Vec::new(),
         unwanted: Vec::new(),
         returned: Vec::new(),
+        stuck: Vec::new(),
         at_closing: Vec::new(),
         try_at: None,
         rest: None,
@@ -263,6 +267,8 @@ struct Worker<F> {
     /// Those that were, but that the person had deleted before the copy brought them back. They are
     /// deleted again, so an undo still finds them.
     returned: Vec<ClipId>,
+    /// Private copies that could not be removed and are still stored.
+    stuck: Vec<ClipId>,
     /// When the new clips were last used, as the history was closed. In another history the same
     /// numbers stand for other clips.
     at_closing: Vec<(ClipId, i64)>,
@@ -321,6 +327,7 @@ impl<F: Fn(Reply)> Worker<F> {
     fn run(mut self, queue: &Receiver<Job>) {
         let mut waiting = VecDeque::new();
         loop {
+            self.look_for_stuck();
             waiting.extend(queue.try_iter());
             if self.at_work.as_ref().is_some_and(|w| w.done.is_finished()) {
                 self.end_work();
@@ -371,7 +378,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 continue;
             }
             if let Err(why) = self.work(job) {
-                (self.reply)(Reply::Problem(why));
+                (self.reply)(Reply::Problem(Cause::HistoryTrouble, why));
                 if let Some(call) = or_else {
                     (self.reply)(Reply::Then(call));
                 }
@@ -415,6 +422,8 @@ impl<F: Fn(Reply)> Worker<F> {
         self.fresh.retain(|one| is_same(one.id));
         self.unwanted.retain(|id| is_same(*id));
         self.returned.retain(|id| is_same(*id));
+        // In another history it stays said: the file that has the copy was not looked at.
+        self.stuck.retain(|id| is_same(*id));
         self.store = Some(store);
         self.find_collects();
         self.told_of_damage = false;
@@ -463,7 +472,12 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         if let Some(store) = &self.store {
             let new = self.fresh.iter().map(|one| one.id);
-            let marked = self.unwanted.iter().chain(&self.returned).copied();
+            let marked = self
+                .unwanted
+                .iter()
+                .chain(&self.returned)
+                .chain(&self.stuck);
+            let marked = marked.copied();
             let used_at = |id| Some((id, store.row(id).ok()??.used_at));
             self.at_closing = new.chain(marked).filter_map(used_at).collect();
         }
@@ -499,7 +513,7 @@ impl<F: Fn(Reply)> Worker<F> {
             // Only without `panic = "abort"`, as in the tests.
             Err(_) => {
                 let why = "The work on the history broke off, so the history is closed until Hoardling starts again";
-                (self.reply)(Reply::Problem(why.into()));
+                (self.reply)(Reply::Problem(Cause::HistoryClosed, why.into()));
             }
         }
         (self.reply)(Reply::Changed);
@@ -510,9 +524,10 @@ impl<F: Fn(Reply)> Worker<F> {
         match (&self.store, self.unsaved.len()) {
             (Some(_), _) => self.save(),
             (None, 0) => {}
-            (None, n) => (self.reply)(Reply::Problem(format!(
-                "The history is not open. Copies that wait for it: {n}"
-            ))),
+            (None, n) => (self.reply)(Reply::Problem(
+                Cause::HistoryClosed,
+                format!("The history is not open. Copies that wait for it: {n}"),
+            )),
         }
         let not_kept = mem::take(&mut self.not_kept);
         if not_kept > 0 {
@@ -630,7 +645,7 @@ impl<F: Fn(Reply)> Worker<F> {
             }
             Job::Read(work) => {
                 if self.store.is_none() {
-                    (self.reply)(Reply::Problem(not_done()));
+                    (self.reply)(Reply::Problem(Cause::HistoryTrouble, not_done()));
                 }
                 (self.reply)(Reply::Then(work(self.store.as_ref())));
                 Ok(())
@@ -679,7 +694,7 @@ impl<F: Fn(Reply)> Worker<F> {
         let preview = match store.formats(id) {
             Ok(formats) => Preview::of(formats, room, waits),
             Err(e) => {
-                (self.reply)(Reply::Problem(e.to_string()));
+                (self.reply)(Reply::Problem(Cause::HistoryTrouble, e.to_string()));
                 return true;
             }
         };
@@ -737,7 +752,7 @@ impl<F: Fn(Reply)> Worker<F> {
 
     fn say(&self, sentences: impl IntoIterator<Item = String>) {
         for sentence in sentences {
-            (self.reply)(Reply::Problem(sentence));
+            (self.reply)(Reply::Problem(Cause::CopyLeftOut, sentence));
         }
     }
 
@@ -880,17 +895,20 @@ impl<F: Fn(Reply)> Worker<F> {
                     if let Err(e) = collect(store, id, &mut self.collects) {
                         let why =
                             format!("The last copy was saved, but not put into its group: {e}");
-                        (self.reply)(Reply::Problem(why));
+                        (self.reply)(Reply::Problem(Cause::HistoryTrouble, why));
                     }
                     for remark in next.remarks {
-                        (self.reply)(Reply::Problem(remark));
+                        (self.reply)(Reply::Problem(Cause::CopyLeftOut, remark));
                     }
                     Reply::Saved
                 }
-                Ok(Added::TooLarge) => Reply::Problem(format!(
-                    "The last copy was larger than {} MB, so it was not saved.",
-                    max_clip_mb(&self.settings)
-                )),
+                Ok(Added::TooLarge) => Reply::Problem(
+                    Cause::CopyNotSaved,
+                    format!(
+                        "The last copy was larger than {} MB, so it was not saved.",
+                        max_clip_mb(&self.settings)
+                    ),
+                ),
                 Err(e) => {
                     failed = true;
                     let why = format!("The last copy was not saved: {e}");
@@ -916,6 +934,10 @@ impl<F: Fn(Reply)> Worker<F> {
             self.try_at = Some(Instant::now() + TRY_AGAIN);
             return removed.err();
         }
+        if removed.is_err() {
+            self.stuck
+                .extend(self.unwanted.iter().chain(&self.returned));
+        }
         if !mem::take(&mut self.unwanted).is_empty() {
             self.tidy.clips_removed(Instant::now());
         }
@@ -927,6 +949,17 @@ impl<F: Fn(Reply)> Worker<F> {
             Err(e) => still_there(&e),
         });
         None
+    }
+
+    fn look_for_stuck(&mut self) {
+        let Some(store) = &self.store else { return };
+        if self.stuck.is_empty() {
+            return;
+        }
+        self.stuck.retain(|id| store.holds(*id).unwrap_or(true));
+        if self.stuck.is_empty() {
+            (self.reply)(Reply::PrivateRemoved);
+        }
     }
 
     // Nobody can be told any more.
@@ -1049,7 +1082,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 if step == CleanUp::Damaged && !self.told_of_damage {
                     self.told_of_damage = true;
                     let problem = "The file of the history is damaged, so deleted text can stay in it and searches can miss clips.";
-                    (self.reply)(Reply::Problem(problem.into()));
+                    (self.reply)(Reply::Problem(Cause::HistoryDamaged, problem.into()));
                     self.look_for_damage();
                 }
             }
@@ -1058,7 +1091,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 self.tidy.give_up();
                 self.compacted = None;
                 let problem = format!("The history could not be cleaned up: {e}");
-                (self.reply)(Reply::Problem(problem));
+                (self.reply)(Reply::Problem(Cause::HistoryTrouble, problem));
             }
         }
     }
@@ -1120,9 +1153,10 @@ fn text(e: Error) -> String {
 }
 
 fn still_there(e: &Error) -> Reply {
-    Reply::Problem(format!(
+    let why = format!(
         "A copy that was marked as private could not be removed, so it is still in the history: {e}"
-    ))
+    );
+    Reply::Problem(Cause::PrivateNotRemoved, why)
 }
 
 fn not_done() -> String {
@@ -1313,7 +1347,7 @@ mod tests {
         thread::sleep(2 * TRY_AGAIN);
         other.execute_batch("COMMIT").unwrap();
         let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(matches!(next(), Reply::Problem(why) if why.contains("without its formatting")));
+        assert!(matches!(next(), Reply::Problem(_, why) if why.contains("without its formatting")));
         assert!(matches!(next(), Reply::Saved));
 
         // An error that stays is told at once, and not after a minute.
@@ -1321,7 +1355,7 @@ mod tests {
         other.execute_batch(damage).unwrap();
         jobs.send(copy("two")).unwrap();
         let problem = || match next() {
-            Reply::Problem(why) | Reply::NotSaved(_, why) => why,
+            Reply::Problem(_, why) | Reply::NotSaved(_, why) => why,
             _ => panic!("no problem"),
         };
         // The clean-up of the start waited for the lock too, and may meet the damage first.

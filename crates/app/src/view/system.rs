@@ -5,6 +5,7 @@ use super::{View, sentence};
 use crate::instance::elevated;
 use crate::lang::Lang;
 use crate::log;
+use crate::notice_queue::Cause;
 use crate::settings::Settings;
 use crate::startup::{
     Checked, ELEVATED_UNTIL_QUIT, Elevation, Prompt, Rights, WATCH_NEW, after_prompt,
@@ -46,7 +47,7 @@ impl View {
     pub fn on_rights(&self, rights: Rights) {
         self.system.rights.set(rights);
         if let Some(note) = rights.note() {
-            self.tell(note);
+            self.tell(Cause::Rights, note);
         }
     }
 
@@ -68,7 +69,10 @@ impl View {
                 "system.icon-not-hidden"
             };
             let reason = sentence(&e.to_string());
-            self.tell(&self.lang().say(key, &[("reason", &reason)]));
+            self.tell(
+                Cause::NotDone,
+                &self.lang().say(key, &[("reason", &reason)]),
+            );
         }
     }
 
@@ -78,7 +82,7 @@ impl View {
         let wanted = self.loaded.borrow().settings.elevated_mode;
         if !wanted {
             if elevated() {
-                self.tell(ELEVATED_UNTIL_QUIT);
+                self.tell(Cause::Rights, ELEVATED_UNTIL_QUIT);
             }
             return;
         }
@@ -128,7 +132,7 @@ impl View {
         settings.elevated_mode = false;
         self.change_settings(settings);
         if let Some(note) = note {
-            self.tell(note);
+            self.tell(Cause::Rights, note);
         }
     }
 
@@ -188,13 +192,16 @@ impl View {
             Checked::Newer(update) => {
                 let known = self.system.newer.replace(Some(update.clone()));
                 if known.is_none_or(|known| known.version != update.version) {
-                    self.tell(&newer(&self.lang(), &update.version, is_portable()));
+                    self.tell(
+                        Cause::Update,
+                        &newer(&self.lang(), &update.version, is_portable()),
+                    );
                 }
             }
             Checked::Older if is_new => {
                 let say = |part| self.lang().say(part, &[]);
                 let (what, todo) = ("status.what.update-older", "status.todo.update-older");
-                self.tell(&format!("{} {}", say(what), say(todo)));
+                self.tell(Cause::Update, &format!("{} {}", say(what), say(todo)));
             }
             Checked::Failed(why) if is_new => log::note("updates", why),
             Checked::Older | Checked::Failed(_) => {}
@@ -248,7 +255,7 @@ impl View {
         match saved {
             Ok(()) => {
                 let values = [("version", &*newer.version), ("file", newer.file())];
-                self.tell(&self.lang().say("system.downloaded", &values));
+                self.tell(Cause::Done, &self.lang().say("system.downloaded", &values));
             }
             Err(e) => self.tell_not_downloaded(newer, &e.to_string()),
         }
@@ -257,7 +264,10 @@ impl View {
     fn tell_not_downloaded(&self, newer: &Update, why: &str) {
         let reason = sentence(why);
         let values = [("version", &*newer.version), ("reason", &*reason)];
-        self.tell(&self.lang().say("system.not-downloaded", &values));
+        self.tell(
+            Cause::NotDone,
+            &self.lang().say("system.not-downloaded", &values),
+        );
     }
 }
 

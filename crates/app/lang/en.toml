@@ -30,6 +30,19 @@ group-delete-ask = "Delete the group “{group}”?"
 group-delete-all = "You can undo all of it for 10 minutes or until Hoardling quits."
 group-deleted = "Deleted “{group}”. Undo brings it back, for 10 minutes or until Hoardling quits."
 
+[say.notices]
+paused = "Recording is paused."
+resume = "Resume recording"
+status = "Show status"
+settings = "Settings"
+undo = "Undo"
+cancel = "Cancel"
+dismiss = "Close"
+
+[say.notices.more]
+one = "{count} more notice"
+other = "{count} more notices"
+
 [say.group-title-move-clips]
 one = "Move {count} clip to a group"
 other = "Move {count} clips to a group"
