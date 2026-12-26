@@ -659,8 +659,8 @@ mod tests {
     use crate::recording::Recording;
     use crate::settings::AppKeystrokes;
     use hoardling_core::{App, Capture, Origin};
-    use hoardling_sys::Platform;
     use hoardling_sys::fake::Fake;
+    use hoardling_sys::{Clipboard, Platform};
     use std::path::Path;
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{Receiver, Sender};
