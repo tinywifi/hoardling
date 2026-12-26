@@ -1,7 +1,14 @@
 // The testing backend lets go of everything by itself, so this draws with the real renderer.
 
 use hoardling::cues::{spans, wrap_code};
-use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
+use hoardling::lang::Lang;
+use hoardling::screens::commands::answer;
+use hoardling::screens::{Head, Page};
+use hoardling::settings::Settings;
+use hoardling::view::{Call, View};
+use hoardling::{ClipRow, KeyHint, MainWindow, PreviewData, PreviewFile, PreviewKind, Qr, Theme};
+use hoardling_core::Store;
+use hoardling_sys::fake::Fake;
 use i_slint_backend_testing::ElementQuery;
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -16,6 +23,7 @@ use slint::{
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -327,6 +335,92 @@ fn a_hidden_window_keeps_no_word_of_a_clip() {
             if !kept.is_empty() {
                 held.push(format!("{kind:?}, {} matches: {kept:?}", found.len()));
             }
+        }
+    }
+    with_blocks(|blocks| *blocks = None);
+    assert!(held.is_empty(), "{held:#?}");
+}
+
+/// The code of a clip, emptied when it is left as the contract asks for.
+struct Code;
+
+impl Page for Code {
+    fn head(&self, _: &Lang) -> Head {
+        Head::Title("zq-title".into())
+    }
+
+    fn show(self: Rc<Self>, _: &Rc<View>, window: &MainWindow, _: &str) {
+        window.global::<Qr>().set_text("zq-code".into());
+        window.global::<Qr>().set_sentence("zq-sentence".into());
+    }
+
+    fn leave(&self, _: &Rc<View>, window: &MainWindow) {
+        window.global::<Qr>().set_text("".into());
+        window.global::<Qr>().set_sentence("".into());
+    }
+
+    fn keys(&self, _: &View, _: &MainWindow) -> Vec<KeyHint> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_hidden_app_keeps_no_word_of_a_screen_a_question_or_a_notice() {
+    let _alone = ALONE.lock();
+    let screen = Screen(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
+    slint::platform::set_platform(Box::new(Screen(screen.0.clone()))).unwrap();
+    screen.0.set_size(PhysicalSize::new(720, 440));
+    let (post, calls) = std::sync::mpsc::channel::<Call>();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::in_memory().unwrap();
+    let loaded = Settings::load(Path::new("no such folder"));
+    let send = move |call| drop(post.send(call));
+    let view = View::new(dir.path(), store, loaded, Box::new(Fake::default()), send).unwrap();
+    let turns = || {
+        for _ in 0..30 {
+            update_timers_and_animations();
+            while let Ok(call) = calls.recv_timeout(std::time::Duration::from_millis(5)) {
+                call(&view);
+            }
+        }
+        update_timers_and_animations();
+    };
+    with_blocks(|blocks| *blocks = Some(BTreeMap::new()));
+    type Way = (&'static str, &'static str, fn(&Rc<View>));
+    let ways: [Way; 3] = [
+        ("a notice", "notice", |view| view.tell("zq-notice")),
+        ("a question", "label", |view| {
+            let rows = |_: &str| vec![answer("yes", "zq-label", "zq-about")];
+            view.choose("zq-hint", rows, |_, _, _| Ok(()));
+        }),
+        ("a screen", "code", |view| {
+            view.go_with(hoardling::Screen::Qr, Rc::new(Code));
+        }),
+    ];
+    let mut held = Vec::new();
+    for (what, word, show) in ways {
+        view.open();
+        turns();
+        show(&view);
+        turns();
+        screen.draw();
+        assert!(words_in_memory().contains(word), "{what}");
+        view.close();
+        turns();
+        assert_eq!(view.shown(), hoardling::Screen::Clips);
+        let kept = words_in_memory();
+        if !kept.is_empty() {
+            held.push(format!("{what}: {kept:?}"));
+        }
+        // Draws the clips again, so that the next one starts from nothing.
+        view.open();
+        turns();
+        screen.draw();
+        view.close();
+        turns();
+        let left = words_in_memory();
+        if !left.is_empty() {
+            held.push(format!("{what}, after the next opening: {left:?}"));
         }
     }
     with_blocks(|blocks| *blocks = None);
