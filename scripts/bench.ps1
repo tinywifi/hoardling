@@ -94,8 +94,8 @@ $all = @(
     @{
         Label = 'SparkClip'; Exe = 'sparkclip.exe'; Arguments = '--minimized'; Hotkey = 0x5B, 0x56 # Win+V
         Db = 'history.db'; Rows = @('clips'); Alone = $false
-        Url = 'https://github.com/rostikowb/sparkclip/releases/download/v0.1.4/sparkclip.exe'
-        Sha256 = '1aecb2749dc3295acaf22300190b80f1715a02074e05f19d9bc2c6a8bc8c4763'
+        Url = 'https://github.com/rostikowb/sparkclip/releases/download/v0.2.0/sparkclip.exe'
+        Sha256 = '99aefea82c021733942adcaa465f96ad42767007e003b06c4c50c997f3834e4c'
     }
 )
 
