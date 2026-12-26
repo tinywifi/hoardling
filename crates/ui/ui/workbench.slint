@@ -1,7 +1,9 @@
 import { Theme } from "theme.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
+import { Choices } from "choices.slint";
+import { ClipPreview, ListMark, ListView as ClipRows, Slot } from "clip-list.slint";
 import { Label, QuietLabel, Press } from "parts.slint";
-import { ClipRow, Clips, Found, KeyHint, KeysGoTo, Place as PlaceData, Preview, PreviewKind } from "clips.slint";
+import { ClipRow, Clips, Found, KeyHint, KeysGoTo, Place as PlaceData, PreviewKind } from "clips.slint";
 import { Knot } from "marks.slint";
 import { TextTools } from "text.slint";
 
@@ -97,8 +99,8 @@ component Entry inherits Rectangle {
     in property <bool> joined-below;
     in property <ClipRow> data;
     in property <bool> selected;
+    in property <bool> pointed;
     in property <string> number;
-    callback picked(KeyboardModifiers);
     property <bool> lit: selected || data.marked;
     property <color> ink: lit ? Theme.on-selected : Theme.text;
     property <color> quiet: lit ? Theme.on-selected : Theme.quiet;
@@ -113,7 +115,7 @@ component Entry inherits Rectangle {
         width: parent.width - self.x;
         border-top-left-radius: root.joined-above ? 0px : Theme.gap;
         border-bottom-left-radius: root.joined-below ? 0px : Theme.gap;
-        background: root.lit ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+        background: root.lit ? Theme.selected : root.pointed ? Theme.hover : transparent;
         border-width: root.selected && Theme.dyed && Theme.outline ? 2px : 0;
         border-color: Theme.outline-ink;
         if root.lit && !root.joined-above: Join { x: parent.width - self.width; y: -self.height; above: true; }
@@ -162,6 +164,7 @@ component Entry inherits Rectangle {
         spans: root.data.matches;
         font-family: line.font-family;
         font-size: line.font-size;
+        font-weight: line.font-weight;
         cut: line.preferred-width > line.width;
         ink: Theme.match;
         hit-ink: Theme.on-match;
@@ -175,10 +178,7 @@ component Entry inherits Rectangle {
         text: root.data.line;
         font-family: root.code ? Theme.code-font : "";
         font-size: root.code ? Theme.code * Theme.scale : Theme.body;
-        // Found measures regular type. Thicken matched lines without moving the glyphs.
-        font-weight: root.lit && root.data.matches.length == 0 ? 600 : 400;
-        stroke: root.lit && root.data.matches.length > 0 ? root.ink.with-alpha(0.42) : transparent;
-        stroke-width: 0.5px;
+        font-weight: root.lit ? 600 : 400;
         color: root.ink;
     }
     if !root.data.more.is-empty: QuietLabel {
@@ -201,103 +201,29 @@ component Entry inherits Rectangle {
         horizontal-alignment: right;
         color: root.quiet;
     }
-    touch := TouchArea {
-        property <KeyboardModifiers> held;
-        pointer-event(event) => { self.held = event.modifiers; }
-        clicked => { root.picked(self.held); }
-    }
 }
 
 component BenchList inherits Rectangle {
-    in property <length> extra;
-    // How many rows the list has built so far, and the same once they have their place.
-    property <int> built;
-    property <int> placed;
-    changed built => {
-        root.placed = root.built;
-        Clips.asked += 1;
-    }
+    clips := ClipRows {
+        step: Workbench.pitch;
 
-    property <int> reveals: Clips.reveals;
-    property <int> page: max(1, floor((clips.height - root.extra) / Workbench.pitch) - 1);
-    changed page => { Clips.page = root.page; }
-    changed reveals => { root.show-selection(); }
-    init => {
-        Clips.page = root.page;
-        root.show-selection();
-    }
-
-    function show-selection() {
-        // The rows beside it stay in view too, so that the selection keeps clear of both edges.
-        clips.ensure-row-visible(max(Clips.selected - 1, 0), ScrollBehavior.instant);
-        clips.ensure-row-visible(min(Clips.selected + 1, Clips.rows.length - 1), ScrollBehavior.instant);
-        // An expanded row can leave too little room for its neighbours.
-        if root.extra > 0px {
-            clips.ensure-row-visible(Clips.selected, ScrollBehavior.instant);
-        }
-        Clips.asked += 1;
-    }
-
-    function note-edges(first: int, last: int) {
-        if first >= 0 {
-            Clips.first-row = first;
-        }
-        if last >= 0 {
-            Clips.last-row = last;
-        }
-    }
-
-    clips := ListView {
-        accessible-role: list;
-        accessible-label: @tr("Clips");
-        accessible-item-count: Clips.rows.length;
-        flicked => { Clips.follow = false; }
-
-        for clip[index] in Clips.rows: row := VerticalLayout {
-            // Counted from the upper edge of the list, where a new row is until the list has placed it.
-            property <length> top: self.y + clips.content-y;
-            property <length> end: self.top + self.height;
-            property <int> serial;
-            property <bool> placed: root.placed >= self.serial;
-            // The rows at both edges know whether they are cut there. A pixel does not count.
-            property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
-            property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == Clips.rows.length - 1) ? (self.top + entry.y + entry.height < clips.height + 1px ? index : index - 1) : -1;
-            width: clips.width;
-            init => {
-                root.built += 1;
-                self.serial = root.built;
-            }
-            changed first => { root.note-edges(self.first, self.last); }
-            changed last => { root.note-edges(self.first, self.last); }
-            // One that gives its place up later than the next one takes it leaves the old number.
-            property <int> asked: Clips.asked;
-            changed asked => { root.note-edges(self.first, self.last); }
-
+        for clip[index] in Clips.rows: slot := Slot {
+            place: index;
+            data: clip;
+            list: clips.room;
+            offset: clips.content-y;
             // Inside the list, so that rows scroll out under the lines above and below it.
-            padding-top: clip.starts-section && !clip.pinned && index > 0 ? Theme.gap + 2px : 0px;
-            entry := Entry {
+            above: clip.starts-section && !clip.pinned && index > 0 ? Theme.gap + 2px : 0px;
+            label: clip.source.is-empty ? Clips.label-of(clip) : @tr("{}, {}", Clips.label-of(clip), clip.source);
+            note: clip.order.is-empty ? "" : @tr("Picked number {}", clip.order);
+
+            Entry {
                 data: clip;
-                height: Workbench.pitch + (self.selected ? root.extra : 0px);
-                selected: index == Clips.selected;
-                number: Clips.control-held && Clips.numbered && index >= Clips.first-row && index <= Clips.last-row ? Clips.row-keys[index - Clips.first-row] : "";
+                selected: slot.selected;
+                pointed: slot.pointed;
+                number: slot.number;
                 joined-above: clip.marked && index > 0 && !clip.starts-section && Clips.rows[index - 1].marked;
                 joined-below: clip.marked && index + 1 < Clips.rows.length && Clips.rows[index + 1].marked && !Clips.rows[index + 1].starts-section;
-                picked(modifiers) => {
-                    if !Clips.question { Clips.click(index, modifiers); }
-                }
-
-                accessible-role: list-item;
-                accessible-label: clip.source.is-empty ? Clips.label-of(clip) : @tr("{}, {}", Clips.label-of(clip), clip.source);
-                accessible-description: clip.order.is-empty ? "" : @tr("Picked number {}", clip.order);
-                accessible-item-index: index;
-                accessible-item-selectable: true;
-                accessible-item-selected: self.selected || clip.marked;
-                accessible-action-default => {
-                    if Clips.question { return; }
-                    // Without the marks of other clips, like a double click.
-                    Clips.pick(index, { shift: false });
-                    Clips.chosen(index, false);
-                }
             }
         }
     }
@@ -313,13 +239,12 @@ component BenchList inherits Rectangle {
         offset: clips.content-y;
     }
 
-    ScrollMark {
+    ListMark {
         height: parent.height - 2 * Theme.gap;
         inset: 2px;
         view: clips.height;
         content: clips.content-height;
         offset <=> clips.content-y;
-        dragged => { Clips.follow = false; }
     }
 }
 
@@ -340,7 +265,7 @@ component Place inherits Press {
         if root.subject == "settings" || root.subject == "new-group" {
             Clips.command(root.subject);
         } else {
-            Clips.visit(root.subject);
+            Clips.open(root.subject);
         }
     }
     Rectangle {
@@ -550,28 +475,16 @@ export component WorkbenchPage inherits Rectangle {
         if root.several {
             let by = Clips.scroll-pages * (order.height - root.unit) + Clips.scroll-lines * root.unit;
             order.content-y = (order.content-y - by).clamp(min(0px, order.height - order.content-height), 0px);
-        } else {
-            preview-pane.scroll-by(Clips.scroll-pages, Clips.scroll-lines);
+            Clips.scroll-pages = 0;
+            Clips.scroll-lines = 0;
         }
-        Clips.scroll-pages = 0;
-        Clips.scroll-lines = 0;
     }
-
-    property <physical-length> room-width: max(0px, preview-pane.image-width);
-    property <physical-length> room-height: max(0px, preview-pane.image-height);
-    changed room-width => { Clips.preview-width = root.room-width; }
-    changed room-height => { Clips.preview-height = root.room-height; }
     init => {
-        Clips.scroll-pages = 0;
-        Clips.scroll-lines = 0;
-        Clips.preview-width = root.room-width;
-        Clips.preview-height = root.room-height;
-        Clips.wants-preview = true;
         root.align-search();
     }
 
     property <length> unit: Workbench.pitch;
-    out property <length> head: root.unit + Theme.inset;
+    property <length> head: Clips.search-height;
     property <bool> empty: Clips.rows.length == 0 && !Clips.loading;
     property <bool> wide: root.width >= 760px && root.height >= 11 * unit + 54px;
     kept := Label {
@@ -605,12 +518,28 @@ export component WorkbenchPage inherits Rectangle {
         border-radius: Theme.gap;
         border-color: Theme.control-line;
         border-width: Theme.hc || Theme.file.active ? Theme.stroke : 0px;
+        Path {
+            x: 9px;
+            width: 14px * Theme.scale;
+            height: self.width;
+            viewbox-width: 14;
+            viewbox-height: 14;
+            stroke: Theme.quiet;
+            stroke-width: 1.2px;
+            commands: "M9.6 5.6A4 4 0 1 1 1.6 5.6A4 4 0 1 1 9.6 5.6M8.6 8.6L12.6 12.6";
+        }
     }
     list-pane := BenchList {
         x: root.left;
         y: root.head;
         width: root.middle;
         height: max(0px, parent.height - root.footer - root.head);
+    }
+    if !root.wide && Clips.keys-go-to == KeysGoTo.places: Choices {
+        x: list-pane.x;
+        y: list-pane.y;
+        width: list-pane.width;
+        height: list-pane.height;
     }
     if !Clips.nothing.is-empty: Label {
         x: root.left + Theme.rail;
@@ -714,8 +643,9 @@ export component WorkbenchPage inherits Rectangle {
                     }
                 }
             }
-            preview-pane := Preview {
+            ClipPreview {
                 visible: !root.several;
+                scrolls: !root.several;
                 x: Theme.gap;
                 y: root.preview-focus ? body.x : 0px;
                 width: parent.width - self.x - Theme.gap;
@@ -728,10 +658,6 @@ export component WorkbenchPage inherits Rectangle {
                 hit: Theme.match;
                 hit-ink: Theme.on-match;
                 data: root.several ? {} : Clips.preview;
-                wrap-code(text, matches, columns) => {
-                    let wrapped = Clips.wrap-code(text, matches, columns);
-                    return wrapped.text.is-empty ? { text: text, matches: matches } : wrapped;
-                }
             }
         }
         Rectangle {
@@ -747,7 +673,7 @@ export component WorkbenchPage inherits Rectangle {
                     item: Clips.question ? Clips.answers[0] : Clips.primary;
                     answer: Clips.question ? 0 : -1;
                     current: Clips.question ? Clips.answer == 0 :
-                        Clips.action < 0 && Clips.keys-go-to != KeysGoTo.places;
+                        Clips.action < 0 && Clips.answer < 0 && Clips.keys-go-to != KeysGoTo.places;
                 }
                 for hint[i] in Clips.keys: Action {
                     visible: !Clips.question && i < 3 && hint.id != "places" && hint.id != "commands"

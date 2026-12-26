@@ -152,23 +152,31 @@ export global Clips {
     in-out property <KeysGoTo> keys-go-to;
     // Glide, Still and Inset show the places only then. The model is always there.
     out property <bool> places-open: root.keys-go-to == KeysGoTo.places || root.place != "all";
-    // In `keys`, while the arrow keys move in the actions.
+    // While the arrow keys move in the actions: -1 is `primary`, and from 0 on they are in `keys`.
     in-out property <int> action: -1;
-    // A right click on a row, for what Tab opens too.
-    callback open-actions(index: int);
+    out property <bool> at-primary: root.keys-go-to == KeysGoTo.actions && root.action < 0 && root.answer < 0;
     // The buttons of the notice. The first one of a question is Cancel, and nothing else works until it
     // is answered.
     in-out property <[KeyHint]> answers;
     in-out property <int> answer: -1;
     in-out property <bool> question;
     callback answered(index: int);
-    // The large preview is open, in the looks that have none beside the list.
+    changed question => { root.answer = root.question ? 0 : -1; }
+    // The large preview was asked for, in the looks that have none beside the list.
     in-out property <bool> previewing;
     // It stands beside the menu, so the rows stay in sight.
     in-out property <bool> preview-beside;
+    // It takes the place of the rows.
+    out property <bool> large: root.previewing && !root.preview-beside && root.rows.length > 0;
     in-out property <bool> pointer-down;
-    // Rows keep their places while a hand is on them.
+    // Rows keep their places while a hand is on them. The app holds new rows and sentences back.
     out property <bool> held: root.control-held || root.pointer-down;
+    callback released();
+    changed held => {
+        if !root.held {
+            root.released();
+        }
+    }
     // The words and the key of the button for the settings. cues::key_hint makes them.
     in-out property <KeyHint> settings: { label: @tr("Settings") };
     // What the first nine rows on screen show in the place of their age while Control or Cmd is held,
@@ -201,8 +209,11 @@ export global Clips {
     out property <string> nothing: root.rows.length > 0 || root.loading ? "" : TextTools.typed.is-empty ? @tr("Nothing copied yet") : root.notice.is-empty ? @tr("No matches") : "";
 
     in property <duration> interval: 500ms;
+    // The clip under the pointer when the button went down.
+    private property <string> pressed-id;
     private property <duration> clicked-at;
     private property <string> clicked-id;
+    private property <Point> clicked-where;
 
     changed rows => {
         if root.rows.length == 0 {
@@ -210,17 +221,89 @@ export global Clips {
         }
     }
 
-    public function click(index: int, modifiers: KeyboardModifiers) {
+    public function press(index: int) {
+        root.pointer-down = true;
+        root.pressed-id = root.rows[index].id;
+    }
+
+    // `at` is in the window.
+    public function click(index: int, modifiers: KeyboardModifiers, at: Point) {
         let id = root.rows[index].id;
-        let now = animation-tick();
-        let plain = !modifiers.control && !modifiers.shift;
-        let twice = plain && !id.is-empty && id == root.clicked-id && now - root.clicked-at < root.interval;
-        root.clicked-id = plain && !twice ? id : "";
-        root.clicked-at = now;
-        root.pick(index, modifiers);
-        if twice {
-            root.chosen(index, false);
+        if id != root.pressed-id {
+            return;
         }
+        let plain = !modifiers.control && !modifiers.shift;
+        let same = abs(at.x - root.clicked-where.x) < 5px && abs(at.y - root.clicked-where.y) < 5px;
+        if plain && (same || id == root.clicked-id) && root.second-click() {
+            return;
+        }
+        root.clicked-id = plain ? id : "";
+        root.clicked-at = animation-tick();
+        root.clicked-where = at;
+        root.pick(index, modifiers);
+    }
+
+    // The second half of a double click is for the clip of the first, whatever has come under the pointer
+    // since: a picture may have folded away, or a button may have appeared.
+    public function second-click() -> bool {
+        let twice = !root.clicked-id.is-empty && animation-tick() - root.clicked-at < root.interval && root.rows[root.selected].id == root.clicked-id;
+        root.clicked-id = "";
+        if twice {
+            root.pick(root.selected, { shift: false });
+            root.chosen(root.selected, false);
+        }
+        return twice;
+    }
+
+    // A person scrolls the list.
+    public function leave-selection() {
+        root.follow = false;
+        root.clicked-id = "";
+    }
+
+    // Also for a right click. The clips that are picked stay picked.
+    public function open-actions(index: int) {
+        if index != root.selected && !root.rows[index].marked {
+            root.pick(index, { shift: false });
+        }
+        root.go-to(KeysGoTo.actions);
+    }
+
+    // The last entries of `keys` lead to other parts of the window.
+    public pure function is-action(id: string) -> bool {
+        return id != "places" && id != "commands" && id != "actions" && id != "clear";
+    }
+
+    // One of the actions was chosen, and one of the places.
+    public function act(id: string) {
+        if !root.question {
+            root.go-to(KeysGoTo.clips);
+            root.command(id);
+        }
+    }
+
+    public function open(place: string) {
+        if !root.question {
+            root.go-to(KeysGoTo.clips);
+            root.visit(place);
+        }
+    }
+
+    public function go-to(to: KeysGoTo) {
+        root.keys-go-to = to;
+        root.action = -1;
+        root.answer = root.question ? root.answer : -1;
+        root.place-marked = to == KeysGoTo.places ? root.place : "";
+    }
+
+    // The window goes out of sight, and opens again at the list.
+    public function forget() {
+        root.previewing = false;
+        root.question = false;
+        root.go-to(KeysGoTo.clips);
+        root.control-held = false;
+        root.pointer-down = false;
+        root.clicked-id = "";
     }
 
     in-out property <int> page;
@@ -228,12 +311,31 @@ export global Clips {
     in-out property <int> scrolls;
     in-out property <int> scroll-pages;
     in-out property <int> scroll-lines;
-    in-out property <bool> wants-preview: true;
+    // Some looks have a preview at all times.
+    out property <bool> wants-preview: Theme.look == LookName.sheet || Theme.look == LookName.workbench || (root.previewing && root.rows.length > 0);
     out property <bool> newest-at-bottom: Theme.look == LookName.still;
+
+    // Where the look leaves room for the search field. The window lays its only one over that.
     out property <bool> search-bottom: root.newest-at-bottom || Theme.look == LookName.inset;
-    out property <length> search-height: Theme.look == LookName.still ? 60px : Theme.look == LookName.inset ? 40px : 48px;
+    out property <length> search-height: Theme.look == LookName.sheet ? 2 * 12px + Theme.row
+        : Theme.look == LookName.workbench ? floor((Theme.row - 4px * Theme.scale) / 1px) * 1px + Theme.inset
+        : (Theme.look == LookName.glide ? 64px : Theme.look == LookName.still ? 60px : 40px) * Theme.scale
+            + (Theme.look == LookName.inset ? root.search-extra : 0px);
+    // From the left and the right edge of the window.
     in-out property <length> search-left;
     in-out property <length> search-right;
+    // Inset has a higher strip for a long action.
+    in-out property <length> search-extra;
+    // An input method composes a word in the field, which is not in `TextTools.typed` yet.
+    in-out property <bool> composing;
+    callback search(query: string);
+
+    public function empty-search() {
+        TextTools.typed = "";
+        root.follow = true;
+        root.drop-status();
+        root.search("");
+    }
 
     public function scroll-by(pages: int, lines: int) {
         // Several presses can arrive before the next frame.
@@ -244,11 +346,16 @@ export global Clips {
 
     // What the open large preview does with a command before the window gets it.
     public function handle(command: string) -> bool {
-        if command == "preview" || (root.previewing && command == "clear") {
-            root.previewing = !root.previewing && root.rows.length > 0;
+        if command == "preview" {
+            // Sheet and Workbench always have it in sight.
+            root.previewing = !root.previewing && root.rows.length > 0 && Theme.look != LookName.sheet && Theme.look != LookName.workbench;
             return true;
         }
-        if !root.previewing || root.preview-beside {
+        if command == "clear" && root.previewing && root.rows.length > 0 {
+            root.previewing = false;
+            return true;
+        }
+        if !root.large {
             return false;
         }
         if command == "page-up" || command == "page-down" {
@@ -272,6 +379,7 @@ export global Clips {
         root.follow = false;
         root.control-held = false;
         root.drop-status();
+        root.go-to(KeysGoTo.clips);
         root.selected = index;
         root.moved(index, modifiers);
     }
@@ -300,6 +408,7 @@ struct Laid {
     spans: [Span],
     font-family: string,
     font-size: length,
+    font-weight: int,
     line-height-factor: float,
     width: length,
     cut: bool,
@@ -313,6 +422,7 @@ export component Found inherits Rectangle {
     in property <string> text;
     in property <string> font-family;
     in property <length> font-size;
+    in property <int> font-weight: 400;
     in property <float> line-height-factor: 1;
     in property <TextWrap> wrap: no-wrap;
     in property <TextHorizontalAlignment> horizontal-alignment;
@@ -334,6 +444,7 @@ export component Found inherits Rectangle {
         spans: root.spans,
         font-family: root.font-family,
         font-size: root.font-size,
+        font-weight: root.font-weight,
         line-height-factor: root.line-height-factor,
         width: root.width,
         cut: root.cut,
@@ -361,6 +472,7 @@ export component Found inherits Rectangle {
         text: laid.text;
         font-family: laid.font-family;
         font-size: root.font-size;
+        font-weight: laid.font-weight;
         line-height-factor: root.line-height-factor;
         wrap: root.wrap;
         horizontal-alignment: root.horizontal-alignment;
@@ -496,6 +608,7 @@ export component Found inherits Rectangle {
                         text: root.text;
                         font-family: root.font-family;
                         font-size: root.font-size;
+                        font-weight: root.font-weight;
                         line-height-factor: root.line-height-factor;
                         horizontal-alignment: root.horizontal-alignment;
                         vertical-alignment: center;
@@ -537,204 +650,6 @@ export component FoundLabel inherits Rectangle {
         changed text => { }
         // Since another label has words of its own for a screen reader, Slint keeps these apart.
         changed accessible-label => { }
-    }
-}
-
-// The place of a mark in front of a row.
-component Mark inherits Rectangle {
-    width: 14px;
-    height: 14px;
-}
-
-component Sheet inherits Rectangle {
-    in property <color> ink;
-    width: 9px;
-    height: 12px;
-    border-radius: 1.5px;
-    border-width: 1px;
-    border-color: root.ink;
-}
-
-export component Clip inherits Rectangle {
-    in property <ClipRow> data;
-    in property <bool> selected;
-    // Stands in the place of the age while it is not empty.
-    in property <string> number;
-    // Neighbours that are marked as well make one area.
-    in property <bool> joined-above;
-    in property <bool> joined-below;
-    callback picked(modifiers: KeyboardModifiers);
-
-    property <bool> code: root.data.kind == PreviewKind.code;
-    property <bool> several: !root.data.more.is-empty;
-    property <color> ink: root.selected ? Theme.on-accent : Theme.text;
-    property <color> age-ink: root.selected ? Theme.on-accent : root.data.marked ? Theme.text : Theme.quiet;
-
-    property <int> age-weight: root.selected ? Theme.on-accent-weight : 400;
-
-    height: Theme.row;
-
-    if root.data.marked && (!root.selected || root.joined-above || root.joined-below): area := Rectangle {
-        property <length> above: root.joined-above ? 0px : Theme.radius;
-        property <length> below: root.joined-below ? 0px : Theme.radius;
-        x: Theme.gap;
-        y: root.joined-above ? 0px : 1px;
-        width: parent.width - Theme.gap - Theme.rail;
-        height: parent.height - self.y - (root.joined-below ? 0px : 1px);
-        border-top-left-radius: self.above;
-        border-top-right-radius: self.above;
-        border-bottom-left-radius: self.below;
-        border-bottom-right-radius: self.below;
-        background: Theme.marked;
-    }
-
-    Rectangle {
-        x: Theme.gap;
-        width: parent.width - Theme.gap - Theme.rail;
-        height: parent.height - 2px;
-        border-radius: Theme.radius;
-        background: root.selected ? Theme.accent : touch.has-hover && !root.data.marked ? Theme.hover : transparent;
-    }
-
-    // Screen readers get one name for the whole row, so its parts stay out of the tree.
-    age := QuietLabel {
-        accessible-role: none;
-        x: 0;
-        width: root.data.age-unit.is-empty ? 46px : 36px;
-        horizontal-alignment: right;
-        text: root.data.age;
-        color: root.age-ink;
-        font-weight: root.age-weight;
-        visible: root.number.is-empty;
-    }
-
-    QuietLabel {
-        accessible-role: none;
-        x: 37px;
-        text: root.data.age-unit;
-        color: root.age-ink;
-        font-weight: root.age-weight;
-        visible: root.number.is-empty;
-    }
-
-    if !root.number.is-empty: number := QuietLabel {
-        accessible-role: none;
-        x: 0;
-        width: 46px;
-        horizontal-alignment: right;
-        text: root.number;
-        color: root.ink;
-        font-weight: root.age-weight;
-    }
-
-    if root.data.matches.length > 0: Found {
-        x: content.x + line.x;
-        width: line.width;
-        spans: root.data.matches;
-        text: line.text;
-        font-family: line.font-family;
-        font-size: line.font-size;
-        cut: line.preferred-width > line.width;
-        ink: root.selected ? Theme.found-on-accent : root.data.marked ? Theme.found-on-marked : Theme.found;
-    }
-
-    content := HorizontalLayout {
-        x: Theme.edge;
-        width: parent.width - Theme.edge - Theme.gap - Theme.rail;
-        spacing: Theme.gap;
-
-        if root.data.thumbnail.width > 0: VerticalLayout {
-            alignment: center;
-            Rectangle {
-                height: 20px;
-                width: min(48px, 20px * root.data.thumbnail.width / root.data.thumbnail.height);
-
-                Image {
-                    accessible-role: none;
-                    width: 100%;
-                    height: 100%;
-                    source: root.data.thumbnail;
-                    image-fit: cover;
-                }
-
-                // On top, so that the image keeps the size it was made for.
-                Rectangle {
-                    border-width: 1px;
-                    border-color: Theme.line;
-                }
-            }
-        }
-
-        if root.data.kind == PreviewKind.colour: VerticalLayout {
-            alignment: center;
-            // A colour that is half transparent looks as it does in the preview.
-            swatch := Mark {
-                border-radius: 3px;
-                background: Theme.surface;
-
-                Rectangle {
-                    border-radius: 3px;
-                    border-width: 1px;
-                    border-color: Theme.line;
-                    background: root.data.colour;
-                }
-            }
-        }
-
-        if root.data.kind == PreviewKind.files: VerticalLayout {
-            alignment: center;
-            sheets := Mark {
-                Sheet {
-                    x: root.several ? 1px : 2px;
-                    y: root.several ? 2px : 1px;
-                    ink: root.age-ink;
-                }
-
-                // Only what the first one leaves to see.
-                if root.several: behind := Rectangle {
-                    Rectangle {
-                        x: 4px;
-                        y: 0;
-                        width: 9px;
-                        height: 1px;
-                        background: root.age-ink;
-                    }
-
-                    Rectangle {
-                        x: 12px;
-                        y: 0;
-                        width: 1px;
-                        height: 12px;
-                        background: root.age-ink;
-                    }
-                }
-            }
-        }
-
-        line := Label {
-            accessible-role: none;
-            text: root.data.line;
-            color: root.ink;
-            font-family: root.code ? Theme.code-font : "";
-            font-size: root.code ? Theme.code : Theme.body;
-            horizontal-stretch: 1;
-            // The number stands right behind the name.
-            max-width: root.several ? self.preferred-width : 100000px;
-        }
-
-        if root.several: more := QuietLabel {
-            accessible-role: none;
-            text: "+" + root.data.more;
-            color: root.age-ink;
-            font-weight: root.age-weight;
-            width: self.preferred-width;
-        }
-    }
-
-    touch := TouchArea {
-        property <KeyboardModifiers> held;
-        pointer-event(event) => { self.held = event.modifiers; }
-        clicked => { root.picked(self.held); }
     }
 }
 
