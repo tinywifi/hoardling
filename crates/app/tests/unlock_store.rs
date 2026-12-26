@@ -339,8 +339,11 @@ fn a_full_drive_keeps_the_history_open_that_lost_its_key_file() {
     let wanted =
         "said Failed(NoRoom, Left { is_open: true, last_key: true, is_away: false }) KeyLost";
     assert!(said.contains(wanted), "{said}");
-    // Nothing readable is left beside it.
-    assert_eq!(app.files(), ["history.db"]);
+    // Nothing readable is left beside it. The encrypted log can stay, as on macOS, because with the
+    // limit it does not go back into the history at the end.
+    let mut files = app.files();
+    files.retain(|name| !matches!(name.as_str(), "history.db-shm" | "history.db-wal"));
+    assert_eq!(files, ["history.db"]);
     fs::write(key_file(&app.path()), key).unwrap();
     assert_eq!(app.password(State::Locked), None);
     assert_eq!(app.clips(), 2);
