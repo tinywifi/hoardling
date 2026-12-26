@@ -87,12 +87,23 @@ Add yours to “Apps to leave out” and [test the rule](docs/guide.md#what-is-n
 
 ## Size and speed
 
-An early Windows build took 10.99 MiB on disk. After 64 texts and 16 pictures, its idle private
-working set was 3.09 MiB. The window took 63 ms to appear the first time and 2.7 ms to reopen.
+Measured on 26 December 2026 on a GitHub runner with Windows Server 2025. Lower is better.
 
-SparkClip opened sooner the first time (13 ms). Ditto used less memory with the window open
-(5.89 MiB against 6.11 MiB). These are [medians of six runs](docs/performance.md) on two Windows
-Server 2025 machines, except for disk size, measured once. The build had a simpler window.
+| | Hoardling | Ditto 3.25.113.0 | SparkClip 0.2.0 |
+|---|---|---|---|
+| Plain text copied until recorded | 3.0 ms | 109.0 ms | 2.9 ms |
+| Plain picture copied until recorded | 11.6 ms | 122.0 ms | 14.9 ms |
+| Window, first opening | 42.95 ms | 59.28 ms | 8.42 ms |
+| Window, next openings | 3.77 ms | 9.76 ms | 4.79 ms |
+| Memory after the start | 2.89 MB | 2.25 MB | 2.89 MB |
+| Memory with the window open | 12.98 MB | 11.55 MB | 14.21 MB |
+| Memory 65 s after closing the window | 1.23 MB | 11.06 MB | 13.28 MB |
+| Program on disk | 22.25 MB | 12.95 MB | 12.47 MB |
+
+These are medians, except for the size on disk. Memory is the private working set. SparkClip also
+needs less processor time for a text, and is much sooner with text that a program only promises
+through OLE (3.0 ms against 55.0 ms). [All figures and the method](docs/performance.md) are on a
+page of their own.
 
 The release build still needs a full [test by hand](docs/manual-checks.md) on Windows and macOS.
 
