@@ -8,12 +8,12 @@ license.workspace = true
 [dependencies]
 hoardling-core = { workspace = true }
 raw-window-handle = { workspace = true }
+zeroize = { workspace = true }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 global-hotkey = { workspace = true }
 png = { workspace = true }
 tray-icon = { workspace = true }
-zeroize = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -30,6 +30,9 @@ objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSStrin
 security-framework = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+blake3 = { workspace = true, features = ["zeroize"] }
+chacha20poly1305 = { workspace = true }
+getrandom = { workspace = true }
 hoardling-core = { workspace = true, features = ["windows-formats"] }
 png = { workspace = true }
 windows = { workspace = true, features = [
@@ -39,7 +42,9 @@ windows = { workspace = true, features = [
     "Globalization",
     "Graphics_Imaging",
     "Media_Ocr",
+    "Security_Credentials",
     "Storage_Streams",
+    "UI",
     "UI_ViewManagement",
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemServices",
@@ -78,6 +83,9 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+blake3 = { workspace = true, features = ["zeroize"] }
+chacha20poly1305 = { workspace = true }
+getrandom = { workspace = true }
 tempfile = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]

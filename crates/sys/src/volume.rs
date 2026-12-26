@@ -6,8 +6,8 @@ use std::{fmt, io};
 use crate::macos::volume::{keeps_owners, on_network, on_removable};
 #[cfg(windows)]
 use crate::windows::volume::{
-    close, create_closed_dir, create_closed_file, keeps_owners, on_network, on_removable,
-    who_can_open, who_can_open_file,
+    close, create_closed_dir, create_closed_file, keeps_owners, number_at, number_of, on_network,
+    on_removable, who_can_open, who_can_open_file,
 };
 
 // Development builds have no drives to tell apart.
@@ -222,6 +222,29 @@ pub fn access(path: &Path, links: Links) -> io::Result<Access> {
     who_can_open(path, links)
 }
 
+/// Whether the open file is still the one with this name, and not one that somebody put in its
+/// place. A link at the name is not followed.
+pub fn is_same_file(file: &File, path: &Path) -> io::Result<bool> {
+    Ok(number_of(file)? == number_at(path)?)
+}
+
+#[cfg(unix)]
+fn number_of(file: &File) -> io::Result<(u64, u64)> {
+    file.metadata().map(|about| number(&about))
+}
+
+#[cfg(unix)]
+fn number_at(path: &Path) -> io::Result<(u64, u64)> {
+    path.symlink_metadata().map(|about| number(&about))
+}
+
+/// No two files have the same at one time.
+#[cfg(unix)]
+fn number(about: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (about.dev(), about.ino())
+}
+
 #[cfg(unix)]
 fn close(path: &Path) -> Result<(), NotPrivate> {
     use std::os::unix::fs::PermissionsExt;
@@ -304,6 +327,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_put_in_the_place_of_another_is_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, moved) = (dir.path().join("a"), dir.path().join("b"));
+        let file = create_private_file(&path).unwrap();
+        assert!(is_same_file(&file, &path).unwrap());
+        std::fs::rename(&path, &moved).unwrap();
+        assert!(is_same_file(&file, &path).is_err());
+        std::fs::write(&path, "").unwrap();
+        assert!(!is_same_file(&file, &path).unwrap());
+        assert!(is_same_file(&file, &moved).unwrap());
+
+        std::fs::remove_file(&path).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&moved, &path).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&moved, &path).unwrap();
+        assert!(!is_same_file(&file, &path).unwrap());
+    }
+
+    #[test]
     fn missing_folder_asks_its_parent() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("not made yet").join("history.db");
@@ -366,29 +409,20 @@ mod tests {
     fn icacls(path: &Path, args: &[&str]) {
         let mut command = std::process::Command::new("icacls");
         let out = command.arg(path).args(args).output().unwrap();
-        assert!(out.status.success(), "{out:?}");
+        assert!(out.status.success(), "run it as administrator: {out:?}");
     }
 
-    /// Hands a file to another account, or says that this process may not do that.
+    /// Hands a file to another account.
     #[track_caller]
-    fn give_away(path: &Path) -> bool {
+    fn give_away(path: &Path) {
         #[cfg(unix)]
         {
-            use std::io::Write;
-            let given = std::os::unix::fs::lchown(path, Some(12345), None).is_ok();
-            if !given {
-                // Unlike `eprintln`, this is also shown for a test that passes.
-                let at = std::panic::Location::caller();
-                let _ = writeln!(io::stderr(), "NOT TESTED, because it needs root: {at}");
-            }
-            given
+            let given = std::os::unix::fs::lchown(path, Some(12345), None);
+            assert!(given.is_ok(), "run it as root: {given:?}");
         }
+        // The guests, a group that no test runs as.
         #[cfg(windows)]
-        {
-            // The guests, a group that no test runs as.
-            icacls(path, &["/setowner", "*S-1-5-32-546", "/L"]);
-            true
-        }
+        icacls(path, &["/setowner", "*S-1-5-32-546", "/L"]);
     }
 
     fn link(target: &Path, at: &Path) {
@@ -539,13 +573,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn what_belongs_to_another_account_is_told_apart_and_can_be_taken_over() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("folder");
         create_private_dir(&folder).unwrap();
-        if !give_away(&folder) {
-            return;
-        }
+        give_away(&folder);
         assert_eq!(of(&folder), Access::Foreign);
         // On Unix only root could, and nothing that Hoardling makes needs it there.
         #[cfg(windows)]

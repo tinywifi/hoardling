@@ -21,9 +21,10 @@ use windows::Win32::Security::{
     TOKEN_USER, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    GetDriveTypeW, GetVolumeInformationByHandleW, GetVolumePathNameW, READ_CONTROL,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetDriveTypeW, GetFileInformationByHandle, GetVolumeInformationByHandleW,
+    GetVolumePathNameW, READ_CONTROL,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::Win32::System::SystemServices::{
@@ -213,6 +214,22 @@ pub(crate) fn create_closed_file(path: &Path) -> io::Result<File> {
         )?;
         Ok(File::from_raw_handle(file.0))
     }
+}
+
+/// The numbers of the drive and of the file on it. No two files have the same at one time.
+pub(crate) fn number_of(file: &File) -> io::Result<(u32, u32, u32)> {
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open, and `about` outlives the call.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut about)? };
+    let (high, low) = (about.nFileIndexHigh, about.nFileIndexLow);
+    Ok((about.dwVolumeSerialNumber, high, low))
+}
+
+/// Of the link itself, if there is one.
+pub(crate) fn number_at(path: &Path) -> io::Result<(u32, u32, u32)> {
+    let how = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let mut options = OpenOptions::new();
+    number_of(&options.access_mode(0).custom_flags(how.0).open(path)?)
 }
 
 pub(crate) fn who_can_open(path: &Path, links: Links) -> io::Result<Access> {

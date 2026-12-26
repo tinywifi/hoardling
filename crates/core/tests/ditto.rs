@@ -703,6 +703,45 @@ fn refuses_tables_it_does_not_know() {
     }
 }
 
+// A formula in a table can be made to take hours, so none is worked out. These
+// end with an error instead.
+#[test]
+fn formulas_in_the_tables_are_not_worked_out() {
+    for more in [
+        "CREATE TABLE More(a INTEGER CHECK (a > 0)); INSERT INTO More VALUES (0);",
+        "CREATE TABLE More(a INTEGER, b INTEGER AS (a));
+         INSERT INTO More(a) VALUES (-9223372036854775808);
+         PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema SET sql = replace(sql, 'AS (a)', 'AS (abs(a))');",
+        // The kind of a table is not always written in small letters.
+        "CREATE TABLE More(a INTEGER, b INTEGER AS (a));
+         INSERT INTO More(a) VALUES (-9223372036854775808);
+         PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema SET sql = replace(sql, 'AS (a)', 'AS (abs(a))');
+         UPDATE sqlite_schema SET type = 'TABLE' WHERE name = 'More';",
+        // Whoever asks for the columns of this one has the view worked out.
+        "CREATE VIRTUAL TABLE More USING rtree(id, low, high);
+         DROP TABLE More_node;
+         CREATE VIEW More_node AS SELECT abs(-9223372036854775808) AS nodeno, 1 AS data;",
+    ] {
+        let s = Sample::new();
+        s.text("x");
+        s.db.execute_batch(&format!("PRAGMA ignore_check_constraints = ON; {more}"))
+            .unwrap();
+        assert_eq!(s.read().0.len(), 1, "{more}");
+    }
+    for table in ["Main", "Data"] {
+        let s = Sample::new();
+        s.text("x");
+        s.db.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN more INTEGER AS (abs(lID))"
+        ))
+        .unwrap();
+        let refused = ditto::open(&s.path());
+        assert!(matches!(refused, Err(DittoError::UnknownVersion)));
+    }
+}
+
 #[test]
 fn a_database_without_quick_paste_text_still_opens() {
     let s = Sample::new();

@@ -1,5 +1,5 @@
 use crate::Format;
-use crate::store::{Error, Store, count_replaced, format_from, total_size};
+use crate::store::{Error, Store, count_replaced, delete_content, format_from, total_size};
 use rusqlite::params;
 
 const SLOTS: std::ops::RangeInclusive<u8> = 1..=3;
@@ -12,9 +12,7 @@ impl Store {
             return Err(Error::TooLarge);
         }
         let tx = self.begin()?;
-        let replaced = tx
-            .prepare_cached("DELETE FROM buffers WHERE slot = ?1")?
-            .execute([slot])?;
+        let replaced = delete_content(&tx, "buffers WHERE slot", slot.into())?;
         {
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO buffers (slot, name, data) VALUES (?1, ?2, ?3)",

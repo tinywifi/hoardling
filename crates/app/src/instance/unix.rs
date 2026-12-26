@@ -77,16 +77,48 @@ pub fn elevated() -> bool {
     false
 }
 
-/// Beside the lock, unless that is too long for a socket. Then it is in /tmp,
-/// under a name that every start arrives at. The lock stays where it is: were
-/// the system to tidy up /tmp, the next start would otherwise be first too.
+/// Beside the lock, unless that is too long for a socket. Then it is in a folder
+/// for temporary files, under a name that every start arrives at. The lock stays
+/// where it is: were the system to tidy up that folder, the next start would
+/// otherwise be first too.
 fn socket_path(folder: &Path) -> PathBuf {
     let path = folder.join("socket");
     if path.as_os_str().len() < MAX_SOCKET_PATH {
         return path;
     }
     let name = blake3::hash(folder.as_os_str().as_encoded_bytes()).to_hex();
-    format!("/tmp/hoardling-{}-{}/socket", user(), &name[..32]).into()
+    far_socket(own_temporary_folder(), &name[..32])
+}
+
+/// In /tmp another user could take the name first, and Hoardling would not start.
+fn far_socket(own: Option<PathBuf>, name: &str) -> PathBuf {
+    own.map(|own| own.join(format!("hoardling-{name}/socket")))
+        .filter(|path| path.is_absolute() && path.as_os_str().len() < MAX_SOCKET_PATH)
+        .unwrap_or_else(|| format!("/tmp/hoardling-{}-{name}/socket", user()).into())
+}
+
+/// The folder that macOS keeps for this user alone. Asks the system, because
+/// TMPDIR can differ from one start to the next.
+#[cfg(target_os = "macos")]
+fn own_temporary_folder() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut path = vec![0u8; 1024];
+    // SAFETY: the size given is that of `path`.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            path.as_mut_ptr().cast(),
+            path.len(),
+        )
+    };
+    // The length counts the closing zero, and is 0 after an error.
+    path.truncate(len.checked_sub(1)?);
+    Some(std::ffi::OsString::from_vec(path).into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn own_temporary_folder() -> Option<PathBuf> {
+    None
 }
 
 /// Makes a folder that only we can enter, or makes sure that it is one.
@@ -321,12 +353,31 @@ mod tests {
         let folder = client.0.path.parent().unwrap();
         let answer = client.send(&Command::Show);
         let mode = mode(folder);
-        // As a system that tidies up /tmp does.
+        // As a system that tidies up temporary files does.
         fs::remove_dir_all(folder).unwrap();
         running(&dir);
         fs::remove_dir_all(folder).unwrap();
         assert_eq!(answer.unwrap(), Ok("show".into()));
         assert_eq!(mode, 0o700);
         assert!(!folder.starts_with(parent.path()));
+        #[cfg(target_os = "macos")]
+        assert!(!folder.starts_with("/tmp"), "{}", folder.display());
+    }
+
+    #[test]
+    fn a_far_socket_is_in_the_folder_of_the_user_if_it_fits() {
+        let name = "0123456789abcdef".repeat(2);
+        // As long as the one of macOS.
+        let own = format!("/var/folders/zz/{}/T/", "x".repeat(30));
+        let far = |own: &str| far_socket(Some(own.into()), &name);
+        let expected = format!("{own}hoardling-{name}/socket");
+        assert_eq!(far(&own), Path::new(&expected));
+        assert!(expected.len() < MAX_SOCKET_PATH);
+
+        let shared = far_socket(None, &name);
+        assert!(shared.starts_with("/tmp"));
+        assert!(shared.as_os_str().len() < MAX_SOCKET_PATH);
+        assert_eq!(far(&format!("/{}", "x".repeat(60))), shared);
+        assert_eq!(far(""), shared);
     }
 }

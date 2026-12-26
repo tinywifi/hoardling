@@ -166,10 +166,34 @@ pub(super) fn camel_line(line: &str) -> String {
 pub(super) fn slug_line(line: &str) -> String {
     let folded: Vec<String> = words(&line.replace(is_apostrophe, ""))
         .iter()
-        .map(|word| to_ascii(word).to_lowercase())
-        .filter(|word| !word.is_empty())
+        .map(|word| without_latin_accents(word).to_lowercase())
         .collect();
     folded.join("-")
+}
+
+// A letter that plain ASCII cannot write stays, with its marks.
+fn without_latin_accents(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    let mut latin = false;
+    for c in word.nfc() {
+        if c.is_ascii() {
+            out.push(c);
+            latin = true;
+        } else if is_mark(c) {
+            if !latin {
+                out.push(c);
+            }
+        } else {
+            let plain = to_ascii(c.encode_utf8(&mut [0; 4]));
+            latin = !plain.is_empty();
+            if latin {
+                out.push_str(&plain);
+            } else {
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 // Letters with no canonical decomposition, plus punctuation that has a plain twin.
@@ -219,12 +243,9 @@ pub(super) fn to_ascii(input: &str) -> String {
 }
 
 // A line in another alphabet would come back empty or as its digits alone, and be pasted over.
-pub(super) fn keep_letters(
-    input: &str,
-    convert: impl Fn(&str) -> String,
-) -> Result<(), TransformError> {
+pub(super) fn keep_letters(input: &str) -> Result<(), TransformError> {
     let letters = |line: &str| line.chars().any(char::is_alphabetic);
-    match segments(input).position(|(line, _)| letters(line) && !letters(&convert(line))) {
+    match segments(input).position(|(line, _)| letters(line) && !letters(&to_ascii(line))) {
         Some(at) => Err(TransformError::NoAscii { line: at + 1 }),
         None => Ok(()),
     }
@@ -330,6 +351,23 @@ mod tests {
     }
 
     #[test]
+    fn slug_keeps_the_letters_of_every_script() {
+        for (text, slug) in [
+            ("Привет, Мир!", "привет-мир"),
+            ("Йод и ёлка 2024", "йод-и-ёлка-2024"),
+            ("ΟΔΟΣ Αθηνάς", "οδος-αθηνάς"),
+            ("中文 標題", "中文-標題"),
+            ("がぎ テスト", "がぎ-テスト"),
+            ("한국 사람", "한국-사람"),
+            // Typed with separate marks: they stay, except on a Latin letter.
+            ("и\u{306} q\u{301}", "й-q"),
+            ("हिन्दी Crème", "हिन्दी-creme"),
+        ] {
+            assert_eq!(run(Transform::Slug, text), slug, "{text}");
+        }
+    }
+
+    #[test]
     fn ascii_folds_quotes_dashes_and_accents() {
         assert_eq!(
             run(Transform::Ascii, "Café “quoted” – naïve😀 ß…"),
@@ -355,19 +393,17 @@ mod tests {
 
     #[test]
     fn a_line_that_would_lose_every_letter_is_refused() {
-        for t in [Transform::Ascii, Transform::Slug] {
-            for text in [
-                "Привет",
-                "Γειά σου 2024",
-                "ok\n中文\n",
-                "ok\rПривет",
-                "ok\u{2028}Привет",
-            ] {
-                assert!(t.apply(text).is_err(), "{} {text:?}", t.id());
-            }
-            for text in ["", "—", "😀", "Привет, world"] {
-                assert!(t.apply(text).is_ok(), "{} {text}", t.id());
-            }
+        for text in [
+            "Привет",
+            "Γειά σου 2024",
+            "ok\n中文\n",
+            "ok\rПривет",
+            "ok\u{2028}Привет",
+        ] {
+            assert!(Transform::Ascii.apply(text).is_err(), "{text:?}");
+        }
+        for text in ["", "—", "😀", "Привет, world"] {
+            assert!(Transform::Ascii.apply(text).is_ok(), "{text}");
         }
         assert_eq!(
             Transform::Ascii.apply("a\nЖ").unwrap_err().to_string(),

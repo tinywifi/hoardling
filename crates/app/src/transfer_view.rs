@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use hoardling_core::archive::ArchiveError;
 use hoardling_core::{Format, Incoming, Skipped};
 
+use crate::backup_plan::{is_foreign, key_file};
 use crate::lang::Lang;
 
 const ARCHIVE_MAGIC: &[u8] = b"HOARDLNG";
@@ -132,6 +133,11 @@ pub enum Failure {
     SettingsFile,
     TooNew,
     Damaged,
+    /// `hoardling_core::holds_only_ours` says no.
+    Altered,
+    /// Checking the file was given up: `DittoError::TooSlow`, or the SQLite error code
+    /// `OperationInterrupted` from `holds_only_ours`.
+    TooSlow,
     Encrypted,
     DittoEncrypted,
     DittoUnknownVersion,
@@ -177,6 +183,8 @@ impl Failure {
             Failure::SettingsFile => "settings-file",
             Failure::TooNew => "too-new",
             Failure::Damaged => "damaged",
+            Failure::Altered => "altered",
+            Failure::TooSlow => "too-slow",
             Failure::Encrypted => "encrypted",
             Failure::DittoEncrypted => "ditto-encrypted",
             Failure::DittoUnknownVersion => "ditto-version",
@@ -255,6 +263,8 @@ pub fn screen(mut clip: Incoming, other_computers: bool) -> Result<Incoming, Ski
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Ditto,
+    /// Before the first clip is read, it has to pass what `BackupPlan::run` says about `check`, in that
+    /// order and with `Look::Whole`.
     History,
     Export,
 }
@@ -410,8 +420,38 @@ pub struct BackupFile {
     pub path: PathBuf,
     pub made: SystemTime,
     pub size: u64,
-    /// `None` when it does not open as a history of ours.
+    /// `None` when it does not open as a history of ours. If it is `encrypted`, that says only that
+    /// the key of the present history does not fit: on a new computer, and with a backup from before
+    /// the history got another key, the person has to give the password first.
     pub clips: Option<u64>,
+    /// What `backup_plan::is_foreign` says. Such a file is not listed, whatever its name says.
+    pub foreign: bool,
+    /// A key file of our own lies beside it, so restoring needs the password from that time.
+    pub encrypted: bool,
+}
+
+impl BackupFile {
+    /// For each file in the folder that is named `hoardling-backup-<tag>-<number>-<seconds>.db`. The tag
+    /// may be that of another computer, whose backup a person can want on purpose. `made` is the last of
+    /// these numbers, in seconds since 1970, because the date of a file changes when it is copied.
+    ///
+    /// Asks the drive. `check` is the one that `BackupPlan::run` takes, with `Look::Quick`, since a
+    /// backup is read whole when it is restored. It is not called for a file of somebody else.
+    pub fn look(
+        path: PathBuf,
+        made: SystemTime,
+        check: impl Fn(&Path) -> Option<u64>,
+    ) -> io::Result<BackupFile> {
+        let foreign = is_foreign(&path)?;
+        Ok(BackupFile {
+            made,
+            size: path.symlink_metadata()?.len(),
+            clips: if foreign { None } else { check(&path) },
+            foreign,
+            encrypted: matches!(is_foreign(&key_file(&path)), Ok(false)),
+            path,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,15 +464,19 @@ pub struct BackupRow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restore {
-    /// Newest first. Those without a number of clips cannot be restored.
+    /// Newest first. One without a number of clips cannot be restored, but an `encrypted` one needs
+    /// only its password first: `lock::unlock` gives the key, and `check` with that key the number.
     pub rows: Vec<BackupRow>,
     pub proposed: Option<usize>,
-    /// Why that one, or why there is none.
+    /// Why that one, or why there is none, and that files of others were left out.
     pub why: String,
 }
 
 pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Restore {
     let mut files = files;
+    let found = files.len();
+    files.retain(|f| !f.foreign);
+    let left_out = files.len() < found;
     files.sort_by_key(|f| std::cmp::Reverse(f.made));
     let opens = files.iter().position(|f| f.clips.is_some());
     // An empty one is proposed only when no other holds anything.
@@ -454,12 +498,20 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
         (None, Some(_)) if newest != opens => "transfer.restore.newest-with-clips",
         (None, Some(_)) => "transfer.restore.newest",
         (None, None) if files.is_empty() => "transfer.restore.no-backups",
+        (None, None) if files.iter().any(|f| f.encrypted) => {
+            "transfer.restore.none-without-password"
+        }
         (None, None) => "transfer.restore.none-opens",
     };
+    let mut why = lang.say(why, &[]);
+    if left_out {
+        why = format!("{why} {}", lang.say("transfer.restore.foreign", &[]));
+    }
     let rows = files.into_iter().map(|file| BackupRow {
         age: age(lang, file.made, now),
         clips: match file.clips {
             Some(clips) => lang.count("clips", clips, &[]),
+            None if file.encrypted => lang.say("transfer.restore.needs-password", &[]),
             None => lang.say("transfer.restore.unreadable", &[]),
         },
         size: size(lang, file.size),
@@ -468,7 +520,7 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
     Restore {
         rows: rows.collect(),
         proposed: before_loss.or(newest),
-        why: lang.say(why, &[]),
+        why,
     }
 }
 
@@ -632,6 +684,7 @@ mod tests {
     use hoardling_core::{Capture, Origin};
 
     use super::*;
+    use crate::data_folder::tests::give_away;
 
     fn en() -> Lang {
         Lang::new("en", &[])
@@ -985,6 +1038,8 @@ mod tests {
             SettingsFile,
             TooNew,
             Damaged,
+            Altered,
+            TooSlow,
             Encrypted,
             DittoEncrypted,
             DittoUnknownVersion,
@@ -1077,7 +1132,62 @@ mod tests {
             made: now - Duration::from_secs(hours * 3600),
             size: 1_572_864,
             clips,
+            foreign: false,
+            encrypted: false,
         }
+    }
+
+    #[test]
+    fn a_backup_of_another_account_is_neither_listed_nor_proposed() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let theirs = BackupFile {
+            foreign: true,
+            ..backup(2, Some(5000), now)
+        };
+        for (code, told) in [("en", "another account"), ("de", "anderen Konto")] {
+            let lang = Lang::new(code, &[]);
+            let files = vec![backup(1, Some(3), now), theirs.clone()];
+            let list = restore_list(&lang, files, now);
+            assert_eq!((list.rows.len(), list.proposed), (1, Some(0)));
+            assert_eq!(list.rows[0].file, backup(1, Some(3), now));
+            assert!(list.why.contains(told), "{}", list.why);
+            let none = restore_list(&lang, vec![theirs.clone()], now);
+            assert_eq!(none.proposed, None);
+            assert!(none.why.contains(told), "{}", none.why);
+            let all_ours = restore_list(&lang, vec![backup(1, Some(3), now)], now);
+            assert!(!all_ours.why.contains(told), "{}", all_ours.why);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    fn a_file_of_another_account_is_not_even_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hoardling-backup-1.db");
+        std::fs::write(&path, "12345").unwrap();
+        let look = || BackupFile::look(path.clone(), SystemTime::now(), |_| Some(9)).unwrap();
+        let ours = look();
+        assert_eq!((ours.size, ours.clips, ours.foreign), (5, Some(9), false));
+        give_away(&path);
+        let theirs = look();
+        assert_eq!((theirs.clips, theirs.foreign), (None, true));
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    fn a_backup_with_its_key_file_is_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hoardling-backup-1.db");
+        std::fs::write(&path, "").unwrap();
+        std::fs::write(dir.path().join("hoardling-backup-2.db.key"), "").unwrap();
+        let encrypted = || BackupFile::look(path.clone(), SystemTime::now(), |_| None);
+        assert!(!encrypted().unwrap().encrypted);
+        let key = dir.path().join("hoardling-backup-1.db.key");
+        std::fs::write(&key, "").unwrap();
+        assert!(encrypted().unwrap().encrypted);
+        // Anybody could make a plain backup ask for a password with one.
+        give_away(&key);
+        assert!(!encrypted().unwrap().encrypted);
     }
 
     #[test]
@@ -1117,6 +1227,26 @@ mod tests {
         assert_eq!(none.proposed, None);
         assert!(!none.why.is_empty());
         assert!(!restore_list(&en(), Vec::new(), now).why.is_empty());
+    }
+
+    // On a new computer no key of a backup is known, though each one opens with its password.
+    #[test]
+    fn an_encrypted_backup_asks_for_its_password() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let locked = BackupFile {
+            encrypted: true,
+            ..backup(1, None, now)
+        };
+        for (code, word) in [("en", "password"), ("de", "Passwort")] {
+            let lang = Lang::new(code, &[]);
+            let list = restore_list(&lang, vec![locked.clone(), backup(2, None, now)], now);
+            assert_eq!(list.proposed, None);
+            assert!(list.why.contains(word), "{}", list.why);
+            assert!(list.rows[0].clips.contains(word), "{:?}", list.rows[0]);
+            assert!(!list.rows[1].clips.contains(word), "{:?}", list.rows[1]);
+            let damaged = restore_list(&lang, vec![backup(2, None, now)], now);
+            assert!(!damaged.why.contains(word), "{}", damaged.why);
+        }
     }
 
     #[test]

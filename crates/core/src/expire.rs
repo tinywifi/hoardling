@@ -212,7 +212,8 @@ mod tests {
         store.touch(ClipId(3), 6).unwrap();
         store.set_pin(&[ClipId(4)], Some(Pin::Top)).unwrap();
 
-        assert!(!store.remove_over_limits(&doomed).unwrap());
+        // It says that there is more when the machine was too busy for all of it.
+        while store.remove_over_limits(&doomed).unwrap() {}
         let left: Vec<i64> = store
             .recent(10, None)
             .unwrap()
@@ -222,7 +223,7 @@ mod tests {
         assert_eq!(left, [3, 5, 4, 2]);
 
         // The same for a purge, when an undo came first.
-        assert!(!store.remove(&[(5, 100)], "deleted_at < ?2").unwrap());
+        while store.remove(&[(5, 100)], "deleted_at < ?2").unwrap() {}
         assert!(store.row(ClipId(5)).unwrap().is_some());
     }
 
