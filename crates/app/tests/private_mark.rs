@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 
 const HOARDLING: &str = env!("CARGO_BIN_EXE_hoardling");
 
-/// Copies a text, waits until the file `Signal` is gone and adds the mark, or empties the clipboard and puts
-/// both there again. It answers others as long as it runs, like any program with a window.
+/// Copies a text, waits until the file with its name is gone from the folder and adds the mark, or
+/// empties the clipboard and puts both there again. It answers others as long as it runs, like any
+/// program with a window.
 #[cfg(windows)]
 const OTHER_PROGRAM: &str = r#"
-param([string]$Text, [string]$Mark, [string]$Signal, [switch]$Again)
+param([string]$Folder, [string]$Mark, [string]$Text, [switch]$Again)
 $ErrorActionPreference = 'Stop'
+$Signal = Join-Path $Folder $Text
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -67,25 +69,28 @@ if ($Again) { [Other]::Text($Text) }
 $end = (Get-Date).AddSeconds(2)
 while ((Get-Date) -lt $end) { [Other]::Wait() }
 "#;
+/// The same, but it can copy other texts before that one.
 #[cfg(target_os = "macos")]
 const OTHER_PROGRAM: &str = r#"
 ObjC.import('AppKit');
-function run([text, mark, signal, again]) {
+function run([folder, mark, how, ...texts]) {
     const board = $.NSPasteboard.generalPasteboard;
     const put = (value, type) => {
         if (!board.setStringForType(value, type)) throw new Error('not put there');
     };
-    const copy = () => {
+    const copy = (text) => {
         board.clearContents;
         put(text, 'public.utf8-plain-text');
     };
-    copy();
     const files = $.NSFileManager.defaultManager;
     const end = Date.now() + 20000;
-    while (files.fileExistsAtPath(signal) && Date.now() < end) {
-        $.NSThread.sleepForTimeInterval(0.005);
+    for (const text of texts) {
+        copy(text);
+        while (files.fileExistsAtPath(`${folder}/${text}`) && Date.now() < end) {
+            $.NSThread.sleepForTimeInterval(0.005);
+        }
     }
-    if (again) copy();
+    if (how === 'again') copy(texts.at(-1));
     put('', mark);
 }
 "#;
@@ -98,37 +103,44 @@ const MARKS: [(&str, bool, u64); 3] = [
     ("ExcludeClipboardContentFromMonitorProcessing", false, 300),
     ("Clipboard Viewer Ignore", true, 0),
 ];
-/// macOS does not report that a mark was added. It is looked for at the next two polls, and most of
-/// these are only found by the second one. What comes after that, from about 400 ms on, is not seen.
+/// macOS does not report that a mark was added. It is looked for at the next four polls, the last of
+/// which comes 1.0 to 1.4 s after the copy.
 #[cfg(target_os = "macos")]
-const MARKS: [(&str, bool, u64); 4] = [
+const MARKS: [(&str, bool, u64); 5] = [
     ("org.nspasteboard.ConcealedType", false, 0),
-    ("org.nspasteboard.TransientType", false, 200),
-    ("org.nspasteboard.ConcealedType", false, 300),
-    ("org.nspasteboard.ConcealedType", true, 300),
+    ("org.nspasteboard.TransientType", false, 300),
+    ("org.nspasteboard.ConcealedType", false, 380),
+    ("org.nspasteboard.ConcealedType", false, 700),
+    ("org.nspasteboard.ConcealedType", true, 100),
 ];
 
 #[cfg(windows)]
-fn other_program(script: &Path, text: &str, mark: &str, signal: &Path, again: bool) -> Command {
+const SCRIPT: &str = "other.ps1";
+#[cfg(target_os = "macos")]
+const SCRIPT: &str = "other.js";
+
+#[cfg(windows)]
+fn other_program(folder: &Path, texts: &[&str], mark: &str, again: bool) -> Command {
     let mut other = Command::new("powershell");
     other
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File"])
-        .arg(script)
-        .args(["-Text", text, "-Mark", mark, "-Signal"])
-        .arg(signal)
+        .arg(folder.join(SCRIPT))
+        .arg(folder)
+        .arg(mark)
+        .args(texts)
         .args(again.then_some("-Again"));
     other
 }
 
 #[cfg(target_os = "macos")]
-fn other_program(script: &Path, text: &str, mark: &str, signal: &Path, again: bool) -> Command {
+fn other_program(folder: &Path, texts: &[&str], mark: &str, again: bool) -> Command {
     let mut other = Command::new("osascript");
     other
         .args(["-l", "JavaScript"])
-        .arg(script)
-        .args([text, mark])
-        .arg(signal)
-        .args(again.then_some("again"));
+        .arg(folder.join(SCRIPT))
+        .arg(folder)
+        .args([mark, if again { "again" } else { "once" }])
+        .args(texts);
     other
 }
 
@@ -191,24 +203,36 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
     });
     let control = control.expect("it saves nothing");
 
-    let name = if cfg!(windows) {
-        "other.ps1"
-    } else {
-        "other.js"
-    };
-    let script = dir.path().join(name);
-    fs::write(&script, OTHER_PROGRAM).unwrap();
-    let signal = dir.path().join("not yet");
+    fs::write(dir.path().join(SCRIPT), OTHER_PROGRAM).unwrap();
     let is_forgotten = |text: &str, (mark, again, after): (&str, bool, u64)| {
-        fs::write(&signal, "").unwrap();
-        let other = other_program(&script, text, mark, &signal, again).spawn();
+        // An ordinary copy of the same program right before that has to stay. It can go as well where
+        // the number rises with the mark, as on Windows or if the clipboard is emptied for it.
+        let before = format!("before {text}");
+        let has_ordinary = cfg!(target_os = "macos") && !again;
+        let texts = [before.as_str(), text];
+        let texts = &texts[usize::from(!has_ordinary)..];
+        let signal = |text: &str| dir.path().join(text);
+        for text in texts {
+            fs::write(signal(text), "").unwrap();
+        }
+        let other = other_program(dir.path(), texts, mark, again).spawn();
         let mut other = Running(other.unwrap());
+        let mut copied_at = Instant::now();
+        if has_ordinary {
+            assert!(is_soon(30, || listed(&before)), "{before} was not saved");
+            copied_at = Instant::now();
+            fs::remove_file(signal(&before)).unwrap();
+        }
         assert!(is_soon(30, || listed(text)), "{text} was not saved");
         thread::sleep(Duration::from_millis(after));
         let start = Instant::now();
-        fs::remove_file(&signal).unwrap();
+        fs::remove_file(signal(text)).unwrap();
         let is_gone = is_soon(3, || !listed(text));
         println!("{text}: gone {is_gone} after {:?}", start.elapsed());
+        if has_ordinary {
+            println!("the copy before it was {:?} old", start - copied_at);
+            assert!(listed(&before), "{before} is gone, too");
+        }
         assert!(other.0.wait().unwrap().success());
         is_gone
     };
