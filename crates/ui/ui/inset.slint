@@ -37,6 +37,19 @@ component Reversed inherits TextInput {
     changed spans => { root.set-selection-offsets(root.spans[0].start, root.spans[0].end); }
 }
 
+component Picture inherits Rectangle {
+    in property <image> source;
+    border-radius: Theme.radius * Theme.scale;
+    clip: true;
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.source;
+        image-fit: contain;
+        changed source => { }
+    }
+}
+
 export component InsetEntry inherits Rectangle {
     in property <ClipRow> data;
     in property <bool> selected;
@@ -89,11 +102,9 @@ export component InsetEntry inherits Rectangle {
         if !digit && !root.data.pinned: Rectangle {
             x: parent.middle - self.width / 2;
             width: 22 * root.unit;
-            if root.data.kind == PreviewKind.image: Image {
-                source: root.data.thumbnail;
+            if root.data.kind == PreviewKind.image: Picture {
                 height: 14 * root.unit;
-                image-fit: contain;
-                changed source => { }
+                source: root.data.thumbnail;
             }
             if root.data.kind == PreviewKind.colour: Rectangle {
                 width: Theme.body;
@@ -148,13 +159,11 @@ export component InsetEntry inherits Rectangle {
         }
     }
     if root.picture: Rectangle {
-        Image {
+        Picture {
             x: 10 * root.unit;
             width: min(144 * root.unit, parent.width / 2 - 20 * root.unit);
             height: 90 * root.unit;
             source: root.data.thumbnail;
-            image-fit: contain;
-            changed source => { }
         }
         Rectangle {
             x: min(168 * root.unit, parent.width / 2);
@@ -361,7 +370,7 @@ component Action inherits FocusScope {
     in property <bool> current;
     in property <bool> strong;
     in property <length> size: Theme.small;
-    out property <length> natural: words.preferred-width + words.x + 8px * Theme.scale;
+    out property <length> natural: words.preferred-width + words.x + (current ? 12px : 8px) * Theme.scale;
     out property <length> needed: words.preferred-height;
     callback invoked();
     focus-on-click: false;
@@ -387,7 +396,7 @@ component Action inherits FocusScope {
         Symbol { kind: "enter"; stroke: root.ink; }
     }
     binding := Label {
-        x: 4px * Theme.scale;
+        x: (root.current ? 8px : 4px) * Theme.scale;
         width: root.enter ? 23px * Theme.scale : root.key.is-empty ? 0px : self.preferred-width;
         text: root.enter ? "" : root.key;
         color: root.ink;
