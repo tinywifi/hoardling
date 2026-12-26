@@ -235,6 +235,73 @@ choices! {
     Every { Off = "off", Day = "day", Week = "week" }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Accent {
+    #[default]
+    Default,
+    System,
+    Colour(String),
+}
+
+impl Accent {
+    pub const DYES: &[(&str, u32)] = &[
+        ("indigo", 0x203968),
+        ("teal", 0x006c71),
+        ("pine", 0x396744),
+        ("yellow", 0xf7cc46),
+        ("rust", 0xb34929),
+        ("madder", 0xa12639),
+        ("plum", 0x79365e),
+        ("violet", 0x654d97),
+    ];
+
+    fn colour(name: &str) -> Option<u32> {
+        if let Some(hex) = name.strip_prefix('#') {
+            return (hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+                .then(|| u32::from_str_radix(hex, 16).ok())?;
+        }
+        Self::DYES
+            .iter()
+            .find(|(id, _)| *id == name)
+            .map(|(_, rgb)| *rgb)
+    }
+
+    pub fn rgb(&self, system: Option<[u8; 3]>) -> Option<[u8; 3]> {
+        match self {
+            Self::Default => None,
+            Self::System => system,
+            Self::Colour(name) => {
+                let [_, r, g, b] = Self::colour(name)?.to_be_bytes();
+                Some([r, g, b])
+            }
+        }
+    }
+}
+
+impl Stored for Accent {
+    fn value(&self) -> Value {
+        Value::from(match self {
+            Self::Default => "default",
+            Self::System => "system",
+            Self::Colour(name) => name,
+        })
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let found = value.as_str().and_then(|s| match s {
+            "default" => Some(Self::Default),
+            "system" => Some(Self::System),
+            _ => Self::colour(s).map(|_| Self::Colour(s.to_owned())),
+        });
+        take(
+            self,
+            found,
+            problems,
+            format!("{name} must be default, system, a dye name or a colour like #2F6F62"),
+        );
+    }
+}
+
 macro_rules! parts {
     ($(
         $(#[$about:meta])*
@@ -368,6 +435,7 @@ parts! {
         preview_width: u32 = 60,
         fixed_width: bool = false,
         look: Look = Look::Sheet,
+        accent: Accent = Accent::Default,
         theme: Theme = Theme::System,
         /// `None` stands for the built-in colours.
         theme_file: Option<String> = None,
@@ -1279,6 +1347,34 @@ mod tests {
     }
 
     #[test]
+    fn accents_round_trip_and_bad_colours_fall_back_to_default() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "default", "system", "indigo", "teal", "pine", "yellow", "rust", "madder", "plum",
+            "violet", "#2F6f62",
+        ] {
+            write(dir.path(), &format!("accent = \"{name}\"\n"));
+            let loaded = Settings::load(dir.path());
+            assert!(loaded.problem.is_none());
+            assert_eq!(loaded.settings.accent.value().as_str(), Some(name));
+        }
+        for bad in [
+            "true",
+            "\"unknown\"",
+            "\"#fff\"",
+            "\"#+00000\"",
+            "\"#000000ff\"",
+        ] {
+            write(dir.path(), &format!("accent = {bad}\n"));
+            let loaded = Settings::load(dir.path());
+            assert!(loaded.problem.unwrap().contains("accent"));
+            assert_eq!(loaded.settings.accent, Accent::Default);
+        }
+        assert_eq!(Accent::System.rgb(None), None);
+        assert_eq!(Accent::System.rgb(Some([12, 34, 56])), Some([12, 34, 56]));
+    }
+
+    #[test]
     fn the_look_defaults_to_sheet_and_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Settings::default().look, Look::Sheet);
@@ -1959,6 +2055,7 @@ mod tests {
             preview_width: 40,
             fixed_width: true,
             look: Look::Workbench,
+            accent: Accent::Colour("teal".into()),
             theme: Theme::Light,
             theme_file: Some("C:\\themes\\warm \"2\".toml".to_string()),
             language: "pt-BR".to_string(),

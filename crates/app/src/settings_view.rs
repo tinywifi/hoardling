@@ -95,7 +95,7 @@ const LAYOUT: Layout = &[
     (
         "look",
         &[
-            ("colours", &["look", "theme", "theme-file", "language"]),
+            ("colours", &["look", "accent", "theme", "theme-file", "language"]),
             (
                 "clips",
                 &["row-height", "preview-width", "fixed-width", "kept-first"],
@@ -2141,6 +2141,7 @@ mod tests {
             Widget::Number(n) => number(n),
             Widget::Choice { choices, .. } if choices.len() < 2 => return None,
             Widget::Choice { choices, chosen } => choice(choices, *chosen),
+            Widget::Text { .. } if item.entry.id == "accent" => New::Text("teal".into()),
             Widget::Text { text, .. } => New::Text(format!("{text}x")),
             Widget::List { .. } => New::Added("x".to_string()),
             Widget::Table => another_part(item.fields.last()?),

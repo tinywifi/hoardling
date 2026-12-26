@@ -800,6 +800,9 @@ text = "Macht ein Bild in der Vorschau größer oder kleiner."
 [help.look]
 label = "Ansicht"
 text = "Ändert die Anordnung des Fensters. Befehle und Tasten bleiben gleich."
+[help.accent]
+label = "Akzentfarbe"
+text = "Färbt den ausgewählten Clip, Schalter und die wichtigste Schaltfläche. Text bleibt mit jeder Farbe lesbar."
 [help.theme]
 label = "Hell oder dunkel"
 text = "Folgt dem System oder ist immer hell oder immer dunkel."
