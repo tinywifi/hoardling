@@ -674,6 +674,7 @@ fn what_goes_wrong_after_an_answer_brings_our_window_back() {
     assert!(app.view.run_on("paste", &here));
     app.asks("Name?");
     app.fake.block(Blocked::NoTarget);
+    app.type_text("Ada");
     app.press(Key::Return);
     app.says("there is no window to paste into");
 }

@@ -35,6 +35,7 @@ impl Recording {
             address: rules.rules.needs_address(),
             judged: rules.has_patterns(),
             max_bytes: (loaded.settings.max_clip_mb as usize) << 20,
+            private: false,
         };
         Recording {
             rules,

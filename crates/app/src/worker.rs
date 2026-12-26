@@ -7,7 +7,7 @@ use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Found, Query, Row, Source, Store,
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Found, Query, Row, Source, Store,
 };
 use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
