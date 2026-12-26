@@ -29,6 +29,12 @@ for file in crates/sys/tests/*.rs crates/app/tests/{delivery,private_mark,start,
 done
 run desktop "${desktop[@]}" &
 run doc --doc &
+# These need features that the program does not switch on everywhere.
+{
+  cargo test --locked -p hoardling-core --all-features --lib --test bitmap --test ditto -- --test-threads=1 \
+    > "$logs/features.log" 2>&1
+  echo $? > "$logs/features.code"
+} &
 
 # The slowest come first, so that none of them is left over at the end.
 names=$({
@@ -36,7 +42,7 @@ names=$({
   for file in crates/{app,core,sync}/tests/*.rs; do basename "$file" .rs; done
 } | awk '!seen[$0]++')
 for name in $names; do
-  [[ " ${desktop[*]} " == *" $name "* ]] && continue
+  [[ " ${desktop[*]} bitmap ditto " == *" $name "* ]] && continue
   while [ "$(jobs -rp | wc -l)" -ge "$at_once" ]; do sleep 1; done
   run "$name" --test "$name" &
 done
@@ -45,7 +51,7 @@ wait
 result=0
 for log in "$logs"/*.log; do
   name=$(basename "$log" .log)
-  if ! passed "$name" && [ "$name" != desktop ] && [ "$name" != doc ]; then
+  if ! passed "$name" && [[ " desktop doc features " != *" $name "* ]]; then
     failed=$(grep -aoE '^test .* \.\.\. FAILED' "$log" | sed 's/ \.\.\. FAILED//' | tr '\n' ' ')
     run "$name" --test "$name"
     if passed "$name"; then echo "failed only while others ran: $name: $failed"; fi
