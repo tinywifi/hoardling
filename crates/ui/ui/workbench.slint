@@ -15,6 +15,7 @@ export global Workbench {
     in-out property <string> kept-count;
     in-out property <string> all-count;
     in-out property <[string]> orders;
+    in-out property <[ClipRow]> picked;
     in-out property <[BenchAction]> actions: [
         {id: "paste", hint: {label: @tr("Paste")}},
     ];
@@ -93,6 +94,20 @@ component Symbol inherits Rectangle {
     }
 }
 
+component Spot inherits Rectangle {
+    in property <string> number;
+    width: 16px * Theme.scale;
+    height: self.width;
+    background: Theme.match;
+    border-radius: self.width / 2;
+    QuietLabel {
+        text: root.number;
+        color: Theme.on-match;
+        horizontal-alignment: center;
+        font-weight: 600;
+    }
+}
+
 component Join inherits Path {
     in property <bool> above;
     width: Theme.gap + 2px;
@@ -149,15 +164,15 @@ component Entry inherits Rectangle {
             border-width: Theme.stroke;
             border-radius: 2px;
         }
-        if !root.number.is-empty || !root.order.is-empty: Rectangle {
-            background: root.number.is-empty ? Theme.match : transparent;
-            border-radius: self.height / 2;
-            QuietLabel {
-                text: root.number.is-empty ? root.order : root.number;
-                color: root.number.is-empty ? Theme.on-match : root.ink;
-                horizontal-alignment: center;
-                font-weight: 600;
-            }
+        if !root.number.is-empty: QuietLabel {
+            text: root.number;
+            color: root.ink;
+            horizontal-alignment: center;
+            font-weight: 600;
+        }
+        if root.number.is-empty && !root.order.is-empty: Spot {
+            x: 0;
+            number: root.order;
         }
         if root.number.is-empty && root.order.is-empty && !root.photo && !root.swatch: Symbol {
             kind: root.data.pinned ? "kept" : root.code ? "code" :
@@ -530,9 +545,15 @@ component Action inherits Press {
 }
 
 export component WorkbenchPage inherits Rectangle {
+    property <bool> several: Workbench.picked.length > 1;
     property <int> scrolls: Clips.scrolls;
     changed scrolls => {
-        preview-pane.scroll-by(Clips.scroll-pages, Clips.scroll-lines);
+        if root.several {
+            let by = Clips.scroll-pages * (order.height - root.unit) + Clips.scroll-lines * root.unit;
+            order.content-y = (order.content-y - by).clamp(min(0px, order.height - order.content-height), 0px);
+        } else {
+            preview-pane.scroll-by(Clips.scroll-pages, Clips.scroll-lines);
+        }
         Clips.scroll-pages = 0;
         Clips.scroll-lines = 0;
     }
@@ -633,7 +654,7 @@ export component WorkbenchPage inherits Rectangle {
             height: root.unit;
             font-weight: 600;
             font-size: Theme.body + 1px;
-            text: Clips.preview.source;
+            text: root.several ? @tr("{} clips", Workbench.picked.length) : Clips.preview.source;
             changed text => { }
             color: Theme.on-accent;
         }
@@ -642,7 +663,7 @@ export component WorkbenchPage inherits Rectangle {
             y: Theme.inset / 2;
             width: min(parent.width / 3, self.preferred-width);
             height: root.unit;
-            text: Clips.rows[Clips.selected].marked ? "" : Clips.rows[Clips.selected].age + Clips.rows[Clips.selected].age-unit;
+            text: root.several ? "" : Clips.rows[Clips.selected].age + Clips.rows[Clips.selected].age-unit;
             color: Theme.on-accent;
         }
         QuietLabel {
@@ -650,7 +671,7 @@ export component WorkbenchPage inherits Rectangle {
             y: Theme.inset / 2 + root.unit;
             width: parent.width - self.x - Theme.gap;
             height: root.unit;
-            text: Clips.preview.detail;
+            text: root.several ? @tr("In the order you picked them") : Clips.preview.detail;
             changed text => { }
             color: Theme.on-accent;
         }
@@ -663,7 +684,41 @@ export component WorkbenchPage inherits Rectangle {
             border-radius: Theme.row-radius;
             border-width: Workbench.preview-focus ? 2px : 0px;
             border-color: Theme.on-accent;
+            order := ListView {
+                visible: root.several;
+                x: Theme.gap;
+                y: Workbench.preview-focus ? Theme.gap : 0px;
+                width: parent.width - 2 * self.x;
+                height: parent.height - 2 * self.y;
+                accessible-role: list;
+                accessible-label: @tr("In the order you picked them");
+                accessible-item-count: Workbench.picked.length;
+                for item[i] in Workbench.picked: Rectangle {
+                    width: order.width;
+                    height: 2.5 * root.unit;
+                    accessible-role: list-item;
+                    accessible-item-index: i;
+                    accessible-label: item.line;
+                    Spot {
+                        x: 0;
+                        y: 2px;
+                        number: i + 1;
+                    }
+                    Label {
+                        x: root.unit;
+                        y: 0;
+                        width: parent.width - self.x;
+                        height: 2 * root.unit;
+                        max-lines: 2;
+                        wrap: word-wrap;
+                        vertical-alignment: top;
+                        color: Theme.on-accent;
+                        text: item.line;
+                    }
+                }
+            }
             preview-pane := Preview {
+                visible: !root.several;
                 x: Theme.gap;
                 y: Workbench.preview-focus ? Theme.gap : 0px;
                 width: parent.width - self.x - Theme.gap;
@@ -675,7 +730,7 @@ export component WorkbenchPage inherits Rectangle {
                 ground: Theme.accent;
                 hit: Theme.match;
                 hit-ink: Theme.on-match;
-                data: Clips.preview;
+                data: root.several ? {} : Clips.preview;
                 wrap-code(text, matches, columns) => {
                     let wrapped = Clips.wrap-code(text, matches, columns);
                     return wrapped.text.is-empty ? { text: text, matches: matches } : wrapped;
