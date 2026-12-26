@@ -1157,7 +1157,6 @@ one = "{count} byte"
 other = "{count} bytes"
 
 [say.external]
-elevated = "Hoardling runs as administrator and does not open an outside editor. Edit the clip here, or quit Hoardling and start it without administrator rights."
 unsupported = "Only text and PNG images can be edited in another program, and only up to the maximum clip size."
 full = "The disk is full, so the clip was not opened. Free up space, then try again."
 not-private = "The drive cannot keep the file from other accounts, so the clip was not opened. That needs a drive with NTFS on Windows or APFS on macOS."

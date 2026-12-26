@@ -1812,7 +1812,6 @@ one = "{count} Byte"
 other = "{count} Bytes"
 
 [say.external]
-elevated = "Hoardling läuft als Administrator und öffnet keinen externen Editor. Bearbeiten Sie den Clip hier, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
 unsupported = "In einem anderen Programm lassen sich nur Text und PNG-Bilder bearbeiten, und nur bis zur maximalen Clipgröße."
 full = "Der Datenträger ist voll, deshalb wurde der Clip nicht geöffnet. Schaffen Sie Platz und versuchen Sie es erneut."
 not-private = "Das Laufwerk kann die Datei nicht vor anderen Konten schützen, deshalb wurde der Clip nicht geöffnet. Dafür braucht es ein Laufwerk mit NTFS unter Windows oder APFS unter macOS."
