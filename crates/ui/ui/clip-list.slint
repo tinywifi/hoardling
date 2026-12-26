@@ -82,12 +82,14 @@ export component ListView inherits Flickable {
     function show-selection() {
         let last = Clips.rows.length - 1;
         let at = Clips.newest-at-bottom ? last - Clips.selected : Clips.selected;
-        // The rows beside it stay in view too, so that the selection keeps clear of both edges.
-        self.ensure-row-visible(max(at - 1, 0), ScrollBehavior.instant);
-        self.ensure-row-visible(min(at + 1, last), ScrollBehavior.instant);
-        // An expanded row can leave too little room for its neighbours.
-        if self.extra > 0px {
+        // Only the last call counts for rows that are not built yet. They are higher or lower than it
+        // thinks, and a call for a row that seems to be in sight takes back the one before.
+        if self.height < 3 * self.step + self.extra {
             self.ensure-row-visible(at, ScrollBehavior.instant);
+        } else {
+            // The rows beside it stay in view too, so that the selection keeps clear of both edges.
+            self.ensure-row-visible(max(at - 1, 0), ScrollBehavior.instant);
+            self.ensure-row-visible(min(at + 1, last), ScrollBehavior.instant);
         }
         Clips.asked += 1;
     }
