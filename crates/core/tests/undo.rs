@@ -346,7 +346,7 @@ fn a_clip_copied_again_during_a_purge_stays() {
     let last = ids[ids.len() - 1];
     assert_eq!(
         bench.store.add(&text("clip 2 149")).unwrap(),
-        Added::Moved(last)
+        Added::Restored(last)
     );
     bench.purge();
     assert_eq!(bench.list(), ["clip 2 149", "stays"]);
