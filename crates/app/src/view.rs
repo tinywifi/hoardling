@@ -2473,7 +2473,11 @@ impl View {
             window.set_keys(hints);
         }
         let receiver = self.receiver.borrow();
-        clips.set_primary(cues::primary(receiver.as_deref(), &picked, settings, &lang));
+        clips.set_primary(if picked.is_empty() && !window.get_loading() {
+            cues::escape(0, searches, settings, &lang)
+        } else {
+            cues::primary(receiver.as_deref(), &picked, settings, &lang)
+        });
     }
 
     /// The list is for another group from now on, or for all clips again. It starts from its top.

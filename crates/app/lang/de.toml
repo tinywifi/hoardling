@@ -145,6 +145,7 @@ places = "Orte"
 commands = "Befehle"
 actions = "Aktionen"
 clear = "Suche leeren"
+clear-picks = "Auswahl aufheben"
 close = "Schließen"
 
 [say.do-several.paste]

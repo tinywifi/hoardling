@@ -67,21 +67,26 @@ pub fn hints(
     if !picked.is_empty() {
         hints.push(way("actions", readable("Tab")));
     }
-    let does = if searches { "clear" } else { "close" };
-    let clear = translated("clear", &lang.say(&format!("do.{does}"), &[]), keys, lang);
+    let clear = escape(picked.len(), searches, settings, lang);
     if !clear.key.is_empty() {
         // Still draws this one in another place.
-        let id = if look == LookName::Still {
-            does
-        } else {
-            "clear"
-        };
+        let closes = look == LookName::Still && picked.len() < 2 && !searches;
         hints.push(KeyHint {
-            id: id.into(),
+            id: if closes { "close" } else { "clear" }.into(),
             ..clear
         });
     }
     ModelRc::new(VecModel::from(hints))
+}
+
+/// What Esc does. It is also all that is left to do in an empty list.
+pub fn escape(picked: usize, searches: bool, settings: &Settings, lang: &Lang) -> KeyHint {
+    let does = match (picked, searches) {
+        (2.., _) => "do.clear-picks",
+        (_, true) => "do.clear",
+        _ => "do.close",
+    };
+    translated("clear", &lang.say(does, &[]), &settings.keys, lang)
 }
 
 /// What Enter does with the picked clips, with the name of the program that gets them if that is known.

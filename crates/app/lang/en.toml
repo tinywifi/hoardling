@@ -124,6 +124,7 @@ places = "Places"
 commands = "Commands"
 actions = "Actions"
 clear = "Clear search"
+clear-picks = "Clear selection"
 close = "Close"
 
 [say.do-several.paste]

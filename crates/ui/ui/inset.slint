@@ -704,6 +704,8 @@ export component InsetBar inherits Rectangle {
         clicked => { Clips.command("settings"); }
     }
     main := Action {
+        // Enter answers the question then.
+        visible: !Clips.question;
         x: parent.width - self.width - 8 * root.unit;
         // Leave room for input and wrap the long joined action before its destination.
         width: min(self.natural, parent.width - (self.natural > parent.width - 92 * root.unit ? 200 : 72) * root.unit);
