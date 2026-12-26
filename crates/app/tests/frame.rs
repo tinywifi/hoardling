@@ -343,6 +343,9 @@ fn keys_that_write_a_sign_search_and_a_shortcut_does_not() {
         app.press('@');
         let typed = if types { "@" } else { "" };
         assert_eq!(app.window().get_query(), typed, "{held:?}");
+        for key in held {
+            app.release(*key);
+        }
     }
 }
 

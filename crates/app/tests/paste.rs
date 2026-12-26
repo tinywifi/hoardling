@@ -212,6 +212,7 @@ fn the_key_for_plain_text_and_the_number_of_a_row_paste_whatever_enter_does() {
     app.pastes(&["two"]);
     assert_eq!(app.fake.written().len(), 1);
     app.open_again(2);
+    app.release(Key::Shift);
     // On macOS Slint says Control for Cmd.
     app.hold(Key::Control);
     app.press('2');
@@ -779,11 +780,7 @@ fn a_click_with_a_key_held_only_selects() {
     for key in [Key::Shift, Key::Control] {
         app.hold(key);
         app.click(1);
-        let text = key.into();
-        let window = app.window();
-        window
-            .window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
+        app.release(key);
         app.pastes_nothing();
         assert!(app.view.is_open());
         pause();

@@ -240,6 +240,14 @@ impl App {
             .dispatch_event(WindowEvent::KeyPressed { text });
     }
 
+    /// Slint knows the held keys of a thread, so the next app there would still have this one.
+    pub fn release(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        self.window()
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
     pub fn type_text(&self, text: &str) {
         for letter in text.chars() {
             self.press(letter);
