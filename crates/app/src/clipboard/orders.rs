@@ -509,6 +509,10 @@ impl<F: Fn(Done)> Desk<'_, F> {
     }
 
     fn used(&self, clips: &[ClipId]) {
+        // In another history the numbers belong to other clips.
+        if self.gone_on() == Some("other-history") {
+            return;
+        }
         let _ = self.turn.jobs.send(Job::Used(clips.to_vec()));
     }
 
@@ -918,6 +922,16 @@ mod tests {
             assert_eq!(thread.sent(), [pasted("one")]);
             assert_eq!(thread.fake.written(), text("one").formats);
         }
+    }
+
+    #[test]
+    fn a_clip_does_not_count_as_used_in_the_history_that_came_after_it() {
+        let thread = between_two_clips();
+        thread.requests.forget();
+        thread.said();
+        // The history has done its work once it lets go of the other end.
+        thread.requests.stop(false);
+        assert!(thread.used.recv_timeout(PATIENCE).is_err());
     }
 
     #[test]

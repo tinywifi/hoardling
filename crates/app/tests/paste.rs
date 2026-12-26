@@ -782,6 +782,28 @@ fn a_line_ends_when_another_takes_its_place_also_for_a_press_that_waits() {
 }
 
 #[test]
+fn a_paste_under_way_changes_no_order_in_the_next_history() {
+    let app = open(with(|s| s.paste_delay = 700), &["one", "two"]);
+    app.run("paste", &["one"]);
+    app.until("the keys", |app| !app.fake.sent().is_empty());
+    app.view.send(Job::Reopen(Box::new(|| {
+        let mut store = Store::in_memory().unwrap();
+        for (before, text) in [(9000, "older"), (8000, "newer")] {
+            let mut capture = capture(text);
+            capture.at -= before;
+            store.add(&capture).unwrap();
+        }
+        (Some(store), Box::new(|_| {}))
+    })));
+    app.view.on_event(HOTKEY);
+    app.until("the other history", |app| app.lines().len() == 2);
+    for _ in 0..4 {
+        app.wait();
+    }
+    assert_eq!(app.lines(), ["newer", "older"]);
+}
+
+#[test]
 fn another_history_gets_nothing_of_what_was_meant_for_this_one() {
     let settings = with(|s| s.paste_delay = 500);
     let app = open(settings, &["{=ask:Name}", "two", "three"]);
