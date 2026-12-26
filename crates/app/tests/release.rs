@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 struct Counting;
 
@@ -495,5 +496,136 @@ fn a_preview_that_is_there_first_starts_at_its_match_too() {
         assert!(top.is_some_and(|top| top < 200), "{kind:?}: {top:?}");
         window.hide().unwrap();
         window.set_preview(PreviewData::default());
+    }
+}
+
+/// The middle one, in microseconds.
+fn middle(times: &mut [Duration]) -> u128 {
+    times.sort();
+    times[times.len() / 2].as_micros()
+}
+
+// cargo test -p hoardling --test release what_every_look_costs -- --ignored --nocapture
+#[test]
+#[ignore = "prints how long things take, and proves nothing"]
+fn what_every_look_costs() {
+    use hoardling::LookName::{Glide, Inset, Menu, Sheet, Still, Workbench};
+    let _alone = ALONE.lock();
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let looks = [
+        (Sheet, 832, 520),
+        (Menu, 380, 460),
+        (Workbench, 860, 528),
+        (Glide, 680, 580),
+        (Still, 492, 426),
+        (Inset, 380, 368),
+    ];
+    let kind = |n: usize| match n % 3 {
+        0 => PreviewKind::Code,
+        _ => PreviewKind::Prose,
+    };
+    let rows = |found: &[std::ops::Range<usize>]| {
+        let row = |n: usize| ClipRow {
+            id: n.to_string().into(),
+            line: format!("select {n} customers and what they spent").into(),
+            matches: spans("select", found),
+            source: "DBeaver".into(),
+            size: "12 lines".into(),
+            age: n.to_string().into(),
+            age_unit: "m".into(),
+            kind: kind(n),
+            ..Default::default()
+        };
+        ModelRc::new((0..1000).map(row).collect::<VecModel<_>>())
+    };
+    let preview = |n: usize, found: &[std::ops::Range<usize>]| PreviewData {
+        kind: kind(n),
+        source: "DBeaver".into(),
+        detail: "12 lines, 21:40".into(),
+        text: format!("select {n} customers and what they spent\n")
+            .repeat(12)
+            .into(),
+        matches: spans("select", found),
+        ..Default::default()
+    };
+    let mut pixels = vec![Rgb8Pixel::default(); 860 * 580];
+    let mut draw = |width: u32| {
+        update_timers_and_animations();
+        screen.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        });
+    };
+
+    let mut all: [[Vec<Duration>; 4]; 6] = Default::default();
+    let mut memory = [(0, 0); 6];
+    // The round that loads the fonts does not count, and the others take turns, so that a machine that
+    // gets busier meets every look alike.
+    for round in 0..6 {
+        for (at, (look, width, height)) in looks.into_iter().enumerate() {
+            let before = IN_USE.load(Ordering::Relaxed);
+            let mut took: [Vec<Duration>; 4] = Default::default();
+            let start = Instant::now();
+            let window = MainWindow::new().unwrap();
+            window.global::<Theme>().set_look(look);
+            window.on_wrap_code(wrap_code);
+            screen.set_size(PhysicalSize::new(width, height));
+            for opening in 0..3 {
+                let (first, picture) = (rows(&[]), preview(0, &[]));
+                let start = if opening == 0 { start } else { Instant::now() };
+                window.set_rows(first);
+                window.set_selected(0);
+                window.set_preview(picture);
+                window.show().unwrap();
+                let active = WindowEvent::WindowActiveChanged(true);
+                window.window().dispatch_event(active);
+                draw(width);
+                took[opening.min(1)].push(start.elapsed());
+
+                let older = if look == Still { "up" } else { "down" };
+                for n in 1..=40 {
+                    let next = preview(n, &[]);
+                    let start = Instant::now();
+                    window.invoke_run(older.into());
+                    window.set_preview(next);
+                    draw(width);
+                    took[2].push(start.elapsed());
+                }
+                for n in 1..=6 {
+                    let found = 0..n;
+                    let found = std::slice::from_ref(&found);
+                    let (hits, picture) = (rows(found), preview(n, found));
+                    let start = Instant::now();
+                    window.set_query("select"[..n].into());
+                    window.set_rows(hits);
+                    window.set_selected(0);
+                    window.set_preview(picture);
+                    draw(width);
+                    took[3].push(start.elapsed());
+                }
+                memory[at].0 = IN_USE.load(Ordering::Relaxed).saturating_sub(before);
+
+                let away = WindowEvent::WindowActiveChanged(false);
+                window.window().dispatch_event(away);
+                window.hide().unwrap();
+                window.set_rows(ModelRc::default());
+                window.set_preview(PreviewData::default());
+                window.set_query("".into());
+                update_timers_and_animations();
+                memory[at].1 = IN_USE.load(Ordering::Relaxed).saturating_sub(before);
+            }
+            if round > 0 {
+                for (all, took) in all[at].iter_mut().zip(took) {
+                    all.extend(took);
+                }
+            }
+        }
+    }
+    println!("look       new window  opening  one step  one letter  shown  hidden (us, KB)");
+    for (at, (look, ..)) in looks.into_iter().enumerate() {
+        let [new, opening, step, letter] = all[at].each_mut().map(|times| middle(times));
+        let (shown, hidden) = (memory[at].0 / 1000, memory[at].1 / 1000);
+        let look = format!("{look:?}");
+        println!("{look:<10} {new:>10} {opening:>8} {step:>9} {letter:>11} {shown:>6} {hidden:>7}");
     }
 }
