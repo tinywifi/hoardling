@@ -1537,3 +1537,127 @@ resume = "Saves what you copy from now on."
 download = "Checks that it is genuine. Nothing is installed by itself."
 log = "Shows the file log.txt. Next to it lies your whole history."
 copy = "Version, system, states and the last lines of the log, as text."
+
+[say.history]
+no-clip = "No clip is chosen. Choose a clip first."
+undo-off = "Undo is off, so deleted clips cannot be brought back."
+none-waiting = "There are no deleted clips waiting to be removed."
+nothing-to-clear = "There is nothing to clear. Every clip is kept, pinned, in a group or has a hotkey."
+delete-stays = "All other clips stay."
+clear-stays = "Clips that are kept, pinned, in a group or have a hotkey stay."
+no-undo = "This cannot be undone."
+forget-stays = "The clips in the list stay. Backups and exports made earlier still hold the deleted ones."
+group-back = "The deleted group is back."
+nothing-to-undo = "There is nothing to bring back."
+pinned-top-already = "The clip is already pinned to the top."
+pinned-bottom-already = "The clip is already pinned to the bottom."
+not-pinned = "No chosen clip is pinned."
+kept-only-on = "Only kept and pinned clips are shown. Use the command again to see all."
+kept-only-off = "All clips are shown."
+kept-first-on = "Kept clips are listed first."
+kept-first-off = "Kept clips are listed in their usual place."
+expiry-never = "Never"
+expires-now = "Expires now"
+time-empty = "Type a time, such as “3 days” or “2 h”."
+time-unknown = "That is not a time. Type a whole number and a unit, such as “3 days” or “2 h”."
+time-m = "“m” can mean minutes or months. Type “min” for minutes, or use days or weeks."
+time-zero = "The time has to be at least one minute."
+time-long = "That is too far ahead. Use at most 3650 days."
+one-clip = "Choose one clip for this."
+clip-gone = "That clip is not in the history any more."
+paste-moves-up-on = "A pasted clip now moves to the top."
+paste-moves-up-off = "A pasted clip now stays where it is."
+open-on-last = "The window now opens on the clip you used last."
+open-on-newest = "The window now opens on the newest clip."
+cancel = "Cancel"
+delete-for-good = "Delete for good"
+title-to = "Set the title “{title}”"
+title-remove = "Remove the title"
+title-set = "Title saved."
+title-removed = "Title removed."
+original-back = "The original is back."
+no-original = "This clip has no other original: its text was not cleaned."
+
+[say.history.delete-ask]
+one = "Delete {count} clip?"
+other = "Delete {count} clips?"
+
+[say.history.clear-ask]
+one = "Clear the history and delete {count} clip?"
+other = "Clear the history and delete {count} clips?"
+
+[say.history.forget-ask]
+one = "Remove {count} deleted clip from the history file for good? It cannot be brought back."
+other = "Remove {count} deleted clips from the history file for good? They cannot be brought back."
+
+[say.history.deleted-back]
+one = "{count} clip deleted, {key} brings it back."
+other = "{count} clips deleted, {key} brings them back."
+
+[say.history.deleted-command]
+one = "{count} clip deleted, “Undo delete” brings it back."
+other = "{count} clips deleted, “Undo delete” brings them back."
+
+[say.history.deleted]
+one = "{count} clip deleted."
+other = "{count} clips deleted."
+
+[say.history.brought-back]
+one = "{count} clip brought back."
+other = "{count} clips brought back."
+
+[say.history.forgotten]
+one = "{count} deleted clip removed for good."
+other = "{count} deleted clips removed for good."
+
+[say.history.kept]
+one = "{count} clip kept."
+other = "{count} clips kept."
+
+[say.history.unkept]
+one = "{count} clip no longer kept."
+other = "{count} clips no longer kept."
+
+[say.history.pinned-top]
+one = "{count} clip pinned to the top."
+other = "{count} clips pinned to the top."
+
+[say.history.pinned-bottom]
+one = "{count} clip pinned to the bottom."
+other = "{count} clips pinned to the bottom."
+
+[say.history.unpinned]
+one = "{count} clip unpinned, pin it again to hold it in place."
+other = "{count} clips unpinned, pin them again to hold them in place."
+
+[say.history.expiry-after-minutes]
+one = "After {count} minute"
+other = "After {count} minutes"
+
+[say.history.expiry-after-hours]
+one = "After {count} hour"
+other = "After {count} hours"
+
+[say.history.expiry-after-days]
+one = "After {count} day"
+other = "After {count} days"
+
+[say.history.expires-minutes]
+one = "Expires in {count} minute"
+other = "Expires in {count} minutes"
+
+[say.history.expires-hours]
+one = "Expires in {count} hour"
+other = "Expires in {count} hours"
+
+[say.history.expires-days]
+one = "Expires in {count} day"
+other = "Expires in {count} days"
+
+[say.history.expiry-set]
+one = "{count} clip will expire."
+other = "{count} clips will expire."
+
+[say.history.expiry-removed]
+one = "{count} clip no longer expires at a set time."
+other = "{count} clips no longer expire at a set time."

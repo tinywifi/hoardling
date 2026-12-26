@@ -2179,3 +2179,127 @@ resume = "Speichert ab jetzt wieder, was Sie kopieren."
 download = "Prüft, ob sie echt ist. Installiert wird nichts von selbst."
 log = "Zeigt die Datei log.txt. Daneben liegt Ihr ganzer Verlauf."
 copy = "Version, System, Zustände und die letzten Zeilen des Protokolls, als Text."
+
+[say.history]
+no-clip = "Es ist kein Clip ausgewählt. Wählen Sie zuerst einen Clip aus."
+undo-off = "Rückgängig ist ausgeschaltet, deshalb lassen sich gelöschte Clips nicht zurückholen."
+none-waiting = "Es warten keine gelöschten Clips darauf, entfernt zu werden."
+nothing-to-clear = "Es gibt nichts zu leeren. Jeder Clip wird behalten, ist angeheftet, liegt in einer Gruppe oder hat ein Tastenkürzel."
+delete-stays = "Alle anderen Clips bleiben."
+clear-stays = "Clips, die behalten werden, angeheftet sind, in einer Gruppe liegen oder ein Tastenkürzel haben, bleiben."
+no-undo = "Das lässt sich nicht rückgängig machen."
+forget-stays = "Die Clips in der Liste bleiben. Früher erstellte Sicherungen und Exporte enthalten die gelöschten weiterhin."
+group-back = "Die gelöschte Gruppe ist wieder da."
+nothing-to-undo = "Es gibt nichts zurückzuholen."
+pinned-top-already = "Der Clip ist schon oben angeheftet."
+pinned-bottom-already = "Der Clip ist schon unten angeheftet."
+not-pinned = "Keiner der ausgewählten Clips ist angeheftet."
+kept-only-on = "Nur behaltene und angeheftete Clips werden angezeigt. Wählen Sie den Befehl erneut, um alle zu sehen."
+kept-only-off = "Alle Clips werden angezeigt."
+kept-first-on = "Behaltene Clips stehen oben."
+kept-first-off = "Behaltene Clips stehen an ihrem gewohnten Platz."
+expiry-never = "Nie"
+expires-now = "Läuft jetzt ab"
+time-empty = "Geben Sie eine Zeit ein, zum Beispiel „3 Tage“ oder „2 Std“."
+time-unknown = "Das ist keine Zeit. Geben Sie eine ganze Zahl und eine Einheit ein, zum Beispiel „3 Tage“ oder „2 Std“."
+time-m = "„m“ kann Minuten oder Monate bedeuten. Geben Sie „min“ für Minuten ein, oder verwenden Sie Tage oder Wochen."
+time-zero = "Die Zeit muss mindestens eine Minute sein."
+time-long = "Das liegt zu weit in der Zukunft. Verwenden Sie höchstens 3650 Tage."
+one-clip = "Wählen Sie dafür nur einen Clip aus."
+clip-gone = "Dieser Clip ist nicht mehr im Verlauf."
+paste-moves-up-on = "Ein eingefügter Clip rückt jetzt nach oben."
+paste-moves-up-off = "Ein eingefügter Clip bleibt jetzt an seinem Platz."
+open-on-last = "Das Fenster öffnet sich jetzt beim zuletzt verwendeten Clip."
+open-on-newest = "Das Fenster öffnet sich jetzt beim neuesten Clip."
+cancel = "Abbrechen"
+delete-for-good = "Endgültig löschen"
+title-to = "Den Titel „{title}“ setzen"
+title-remove = "Den Titel entfernen"
+title-set = "Titel gespeichert."
+title-removed = "Titel entfernt."
+original-back = "Das Original ist wieder da."
+no-original = "Dieser Clip hat kein anderes Original: Sein Text wurde nicht bereinigt."
+
+[say.history.delete-ask]
+one = "{count} Clip löschen?"
+other = "{count} Clips löschen?"
+
+[say.history.clear-ask]
+one = "Den Verlauf leeren und {count} Clip löschen?"
+other = "Den Verlauf leeren und {count} Clips löschen?"
+
+[say.history.forget-ask]
+one = "{count} gelöschten Clip endgültig aus der Verlaufsdatei entfernen? Er lässt sich nicht zurückholen."
+other = "{count} gelöschte Clips endgültig aus der Verlaufsdatei entfernen? Sie lassen sich nicht zurückholen."
+
+[say.history.deleted-back]
+one = "{count} Clip gelöscht, {key} holt ihn zurück."
+other = "{count} Clips gelöscht, {key} holt sie zurück."
+
+[say.history.deleted-command]
+one = "{count} Clip gelöscht, „Löschen rückgängig machen“ holt ihn zurück."
+other = "{count} Clips gelöscht, „Löschen rückgängig machen“ holt sie zurück."
+
+[say.history.deleted]
+one = "{count} Clip gelöscht."
+other = "{count} Clips gelöscht."
+
+[say.history.brought-back]
+one = "{count} Clip zurückgeholt."
+other = "{count} Clips zurückgeholt."
+
+[say.history.forgotten]
+one = "{count} gelöschter Clip endgültig entfernt."
+other = "{count} gelöschte Clips endgültig entfernt."
+
+[say.history.kept]
+one = "{count} Clip wird behalten."
+other = "{count} Clips werden behalten."
+
+[say.history.unkept]
+one = "{count} Clip wird nicht mehr behalten."
+other = "{count} Clips werden nicht mehr behalten."
+
+[say.history.pinned-top]
+one = "{count} Clip oben angeheftet."
+other = "{count} Clips oben angeheftet."
+
+[say.history.pinned-bottom]
+one = "{count} Clip unten angeheftet."
+other = "{count} Clips unten angeheftet."
+
+[say.history.unpinned]
+one = "{count} Clip gelöst. Heften Sie ihn wieder an, um ihn festzuhalten."
+other = "{count} Clips gelöst. Heften Sie sie wieder an, um sie festzuhalten."
+
+[say.history.expiry-after-minutes]
+one = "Nach {count} Minute"
+other = "Nach {count} Minuten"
+
+[say.history.expiry-after-hours]
+one = "Nach {count} Stunde"
+other = "Nach {count} Stunden"
+
+[say.history.expiry-after-days]
+one = "Nach {count} Tag"
+other = "Nach {count} Tagen"
+
+[say.history.expires-minutes]
+one = "Läuft in {count} Minute ab"
+other = "Läuft in {count} Minuten ab"
+
+[say.history.expires-hours]
+one = "Läuft in {count} Stunde ab"
+other = "Läuft in {count} Stunden ab"
+
+[say.history.expires-days]
+one = "Läuft in {count} Tag ab"
+other = "Läuft in {count} Tagen ab"
+
+[say.history.expiry-set]
+one = "{count} Clip läuft ab."
+other = "{count} Clips laufen ab."
+
+[say.history.expiry-removed]
+one = "{count} Clip läuft nicht mehr zu einer festen Zeit ab."
+other = "{count} Clips laufen nicht mehr zu einer festen Zeit ab."

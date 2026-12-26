@@ -4,364 +4,8 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use hoardling_core::{ClipId, Error, Pin, Row as Clip, Store, UNDO_MS};
-
-/// The sentences, under the keys they get in the `[say]` table of the language files after
-/// `history.`: key, English, German.
-pub const TEXTS: &[(&str, &str, &str)] = &[
-    (
-        "no-clip",
-        "No clip is chosen. Choose a clip first.",
-        "Es ist kein Clip ausgewählt. Wählen Sie zuerst einen Clip aus.",
-    ),
-    (
-        "undo-off",
-        "Undo is off, so deleted clips cannot be brought back.",
-        "Rückgängig ist ausgeschaltet, deshalb lassen sich gelöschte Clips nicht zurückholen.",
-    ),
-    (
-        "none-waiting",
-        "There are no deleted clips waiting to be removed.",
-        "Es warten keine gelöschten Clips darauf, entfernt zu werden.",
-    ),
-    (
-        "nothing-to-clear",
-        "There is nothing to clear. Every clip is kept, pinned, in a group or has a hotkey.",
-        "Es gibt nichts zu leeren. Jeder Clip wird behalten, ist angeheftet, liegt in einer Gruppe oder hat ein Tastenkürzel.",
-    ),
-    (
-        "delete-ask.one",
-        "Delete {count} clip?",
-        "{count} Clip löschen?",
-    ),
-    (
-        "delete-ask.other",
-        "Delete {count} clips?",
-        "{count} Clips löschen?",
-    ),
-    (
-        "delete-stays",
-        "All other clips stay.",
-        "Alle anderen Clips bleiben.",
-    ),
-    (
-        "clear-ask.one",
-        "Clear the history and delete {count} clip?",
-        "Den Verlauf leeren und {count} Clip löschen?",
-    ),
-    (
-        "clear-ask.other",
-        "Clear the history and delete {count} clips?",
-        "Den Verlauf leeren und {count} Clips löschen?",
-    ),
-    (
-        "clear-stays",
-        "Clips that are kept, pinned, in a group or have a hotkey stay.",
-        "Clips, die behalten werden, angeheftet sind, in einer Gruppe liegen oder ein Tastenkürzel haben, bleiben.",
-    ),
-    (
-        "no-undo",
-        "This cannot be undone.",
-        "Das lässt sich nicht rückgängig machen.",
-    ),
-    (
-        "forget-ask.one",
-        "Remove {count} deleted clip from the history file for good? It cannot be brought back.",
-        "{count} gelöschten Clip endgültig aus der Verlaufsdatei entfernen? Er lässt sich nicht zurückholen.",
-    ),
-    (
-        "forget-ask.other",
-        "Remove {count} deleted clips from the history file for good? They cannot be brought back.",
-        "{count} gelöschte Clips endgültig aus der Verlaufsdatei entfernen? Sie lassen sich nicht zurückholen.",
-    ),
-    (
-        "forget-stays",
-        "The clips in the list stay. Backups and exports made earlier still hold the deleted ones.",
-        "Die Clips in der Liste bleiben. Früher erstellte Sicherungen und Exporte enthalten die gelöschten weiterhin.",
-    ),
-    (
-        "deleted-back.one",
-        "{count} clip deleted, {key} brings it back.",
-        "{count} Clip gelöscht, {key} holt ihn zurück.",
-    ),
-    (
-        "deleted-back.other",
-        "{count} clips deleted, {key} brings them back.",
-        "{count} Clips gelöscht, {key} holt sie zurück.",
-    ),
-    (
-        "deleted-command.one",
-        "{count} clip deleted, “Undo delete” brings it back.",
-        "{count} Clip gelöscht, „Löschen rückgängig machen“ holt ihn zurück.",
-    ),
-    (
-        "deleted-command.other",
-        "{count} clips deleted, “Undo delete” brings them back.",
-        "{count} Clips gelöscht, „Löschen rückgängig machen“ holt sie zurück.",
-    ),
-    (
-        "deleted.one",
-        "{count} clip deleted.",
-        "{count} Clip gelöscht.",
-    ),
-    (
-        "deleted.other",
-        "{count} clips deleted.",
-        "{count} Clips gelöscht.",
-    ),
-    (
-        "brought-back.one",
-        "{count} clip brought back.",
-        "{count} Clip zurückgeholt.",
-    ),
-    (
-        "brought-back.other",
-        "{count} clips brought back.",
-        "{count} Clips zurückgeholt.",
-    ),
-    (
-        "group-back",
-        "The deleted group is back.",
-        "Die gelöschte Gruppe ist wieder da.",
-    ),
-    (
-        "nothing-to-undo",
-        "There is nothing to bring back.",
-        "Es gibt nichts zurückzuholen.",
-    ),
-    (
-        "forgotten.one",
-        "{count} deleted clip removed for good.",
-        "{count} gelöschter Clip endgültig entfernt.",
-    ),
-    (
-        "forgotten.other",
-        "{count} deleted clips removed for good.",
-        "{count} gelöschte Clips endgültig entfernt.",
-    ),
-    (
-        "pinned-top-already",
-        "The clip is already pinned to the top.",
-        "Der Clip ist schon oben angeheftet.",
-    ),
-    (
-        "pinned-bottom-already",
-        "The clip is already pinned to the bottom.",
-        "Der Clip ist schon unten angeheftet.",
-    ),
-    (
-        "not-pinned",
-        "No chosen clip is pinned.",
-        "Keiner der ausgewählten Clips ist angeheftet.",
-    ),
-    (
-        "kept.one",
-        "{count} clip kept.",
-        "{count} Clip wird behalten.",
-    ),
-    (
-        "kept.other",
-        "{count} clips kept.",
-        "{count} Clips werden behalten.",
-    ),
-    (
-        "unkept.one",
-        "{count} clip no longer kept.",
-        "{count} Clip wird nicht mehr behalten.",
-    ),
-    (
-        "unkept.other",
-        "{count} clips no longer kept.",
-        "{count} Clips werden nicht mehr behalten.",
-    ),
-    (
-        "pinned-top.one",
-        "{count} clip pinned to the top.",
-        "{count} Clip oben angeheftet.",
-    ),
-    (
-        "pinned-top.other",
-        "{count} clips pinned to the top.",
-        "{count} Clips oben angeheftet.",
-    ),
-    (
-        "pinned-bottom.one",
-        "{count} clip pinned to the bottom.",
-        "{count} Clip unten angeheftet.",
-    ),
-    (
-        "pinned-bottom.other",
-        "{count} clips pinned to the bottom.",
-        "{count} Clips unten angeheftet.",
-    ),
-    (
-        "unpinned.one",
-        "{count} clip unpinned, pin it again to hold it in place.",
-        "{count} Clip gelöst. Heften Sie ihn wieder an, um ihn festzuhalten.",
-    ),
-    (
-        "unpinned.other",
-        "{count} clips unpinned, pin them again to hold them in place.",
-        "{count} Clips gelöst. Heften Sie sie wieder an, um sie festzuhalten.",
-    ),
-    (
-        "kept-only-on",
-        "Only kept and pinned clips are shown. Use the command again to see all.",
-        "Nur behaltene und angeheftete Clips werden angezeigt. Wählen Sie den Befehl erneut, um alle zu sehen.",
-    ),
-    (
-        "kept-only-off",
-        "All clips are shown.",
-        "Alle Clips werden angezeigt.",
-    ),
-    (
-        "kept-first-on",
-        "Kept clips are listed first.",
-        "Behaltene Clips stehen oben.",
-    ),
-    (
-        "kept-first-off",
-        "Kept clips are listed in their usual place.",
-        "Behaltene Clips stehen an ihrem gewohnten Platz.",
-    ),
-    ("expiry-never", "Never", "Nie"),
-    (
-        "expiry-after-minutes.one",
-        "After {count} minute",
-        "Nach {count} Minute",
-    ),
-    (
-        "expiry-after-minutes.other",
-        "After {count} minutes",
-        "Nach {count} Minuten",
-    ),
-    (
-        "expiry-after-hours.one",
-        "After {count} hour",
-        "Nach {count} Stunde",
-    ),
-    (
-        "expiry-after-hours.other",
-        "After {count} hours",
-        "Nach {count} Stunden",
-    ),
-    (
-        "expiry-after-days.one",
-        "After {count} day",
-        "Nach {count} Tag",
-    ),
-    (
-        "expiry-after-days.other",
-        "After {count} days",
-        "Nach {count} Tagen",
-    ),
-    (
-        "expires-minutes.one",
-        "Expires in {count} minute",
-        "Läuft in {count} Minute ab",
-    ),
-    (
-        "expires-minutes.other",
-        "Expires in {count} minutes",
-        "Läuft in {count} Minuten ab",
-    ),
-    (
-        "expires-hours.one",
-        "Expires in {count} hour",
-        "Läuft in {count} Stunde ab",
-    ),
-    (
-        "expires-hours.other",
-        "Expires in {count} hours",
-        "Läuft in {count} Stunden ab",
-    ),
-    (
-        "expires-days.one",
-        "Expires in {count} day",
-        "Läuft in {count} Tag ab",
-    ),
-    (
-        "expires-days.other",
-        "Expires in {count} days",
-        "Läuft in {count} Tagen ab",
-    ),
-    ("expires-now", "Expires now", "Läuft jetzt ab"),
-    (
-        "expiry-set.one",
-        "{count} clip will expire.",
-        "{count} Clip läuft ab.",
-    ),
-    (
-        "expiry-set.other",
-        "{count} clips will expire.",
-        "{count} Clips laufen ab.",
-    ),
-    (
-        "expiry-removed.one",
-        "{count} clip no longer expires at a set time.",
-        "{count} Clip läuft nicht mehr zu einer festen Zeit ab.",
-    ),
-    (
-        "expiry-removed.other",
-        "{count} clips no longer expire at a set time.",
-        "{count} Clips laufen nicht mehr zu einer festen Zeit ab.",
-    ),
-    (
-        "time-empty",
-        "Type a time, such as “3 days” or “2 h”.",
-        "Geben Sie eine Zeit ein, zum Beispiel „3 Tage“ oder „2 Std“.",
-    ),
-    (
-        "time-unknown",
-        "That is not a time. Type a whole number and a unit, such as “3 days” or “2 h”.",
-        "Das ist keine Zeit. Geben Sie eine ganze Zahl und eine Einheit ein, zum Beispiel „3 Tage“ oder „2 Std“.",
-    ),
-    (
-        "time-m",
-        "“m” can mean minutes or months. Type “min” for minutes, or use days or weeks.",
-        "„m“ kann Minuten oder Monate bedeuten. Geben Sie „min“ für Minuten ein, oder verwenden Sie Tage oder Wochen.",
-    ),
-    (
-        "time-zero",
-        "The time has to be at least one minute.",
-        "Die Zeit muss mindestens eine Minute sein.",
-    ),
-    (
-        "time-long",
-        "That is too far ahead. Use at most 3650 days.",
-        "Das liegt zu weit in der Zukunft. Verwenden Sie höchstens 3650 Tage.",
-    ),
-    (
-        "one-clip",
-        "Choose one clip for this.",
-        "Wählen Sie dafür nur einen Clip aus.",
-    ),
-    (
-        "clip-gone",
-        "That clip is not in the history any more.",
-        "Dieser Clip ist nicht mehr im Verlauf.",
-    ),
-    (
-        "paste-moves-up-on",
-        "A pasted clip now moves to the top.",
-        "Ein eingefügter Clip rückt jetzt nach oben.",
-    ),
-    (
-        "paste-moves-up-off",
-        "A pasted clip now stays where it is.",
-        "Ein eingefügter Clip bleibt jetzt an seinem Platz.",
-    ),
-    (
-        "open-on-last",
-        "The window now opens on the clip you used last.",
-        "Das Fenster öffnet sich jetzt beim zuletzt verwendeten Clip.",
-    ),
-    (
-        "open-on-newest",
-        "The window now opens on the newest clip.",
-        "Das Fenster öffnet sich jetzt beim neuesten Clip.",
-    ),
-];
+use crate::lang::Lang;
+use hoardling_core::{ClipId, Error, Pin, Query, Row as Clip, Store, UNDO_MS};
 
 /// A sentence for a person: what `Lang::say` or `Lang::count` takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,7 +17,7 @@ pub struct Say {
 }
 
 impl Say {
-    fn new(key: &'static str) -> Say {
+    pub(crate) fn new(key: &'static str) -> Say {
         Say {
             key,
             count: None,
@@ -388,29 +32,26 @@ impl Say {
         }
     }
 
-    pub fn english(&self) -> String {
-        self.text(|(_, english, _)| english)
+    /// The sentence, from `[say.history]` of the language files.
+    pub fn said(&self, lang: &Lang) -> String {
+        let key = format!("history.{}", self.key);
+        let values: Vec<(&str, &str)> = (self.values.iter())
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        match self.count {
+            Some(count) => lang.count(&key, count, &values),
+            None => lang.say(&key, &values),
+        }
     }
 
-    pub fn german(&self) -> String {
-        self.text(|(_, _, german)| german)
+    #[cfg(test)]
+    fn english(&self) -> String {
+        self.said(&Lang::new("en", &[]))
     }
 
-    fn text(&self, of: fn((&'static str, &'static str, &'static str)) -> &'static str) -> String {
-        let key = match self.count {
-            Some(1) => format!("{}.one", self.key),
-            Some(_) => format!("{}.other", self.key),
-            None => self.key.to_string(),
-        };
-        let found = TEXTS.iter().find(|row| row.0 == key);
-        let mut text = found.map_or(self.key, |row| of(*row)).to_string();
-        if let Some(count) = self.count {
-            text = text.replace("{count}", &count.to_string());
-        }
-        for (name, value) in &self.values {
-            text = text.replace(&format!("{{{name}}}"), value);
-        }
-        text
+    #[cfg(test)]
+    fn german(&self) -> String {
+        self.said(&Lang::new("de", &[]))
     }
 }
 
@@ -557,8 +198,9 @@ impl Change {
             }
             Change::Undo => store.undo_delete()?.map(|n| n as u64),
             Change::Forget { .. } => {
+                let waiting = store.deleted_waiting()?;
                 store.end_undo()?;
-                None
+                Some(waiting)
             }
             Change::Keep { ids, on } => {
                 let there = count(store, ids)?;
@@ -737,7 +379,7 @@ pub fn footer(
             Some(0) => Some(Say::new("group-back")),
             Some(_) => counted("brought-back"),
         },
-        Change::Forget { count } => Some(Say::counted("forgotten", *count)),
+        Change::Forget { count } => Some(Say::counted("forgotten", done.unwrap_or(*count))),
         Change::Keep { on, .. } => counted(if *on { "kept" } else { "unkept" }),
         Change::Pin { pin, .. } => counted(match pin {
             Some(Pin::Top) => "pinned-top",
@@ -904,6 +546,27 @@ pub fn expires(at: i64, now: i64) -> Say {
     }
     let keys = ["expires-minutes", "expires-hours", "expires-days"];
     span(at.abs_diff(now).div_ceil(1000), keys)
+}
+
+/// The list without a search: `page` with the pins at their ends and, with `kept_first`, the kept
+/// clips before the others. If the clip `around` is not among them, the part of the history around it.
+pub fn history(
+    store: &Store,
+    page: Vec<Clip>,
+    limit: u32,
+    kept_first: bool,
+    around: Option<ClipId>,
+) -> Result<Vec<Clip>, Error> {
+    let kept = match Query::parse("is:kept", 0, 0) {
+        Ok(query) if kept_first => store.search(&query, limit)?,
+        _ => Vec::new(),
+    };
+    // shortcut: pins at the bottom follow the first page, move them once the list loads in parts.
+    let rows = listed(&store.pinned()?, &kept, &page);
+    let Some(id) = around.filter(|id| !rows.iter().any(|row| row.id == *id)) else {
+        return Ok(rows);
+    };
+    Ok(show_in_history(store, id)?.map_or(rows, |shown| shown.rows))
 }
 
 /// How many clips `show_in_history` loads on each side, more than a window shows.
@@ -1442,15 +1105,22 @@ mod tests {
 
     #[test]
     fn every_sentence_has_both_languages_and_every_command_a_way() {
-        for (key, english, german) in TEXTS {
-            assert!(!english.is_empty() && !german.is_empty(), "{key}");
-            assert_eq!(
-                english.contains("{count}"),
-                german.contains("{count}"),
-                "{key}"
-            );
-            assert_eq!(english.contains("{key}"), german.contains("{key}"), "{key}");
-        }
+        let keys = |file: &str| -> Vec<String> {
+            let file: toml_edit::DocumentMut = file.parse().unwrap();
+            let history = file["say"]["history"].as_table_like().unwrap();
+            let forms = history
+                .iter()
+                .flat_map(|(key, text)| match text.as_table_like() {
+                    Some(forms) => forms
+                        .iter()
+                        .map(|(form, _)| format!("{key}.{form}"))
+                        .collect(),
+                    None => vec![key.to_string()],
+                });
+            forms.collect()
+        };
+        let english = keys(include_str!("../lang/en.toml"));
+        assert_eq!(english, keys(include_str!("../lang/de.toml")));
         let toggled = |command| done(command, &[], &state());
         assert_eq!(toggled(Command::PasteMovesUp), Change::PasteMovesUp(false));
         assert_eq!(toggled(Command::OpenOn), Change::OpenOnLast(true));
