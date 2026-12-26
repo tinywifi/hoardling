@@ -2,48 +2,7 @@ import { Theme } from "theme.slint";
 import { ListView, ScrollMark } from "list.slint";
 import { Label, QuietLabel, Selection } from "parts.slint";
 import { Knot } from "marks.slint";
-import { ClipRow, Clips, Found, KeyHint, Preview, PreviewKind, Span, WrappedCode } from "clips.slint";
-
-// These fields travel with ClipRow once the looks share a model.
-export struct GlideDetail {
-    title: string,
-    excerpt: string,
-    files: [string],
-    host: string,
-    rank: string,
-    source-matches: [Span],
-}
-
-export global Glide {
-    in property <[GlideDetail]> details;
-    in-out property <bool> previewing;
-    in property <string> kept;
-    in property <KeyHint> primary;
-    in property <[KeyHint]> hints;
-    in property <KeyHint> response;
-    in property <bool> question;
-    in property <bool> confirm-focused;
-    in property <int> focused-hint: -1;
-    callback primary-clicked();
-    callback response-clicked();
-    callback hint-clicked(int);
-    callback actions(int);
-    in property <[string]> places;
-    in property <int> place;
-    callback open-place(int);
-
-    public function handle(command: string) -> bool {
-        if command == "preview" || (root.previewing && command == "clear") {
-            root.previewing = !root.previewing && Clips.rows.length > 0;
-            return true;
-        }
-        if root.previewing && (command == "page-up" || command == "page-down") {
-            Clips.scroll-by(command == "page-up" ? -1 : 1, 0);
-            return true;
-        }
-        return false;
-    }
-}
+import { ClipRow, Clips, Found, KeysGoTo, KeyHint, Preview, PreviewKind, Span, WrappedCode } from "clips.slint";
 
 component Symbol inherits Path {
     in property <string> kind;
@@ -64,7 +23,6 @@ component Symbol inherits Path {
 
 component GlideRow inherits Rectangle {
     in property <ClipRow> data;
-    in property <GlideDetail> details;
     in property <bool> selected;
     in property <string> number;
     callback picked(modifiers: KeyboardModifiers);
@@ -73,7 +31,7 @@ component GlideRow inherits Rectangle {
     property <bool> code: data.kind == PreviewKind.code;
     property <bool> photo: data.kind == PreviewKind.image;
     property <bool> files: data.kind == PreviewKind.files;
-    property <string> digit: !number.is-empty ? number : data.marked ? details.rank : "";
+    property <string> digit: !number.is-empty ? number : data.marked ? data.order : "";
     property <color> ink: selected ? Theme.on-selected : Theme.text;
     property <color> secondary: selected || data.marked ? ink : Theme.quiet;
     property <length> start: (photo && selected && digit.is-empty ? 144px : 42px) * s;
@@ -122,7 +80,7 @@ component GlideRow inherits Rectangle {
         if root.digit.is-empty && !root.photo && root.data.kind != PreviewKind.colour: Symbol {
             x: 10px * root.s;
             y: 10px * root.s;
-            kind: root.code ? "code" : root.files ? "files" : !root.details.host.is-empty ? "link" : "text";
+            kind: root.code ? "code" : root.files ? "files" : !root.data.host.is-empty ? "link" : "text";
             stroke: root.secondary;
         }
         if root.data.matches.length > 0: Found {
@@ -142,9 +100,9 @@ component GlideRow inherits Rectangle {
             y: root.selected && root.photo ? 10px * root.s : 0px;
             width: max(0px, root.room - (more.text.is-empty ? 0px : more.preferred-width + Theme.gap));
             height: 39px * root.s;
-            text: root.selected && !root.details.title.is-empty && root.data.matches.length == 0 ? root.details.title : root.data.line;
+            text: root.data.line;
             font-family: root.code ? Theme.code-font : "";
-            font-size: root.code ? (Glide.places.length > 0 ? 12.5px * root.s : Theme.body) : (root.selected ? 17px : 16px) * root.s;
+            font-size: root.code ? (Clips.places.length > 0 ? 12.5px * root.s : Theme.body) : (root.selected ? 17px : 16px) * root.s;
             font-weight: root.selected && !root.code ? 600 : 400;
             color: root.ink;
             changed text => { }
@@ -161,7 +119,7 @@ component GlideRow inherits Rectangle {
             y: (root.photo ? 44px : 29px) * root.s;
             width: root.room - (!root.digit.is-empty && root.data.kind == PreviewKind.colour ? 30px * root.s : 0px);
             height: (root.photo ? 22px : 48px) * root.s;
-            text: root.photo ? root.data.size : !root.details.host.is-empty ? root.details.host : root.details.excerpt;
+            text: root.photo ? root.data.size : !root.data.host.is-empty ? root.data.host : root.data.second;
             font-family: root.code ? Theme.code-font : "";
             font-size: root.code ? Theme.body : 15px * root.s;
             wrap: word-wrap;
@@ -183,7 +141,7 @@ component GlideRow inherits Rectangle {
             y: 33px * root.s;
             width: root.room;
             height: 40px * root.s;
-            for name[i] in root.details.files: Label {
+            for name[i] in root.data.files: Label {
                 property <length> column: min(142px * root.s, parent.width / 2);
                 x: mod(i, 2) * self.column;
                 y: floor(i / 2) * self.height;
@@ -199,12 +157,12 @@ component GlideRow inherits Rectangle {
             label: @tr("Kept");
             ink: root.secondary;
         }
-        if root.details.source-matches.length > 0: Found {
+        if root.data.source-matches.length > 0: Found {
             x: source.x;
             y: source.y;
             width: source.width;
             height: source.height;
-            spans: root.details.source-matches;
+            spans: root.data.source-matches;
             text: source.text;
             font-size: source.font-size;
             ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : Theme.found;
@@ -236,6 +194,7 @@ component GlideRow inherits Rectangle {
         }
     }
     touch := TouchArea {
+        enabled: !Clips.question;
         property <KeyboardModifiers> held;
         pointer-event(event) => {
             self.held = event.modifiers;
@@ -327,13 +286,12 @@ component History inherits Rectangle {
                 }
             }
             entry := GlideRow {
-                details: Glide.details[index];
                 data: clip;
                 height: root.step + (self.selected ? root.extra : 0px);
                 selected: index == Clips.selected;
                 number: Clips.control-held && Clips.numbered && index >= Clips.first-row && index <= Clips.last-row ? Clips.row-keys[index - Clips.first-row] : "";
                 picked(modifiers) => { Clips.click(index, modifiers); }
-                actions => { Glide.actions(index); }
+                actions => { Clips.open-actions(index); }
 
                 accessible-role: list-item;
                 accessible-label: Clips.label-of(clip);
@@ -341,6 +299,7 @@ component History inherits Rectangle {
                 accessible-item-selectable: true;
                 accessible-item-selected: self.selected || clip.marked;
                 accessible-action-default => {
+                    if Clips.question { return; }
                     // Without the marks of other clips, like a double click.
                     Clips.pick(index, { shift: false });
                     Clips.chosen(index, false);
@@ -426,13 +385,13 @@ export component FullPreview inherits Rectangle {
             x: parent.width - self.width - 90px * Theme.scale;
             width: 100px * Theme.scale;
             horizontal-alignment: right;
-            text: @tr("{} of {}", Clips.selected + 1, Clips.rows.length);
+            text: Clips.preview.position.is-empty ? @tr("{} of {}", Clips.selected + 1, Clips.rows.length) : Clips.preview.position;
         }
         for by[i] in [-1, 1]: Target {
             x: parent.width - (83px - 34px * i) * Theme.scale;
             width: 34px * Theme.scale;
             name: by < 0 ? @tr("Previous clip") : @tr("Next clip");
-            enabled: Clips.selected + by >= 0 && Clips.selected + by < Clips.rows.length;
+            enabled: !Clips.question && Clips.selected + by >= 0 && Clips.selected + by < Clips.rows.length;
             clicked => { Clips.pick(Clips.selected + by, { shift: false }); }
             Symbol {
                 commands: by < 0 ? "M4 13L10 7L16 13" : "M4 7L10 13L16 7";
@@ -442,9 +401,9 @@ export component FullPreview inherits Rectangle {
     }
 }
 
-export component GlidePage inherits Rectangle {
+component Body inherits Rectangle {
     background: Theme.sheet;
-    property <bool> previewing: Glide.previewing && Clips.rows.length > 0;
+    property <bool> previewing: Clips.previewing && Clips.rows.length > 0;
     changed previewing => {
         if !root.previewing {
             Clips.wants-preview = false;
@@ -453,8 +412,6 @@ export component GlidePage inherits Rectangle {
         }
     }
     init => {
-        Clips.search-left = 52px * Theme.scale;
-        Clips.search-right = Theme.gap;
         if !root.previewing {
             Clips.wants-preview = false;
             Clips.preview-width = 0phx;
@@ -463,31 +420,37 @@ export component GlidePage inherits Rectangle {
     }
     if root.previewing: FullPreview { }
     if !root.previewing: HorizontalLayout {
-        if Glide.places.length > 0: Flickable {
+        if Clips.places.length > 0: Flickable {
             width: min(160px * Theme.scale, root.width / 3);
-            content-height: max(self.height, (40px + 39px * Glide.places.length) * Theme.scale);
+            content-height: max(self.height, (40px + 39px * Clips.places.length) * Theme.scale);
             Rectangle {
                 width: parent.width;
                 height: parent.content-height;
                 background: Theme.list;
-                for item[i] in Glide.places: Selection {
+                for item[i] in Clips.places: Selection {
                     x: Theme.gap;
                     width: parent.width - 2 * self.x;
                     height: 39px * Theme.scale;
-                    y: (i > 5 ? 28px : 12px) * Theme.scale + i * self.height;
-                    chosen: i == Glide.place;
+                    y: (item.group ? 28px : 12px) * Theme.scale + i * self.height;
+                    chosen: item.id == Clips.place;
+                    if Clips.keys-go-to == KeysGoTo.places && item.id == Clips.place-marked: Rectangle {
+                        border-width: 2px;
+                        border-color: parent.chosen ? Theme.on-selected : Theme.focus;
+                        border-radius: Theme.row-radius;
+                    }
                     ground: hit.has-hover ? Theme.hover : transparent;
                     Label {
-                        x: 14px * Theme.scale;
+                        x: (14px + item.depth * 8px) * Theme.scale;
                         width: parent.width - 2 * self.x;
                         color: parent.chosen ? Theme.on-selected : Theme.text;
                         font-weight: parent.chosen ? 600 : 400;
                         font-size: 15px * Theme.scale;
-                        text: item;
+                        text: item.number.is-empty ? item.label : item.label + "  " + item.number;
                     }
                     hit := Target {
-                        name: item;
-                        clicked => { Glide.open-place(i); }
+                        name: item.label;
+                        enabled: !Clips.question;
+                        clicked => { Clips.visit(item.id); }
                     }
                 }
             }
@@ -516,6 +479,7 @@ export component GlidePage inherits Rectangle {
 
 // The window supplies the one shared search input between the glass and the buttons.
 export component GlideHeader inherits Rectangle {
+    in property <string> kept-label: @tr("Kept");
     out property <length> search-end: commands.x;
     height: 64px * Theme.scale;
     background: Theme.sheet;
@@ -526,6 +490,7 @@ export component GlideHeader inherits Rectangle {
         stroke: Theme.quiet;
     }
     commands := Target {
+        enabled: !Clips.question;
         x: kept.x - self.width;
         width: min(parent.width / 3, caption.preferred-width + 20px * Theme.scale);
         name: @tr("Commands");
@@ -538,9 +503,10 @@ export component GlideHeader inherits Rectangle {
         }
     }
     kept := Target {
+        enabled: !Clips.question;
         x: settings.x - self.width;
         width: 130px * Theme.scale;
-        name: @tr("Kept");
+        name: root.kept-label;
         clicked => { Clips.command("show-kept"); }
         Knot {
             x: 12px * Theme.scale;
@@ -553,10 +519,11 @@ export component GlideHeader inherits Rectangle {
             width: parent.width - self.x;
             font-size: 15px * Theme.scale;
             color: kept.has-hover ? Theme.focus : Theme.text;
-            text: Glide.kept.is-empty ? kept.name : Glide.kept;
+            text: Clips.kept.is-empty ? kept.name : kept.name + "  " + Clips.kept;
         }
     }
     settings := Target {
+        enabled: !Clips.question;
         x: parent.width - self.width;
         width: 61px * Theme.scale;
         name: Clips.settings.label;
@@ -603,7 +570,7 @@ component Hint inherits Target {
         Label {
             text: root.hint.action;
             font-weight: root.strong ? 600 : 400;
-            color: Glide.question ? Theme.danger : root.strong ? Theme.focus : Theme.quiet;
+            color: Clips.question ? Theme.danger : root.strong ? Theme.focus : Theme.quiet;
             if root.pointed: Rectangle {
                 y: (parent.height + Theme.body) / 2 + 3px;
                 height: Theme.stroke;
@@ -617,7 +584,8 @@ export component GlideFooter inherits Rectangle {
     height: 48px * Theme.scale;
     background: Theme.list;
     property <length> inset: 21px * Theme.scale;
-    property <bool> empty: Clips.rows.length == 0 && !Glide.question;
+    property <KeyHint> primary: Clips.question ? Clips.answers[0] : Clips.primary;
+    property <bool> empty: Clips.rows.length == 0 && !Clips.question;
     in property <int> pointed-hint: -1;
     Rectangle {
         y: 0;
@@ -627,8 +595,11 @@ export component GlideFooter inherits Rectangle {
     action := Target {
         x: parent.width - root.inset - self.width;
         width: min(parent.width * 0.58, verb.preferred-width + 46px * Theme.scale);
-        name: Glide.primary.key + " " + Glide.primary.action;
-        clicked => { Glide.primary-clicked(); }
+        name: root.primary.key + " " + root.primary.action;
+        clicked => {
+            if Clips.question { Clips.answered(0); }
+            else { Clips.command(Clips.primary.id); }
+        }
         Label {
             x: 0;
             width: parent.width - 46px * Theme.scale;
@@ -637,7 +608,7 @@ export component GlideFooter inherits Rectangle {
             horizontal-alignment: right;
             font-size: 15px * Theme.scale;
             font-weight: 600;
-            text: Glide.primary.action;
+            text: root.primary.action;
             color: Theme.focus;
             if action.has-hover: Rectangle {
                 y: (parent.height + Theme.body) / 2 + 3px;
@@ -647,7 +618,7 @@ export component GlideFooter inherits Rectangle {
         }
         verb := Label {
             visible: false;
-            text: Glide.primary.action;
+            text: root.primary.action;
             font-size: 15px * Theme.scale;
             font-weight: 600;
         }
@@ -664,11 +635,11 @@ export component GlideFooter inherits Rectangle {
                 stroke: Theme.on-accent;
             }
             if root.empty: QuietLabel {
-                text: Glide.primary.key;
+                text: root.primary.key;
                 color: Theme.on-accent;
             }
         }
-        if Glide.question && !Glide.confirm-focused: Rectangle {
+        if Clips.question && Clips.answer <= 0: Rectangle {
             x: -8px;
             width: parent.width + 16px;
             border-width: 2px;
@@ -686,25 +657,27 @@ export component GlideFooter inherits Rectangle {
             Label {
                 min-width: 0px;
                 wrap: word-wrap;
-                font-weight: Glide.question ? 600 : 400;
+                font-weight: Clips.question ? 600 : 400;
                 text: Clips.notice;
                 accessible-live-region: polite;
             }
-            if !Glide.response.action.is-empty: Hint {
+            // Cancel already occupies the primary button.
+            for n in max(0, Clips.answers.length - (Clips.question ? 1 : 0)): Hint {
+                property <int> index: n + (Clips.question ? 1 : 0);
                 strong: true;
-                focused: Glide.question && Glide.confirm-focused;
-                hint: Glide.response;
-                clicked => { Glide.response-clicked(); }
+                focused: Clips.answer == self.index;
+                hint: Clips.answers[self.index];
+                clicked => { Clips.answered(self.index); }
             }
         }
         if Clips.notice.is-empty && !root.empty: HorizontalLayout {
             x: 0;
             width: self.preferred-width;
             spacing: 20px * Theme.scale;
-            for item[i] in Glide.hints: Hint {
+            for item[i] in Clips.keys: Hint {
                 pointed: self.has-hover || root.pointed-hint == i;
-                clicked => { Glide.hint-clicked(i); }
-                focused: Glide.focused-hint == i;
+                clicked => { Clips.command(item.id); }
+                focused: Clips.action == i;
                 hint: item;
                 visible: self.x + self.width <= action.x - root.inset - Theme.gap;
             }
@@ -726,4 +699,21 @@ export component GlideFooter inherits Rectangle {
             }
         }
     }
+}
+
+export component GlidePage inherits Rectangle {
+    header := GlideHeader { y: 0; }
+    property <length> left: 52px * Theme.scale;
+    property <length> right: root.width - header.search-end;
+    changed left => { Clips.search-left = root.left; }
+    changed right => { Clips.search-right = root.right; }
+    init => {
+        Clips.search-left = root.left;
+        Clips.search-right = root.right;
+    }
+    Body {
+        y: header.height;
+        height: footer.y - self.y;
+    }
+    footer := GlideFooter { y: parent.height - self.height; }
 }
