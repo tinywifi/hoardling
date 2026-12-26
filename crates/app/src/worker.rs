@@ -363,14 +363,21 @@ impl<F: Fn(Reply)> Worker<F> {
         if self.at_work.is_some() {
             return Err(not_done());
         }
-        self.remove_unwanted();
-        if let Some(store) = &self.store {
-            // The work would find it, and a backup would keep it for good.
-            if !self.unwanted.is_empty() || !self.returned.is_empty() {
+        if let Some(e) = self.remove_unwanted() {
+            // The work would find the private copy, and a backup would keep it for good.
+            if e.is_locked() {
+                // The window has already taken the clips away.
+                (self.reply)(Reply::Changed);
                 return Err("This was not done, because another program locks the history and a copy that was marked as private is still in it. Try it again.".into());
             }
-            let used_at = |one: &Fresh| Some((one.id, store.row(one.id).ok()??.used_at));
-            self.at_closing = self.fresh.iter().filter_map(used_at).collect();
+            // This can last until the next start, and no backup at all would be worse.
+            (self.reply)(still_there(&e));
+        }
+        if let Some(store) = &self.store {
+            let new = self.fresh.iter().map(|one| one.id);
+            let marked = self.unwanted.iter().chain(&self.returned).copied();
+            let used_at = |id| Some((id, store.row(id).ok()??.used_at));
+            self.at_closing = new.chain(marked).filter_map(used_at).collect();
         }
         let store = self.store.take();
         self.undo_ended = store.as_ref().map(Store::undo_ended).or(self.undo_ended);
@@ -642,19 +649,18 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    // They can be passwords, so it goes on for as long as another program locks the history.
-    fn remove_unwanted(&mut self) {
+    // They can be passwords, so it goes on for as long as another program locks the history. Gives
+    // back why it has to try again.
+    fn remove_unwanted(&mut self) -> Option<Error> {
         if self.unwanted.is_empty() && self.returned.is_empty() {
-            return;
+            return None;
         }
-        let Some(store) = &mut self.store else {
-            return;
-        };
+        let store = self.store.as_mut()?;
         let removed = store.try_delete_now(&self.unwanted);
         let removed = removed.and_then(|_| store.try_delete(&self.returned));
         if removed.as_ref().is_err_and(Error::may_pass) {
             self.try_at = Some(Instant::now() + TRY_AGAIN);
-            return;
+            return removed.err();
         }
         if !mem::take(&mut self.unwanted).is_empty() {
             self.tidy.clips_removed(Instant::now());
@@ -664,10 +670,9 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         (self.reply)(match removed {
             Ok(_) => Reply::Changed,
-            Err(e) => Reply::Problem(format!(
-                "A copy that was marked as private could not be removed, so it is still in the history: {e}"
-            )),
+            Err(e) => still_there(&e),
         });
+        None
     }
 
     // Nobody can be told any more.
@@ -808,6 +813,12 @@ fn max_clip_bytes(settings: &Settings) -> u64 {
 
 fn text(e: Error) -> String {
     e.to_string()
+}
+
+fn still_there(e: &Error) -> Reply {
+    Reply::Problem(format!(
+        "A copy that was marked as private could not be removed, so it is still in the history: {e}"
+    ))
 }
 
 fn not_done() -> String {

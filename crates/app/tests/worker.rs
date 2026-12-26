@@ -1030,7 +1030,9 @@ fn work_on_the_history_does_not_begin_while_a_private_clip_is_in_it() {
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     worker.send(marked_by("Vault", start));
     worker.send(Job::Reopen(Box::new(|| panic!("it would find the clip"))));
-    assert!(matches!(worker.next(), Reply::Problem(_)));
+    // The window has taken its clips away for the work.
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("was not done")));
     lock.execute_batch("COMMIT").unwrap();
     assert!(matches!(worker.next(), Reply::Changed));
     let (tell, seen) = mpsc::channel();
@@ -1040,4 +1042,39 @@ fn work_on_the_history_does_not_begin_while_a_private_clip_is_in_it() {
         (Some(store), nothing())
     })));
     assert_eq!(seen.recv_timeout(PATIENCE), Ok(0));
+}
+
+/// Otherwise a disk that fails would stop every backup until the next start.
+#[test]
+fn work_on_the_history_begins_if_only_a_fault_keeps_a_private_clip_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let log = dir.path().join("clips.db-wal");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    let start = Instant::now();
+    worker.send(copy_by(&["Vault"], &[("text/plain", b"secret")], start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    // Only the removal reads the end of the log, and that is missing until the work is done.
+    let needed = "CREATE TABLE lost (x);
+        CREATE TRIGGER needs BEFORE DELETE ON clips BEGIN SELECT x FROM lost; END";
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch(needed).unwrap();
+    let end = fs::metadata(&log).unwrap().len();
+    other.execute_batch("INSERT INTO lost VALUES (1)").unwrap();
+    let whole = fs::read(&log).unwrap();
+    let file = fs::File::options().write(true).open(&log).unwrap();
+    file.set_len(end).unwrap();
+    worker.send(marked_by("Vault", start));
+    worker.send(Job::Reopen(Box::new(move || {
+        fs::write(&log, whole).unwrap();
+        (Some(Store::open(&path).unwrap().store), nothing())
+    })));
+    let said = "could not be removed, so it is still in the history";
+    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains(said)));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    // The work is done, and then the clip is gone after all.
+    for _ in 0..2 {
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    assert!(worker.lines("").is_empty());
 }

@@ -228,6 +228,12 @@ impl Error {
             _ => false,
         }
     }
+
+    /// Whether another program is writing to the file. Unlike the rest of `may_pass` that never
+    /// lasts for long.
+    pub fn is_locked(&self) -> bool {
+        matches!(self, Error::Db(e) if is_locked(e))
+    }
 }
 
 impl fmt::Display for Error {
