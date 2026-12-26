@@ -857,7 +857,7 @@ fn every_list_says_what_it_is_for() {
         let fixture = Fixture::on_this_platform("en", |state| state.pick = pick);
         assert_eq!(fixture.screen().get_title(), title);
         assert_eq!(fixture.frame.global::<Frame>().get_hint(), hint);
-        fixture.button(&named(&enter, "Enter"));
+        fixture.button(&named(enter, "Enter"));
         fixture.press(Key::Return);
         // Either the next step, or what the app was asked for.
         let calls = fixture.calls().join("");
@@ -1197,7 +1197,7 @@ fn double_click_on_delete(language: &str, widths: &[f32], ids: &[i64]) {
     let twice = |fixture: &Fixture, width: f32| {
         fixture.resize(width, 440.0);
         let delete = help::entry("delete-group").unwrap();
-        let line = named(&fixture.lang().label(delete), "Delete");
+        let line = named(fixture.lang().label(delete), "Delete");
         for &id in ids {
             fixture.go_to(id);
             let line = fixture.button(&line);
