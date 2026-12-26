@@ -568,7 +568,7 @@ component Body inherits Rectangle {
     property <length> message: Clips.notice.is-empty ? 0px
         : min(2 * Still.step, max(0px, root.height - root.space - (root.enlarged ? 120px * Theme.scale : Still.open)));
     property <length> group-height: 38px * Theme.scale;
-    property <length> groups: Clips.place == "kept" && !root.enlarged
+    property <length> groups: Clips.places-open && !root.enlarged
         ? min(places.preferred-height, max(0, floor((root.height - root.message - root.space - Still.open) / root.group-height)) * root.group-height) : 0px;
     changed enlarged => { Clips.wants-preview = root.enlarged; }
     init => {
@@ -583,7 +583,7 @@ component Body inherits Rectangle {
             y: 0;
             height: self.preferred-height;
             GroupButton { height: root.group-height; }
-            for place in (Clips.place == "kept" ? Clips.places : []): GroupButton {
+            for place in (Clips.places-open ? Clips.places : []): GroupButton {
                 data: place;
                 visible: place.group;
                 height: place.group ? root.group-height : 0px;
