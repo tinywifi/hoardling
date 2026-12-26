@@ -8,6 +8,7 @@ use hoardling::commands;
 use hoardling::health::{self, Action, NotSaved, Problem};
 use hoardling::instance::Answer;
 use hoardling::log;
+use hoardling::notice_queue::Cause;
 use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view;
@@ -349,7 +350,7 @@ fn closing_frees_the_rows_and_later_the_window() {
         !app.window().get_preview().text.is_empty()
     });
     let window = app.window();
-    app.view.tell("Something.");
+    app.view.tell(Cause::SettingsProblem, "Something.");
     // What is still on its way must not bring anything back.
     app.copy("three");
     app.view.close();
@@ -381,7 +382,7 @@ fn a_window_that_opens_again_is_like_a_new_one() {
     app.type_text("t");
     app.until("the matches", |app| app.lines() == ["three", "two"]);
     app.press(Key::DownArrow);
-    app.view.tell("Something.");
+    app.view.tell(Cause::SettingsProblem, "Something.");
     app.view.close();
     // Not yet the time for it to go, and closing it again starts that time anew.
     i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(50));
@@ -389,7 +390,8 @@ fn a_window_that_opens_again_is_like_a_new_one() {
     let window = app.window();
     assert!(first.upgrade().unwrap().window().is_visible());
     assert_eq!(window.get_query(), "");
-    assert_eq!(window.get_notice(), "");
+    // What lasts is told again.
+    assert_eq!(window.get_notice(), "Something.");
     assert_eq!(window.get_selected(), 0);
     assert_eq!(window.get_rows().row_count(), 0);
     assert_eq!(window.get_keys().row_count(), 0);
@@ -1685,11 +1687,16 @@ fn problems_wait_for_the_window() {
 #[test]
 fn a_problem_that_comes_again_is_told_once() {
     let app = App::new();
-    for text in ["One.", "Two.", "One."] {
-        app.view.tell(text);
+    let told = [
+        (Cause::SettingsProblem, "One."),
+        (Cause::HistoryTrouble, "Two."),
+        (Cause::SettingsProblem, "One."),
+    ];
+    for (cause, text) in told {
+        app.view.tell(cause, text);
     }
     app.view.open();
-    assert_eq!(app.window().get_notice(), "One. Two.");
+    assert_eq!(app.window().get_notice(), "One.");
 }
 
 #[test]

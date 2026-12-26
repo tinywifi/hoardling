@@ -8,6 +8,7 @@ use hoardling::help;
 use hoardling::hotkeys::{Press, record_window};
 use hoardling::keys::Stroke;
 use hoardling::lang::Lang;
+use hoardling::notice_queue::Cause;
 use hoardling::screens::commands::{answer, fitting};
 use hoardling::screens::{Head, News, Page};
 use hoardling::settings::Settings;
@@ -1275,7 +1276,7 @@ fn a_click_on_the_way_back_does_what_escape_does() {
     for screen in SCREENS {
         app.go(screen);
         // There is room for it beside a sentence too, and in the smallest window.
-        app.view.tell("Something happened.");
+        app.view.tell(Cause::SettingsProblem, "Something happened.");
         app.resize(480, 260);
         click(way_back());
         app.arrived(Screen::Clips);

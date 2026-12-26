@@ -6,7 +6,7 @@ use crate::keymap::Keymap;
 use crate::lang::Lang;
 use crate::notice_queue::{Cause, Kind, Notice, NoticeQueue};
 use crate::{Clips, KeyHint, MainWindow, help};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, SystemTime};
 
@@ -119,7 +119,7 @@ impl NoticeView {
         lang: &Lang,
         keys: &Keymap,
         settling: Duration,
-        again: impl FnOnce() + 'static,
+        again: impl FnMut() + 'static,
     ) {
         let now = SystemTime::now();
         let mut queue = self.queue.borrow_mut();

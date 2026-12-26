@@ -485,11 +485,7 @@ fn a_hidden_app_keeps_no_word_of_a_screen_a_question_or_a_notice() {
                 });
                 window.global::<Clips>().set_primary(paste("zq-program"));
             },
-            // As the next opening does, which may go to another program.
-            |view| {
-                let window = view.window().unwrap();
-                window.global::<Clips>().set_primary(paste("Paste"));
-            },
+            |_| {},
         ),
         (
             "a notice",

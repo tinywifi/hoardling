@@ -575,10 +575,9 @@ impl View {
         let problems = health.status().hotkeys.iter();
         problems
             .map(|p| {
-                let command = if p.command == "hotkey" {
-                    "hotkey"
-                } else {
-                    "win-v"
+                let command = match p {
+                    health::Problem::Hotkey(fault) if fault.command == "hotkey" => "hotkey",
+                    _ => "win-v",
                 };
                 (command, format!("{} {}", p.sentence(&lang), p.todo(&lang)))
             })
@@ -902,6 +901,10 @@ impl View {
         window.set_keys(ModelRc::default());
         window.set_query("".into());
         window.set_status("".into());
+        // It names the program that was in front.
+        let keys = &self.loaded.borrow().settings.keys;
+        let primary = cues::primary(None, keys, &self.lang());
+        window.global::<Clips>().set_primary(primary);
         forget_places(&window);
         self.saying.stop();
         self.notices.clear_window(&window);
@@ -2518,7 +2521,10 @@ mod tests {
         for answer in answers {
             answer(&view, Instant::now() - Duration::from_secs(3));
             assert!(!view.is_open());
-            assert!(!view.notice.take().is_empty());
+            view.open();
+            assert!(!view.window().unwrap().get_notice().is_empty());
+            view.end_notice(Cause::NotPasted);
+            view.close();
             answer(&view, Instant::now());
             assert!(view.is_open());
             view.close();

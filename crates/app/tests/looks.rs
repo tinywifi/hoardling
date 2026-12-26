@@ -3,6 +3,7 @@
 mod desk;
 
 use desk::{App, HOTKEY, settle};
+use hoardling::notice_queue::Cause;
 use hoardling::settings::{Look, Settings};
 use hoardling::shape::{self, Side};
 use hoardling::{ClipRow, Clips, KeyHint, KeysGoTo, Place, Theme};
@@ -186,7 +187,7 @@ fn a_sentence_waits_while_a_button_is_down() {
         let button = PointerEventButton::Left;
         app.send(WindowEvent::PointerMoved { position });
         app.send(WindowEvent::PointerPressed { position, button });
-        app.view.tell("Something happened.");
+        app.view.tell(Cause::SettingsProblem, "Something happened.");
         settle();
         assert_eq!(app.window().get_notice(), "", "{look:?}");
         app.send(WindowEvent::PointerReleased { position, button });
