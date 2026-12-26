@@ -1442,6 +1442,9 @@ fn a_backup_that_cannot_be_listed_is_refused() {
     for broken in [
         "UPDATE clips SET preview = CAST(x'ff41' AS TEXT) WHERE id = 7",
         "UPDATE clip_groups SET name = CAST(x'ff41' AS TEXT)",
+        // One wrong bit in the head of a row can do that.
+        "UPDATE clips SET preview = CAST(preview AS BLOB) WHERE id = 7",
+        "UPDATE clip_groups SET name = CAST(name AS BLOB)",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let backup = changed_backup(dir.path(), 50, broken);
@@ -1482,14 +1485,36 @@ fn a_backup_with_an_index_that_misses_clips_is_refused() {
     }
 }
 
-// Slow. SEED and ROUNDS change what it tries.
+// SEED and ROUNDS change what the slow tests try.
+fn setting(name: &str, usual: u64) -> u64 {
+    let set = std::env::var(name).ok();
+    set.and_then(|n| n.parse().ok()).unwrap_or(usual)
+}
+
+#[test]
+#[ignore = "slow, run it in release"]
+fn a_backup_with_one_wrong_bit_can_be_listed_or_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = fs::read(changed_backup(dir.path(), 200, "")).unwrap();
+    let bad = dir.path().join("bad.db");
+    let mut random = Random(setting("SEED", 5));
+    let mut passed = 0;
+    for round in 0..setting("ROUNDS", 6000) {
+        let mut bytes = whole.clone();
+        bytes[random.below(whole.len() as u64) as usize] ^= 1 << random.below(8);
+        fs::write(&bad, bytes).unwrap();
+        if check_backup(&bad, None).is_ok() {
+            passed += 1;
+            let listed = open(&bad).recent(1000, None);
+            assert!(listed.is_ok(), "{round}: {listed:?}");
+        }
+    }
+    println!("{passed} passed the check");
+}
+
 #[test]
 #[ignore = "slow, run it in release"]
 fn a_backup_that_passes_the_check_is_usable() {
-    let setting = |name: &str, usual| {
-        let set = std::env::var(name).ok();
-        set.and_then(|n| n.parse().ok()).unwrap_or(usual)
-    };
     let mut random = Random(setting("SEED", 1));
     let dir = tempfile::tempdir().unwrap();
     let mut store = open(&dir.path().join("clips.db"));

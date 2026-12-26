@@ -548,7 +548,7 @@ fn damage() -> Error {
 }
 
 // One broken letter keeps a whole list from being shown, that of the clips or that
-// of the groups.
+// of the groups. So does one text or number that has turned into raw bytes.
 fn read_texts(conn: &Connection) -> Result<(), Error> {
     let lists: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('clips', 'clip_groups')")?
@@ -557,12 +557,16 @@ fn read_texts(conn: &Connection) -> Result<(), Error> {
     for list in lists {
         let mut all = conn.prepare(&format!("SELECT * FROM {list}"))?;
         let columns = all.column_count();
+        let hash = all.column_index("hash").ok();
         let mut rows = all.query([])?;
         while let Some(row) = rows.next()? {
             for column in 0..columns {
-                if let ValueRef::Text(text) = row.get_ref(column)?
-                    && std::str::from_utf8(text).is_err()
-                {
+                let wrong = match row.get_ref(column)? {
+                    ValueRef::Text(text) => std::str::from_utf8(text).is_err(),
+                    ValueRef::Blob(_) => Some(column) != hash,
+                    _ => false,
+                };
+                if wrong {
                     return Err(damage());
                 }
             }
