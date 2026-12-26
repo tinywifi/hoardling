@@ -1929,8 +1929,16 @@ impl View {
                 self.show_status();
             }
             Reply::Then(call) => call(self),
-            Reply::Problem(cause, text) => self.tell(cause, &sentence(&text)),
-            Reply::PrivateRemoved => self.end_notice(Cause::PrivateNotRemoved),
+            Reply::Problem(cause, text) => {
+                if cause == Cause::PrivateNotRemoved {
+                    self.held.borrow_mut().private_stuck = true;
+                }
+                self.tell(cause, &sentence(&text));
+            }
+            Reply::PrivateRemoved => {
+                self.held.borrow_mut().private_stuck = false;
+                self.end_notice(Cause::PrivateNotRemoved);
+            }
             Reply::NotSaved(why, text) => self.not_saved(why, &text),
             // A locked history says so in the window, for as long as it is locked.
             Reply::NoHistory if self.no_history.get() => {}
@@ -2314,8 +2322,16 @@ impl View {
         self.clicked.set(true);
         self.saying.stop();
         if let (Some(window), Some(rows)) = (self.window(), self.rows()) {
+            // The keys follow from nothing else here, and it takes a while to look them all up.
+            let clips = || {
+                let open = rows.row_data(rows.opened());
+                (rows.picked(), open.map(|row| (row.kind, row.pinned)))
+            };
+            let before = clips();
             self.pick(&window, &rows, usize::try_from(index).unwrap_or(0), held);
-            self.show_keys(&window);
+            if clips() != before {
+                self.show_keys(&window);
+            }
         }
         self.preview();
     }
