@@ -1,12 +1,11 @@
 import { Theme } from "theme.slint";
 import { ListView, ScrollMark } from "list.slint";
 import { Label, QuietLabel } from "parts.slint";
-import { ClipRow, Clips, Found, KeyHint, Preview, PreviewKind, Span, WrappedCode } from "clips.slint";
+import { ClipRow, Clips, Found, KeysGoTo, Preview, PreviewKind, Span, WrappedCode } from "clips.slint";
 import { Knot } from "marks.slint";
 import { Described } from "describe.slint";
 import { TextTools } from "text.slint";
-import { Groups } from "groups.slint";
-import { Commands, PickList } from "commands.slint";
+import { Commands } from "commands.slint";
 
 component Symbol inherits Path {
     in property <string> kind;
@@ -54,10 +53,8 @@ export component InsetEntry inherits Rectangle {
     in property <ClipRow> data;
     in property <bool> selected;
     in property <string> number;
-    in property <string> order;
-    in property <[Span]> source-matches;
     callback picked(KeyboardModifiers);
-    callback menu(KeyboardModifiers);
+    callback menu();
     property <bool> picture: selected && data.kind == PreviewKind.image;
     property <color> ink: selected ? Theme.on-selected : Theme.text;
     property <color> detail: !selected ? Theme.quiet : Theme.hc || Theme.dyed || Theme.file.active ? ink : ink.mix(Theme.selected, 82%);
@@ -87,7 +84,7 @@ export component InsetEntry inherits Rectangle {
             border-width: root.number.is-empty ? Theme.stroke : 0px;
             border-color: root.ink;
             Label {
-                text: root.number.is-empty ? root.order : root.number;
+                text: root.number.is-empty ? root.data.order : root.number;
                 color: root.ink;
                 horizontal-alignment: center;
                 font-weight: 600;
@@ -183,10 +180,10 @@ export component InsetEntry inherits Rectangle {
                 text: root.data.source;
                 color: root.ink;
             }
-            if root.source-matches.length > 0: Reversed {
+            if root.data.source-matches.length > 0: Reversed {
                 width: 100%;
                 height: parent.height / 3;
-                spans: root.source-matches;
+                spans: root.data.source-matches;
                 text: root.data.source;
                 font-size: Theme.body;
             }
@@ -202,7 +199,7 @@ export component InsetEntry inherits Rectangle {
             x: 10 * root.unit;
             y: 0;
             height: 17 * root.unit;
-            text: !root.number.is-empty ? root.number : root.order;
+            text: !root.number.is-empty ? root.number : root.data.order;
             color: root.ink;
             font-size: Theme.small;
         }
@@ -215,19 +212,23 @@ export component InsetEntry inherits Rectangle {
     }
     touch := TouchArea {
         property <KeyboardModifiers> held;
+        property <string> pressed-id;
         pointer-event(event) => {
-            self.held = event.modifiers;
-            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
-                root.menu(event.modifiers);
+            if event.kind == PointerEventKind.down && !Clips.question {
+                self.held = event.modifiers;
+                self.pressed-id = root.data.id;
+                if event.button == PointerEventButton.right { root.menu(); }
             }
         }
-        clicked => { root.picked(self.held); }
+        clicked => {
+            if self.pressed-id == root.data.id && !Clips.question {
+                root.picked(self.held);
+            }
+        }
     }
 }
 
 component History inherits Rectangle {
-    in property <[string]> orders;
-    in property <[Span]> source-matches;
     out property <length> selection-bottom;
     property <length> pad: 6px * Theme.scale;
     property <length> slots: max(0, floor(root.height / Theme.row)) * Theme.row;
@@ -318,16 +319,11 @@ component History inherits Rectangle {
             }
 
             entry := InsetEntry {
-                order: root.orders[index];
-                source-matches: root.source-matches;
                 data: clip;
                 height: Theme.row + (self.selected ? root.extra : 0px);
                 selected: index == Clips.selected;
                 number: Clips.control-held && Clips.numbered && index >= Clips.first-row && index <= Clips.last-row ? Clips.row-keys[index - Clips.first-row] : "";
-                menu(modifiers) => {
-                    if !self.selected { Clips.pick(index, modifiers); }
-                    Clips.command("commands");
-                }
+                menu => { Clips.open-actions(index); }
                 picked(modifiers) => {
                     // Shrinking a picture above the click must not pull the clicked clip up.
                     let lost = index > Clips.selected ? root.extra : 0px;
@@ -430,7 +426,7 @@ component Action inherits FocusScope {
 export component InsetPreview inherits Rectangle {
     background: Theme.sheet;
     pure callback wrap-code(string, [Span], int) -> WrappedCode;
-    in property <string> close-key;
+
     property <int> scrolls: Clips.scrolls;
     changed scrolls => {
         pane.scroll-by(Clips.scroll-pages, Clips.scroll-lines);
@@ -477,16 +473,18 @@ export component InsetPreview inherits Rectangle {
             font-weight: 600;
         }
         age := QuietLabel {
-            x: min(145px * Theme.scale, close.x - self.width - Theme.gap);
+            x: min(145px * Theme.scale, parent.width * 0.50 - 8px * Theme.scale - self.width - Theme.gap);
             width: self.preferred-width;
             text: Clips.rows[Clips.selected].age + Clips.rows[Clips.selected].age-unit;
         }
-        close := Action {
-            x: parent.width - 8px * Theme.scale - self.width;
-            width: min(parent.width * 0.55, self.natural);
-            label: @tr("Close preview");
-            key: root.close-key;
-            invoked => { Clips.command("preview"); }
+        for hint in Clips.keys: Rectangle {
+            if hint.id == "preview": Action {
+                x: parent.width - 8px * Theme.scale - self.width;
+                width: min(parent.width * 0.50, self.natural);
+                label: @tr("Close preview");
+                key: hint.key;
+                invoked => { Clips.command(hint.id); }
+            }
         }
         Rectangle {
             y: parent.height - self.height;
@@ -497,25 +495,14 @@ export component InsetPreview inherits Rectangle {
     }
 }
 
-export component InsetPage inherits Rectangle {
-    in property <bool> full;
-    in property <string> preview-key;
-    in property <[string]> orders;
-    in property <[Span]> source-matches;
-    in property <bool> places;
-    in property <bool> actions;
-    in property <string> heading: @tr("kept");
-    in property <[KeyHint]> answers;
-    in property <bool> question;
-    in property <int> answer;
-    callback answered(int);
-    callback back();
+export component InsetBody inherits Rectangle {
+    property <bool> full: Clips.previewing;
+    property <bool> places: !full && !actions && Clips.places-open;
+    property <bool> actions: !full && Clips.keys-go-to == KeysGoTo.actions;
     property <length> pad: 6px * Theme.scale;
     background: Theme.sheet;
     init => {
         Clips.wants-preview = root.full;
-        Clips.search-left = 38px * Theme.scale;
-        Clips.search-right = Theme.gap;
     }
     changed full => {
         Clips.wants-preview = root.full;
@@ -527,7 +514,7 @@ export component InsetPage inherits Rectangle {
         Label {
             x: 16px * Theme.scale;
             width: exit.x - self.x;
-            text: root.heading;
+            text: Clips.kept.is-empty ? @tr("Kept") : @tr("Kept {}", Clips.kept);
             font-weight: 600;
         }
         exit := Action {
@@ -535,15 +522,16 @@ export component InsetPage inherits Rectangle {
             x: parent.width - self.width - 8px * Theme.scale;
             key: @tr("Esc");
             label: @tr("Back to clips");
-            invoked => { root.back(); }
+            invoked => {
+                Clips.keys-go-to = KeysGoTo.clips;
+                Clips.visit("all");
+            }
         }
     }
     history := History {
         visible: !root.full && !root.actions;
         y: root.pad + (root.places ? Theme.row : 0px);
         height: root.places ? min(3, Clips.rows.length) * Theme.row : parent.height - 2 * root.pad;
-        orders: root.orders;
-        source-matches: root.source-matches;
     }
     if root.places: Rectangle {
         y: history.y + history.height + root.pad;
@@ -555,16 +543,41 @@ export component InsetPage inherits Rectangle {
             text: @tr("Groups");
             font-weight: 600;
         }
-        PickList {
+        groups := ListView {
             y: Theme.row;
-            height: parent.height - self.y;
-            rows: Groups.rows;
-            name: Groups.name;
-            deepest: Groups.deepest;
-            marked: Clips.selected >= 0 ? -1 : Groups.marked;
-            keys: Groups.keys;
-            picked(row) => { Groups.go-to(row); Groups.chosen(Groups.rows[row].id); }
-            chosen(row) => { Groups.chosen(Groups.rows[row].id); }
+            height: max(0px, parent.height - self.y);
+            accessible-role: list;
+            accessible-label: @tr("Groups");
+            for place[i] in Clips.places: choice := Rectangle {
+                width: groups.width;
+                height: place.group || place.id == "all" ? Theme.row : 0px;
+                visible: self.height > 0px;
+                property <bool> marked: Clips.keys-go-to == KeysGoTo.places && place.id == Clips.place-marked;
+                changed marked => {
+                    if self.marked { groups.ensure-row-visible(i, ScrollBehavior.instant); }
+                }
+                accessible-role: list-item;
+                accessible-label: place.label;
+                accessible-item-selected: place.id == Clips.place;
+                accessible-action-default => { Clips.visit(place.id); }
+                Rectangle {
+                    width: parent.width - 2 * root.pad;
+                    border-radius: Theme.row-radius * Theme.scale;
+                    background: choice.marked ? Theme.selected : mouse.has-hover ? Theme.hover : transparent;
+                    Label {
+                        x: (32px + 10px * place.depth) * Theme.scale;
+                        width: max(0px, total.x - self.x - Theme.gap);
+                        text: place.label;
+                        color: choice.marked ? Theme.on-selected : Theme.text;
+                    }
+                    total := QuietLabel {
+                        x: parent.width - 10px * Theme.scale - self.width;
+                        text: place.number;
+                        color: choice.marked ? Theme.on-selected : Theme.quiet;
+                    }
+                    mouse := TouchArea { clicked => { Clips.visit(place.id); } }
+                }
+            }
         }
     }
     if root.actions: actions-list := ListView {
@@ -573,31 +586,32 @@ export component InsetPage inherits Rectangle {
         width: parent.width - 2 * root.pad;
         height: parent.height - 2 * root.pad;
         accessible-role: list;
-        accessible-label: Commands.name;
-        accessible-item-count: Commands.rows.length;
-        property <int> keys: Commands.keys;
-        changed keys => { self.ensure-row-visible(Commands.marked, ScrollBehavior.instant); }
-        for item[i] in Commands.rows: option := Rectangle {
+        accessible-label: @tr("Actions");
+        accessible-item-count: Clips.keys.length;
+        property <int> marked: Clips.action;
+        init => { if self.marked >= 0 { self.ensure-row-visible(self.marked, ScrollBehavior.instant); } }
+        changed marked => { if self.marked >= 0 { self.ensure-row-visible(self.marked, ScrollBehavior.instant); } }
+        for item[i] in Clips.keys: option := Rectangle {
             width: actions-list.width;
             // A warning about sending a message must survive even when the label is long.
-            height: Theme.row * (item.beside.is-empty ? 1 : 2);
-            property <bool> active: i == Commands.marked;
+            height: Theme.row * (item.id == "paste-enter" ? 2 : 1);
+            property <bool> active: i == Clips.action;
             property <length> inset: 10px * Theme.scale;
             background: active ? Theme.selected : click.has-hover ? Theme.hover : transparent;
             border-radius: Theme.row-radius * Theme.scale;
             accessible-role: list-item;
-            accessible-label: item.spoken.is-empty ? item.label + " " + item.beside : item.spoken;
+            accessible-label: item.action + " " + item.description;
             accessible-item-index: i;
             accessible-item-selected: active;
-            accessible-action-default => { Commands.chosen(item.id); }
+            accessible-action-default => { Clips.command(item.id); }
             key := QuietLabel {
                 x: parent.width - option.inset - self.width;
                 y: 0;
                 height: Theme.row;
-                text: item.note;
+                text: item.key;
                 color: option.active ? Theme.on-selected : Theme.quiet;
             }
-            for hit in item.hits: Rectangle {
+            for hit in i < Commands.rows.length && Commands.rows[i].label == item.action ? Commands.rows[i].hits : []: Rectangle {
                 x: name.x + upto.preferred-width - part.preferred-width;
                 y: (Theme.row - self.height) / 2;
                 width: min(part.preferred-width, max(0px, name.x + name.width - self.x));
@@ -612,28 +626,27 @@ export component InsetPage inherits Rectangle {
                 y: 0;
                 height: Theme.row;
                 width: max(0px, key.x - self.x - Theme.gap);
-                text: item.label;
+                text: item.action;
                 color: option.active ? Theme.on-selected : Theme.text;
             }
-            if !item.beside.is-empty: QuietLabel {
+            if item.id == "paste-enter": QuietLabel {
                 x: option.inset;
                 width: parent.width - 2 * self.x;
                 y: Theme.row;
                 height: Theme.row;
-                text: item.beside;
+                text: item.description;
                 color: option.active ? Theme.on-selected : Theme.quiet;
             }
             click := TouchArea {
-                clicked => { Commands.go-to(i); Commands.chosen(item.id); }
+                clicked => { Clips.command(item.id); }
             }
         }
     }
-    if root.actions && Commands.rows.length == 0: Label {
+    if root.actions && Clips.keys.length == 0: Label {
         horizontal-alignment: center;
-        text: Commands.nothing;
+        text: @tr("No matches");
     }
     if root.full: InsetPreview {
-        close-key: root.preview-key;
         wrap-code(text, matches, columns) => { return Clips.wrap-code(text, matches, columns); }
     }
     if !root.full && !root.places && !root.actions && !Clips.nothing.is-empty: Rectangle {
@@ -653,7 +666,7 @@ export component InsetPage inherits Rectangle {
             font-size: Theme.body;
         }
     }
-    if root.question: TouchArea { }
+    if Clips.question: TouchArea { }
     if !Clips.notice.is-empty: notice := Rectangle {
         property <length> edge: 16px * Theme.scale;
         height: min(parent.height - 2 * root.pad, max(2, ceil(message.preferred-height / Theme.row) + 1) * Theme.row);
@@ -679,14 +692,14 @@ export component InsetPage inherits Rectangle {
             width: parent.width - 2 * self.x;
             spacing: Theme.double-gap;
             alignment: start;
-            for option[i] in root.answers: Action {
+            for option[i] in Clips.answers: Action {
                 width: self.natural;
                 key: option.key;
                 label: option.action;
-                strong: !root.question;
-                current: root.question && root.answer == i;
-                ink: root.question && i > 0 ? Theme.danger : Theme.text;
-                invoked => { root.answered(i); }
+                strong: !Clips.question;
+                current: Clips.question && Clips.answer == i;
+                ink: Clips.question && i > 0 ? Theme.danger : Theme.text;
+                invoked => { Clips.answered(i); }
             }
         }
     }
@@ -713,31 +726,31 @@ component Tool inherits Described {
 
 // The window keeps its one TextInput above the space from field-x to field-end.
 export component InsetBar inherits Rectangle {
-    in property <KeyHint> action: Clips.keys[0];
-    in property <bool> primary: Clips.rows.length > 0;
-    in property <bool> question;
+    property <bool> primary: !Clips.question && Clips.primary.id != "clear" && Clips.rows.length > 0;
     in property <bool> composing;
     in property <string> query: TextTools.typed;
-    in property <string> count: root.query.is-empty ? "" : Clips.count;
     in property <string> hint: @tr("Search clips");
     in property <string> short-hint: @tr("Search");
-    callback invoked();
     property <length> unit: 1px * Theme.scale;
     property <length> room: main.x - 4 * unit;
     property <length> target: room < 174 * unit ? 28 * unit : 32 * unit;
-    property <bool> tools: !question && room >= field-x + 2 * target + (query.is-empty ? 4 : 36) * unit + total.width;
+    property <bool> tools: !Clips.question && room >= field-x + 2 * target + (query.is-empty ? 4 : 36) * unit + total.width;
     property <length> tools-x: min(max(128 * unit, field-x + 42 * unit + total.width), room - 2 * target);
     out property <length> field-x: 38 * unit;
     out property <length> field-end: (tools ? tools-x : room) - total.width;
     out property <length> extra: max(0, ceil((main.needed - 40 * unit) / Theme.row)) * Theme.row;
     background: Theme.list;
+    property <length> right-gap: self.width - field-end;
+    init => { Clips.search-left = field-x; Clips.search-right = right-gap; }
+    changed field-x => { Clips.search-left = field-x; }
+    changed right-gap => { Clips.search-right = right-gap; }
 
-    if !root.question: Tool {
+    Tool {
         x: 6 * root.unit;
         width: 32 * root.unit;
         kind: "search";
         help: { label: @tr("Actions") };
-        clicked => { Clips.command("commands"); }
+        clicked => { if !Clips.question { Clips.open-actions(Clips.selected); } }
     }
     if root.query.is-empty && !root.composing: Rectangle {
         x: root.field-x + 3 * root.unit;
@@ -757,8 +770,8 @@ export component InsetBar inherits Rectangle {
     }
     total := QuietLabel {
         x: root.field-end;
-        width: root.count.is-empty ? 0px : min(self.preferred-width + 10 * root.unit, max(0px, root.room - root.field-x - 40 * root.unit));
-        text: root.count;
+        width: self.text.is-empty ? 0px : min(self.preferred-width + 10 * root.unit, max(0px, root.room - root.field-x - 40 * root.unit));
+        text: Clips.count;
         horizontal-alignment: right;
     }
     if root.tools: Tool {
@@ -766,7 +779,10 @@ export component InsetBar inherits Rectangle {
         width: root.target;
         kind: "places";
         help: { label: @tr("Places") };
-        clicked => { Clips.command("open-group"); }
+        clicked => {
+            Clips.visit("kept");
+            Clips.keys-go-to = KeysGoTo.places;
+        }
     }
     if root.tools: Tool {
         x: root.tools-x + root.target;
@@ -779,11 +795,19 @@ export component InsetBar inherits Rectangle {
         x: parent.width - self.width - 8 * root.unit;
         // Leave room for input and wrap the long joined action before its destination.
         width: min(self.natural, parent.width - (self.natural > parent.width - 92 * root.unit ? 200 : 72) * root.unit);
-        label: root.action.action;
-        key: root.action.key;
+        label: Clips.primary.action;
+        key: Clips.primary.key;
         primary: root.primary;
         size: Theme.body;
         ink: root.primary ? (Theme.hc ? Theme.accent : Theme.focus) : Theme.quiet;
-        invoked => { root.invoked(); }
+        invoked => { Clips.command(Clips.primary.id); }
+    }
+}
+
+export component InsetPage inherits Rectangle {
+    InsetBody { y: 0; height: bar.y; }
+    bar := InsetBar {
+        y: parent.height - self.height;
+        height: 40px * Theme.scale + self.extra;
     }
 }
