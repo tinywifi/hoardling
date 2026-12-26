@@ -2889,15 +2889,20 @@ fn the_mark_is_in_view_wherever_it_goes_by_itself() {
     // The group around the deleted one is marked, which was scrolled away.
     show(&fixture.frame, &fixture.state, Pick::Open, None);
     scroll(-4000.0);
-    let rows = fixture.built();
     let id = |row: &ElementHandle| {
         let label = row.accessible_label().unwrap();
         let name = label.split(", ").next().unwrap().to_string();
         name.trim_start_matches("Project ").parse::<i64>().unwrap()
     };
-    let last = rows[3..13].iter().find(|row| id(row) % 10 == 0).unwrap();
-    let last = id(last);
-    fixture.click(rows.iter().find(|row| id(row) == last).unwrap());
+    let is_well_in_view = |row: &ElementHandle| (100.0..250.0).contains(&area_of(row).y);
+    let last = (0..10).find_map(|_| {
+        scroll(-90.0);
+        let mut rows = fixture.built().into_iter();
+        rows.find(|row| id(row) % 10 == 0 && is_well_in_view(row))
+    });
+    let last = last.unwrap();
+    fixture.click(&last);
+    let last = id(&last);
     scroll(-900.0);
     fixture.press(Key::Delete);
     fixture.press(Key::Return);
@@ -2912,9 +2917,9 @@ fn a_click_leaves_the_list_where_it_is() {
     // The one below it is cut, and would be brought into view by a key.
     let place = |row: &ElementHandle| area_of(row).y;
     let rows = fixture.built();
-    let last = rows.iter().rfind(|row| place(row) + 28.0 <= 408.0).unwrap();
+    let last = rows.iter().rfind(|row| place(row) + 36.0 <= 408.0).unwrap();
     let (label, before) = (last.accessible_label(), place(last));
-    assert!(before > 408.0 - 56.0, "{before}");
+    assert!(before > 408.0 - 72.0, "{before}");
     fixture.click(last);
     let marked = fixture.selected();
     assert_eq!((marked.accessible_label(), place(&marked)), (label, before));

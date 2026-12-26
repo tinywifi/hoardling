@@ -221,6 +221,8 @@ fn the_first_enter_after_the_hotkey_pastes_also_after_a_screen() {
 #[test]
 fn a_hotkey_pastes_nothing_because_of_an_older_enter() {
     let settings_button = |app: &App| {
+        app.go(Screen::Commands);
+        pause();
         app.press(Key::Tab);
         app.strike("Enter", Key::Return);
         app.view.close();

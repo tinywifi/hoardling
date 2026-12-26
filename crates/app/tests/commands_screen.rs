@@ -191,6 +191,7 @@ impl Fixture {
         frame.show().unwrap();
         let fixture = Self { frame, list, calls };
         fixture.send(WindowEvent::WindowActiveChanged(true));
+        fixture.resize(720.0, 440.0);
         fixture
     }
 
@@ -443,6 +444,8 @@ fn what_matches_by_its_label_comes_first() {
 #[test]
 fn the_letters_that_were_typed_are_marked() {
     let fixture = Fixture::new();
+    // The first size of the sheet has room for the whole label.
+    fixture.resize(832.0, 520.0);
     fixture.type_text(">text plain");
     let row = fixture.row("paste-plain");
     let hits: Vec<_> = row.hits.iter().map(|hit| (hit.upto, hit.text)).collect();
@@ -765,7 +768,7 @@ fn everything_finds_room_in_the_smallest_window() {
     // One step, or less where the end comes first.
     let after = bottom();
     assert!(
-        after == before - 56.0 || (after < before && after <= end),
+        after == before - 72.0 || (after < before && after <= end),
         "{before} {after}"
     );
     fixture.press(Key::F7);
