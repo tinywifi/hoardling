@@ -492,8 +492,13 @@ fn a_login_entry_that_could_not_be_written_is_said_with_the_reason() {
 fn an_end_that_cut_off_work_is_said_at_the_next_start() {
     let app = app(Settings::default());
     let line = format!("2026-12-26T06:00:00Z history: {ENDED_EARLY}\n");
-    fs::write(app.dir.path().join("log.txt"), line).unwrap();
+    let log = app.dir.path().join("log.txt");
+    fs::write(&log, line).unwrap();
+    hoardling::log::keep_in(app.dir.path());
     app.view.on_start(None, None, SystemTime::now());
+    // The start after this one stays quiet.
+    let log = fs::read_to_string(log).unwrap();
+    assert!(log.contains("The start after it has said so."), "{log}");
     assert!(!app.view.is_open());
     app.view.open();
     let said = "The last copies and changes from then may be missing.";
