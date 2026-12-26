@@ -421,7 +421,7 @@ impl Rescue {
                 clip.kind(),
                 &clip.preview(),
             )? {
-                Added::New(id) | Added::Moved(id) => id.0,
+                Added::New(id) | Added::Moved(id) | Added::Restored(id) => id.0,
                 Added::TooLarge => return Ok(false),
             },
         };

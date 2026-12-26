@@ -12,6 +12,9 @@ impl Store {
     /// Takes the clips out of every list and search. For `UNDO_MS` they stay in
     /// the file and `undo_delete` brings them back.
     pub fn delete(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
         let (tx, step) = self.begin_delete()?;
         let mut deleted = 0;
         {
@@ -40,17 +43,6 @@ impl Store {
         Ok(deleted)
     }
 
-    /// Whether `clear_history` has run since the last call. A copy from before it that is not in the
-    /// history yet must not get there any more.
-    pub fn take_cleared(&mut self) -> bool {
-        std::mem::take(&mut self.cleared)
-    }
-
-    /// How many clips there are, without the deleted ones.
-    pub fn clips(&self) -> Result<u64, Error> {
-        self.count("clips WHERE deleted_at IS NULL")
-    }
-
     /// The same without an undo, also for what was deleted before. This is for a
     /// history that has to be gone when Hoardling quits. The copy from before an
     /// update goes as with `forget_deleted`, the clips themselves with
@@ -77,6 +69,17 @@ impl Store {
         let removed = copies.iter().map(|copy| before_update::remove(&copy.path));
         // One that is stuck does not keep the others.
         Ok(removed.fold(Ok(()), std::io::Result::and)?)
+    }
+
+    /// Whether `clear_history` has run since the last call. A copy from before it that is not in the
+    /// history yet must not get there any more.
+    pub fn take_cleared(&mut self) -> bool {
+        std::mem::take(&mut self.cleared)
+    }
+
+    /// How many clips there are, without the deleted ones.
+    pub fn clips(&self) -> Result<u64, Error> {
+        self.count("clips WHERE deleted_at IS NULL")
     }
 
     /// How many clips `clear_history` would delete.

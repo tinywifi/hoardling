@@ -48,6 +48,7 @@ pub use clock::{double_click_time, utc_offset_minutes};
 pub use fake::{Target, start};
 #[cfg(target_os = "macos")]
 pub use macos::{paste::Target, platform::start};
+pub use origin::may_be_same_program;
 #[cfg(windows)]
 pub use windows::{paste::Target, platform::start};
 
@@ -179,6 +180,9 @@ pub trait Clipboard: Send {
     /// `want` stands for `Rules::before_reading`. It is asked before any data is, for
     /// every app that can have made the copy, and it can be asked again. The address
     /// of the page is only known afterwards, so `Copied` still has to be judged.
+    ///
+    /// It also hears of a copy that is marked private, with `Source::private` and
+    /// without a title or an address. Its answer does not count then.
     fn read(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields)
     -> Result<Option<Copied>, Error>;
     /// `read` for the end of the session, when the main thread waits for it. On macOS nothing
@@ -190,6 +194,22 @@ pub trait Clipboard: Send {
         with: Fields,
     ) -> Result<Option<Copied>, Error> {
         self.read(want, with)
+    }
+    /// Whether the program that copies may still be about to put more there, so that it is better
+    /// to wait a moment before reading. In doubt it says yes.
+    fn may_be_unfinished(&self) -> bool {
+        true
+    }
+    /// The number before and after, if nothing has happened to the copy but that its program has
+    /// delivered what it had only promised, or has ended. The system tells that like a new copy.
+    fn delivered(&self) -> Option<(i64, i64)> {
+        None
+    }
+    /// The first number that is known to be about what is there now. It goes further back than
+    /// `delivered`, but a change that a program has made to its copy in place can be missed. A mark
+    /// as private is not.
+    fn same_since(&self) -> i64 {
+        self.number()
     }
     /// Without any formats it empties the clipboard.
     fn write(&self, formats: &[Format]) -> Result<(), Error>;

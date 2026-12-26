@@ -37,7 +37,7 @@ fn a_folder_with_other_files_is_left_alone() {
     let dir = open_folder("holiday.jpg");
     let (output, said) = hoardling(dir.path(), &["list"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(said.contains("holds other files"), "{said}");
+    assert!(said.contains("not running"), "{said}");
 
     // Setup sends this one, and it has to work with any folder.
     let (output, said) = hoardling(dir.path(), &["quit"]);
@@ -46,18 +46,24 @@ fn a_folder_with_other_files_is_left_alone() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
+// This one and the next would open a window on a Mac.
+#[cfg(target_os = "linux")]
 #[test]
-fn a_folder_that_was_open_is_told_once() {
+fn only_a_start_closes_an_open_folder_and_tells_it_once() {
     let dir = open_folder("hoardling.db");
-    let (output, said) = hoardling(dir.path(), &["hide"]);
-    assert_eq!(output.status.code(), Some(0));
+    for (command, code) in [("hide", 0), ("list", 1), ("pause", 1)] {
+        let (output, said) = hoardling(dir.path(), &[command]);
+        assert_eq!(output.status.code(), Some(code), "{command}");
+        assert!(!said.contains("other accounts"), "{said}");
+        assert_eq!(mode(dir.path()), 0o755);
+    }
+    let (_, said) = hoardling(dir.path(), &["--hidden"]);
     assert!(said.contains("open to other accounts"), "{said}");
     assert_eq!(mode(dir.path()), 0o700);
-    let (_, said) = hoardling(dir.path(), &["hide"]);
-    assert_eq!(said, "");
+    let (_, said) = hoardling(dir.path(), &["--hidden"]);
+    assert!(!said.contains("other accounts"), "{said}");
 }
 
-// It would open a window on a Mac.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_restarted_copy_uses_the_folder_it_was_given() {

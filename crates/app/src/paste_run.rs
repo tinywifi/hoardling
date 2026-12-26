@@ -1469,7 +1469,7 @@ mod desktop_tests {
             origin: Origin::default(),
         };
         match store.add(&capture).unwrap() {
-            Added::New(id) | Added::Moved(id) => id,
+            Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
             Added::TooLarge => panic!("too large"),
         }
     }
