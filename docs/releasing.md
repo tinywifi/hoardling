@@ -366,8 +366,8 @@ program. It fails if a dependency is under a licence that is not on its list. Th
 Rust standard library has a fixed entry, `packaging/licences/rust-std.txt`. Check
 it when a new Rust version changes what the library is built from. SQLCipher has one too,
 `packaging/licences/SQLCipher.txt`, because cargo counts its source as a build tool.
-Slint's royalty-free licence also asks for a visible credit in the app or on the
-download page.
+Slint's royalty-free licence asks for its badge on the page with the downloads. The
+draft has it at the end of its notes, so leave it there.
 
 ## Icon
 

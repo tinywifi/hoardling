@@ -204,6 +204,7 @@ jobs:
             echo "::error::there is already a release or a draft for $GITHUB_REF_NAME. Delete the draft and run this job again, or take a new version number."
             exit 1
           fi
+          # The licence of Slint asks for the badge on the page with the downloads.
           page="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/installing.md"
           cat > notes.md <<EOF
           (What is new. The owner writes this before publishing.)
@@ -218,5 +219,7 @@ jobs:
           | macOS 11 or later, Apple silicon or Intel | \`Hoardling-$VERSION-macos.dmg\` |
 
           Hoardling has no paid certificate, so Windows and macOS warn you before its first start. [Installing Hoardling]($page) says which click goes on, how to check a download and how to remove Hoardling again.
+
+          [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
           EOF
           gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag --title "Hoardling $VERSION" --notes-file notes.md
