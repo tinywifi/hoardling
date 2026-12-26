@@ -1028,8 +1028,7 @@ mod tests {
             server.listen(|| false, echo).unwrap();
             Ok(true)
         };
-        let asked = |_: &[&str]| Ok(Some(Box::new(ended) as Ended));
-        let (first, prompt) = make_way(server, place, asked, SOON);
+        let (first, prompt) = make_way(server, place, |_| Ok(Some(Box::new(ended))), SOON);
         assert_eq!(prompt, Prompt::Ended);
         assert_eq!(ends_with(first), Some(Ok(b"start".into())));
     }

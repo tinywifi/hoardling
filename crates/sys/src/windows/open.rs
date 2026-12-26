@@ -21,7 +21,7 @@ pub fn downloads() -> Result<PathBuf, Error> {
         let path = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None);
         let path = path.map_err(|e| Error::Os(format!("cannot find the downloads: {e}")))?;
         let folder = OsString::from_wide(path.as_wide());
-        CoTaskMemFree(Some(path.0.cast()));
+        CoTaskMemFree(Some(path.0.cast_const().cast()));
         Ok(folder.into())
     }
 }
