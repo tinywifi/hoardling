@@ -1332,6 +1332,70 @@ fn the_search_field_leads_into_the_list() {
     assert_ne!(fixture.key("global/command/buffer-copy:2"), "");
 }
 
+/// Runs a command on the clip on top.
+fn run_in_the_clips(fixture: &Fixture, id: &str) {
+    fixture.leave();
+    fixture.app.select(0);
+    assert!(fixture.app.view.run(id, false), "{id}");
+}
+
+#[test]
+fn a_clip_gets_its_hotkey_from_the_list_of_clips() {
+    let fixture = Fixture::new();
+    // One that has a hotkey keeps it until there is another.
+    run_in_the_clips(&fixture, "clip-hotkey");
+    fixture.until(|| fixture.app.view.shown() == Screen::Keys);
+    fixture.settle();
+    assert_eq!(fixture.list().get_recording(), fixture.clip_row().as_str());
+    let old = on("Ctrl+Shift+F5", "Control+Shift+F5");
+    assert_eq!(fixture.key(&fixture.clip_row()), old);
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.app.view.shown(), Screen::Keys);
+    assert_eq!(fixture.key(&fixture.clip_row()), old);
+
+    fixture.change_history(|store| {
+        store.add(&capture("Kind regards, Juno Falk")).unwrap();
+    });
+    run_in_the_clips(&fixture, "clip-hotkey");
+    fixture.until(|| fixture.app.view.shown() == Screen::Keys);
+    fixture.settle();
+    let row = fixture.marked();
+    assert_eq!(row.help.label, "Paste “Kind regards, Juno Falk”");
+    assert_eq!(row.key, "");
+    assert_eq!(fixture.list().get_recording(), row.id);
+    fixture.record("KeyJ", true, true, false);
+    fixture.release();
+    assert_eq!(fixture.list().get_recording(), "");
+    let keys = "Ctrl+Alt+J".to_string();
+    assert!(fixture.registered().contains(&keys));
+    assert!(fixture.stored().iter().any(|(held, _)| *held == keys));
+    assert_eq!(fixture.marked().help.label, row.help.label);
+}
+
+#[test]
+fn a_group_gets_its_hotkey_after_the_question_for_which_one() {
+    let fixture = Fixture::new();
+    fixture.change_history(|store| {
+        store.add_group(None, "Recipes").unwrap();
+    });
+    run_in_the_clips(&fixture, "group-hotkey");
+    fixture.until(|| fixture.app.view.shown() == Screen::Commands);
+    fixture.settle();
+    fixture.search("rec");
+    fixture.settle();
+    fixture.press(Key::Return);
+    fixture.until(|| fixture.app.view.shown() == Screen::Keys);
+    fixture.settle();
+    let row = fixture.marked();
+    assert_eq!(row.help.label, "Open the group “Recipes”");
+    assert_eq!(fixture.list().get_recording(), row.id);
+    fixture.record("KeyG", true, true, false);
+    fixture.release();
+    let mut stored = fixture.stored().into_iter();
+    let owner = stored.find(|(keys, _)| keys == "Ctrl+Alt+G").unwrap().1;
+    assert!(matches!(owner, HotkeyTarget::Group(id) if id != fixture.group));
+}
+
 #[test]
 fn the_recorder_ends_with_the_window_and_with_the_screen() {
     let fixture = Fixture::new();

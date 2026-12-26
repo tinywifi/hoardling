@@ -318,6 +318,14 @@ pub struct Keys {
 }
 
 impl Keys {
+    /// The screen with the recorder open for this clip or group.
+    pub(crate) fn of(owner: Owner) -> Keys {
+        Keys {
+            bare: RefCell::new(vec![owner]),
+            ..Keys::default()
+        }
+    }
+
     fn own(&self, view: &View) -> Vec<Owner> {
         let mut own = view.owners();
         for bare in &*self.bare.borrow() {
@@ -615,9 +623,18 @@ impl Page for Keys {
         let list = window.global::<KeyList>();
         list.set_typed("".into());
         let rows = self.listed(view, "");
-        list.set_current(row_for(&rows, at).unwrap_or_default() as i32);
+        let owner = self.bare.borrow().first().map(|o| o.target.clone());
+        let asked = owner.map(|target| row_id(&Slot::Hotkey(target)));
+        let marked = match &asked {
+            Some(id) => rows.iter().position(|row| row.id == *id),
+            None => row_for(&rows, at),
+        };
+        list.set_current(marked.unwrap_or_default() as i32);
         self.rows.set_vec(rows);
         list.set_rows(self.rows.clone().into());
+        if let Some(id) = asked {
+            self.start(view, window, &id);
+        }
     }
 
     fn hide(&self, _: &Rc<View>, window: &MainWindow) {

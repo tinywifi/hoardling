@@ -3,6 +3,7 @@
 mod desk;
 
 use desk::{App, HOTKEY, capture};
+use hoardling::Screen;
 use hoardling::settings::{CommandHotkey, Settings};
 use hoardling::view::Call;
 use hoardling::worker::Job;
@@ -294,4 +295,24 @@ fn an_app_that_is_taken_off_the_list_gives_the_hotkeys_back() {
     assert_eq!(held(&app), [""; 0]);
     app.view.change_settings(Settings::default());
     assert_eq!(held(&app).len(), 1);
+}
+
+#[test]
+fn without_a_group_there_is_nothing_to_ask_about() {
+    let app = App::open_with(&["one"]);
+    assert!(app.view.run("group-hotkey", false));
+    app.until("the answer", |app| !app.window().get_notice().is_empty());
+    let notice = app.window().get_notice();
+    assert_eq!(notice, "There is no group yet. Make a group first.");
+    assert_eq!(app.view.shown(), Screen::Clips);
+}
+
+#[test]
+fn the_question_for_a_group_opens_no_window_that_was_closed() {
+    let app = ready(Settings::default());
+    app.view.open();
+    assert!(app.view.run("group-hotkey", false));
+    app.view.close();
+    app.wait();
+    assert!(!app.view.is_open());
 }

@@ -51,7 +51,7 @@ fn not_in_the_list(view: &View, _: &Here) -> Applies {
     }
 }
 
-fn one_clip(_: &View, here: &Here) -> Applies {
+pub(super) fn one_clip(_: &View, here: &Here) -> Applies {
     match here.clips[..] {
         [_] => Applies::Yes,
         _ => Applies::No,

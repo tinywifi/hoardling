@@ -25,6 +25,17 @@ pub struct Owner {
     pub keys: String,
 }
 
+impl Owner {
+    /// For a clip that is to get one.
+    pub(crate) fn of_clip(clip: &Row) -> Owner {
+        Owner {
+            target: Target::Clip(clip.id),
+            title: title(clip),
+            keys: String::new(),
+        }
+    }
+}
+
 pub(super) struct SystemKeys {
     table: RefCell<Hotkeys>,
     /// As the history had them last. They stay while it is closed.
@@ -351,22 +362,29 @@ impl View {
         find: impl FnOnce(&Store) -> Result<Option<Row>, hoardling_core::Error> + Send + 'static,
     ) {
         let id = id.to_string();
+        self.look_up(find, move |view, row| {
+            let here = Here {
+                clips: row.into_iter().collect(),
+                ..Here::default()
+            };
+            if !view.run_on(&id, &here) {
+                view.tell_nothing_to_do(&id);
+            }
+        });
+    }
+
+    /// Looks something up in the history. That it is not open or cannot be read is told.
+    pub(crate) fn look_up<T: Send + 'static>(
+        &self,
+        find: impl FnOnce(&Store) -> Result<T, hoardling_core::Error> + Send + 'static,
+        then: impl FnOnce(&Rc<View>, T) + Send + 'static,
+    ) {
         self.send(Job::Read(Box::new(move |store| {
             let found = store.map(find);
-            Box::new(move |view| {
-                let row = match found {
-                    // That the history is not open has been told.
-                    None => return,
-                    Some(Ok(row)) => row,
-                    Some(Err(e)) => return view.tell(&sentence(&e.to_string())),
-                };
-                let here = Here {
-                    clips: row.into_iter().collect(),
-                    ..Here::default()
-                };
-                if !view.run_on(&id, &here) {
-                    view.tell_nothing_to_do(&id);
-                }
+            Box::new(move |view| match found {
+                Some(Ok(found)) => then(view, found),
+                Some(Err(e)) => view.tell(&sentence(&e.to_string())),
+                None => {}
             })
         })));
     }
