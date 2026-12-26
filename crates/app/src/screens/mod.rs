@@ -87,7 +87,7 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
     Some(match screen {
         Screen::Clips => return None,
         Screen::Commands => Rc::new(commands::Commands::default()),
-        Screen::Groups => Rc::new(groups::Groups),
+        Screen::Groups => Rc::new(groups::Groups::default()),
         Screen::Text => Rc::new(text::Text),
         Screen::Settings => Rc::new(settings::Settings),
         Screen::Rules => Rc::new(rules::Rules),

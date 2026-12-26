@@ -1302,6 +1302,8 @@ next = "go on"
 setting = "open the setting"
 
 [say.groups]
+search-in = "Search in “{group}”"
+no-clips = "No clips in this group"
 name = "Groups"
 find = "Find or make a group"
 find-only = "Find a group"

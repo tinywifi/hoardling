@@ -14,6 +14,7 @@ use crate::palette::{Applies, MOST_RECENT};
 use crate::preview::{Content, Preview};
 use crate::recording::Recording;
 use crate::screens::commands::Choice;
+use crate::screens::groups;
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
@@ -29,6 +30,7 @@ use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, double_click_time, notice, session_end,
     utc_offset_minutes, wake,
 };
+use slint::Model as _;
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::Key;
 use slint::{
@@ -235,6 +237,7 @@ pub struct View {
     rows: RefCell<Vec<Row>>,
     model: RefCell<Rc<VecModel<ClipRow>>>,
     /// With the time that its preview tells.
+    pub(crate) groups: groups::Shown,
     previewed: Cell<Option<(ClipId, i64)>>,
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
@@ -347,6 +350,7 @@ impl View {
             recent: RefCell::default(),
             rows: RefCell::default(),
             model: RefCell::default(),
+            groups: groups::Shown::default(),
             previewed: Cell::default(),
             ticket: Cell::default(),
             search: Cell::default(),
@@ -399,7 +403,12 @@ impl View {
         if loaded.settings.win_v {
             keys.push(WIN_V);
         }
+        let collects = !loaded.settings.active_group.is_empty();
         drop(loaded);
+        // Also says that the group is not there any more.
+        if collects {
+            groups::check(self);
+        }
         self.missing_keys.replace(keys);
         self.set_missing_keys();
     }
@@ -733,6 +742,8 @@ impl View {
         window.set_preview(PreviewData::default());
         window.set_keys(ModelRc::default());
         window.set_query("".into());
+        self.groups.close();
+        self.groups.label(&window, &self.lang());
         window.set_count("".into());
         window.set_status("".into());
         self.saying.stop();
@@ -901,6 +912,7 @@ impl View {
         self.page.replace(open);
         let head = page.as_ref().map(|page| page.head(&self.lang()));
         let (title, hint) = match head {
+            // `label` sets it for the list.
             None => Default::default(),
             Some(Head::Title(title)) => (title, String::new()),
             Some(Head::Search(hint)) => (String::new(), hint),
@@ -920,6 +932,7 @@ impl View {
                 if window.get_query() != text {
                     window.invoke_write_query(text);
                 }
+                self.groups.label(&window, &self.lang());
                 self.refresh();
             }
         }
@@ -997,6 +1010,11 @@ impl View {
 
     /// Tells the open screen what has changed.
     pub fn follow(self: &Rc<Self>, news: News) {
+        // Only what is shown or written to can have gone.
+        let holds = self.groups.open().is_some() || self.groups.footer().is_some();
+        if news == News::Clips && holds && self.page().is_none() {
+            groups::check(self);
+        }
         let Some(page) = self.page() else {
             if news == News::Clips {
                 self.refresh();
@@ -1406,7 +1424,17 @@ impl View {
 
     fn show_keys(&self, window: &MainWindow) {
         let Some(page) = self.page() else {
-            return window.set_keys(cues::hints(window, &self.loaded.borrow().settings.keys));
+            let hints = cues::hints(window, &self.loaded.borrow().settings.keys);
+            let hints = match self.groups.footer() {
+                // In front, so that a narrow window does not leave it out.
+                Some(footer) => {
+                    let all = std::iter::once(footer)
+                        .chain((0..hints.row_count()).filter_map(|at| hints.row_data(at)));
+                    ModelRc::new(all.collect::<VecModel<_>>())
+                }
+                None => hints,
+            };
+            return window.set_keys(hints);
         };
         let mut hints = page.keys(self, window);
         let does = if self.no_history.get() {
@@ -1426,6 +1454,18 @@ impl View {
     }
 
     /// Goes back to the clips with another search than they had.
+    /// The list is for another group from now on, or for all clips again. It starts from its top.
+    pub(crate) fn shows_other_group(self: &Rc<Self>) {
+        let Some(window) = self.window() else { return };
+        self.search.set(Search::UnderWay);
+        self.clicked.set(false);
+        self.waiting.take();
+        if self.shown() == Screen::Clips && self.going.borrow().is_none() {
+            self.groups.label(&window, &self.lang());
+            self.refresh();
+        }
+    }
+
     pub(crate) fn search_clips(self: &Rc<Self>, text: &str) {
         self.searched.replace(text.into());
         self.go(Screen::Clips, "");
@@ -1469,6 +1509,7 @@ impl View {
             input: input.to_string(),
             limit: MOST_ROWS,
             ticket,
+            group: self.groups.open(),
         });
     }
 
@@ -1516,7 +1557,8 @@ impl View {
 
     fn show_count(&self, window: &MainWindow, found: u64, more: bool, clips: u64, searched: bool) {
         let lang = self.lang.borrow();
-        let searches = !window.get_query().is_empty();
+        // One group alone is counted like what a search has found.
+        let searches = !window.get_query().is_empty() || self.groups.open().is_some();
         window.set_count(count(&lang, searches.then_some((found, more)), clips).into());
         // The window says by itself that there are none.
         if !searched || !searches || found == 0 {

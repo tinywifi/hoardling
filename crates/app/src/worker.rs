@@ -1,4 +1,5 @@
 use crate::clipboard::Aim;
+use crate::groups_view::Groups;
 use crate::health::NotSaved;
 use crate::log;
 use crate::preview::Preview;
@@ -7,7 +8,7 @@ use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Found, Query, Row, Store,
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Found, GroupId, Query, Row, Store,
 };
 use hoardling_sys::Copied;
 use std::collections::VecDeque;
@@ -34,6 +35,9 @@ const NOT_OPEN: &str = "the history is not open";
 /// or none when that one has to stay closed.
 pub type Reopening = Box<dyn FnOnce() -> (Option<Store>, Call) + Send>;
 
+/// The work of `Job::Group`.
+pub type GroupWork = Box<dyn FnOnce(&mut Store, &mut Option<GroupId>) -> Call + Send>;
+
 pub enum Job {
     /// With the rules that it was read with.
     Capture(Box<Copied>, Arc<Recording>),
@@ -42,6 +46,8 @@ pub enum Job {
         input: String,
         limit: u32,
         ticket: u64,
+        /// Only the clips of this group and of those inside it.
+        group: Option<GroupId>,
     },
     Preview {
         id: ClipId,
@@ -62,6 +68,8 @@ pub enum Job {
     /// Work that one part of the app brings along. What it gives back is called on the UI thread. It
     /// holds up every other job, copies too.
     With(Box<dyn FnOnce(&mut Store) -> Call + Send>),
+    /// `With` for the groups. It can also read and change the group that new copies go into.
+    Group(GroupWork),
     /// Closes the history, does the work on a thread of its own and goes on with the history that
     /// comes out of it. Copies wait for that one.
     Reopen(Reopening),
@@ -149,6 +157,7 @@ fn spawn_with(
         try_at: None,
         pace,
         settings: settings.clone(),
+        collects: None,
     };
     let (jobs, queue) = mpsc::channel();
     thread::Builder::new()
@@ -191,6 +200,8 @@ struct Worker<F> {
     try_at: Option<Instant>,
     pace: Pace,
     settings: Settings,
+    /// New copies go into this group. It is kept by id, because two groups can have one path.
+    collects: Option<GroupId>,
 }
 
 struct Unsaved {
@@ -266,9 +277,24 @@ impl<F: Fn(Reply)> Worker<F> {
     fn go_on_with(&mut self, mut store: Store) {
         store.set_max_clip_bytes(max_clip_bytes(&self.settings));
         self.store = Some(store);
+        self.find_collects();
         self.told_of_damage = false;
         // What stopped the clean-up of the one before does not have to stop this one.
         self.tidy = new_tidy(&self.pace, &self.settings);
+    }
+
+    // The one that is held stays, if the setting still names it.
+    fn find_collects(&mut self) {
+        let Some(store) = &self.store else { return };
+        let path = &self.settings.active_group;
+        if path.is_empty() {
+            self.collects = None;
+        } else if let Ok(groups) = store.groups() {
+            let groups = Groups::new(groups, "");
+            if self.collects.is_none_or(|id| groups.path(id) != *path) {
+                self.collects = groups.find(path);
+            }
+        }
     }
 
     fn begin_work(&mut self, work: Reopening) -> Result<(), String> {
@@ -340,8 +366,9 @@ impl<F: Fn(Reply)> Worker<F> {
                 input,
                 limit,
                 ticket,
+                group,
             } => {
-                (self.reply)(match self.search(&input, limit) {
+                (self.reply)(match self.search(&input, limit, group) {
                     Ok((found, clips)) => Reply::Rows {
                         ticket,
                         rows: found.rows,
@@ -367,6 +394,14 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Then(call));
                 Ok(())
             }
+            Job::Group(work) => {
+                let store = self.store.as_mut().ok_or_else(not_done)?;
+                let call = work(store, &mut self.collects);
+                self.look_for_deleted();
+                self.tidy.apply_limits(Instant::now() + self.pace.idle);
+                (self.reply)(Reply::Then(call));
+                Ok(())
+            }
             Job::Reopen(work) => self.begin_work(work),
             Job::Settings(settings) => {
                 if let Some(store) = &mut self.store {
@@ -374,7 +409,11 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 self.tidy
                     .limits_changed(settings.max_age_days.is_some(), Instant::now());
+                let collects_other = self.settings.active_group != settings.active_group;
                 self.settings = *settings;
+                if collects_other {
+                    self.find_collects();
+                }
                 Ok(())
             }
             // `run` has dealt with these.
@@ -444,7 +483,12 @@ impl<F: Fn(Reply)> Worker<F> {
             }
             self.tidy.clip_added(Instant::now());
             (self.reply)(match added {
-                Ok(Added::New(_) | Added::Moved(_)) => {
+                Ok(Added::New(id) | Added::Moved(id)) => {
+                    if let Err(e) = collect(store, id, &mut self.collects) {
+                        let why =
+                            format!("The last copy was saved, but not put into its group: {e}");
+                        (self.reply)(Reply::Problem(why));
+                    }
                     for remark in next.remarks {
                         (self.reply)(Reply::Problem(remark));
                     }
@@ -463,7 +507,13 @@ impl<F: Fn(Reply)> Worker<F> {
     fn save_the_rest(&mut self) {
         for next in &self.unsaved {
             let saved = match &mut self.store {
-                Some(store) => store.add(&next.clip).map(drop).map_err(text),
+                Some(store) => store
+                    .add(&next.clip)
+                    .and_then(|added| match added {
+                        Added::New(id) | Added::Moved(id) => collect(store, id, &mut self.collects),
+                        Added::TooLarge => Ok(()),
+                    })
+                    .map_err(text),
                 None => Err(NOT_OPEN.into()),
             };
             if let Err(e) = saved {
@@ -473,11 +523,17 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    fn search(&self, input: &str, limit: u32) -> Result<(Found, u64), String> {
+    fn search(
+        &self,
+        input: &str,
+        limit: u32,
+        group: Option<GroupId>,
+    ) -> Result<(Found, u64), String> {
         let store = self.store.as_ref().ok_or("The history is not open")?;
         let now = now_ms();
         let query = Query::parse(input, now, hoardling_sys::utc_offset_minutes(now));
-        let query = query.map_err(|e| e.to_string())?;
+        let mut query = query.map_err(|e| e.to_string())?;
+        query.group_id = group;
         let found = store.search_report(&query, limit).map_err(text)?;
         Ok((found, store.clips().map_err(text)?))
     }
@@ -573,6 +629,19 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Problem(problem));
             }
         }
+    }
+}
+
+// Into the group for new clips, also a clip that was there and came to the top again. A group
+// that another process removed stops the collecting, and the view tells of it.
+fn collect(store: &mut Store, id: ClipId, group: &mut Option<GroupId>) -> Result<(), Error> {
+    let Some(into) = *group else { return Ok(()) };
+    match store.set_group(&[id], Some(into)) {
+        Err(Error::Missing) => {
+            *group = None;
+            Ok(())
+        }
+        other => other,
     }
 }
 
@@ -785,6 +854,7 @@ mod tests {
             input: String::new(),
             limit: 10,
             ticket: 1,
+            group: None,
         })
         .unwrap();
         let Ok(Reply::Rows { rows, .. }) = next() else {
@@ -1028,6 +1098,7 @@ mod tests {
             input: String::new(),
             limit: 10,
             ticket: 1,
+            group: None,
         })
         .unwrap();
         assert!(matches!(next(), Reply::NoRows { ticket: 1, .. }));
