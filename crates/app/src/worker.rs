@@ -7,7 +7,7 @@ use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Format, Found, Limits, Query, Row, Store,
+    Added, Capture, CleanUp, ClipId, Error, Format, Found, Kind, Limits, Query, Row, Store,
 };
 use hoardling_sys::Copied;
 use std::collections::VecDeque;
@@ -65,6 +65,9 @@ pub enum Job {
     /// Gets what no undo can bring back out of the file now. Follows work that called
     /// `Store::delete_now` or `Store::end_undo`, or the text stays in the file for a while.
     Purge,
+    /// Gets what is deleted for good out of the file now and gives its space back to the disk. What it
+    /// looks up afterwards is only done if the file could be cleaned up. Otherwise the reason is told.
+    Compact(Look),
     /// Work that one part of the app brings along. What it gives back is called on the UI thread. It
     /// holds up every other job, copies too, and nothing limits what waits behind it. So work of more than
     /// a second belongs into `Reopen` or into steps that send the next one. A panic in it ends the released
@@ -156,6 +159,7 @@ fn spawn_with(
         at_work: None,
         reply,
         tidy: new_tidy(&pace, settings),
+        compacted: None,
         told_of_damage: false,
         undo_ended: None,
         expired_until: i64::MIN,
@@ -176,8 +180,12 @@ fn spawn_with(
 }
 
 fn new_tidy(pace: &Pace, settings: &Settings) -> Tidy {
-    let has_age_limit = settings.max_age_days.is_some();
-    Tidy::new(pace.idle, pace.undo, has_age_limit, Instant::now())
+    Tidy::new(
+        pace.idle,
+        pace.undo,
+        has_age_limit(settings),
+        Instant::now(),
+    )
 }
 
 struct Work {
@@ -193,6 +201,8 @@ struct Worker<F> {
     at_work: Option<Work>,
     reply: F,
     tidy: Tidy,
+    /// What somebody wants to know once the file is cleaned up.
+    compacted: Option<Look>,
     told_of_damage: bool,
     /// What the history before had given up for good. `None` for the first one of a run.
     undo_ended: Option<i64>,
@@ -421,13 +431,24 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Then(work(self.store.as_ref())));
                 Ok(())
             }
+            Job::Compact(then) => {
+                if self.store.is_none() {
+                    return Err(not_done());
+                }
+                // Begins with this work, also after an earlier clean-up that failed.
+                self.tidy = new_tidy(&self.pace, &self.settings);
+                self.look_for_deleted();
+                self.told_of_damage = false;
+                self.compacted = Some(then);
+                Ok(())
+            }
             Job::Reopen(work) => self.begin_work(work),
             Job::Settings(settings) => {
                 if let Some(store) = &mut self.store {
                     store.set_max_clip_bytes(max_clip_bytes(&settings));
                 }
                 self.tidy
-                    .limits_changed(settings.max_age_days.is_some(), Instant::now());
+                    .limits_changed(has_age_limit(&settings), Instant::now());
                 self.settings = *settings;
                 Ok(())
             }
@@ -518,7 +539,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 Ok(Added::TooLarge) => Reply::Problem(format!(
                     "The last copy was larger than {} MB, so it was not saved.",
-                    self.settings.max_clip_mb
+                    max_clip_mb(&self.settings)
                 )),
                 Err(e) => Reply::Problem(format!("The last copy was not saved: {e}")),
             });
@@ -604,13 +625,10 @@ impl<F: Fn(Reply)> Worker<F> {
         let step = match chore {
             Chore::Purge => store.purge_deleted(now_ms()).map(more),
             Chore::Expire => {
-                let limits = Limits {
-                    max_clips: self.settings.max_clips,
-                    max_age_days: self.settings.max_age_days,
-                    ..Limits::default()
-                };
                 self.expired_until = now_ms();
-                store.expire(&limits, self.expired_until).map(more)
+                store
+                    .expire(&limits(&self.settings), self.expired_until)
+                    .map(more)
             }
             Chore::Compact => store.compact(PAGES_AT_ONCE),
         };
@@ -627,6 +645,15 @@ impl<F: Fn(Reply)> Worker<F> {
                 if chore == Chore::Expire && step == CleanUp::Done {
                     (self.reply)(Reply::Changed);
                 }
+                if step == CleanUp::Damaged {
+                    self.compacted = None;
+                }
+                if chore == Chore::Compact
+                    && step == CleanUp::Done
+                    && let Some(look) = self.compacted.take()
+                {
+                    (self.reply)(Reply::Then(look(Some(store))));
+                }
                 if step == CleanUp::Damaged && !self.told_of_damage {
                     self.told_of_damage = true;
                     let problem = "The file of the history is damaged, so deleted text can stay in it and searches can miss clips.";
@@ -636,6 +663,7 @@ impl<F: Fn(Reply)> Worker<F> {
             Err(e) if e.may_pass() => self.tidy.try_later(Instant::now()),
             Err(e) => {
                 self.tidy.give_up();
+                self.compacted = None;
                 let problem = format!("The history could not be cleaned up: {e}");
                 (self.reply)(Reply::Problem(problem));
             }
@@ -643,8 +671,42 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 }
 
+/// What the clean-up goes by, and so what a count of the clips that would go has to go by.
+pub(crate) fn limits(settings: &Settings) -> Limits {
+    let kinds = &settings.kind_limits;
+    let ages = [
+        (Kind::Image, kinds.image),
+        (Kind::Files, kinds.files),
+        (Kind::Other, kinds.other),
+    ];
+    Limits {
+        max_clips: settings.max_clips,
+        max_age_days: settings.max_age_days,
+        max_total_bytes: settings.max_history_mb.map(bytes),
+        kind_age_days: ages
+            .into_iter()
+            .filter_map(|(kind, days)| Some((kind, days?)))
+            .collect(),
+    }
+}
+
+fn has_age_limit(settings: &Settings) -> bool {
+    let limits = limits(settings);
+    limits.max_age_days.is_some() || !limits.kind_age_days.is_empty()
+}
+
+/// The next clean-up would delete one that is larger than the whole history may be.
+fn max_clip_mb(settings: &Settings) -> u32 {
+    let history = settings.max_history_mb.unwrap_or(u32::MAX);
+    settings.max_clip_mb.min(history)
+}
+
 fn max_clip_bytes(settings: &Settings) -> u64 {
-    u64::from(settings.max_clip_mb) << 20
+    bytes(max_clip_mb(settings))
+}
+
+fn bytes(mb: u32) -> u64 {
+    u64::from(mb) << 20
 }
 
 fn text(e: Error) -> String {
