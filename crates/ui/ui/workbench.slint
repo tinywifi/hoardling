@@ -56,7 +56,19 @@ component Symbol inherits Rectangle {
     }
 }
 
+component Join inherits Path {
+    in property <bool> above;
+    width: Theme.gap + 2px;
+    height: self.width;
+    viewbox-width: 8;
+    viewbox-height: 8;
+    fill: Theme.selected;
+    commands: above ? "M8 0 V8 H0 A8 8 0 0 0 8 0 Z" : "M8 8 V0 H0 A8 8 0 0 1 8 8 Z";
+}
+
 component Entry inherits Rectangle {
+    in property <bool> joined-above;
+    in property <bool> joined-below;
     in property <ClipRow> data;
     in property <bool> selected;
     in property <string> number;
@@ -74,11 +86,20 @@ component Entry inherits Rectangle {
     Rectangle {
         x: Theme.gap + 2px;
         width: parent.width - self.x;
-        border-top-left-radius: Theme.gap;
-        border-bottom-left-radius: Theme.gap;
+        border-top-left-radius: root.joined-above ? 0px : Theme.gap;
+        border-bottom-left-radius: root.joined-below ? 0px : Theme.gap;
         background: root.lit ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
-        border-width: root.selected && (Theme.outline || root.data.marked) ? Theme.stroke : 0;
-        border-color: root.data.marked ? Theme.on-selected : Theme.outline-ink;
+        border-width: root.selected && Theme.dyed && Theme.outline ? 2px : 0;
+        border-color: Theme.outline-ink;
+        if root.lit && !root.joined-above: Join { x: parent.width - self.width; y: -self.height; above: true; }
+        if root.lit && !root.joined-below: Join { x: parent.width - self.width; y: parent.height; }
+        if root.selected && root.data.marked: Rectangle {
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: Theme.row-radius;
+            border-width: 2px;
+            border-color: Theme.on-selected;
+        }
     }
     mark := Rectangle {
         x: Theme.rail;
@@ -123,9 +144,9 @@ component Entry inherits Rectangle {
     }
     line := Label {
         accessible-role: none;
-        x: mark.x + mark.width + Theme.gap + 2px;
+        x: mark.x + mark.width + Theme.gap + (root.photo ? 0px : 2px);
         width: max(0px, age.x - self.x - (root.source ? 80px * Theme.scale : 0px)
-            - (root.data.more.is-empty ? 0px : 36px * Theme.scale));
+            - (root.data.more.is-empty ? 0px : 32px * Theme.scale));
         text: root.data.line;
         font-family: root.code ? Theme.code-font : "";
         font-size: root.code ? Theme.code * Theme.scale : Theme.body;
@@ -133,8 +154,9 @@ component Entry inherits Rectangle {
         color: root.ink;
     }
     if !root.data.more.is-empty: QuietLabel {
-        x: line.x + line.width;
-        width: 36px * Theme.scale;
+        x: line.x + line.width + 4px;
+        width: 32px * Theme.scale - 4px;
+        font-weight: 600;
         text: "+" + root.data.more;
         color: root.quiet;
     }
@@ -230,6 +252,8 @@ component BenchList inherits Rectangle {
                 height: Workbench.pitch + (self.selected ? root.extra : 0px);
                 selected: index == Clips.selected;
                 number: Clips.control-held && Clips.numbered && index >= Clips.first-row && index <= Clips.last-row ? Clips.row-keys[index - Clips.first-row] : "";
+                joined-above: clip.marked && index > 0 && !clip.starts-section && Clips.rows[index - 1].marked;
+                joined-below: clip.marked && index + 1 < Clips.rows.length && Clips.rows[index + 1].marked && !Clips.rows[index + 1].starts-section;
                 order: clip.marked && index < Workbench.orders.length ? Workbench.orders[index] : "";
                 picked(modifiers) => {
                     if !Workbench.question { Clips.click(index, modifiers); }
@@ -251,6 +275,12 @@ component BenchList inherits Rectangle {
         }
     }
 
+    // The first row's upper curve lies outside the clipped viewport.
+    if Clips.rows.length > 0 && clips.content-y == 0px && (Clips.selected == 0 || Clips.rows[0].marked): Join {
+        x: parent.width - self.width;
+        y: -self.height;
+        above: true;
+    }
     Fade {
         content: clips.content-height;
         offset: clips.content-y;
