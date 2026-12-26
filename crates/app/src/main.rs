@@ -152,7 +152,7 @@ fn start(
     notice: Option<&str>,
 ) -> Result<Arc<Gate>, String> {
     let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
-    let loaded = Settings::load(dir);
+    let (loaded, first) = Settings::for_start(dir);
     let paused = loaded.pause_recording;
     let platform = hoardling_sys::start(|event| {
         view::post(Box::new(move |view| view.on_event(event)));
@@ -170,10 +170,13 @@ fn start(
         ));
     }
     view.install();
+    if first {
+        view.first_start();
+    }
     view.watch_the_session();
     view.watch_the_front();
     // What stands in for settings that cannot be read is not what the person wants.
-    if !paused {
+    if !paused && !first {
         // It can wait for a server that does not answer.
         let asked = thread::Builder::new().name("login entry".into()).spawn(|| {
             let found = autostart::current();
@@ -183,7 +186,7 @@ fn start(
             view.tell(&format!("The start at login could not be checked: {e}."));
         }
     }
-    if hidden {
+    if hidden && !first {
         view.start_hidden(notice::show);
     } else {
         view.open();

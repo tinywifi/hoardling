@@ -174,6 +174,9 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
     window.set_notice(sentence(why).into());
     let on_escape = quit.clone();
     window.on_key(move |text, _, _| {
+        if matches!(self.shown(), Screen::Start | Screen::Look) {
+            return false;
+        }
         let is_escape = text == SharedString::from(Key::Escape);
         if is_escape {
             on_escape();
@@ -203,6 +206,7 @@ pub struct Gate {
 /// Connects the window, the worker and the system. It belongs to the UI thread, and nothing in
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
+    first: Cell<bool>,
     platform: Box<dyn Platform>,
     post: Rc<dyn Fn(Call)>,
     /// Where the settings are saved.
@@ -350,6 +354,7 @@ impl View {
                 control_on: AtomicBool::new(loaded.settings.command_line),
                 ending: AtomicBool::default(),
             }),
+            first: Cell::new(false),
             loaded: RefCell::new(loaded),
             lang: RefCell::new(lang),
             jobs,
@@ -395,6 +400,7 @@ impl View {
             resuming: Cell::default(),
             permission: Cell::new(Permission::NotNeeded),
         });
+        view.slips.set(view.loaded.borrow().settings.paper_slips);
         view.start(problem);
         Ok(view)
     }
@@ -427,7 +433,10 @@ impl View {
         if !loaded.pause_recording {
             self.broken_rule.replace(rule_problem);
         }
-        let mut keys = vec![WINDOW_KEY];
+        let mut keys = Vec::new();
+        if !loaded.settings.hotkey.is_empty() {
+            keys.push(WINDOW_KEY);
+        }
         if loaded.settings.win_v {
             keys.push(WIN_V);
         }
@@ -450,11 +459,23 @@ impl View {
     /// everything that has read them at the start goes by the new ones from now on. `false` when they
     /// could not be saved, which is told here.
     pub fn change_settings(self: &Rc<Self>, settings: Settings) -> bool {
+        !self.first.get() && self.save_settings(settings)
+    }
+
+    fn save_settings(self: &Rc<Self>, settings: Settings) -> bool {
         let (old, saved) = {
             let mut loaded = self.loaded.borrow_mut();
             let old = mem::replace(&mut loaded.settings, settings.clone());
             (old, loaded.save(&self.dir))
         };
+        if self.first.get() && saved.is_err() {
+            self.loaded.borrow_mut().settings = old;
+            if let Some(w) = self.window() {
+                w.global::<crate::Start>()
+                    .set_error(self.lang().say("setup.save", &[]).into());
+            }
+            return false;
+        }
         if let Err(e) = &saved {
             self.tell(&sentence(&format!(
                 "The settings could not be saved, so the change is gone after the next start: {e}"
@@ -467,7 +488,11 @@ impl View {
             .control_on
             .store(settings.command_line, Ordering::SeqCst);
         self.follow_rules();
-        self.follow_keys(&old, &settings);
+        // Setup already owns the exact registration it is committing.
+        if !self.first.get() {
+            self.follow_keys(&old, &settings);
+        }
+        self.set_slips(settings.paper_slips);
         if settings.autostart != old.autostart {
             // The person has decided, so it does not matter what is there.
             self.on_login_entry(Ok(if settings.autostart {
@@ -525,7 +550,12 @@ impl View {
     fn follow_keys(&self, old: &Settings, new: &Settings) {
         let mut missing = self.missing_keys.take();
         missing.retain(|id| *id != WIN_V || new.win_v);
-        if new.hotkey != old.hotkey && !missing.contains(&WINDOW_KEY) {
+        if new.hotkey.is_empty() {
+            missing.retain(|id| *id != WINDOW_KEY);
+            if !old.hotkey.is_empty() {
+                let _ = self.platform.clear_hotkey(WINDOW_KEY);
+            }
+        } else if new.hotkey != old.hotkey && !missing.contains(&WINDOW_KEY) {
             missing.push(WINDOW_KEY);
         }
         if new.win_v && !old.win_v {
@@ -683,6 +713,7 @@ impl View {
         match event {
             Event::ClipboardChanged if self.paused.get() => {}
             Event::ClipboardChanged => self.clipboard.read(),
+            Event::Hotkey(WINDOW_KEY | WIN_V) if self.first.get() => {}
             Event::Hotkey(id) if self.record_hotkey(id) => {}
             Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() && !self.behind.get() => {
                 self.close();
@@ -728,7 +759,11 @@ impl View {
         if !self.is_open() || self.behind.get() {
             self.remember_target();
         }
-        self.once_left(|view| view.show());
+        if self.first.get() {
+            self.go(Screen::Start, "");
+        } else {
+            self.once_left(|view| view.show());
+        }
     }
 
     /// Now, or when the page of a window that was closed a moment ago has been left. A field in it hands
@@ -923,6 +958,13 @@ impl View {
     /// is what the screen opens at, or empty.
     pub fn go(self: &Rc<Self>, to: Screen, at: &str) {
         self.way_back.take();
+        let to = if to == Screen::Settings
+            && matches!(at, "look" | "theme" | "accent" | "paper-slips")
+        {
+            Screen::Look
+        } else {
+            to
+        };
         self.set_out(Going::to(to, at));
     }
 
@@ -2269,6 +2311,9 @@ fn dress(window: &MainWindow, settings: &Settings) {
         settings::Theme::Dark => ColorScheme::Dark,
     });
     crate::themes::apply(window, settings);
+    window
+        .global::<crate::Sheet>()
+        .set_slips(settings.paper_slips);
     let interval = double_click_time();
     window
         .global::<Clips>()
@@ -2594,3 +2639,5 @@ mod tests {
         assert_eq!(count(&german, 1000, true, 14_000), "1.000+ von 14.000");
     }
 }
+
+pub(crate) mod first;
