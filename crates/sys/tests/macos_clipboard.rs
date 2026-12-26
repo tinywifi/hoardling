@@ -361,6 +361,13 @@ fn private_marker_is_skipped() {
     ] {
         copy_elsewhere(&[&[text, (marker, b"")]]);
         assert_eq!(read(), None, "{marker}");
+        let with = Fields {
+            private: true,
+            ..Fields::default()
+        };
+        let on_request = clipboard::read(&|_| Wanted::All, with).unwrap();
+        let on_request = on_request.expect("the copy").capture;
+        assert_eq!(on_request.text(), Some("secret"), "{marker}");
         for name in ["org.nspasteboard.source", "com.apple.is-remote-clipboard"] {
             copy_elsewhere(&[&[text, (marker, b""), (name, b"com.example.editor")]]);
             assert_eq!(read(), None, "{marker} with {name}");
@@ -380,6 +387,26 @@ fn own_write_is_ignored() {
     let read = clipboard::read(&of_ours, Fields::default());
     assert_eq!(read.expect("read"), None);
     assert!(first_item_types().contains(&"cc.tinywifi.hoardling.own".to_string()));
+}
+
+#[test]
+fn a_field_of_ours_gets_our_own_and_private_texts() {
+    let _guard = lock();
+    clipboard::write(&[Format {
+        name: "text/plain".to_string(),
+        data: b"ours".to_vec(),
+    }])
+    .expect("write");
+    assert_eq!(read().expect("read"), None);
+    assert_eq!(clipboard::text(4).expect("text").as_deref(), Some("ours"));
+    copy_elsewhere(&[&[
+        ("public.utf8-plain-text", b"secret"),
+        ("org.nspasteboard.ConcealedType", b""),
+    ]]);
+    assert_eq!(clipboard::text(6).expect("text").as_deref(), Some("secret"));
+    assert!(clipboard::text(5).is_err());
+    copy_elsewhere(&[&[("public.png", b"no text")]]);
+    assert_eq!(clipboard::text(10).expect("text"), None);
 }
 
 #[test]

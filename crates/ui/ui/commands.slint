@@ -78,6 +78,8 @@ component Entry inherits Rectangle {
         height: parent.height - 2px;
         border-radius: Theme.radius;
         background: root.marked ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+        border-width: root.marked ? Theme.accent-border : 0px;
+        border-color: Theme.outline-ink;
     }
 
     // Screen readers get one name for the whole row, so its parts stay out of the tree.
@@ -176,7 +178,7 @@ export component PickList inherits Rectangle {
     // too, and what they push out of it would never come into view.
     in property <bool> headed;
     // One row stays in view as a landmark.
-    out property <int> page: max(1, root.headed ? floor(scroll.height / Theme.row * 2 / 3) : floor(scroll.height / Theme.row) - 1);
+    out property <int> page: max(1, root.headed ? floor(min(scroll.height / Theme.row * 2 / 3, scroll.height / Theme.row - 2)) : floor(scroll.height / Theme.row) - 1);
     // What stands in for the list while it is empty.
     in property <string> nothing;
     // Neither the mouse nor the keys move the mark.
@@ -211,6 +213,12 @@ export component PickList inherits Rectangle {
 
     function show-mark() {
         if root.follow {
+            // In a short list an extra neighbour can push an unseen command
+            // past the edge on Page Down when a heading also takes a row.
+            if root.headed && scroll.height < 5 * Theme.row {
+                scroll.ensure-row-visible(root.marked, ScrollBehavior.instant);
+                return;
+            }
             // The rows beside it stay in view too, so that the mark keeps clear of both edges.
             let before = scroll.content-y;
             scroll.ensure-row-visible(max(root.marked - 1, 0), ScrollBehavior.instant);
@@ -462,7 +470,14 @@ export global Commands {
     // Does a command of the key map by its id. False means that it has no place here, and the frame is
     // not to do it for the clips either. `held` is for a key that repeats.
     public function run(command: string, held: bool) -> bool {
-        let row = Moves.row(command, self.marked, self.rows.length, self.page);
+        // In the smallest window a heading can take the third command's place.
+        let step = command == "page-up" ? -1 : 1;
+        let near-heading = self.page == 3 && (command == "page-up" || command == "page-down") && (
+            !self.rows[self.marked].heading.is-empty ||
+            !self.rows[self.marked + step].heading.is-empty ||
+            !self.rows[self.marked + 2 * step].heading.is-empty ||
+            !self.rows[self.marked + 3 * step].heading.is-empty);
+        let row = Moves.row(command, self.marked, self.rows.length, near-heading ? 2 : self.page);
         let by = Moves.scroll(command, self.text-view);
         if row >= 0 {
             self.go-to(row);

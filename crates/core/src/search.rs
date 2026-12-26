@@ -498,7 +498,8 @@ impl Store {
                     let text = match r.get_ref(column)? {
                         ValueRef::Text(title) => title,
                         ValueRef::Integer(id) => {
-                            if read_head(&self.conn, &mut blob, id, &mut head).is_err() {
+                            if read_head(&self.conn, &mut blob, id, HEAD_BYTES, &mut head).is_err()
+                            {
                                 unsure = true;
                                 continue;
                             }
@@ -565,13 +566,14 @@ impl<'a> Scan<'a> {
     }
 }
 
-// Reads as much as `searched_texts` looks at. Incremental blob reads touch only
-// the pages of the first bytes, however large the clip is. Opening one compiles a
-// statement, so the last one is used again if there is one and it did not fail.
+// Reads the first `most` bytes. Incremental blob reads touch only the pages of those, however large
+// the clip is. Opening one compiles a statement, so the last one is used again if there is one and it
+// did not fail.
 pub(crate) fn read_head<'c>(
     conn: &'c Connection,
     last: &mut Option<Blob<'c>>,
     format_id: i64,
+    most: usize,
     buf: &mut Vec<u8>,
 ) -> rusqlite::Result<()> {
     let blob = match last.take() {
@@ -582,7 +584,7 @@ pub(crate) fn read_head<'c>(
         None => conn.blob_open(MAIN_DB, "formats", "data", format_id, true)?,
     };
     let n = blob.size().max(0) as usize;
-    buf.resize(n.min(HEAD_BYTES), 0);
+    buf.resize(n.min(most), 0);
     blob.read_at_exact(buf, 0)?;
     *last = Some(blob);
     Ok(())

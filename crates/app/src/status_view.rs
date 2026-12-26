@@ -1,5 +1,5 @@
 //! What the status screen says and what its buttons do, as plain data and functions. Only
-//! `left_behind` asks the drive.
+//! `old_settings` asks the drive.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,12 +7,14 @@ use std::time::{Duration, SystemTime};
 
 use hoardling_sys::Blocked;
 
+use crate::backup_plan::Trouble;
 use crate::data_folder::HISTORY;
-use crate::health::{self, ListenerFault, NotSaved, OpenFolder, Problem, names};
+use crate::health::{self, ListenerFault, NotSaved, OpenFolder, Problem, SettingsFault, names};
 use crate::help;
 use crate::lang::Lang;
 use crate::settings::{self, Every};
 use crate::startup::{self, Checked, Elevation, LoginEntry, ProblemKind, Prompt};
+use crate::sync_view;
 use crate::transfer_view::{age, size};
 
 /// Everything the screen is filled from. The app has it from its own parts.
@@ -23,8 +25,8 @@ pub struct Known {
     pub health: health::Status,
     /// The clock time of the pause, as the language writes it. `Health` does not know it.
     pub paused_since: Option<String>,
-    /// From `startup::start_problems`. The one about the data folder goes when
-    /// `startup::check_writable` has worked since.
+    /// From `startup::start_problems`, made anew for each fill. The one about the data folder is
+    /// over when a copy was saved or `startup::check_writable` has worked since.
     pub start: Vec<startup::Problem>,
     pub wants_login: bool,
     /// What `autostart::current` says now, without the error.
@@ -33,17 +35,21 @@ pub struct Known {
     pub folder: Option<OpenFolder>,
     /// What `hoardling_core::lock::plain_copy` found.
     pub readable_copy: Option<PathBuf>,
-    pub left: LeftBehind,
-    /// The sentence of `backup_plan::Trouble::Replaced`. No later backup ends it, because the other
-    /// account keeps what it has.
-    pub backup_replaced: Option<String>,
-    /// That of the last other trouble, until `Step::Off`, `Waiting`, or `Made` without a `tell`.
-    pub backup_failed: Option<String>,
-    /// That of `Ran::foreign`.
-    pub backup_foreign: Option<String>,
+    /// What `old_settings` found. `None` until it has answered.
+    pub old_settings: Option<Option<String>>,
+    /// The damaged history whose clips are still to be copied, from `Opened::recovered_from` or
+    /// `Store::set_aside`. `None` when the copy has ended or the file is gone.
+    pub old_history: Option<PathBuf>,
+    /// What `Store::is_damaged` says about the history in use.
+    pub damaged: bool,
+    /// The last trouble of a `Step`, until `Off`, `Waiting`, or `Made` without a `tell`.
+    pub backup_failed: Option<Trouble>,
+    /// `BackupPlan::foreign` names a folder, to be asked after each `run`. `Ran::foreign` is only
+    /// news, and comes once.
+    pub foreign_backups: bool,
     pub backups: Every,
     /// When the newest one was made, or that there is none. `None` until the folder has answered.
-    pub last_backup: Option<Option<SystemTime>>,
+    pub last_backup: Option<Result<Option<SystemTime>, ()>>,
     pub elevated: bool,
     pub elevation: Option<Elevation>,
     pub prompt: Option<Prompt>,
@@ -51,14 +57,20 @@ pub struct Known {
     /// The folder of this copy has the file `portable`.
     pub portable: bool,
     /// The number of clips and the bytes of the file. `None` until they were counted.
-    pub history: Option<(u64, u64)>,
+    pub history: Option<Result<(u64, u64), ()>>,
     pub sync: bool,
+    /// `Loaded::never_send` is `None`.
+    pub never_send_is_cut: bool,
+    /// What `Reach::faults` says now.
+    pub sync_faults: Vec<sync_view::Fault>,
     pub looks_for_updates: bool,
     /// The version in `Checked::Newer`.
     pub newer: Option<String>,
     pub checked: Option<Checked>,
     /// The file is there. It is not before the first note.
     pub has_log: bool,
+    /// The end before this start cut off work on the history.
+    pub ended_early: bool,
 }
 
 /// What a button does. The app does it, and the words for it are here.
@@ -76,6 +88,11 @@ pub enum Act {
     AskPermission,
     /// Records without these settings, as in `Problem::Unread`.
     RecordAnyway(Vec<Option<&'static str>>),
+    /// Copies `Known::old_history` into this history, with `Rescue`. Does nothing while that runs.
+    Rescue,
+    /// `Store::set_aside`, then a new history, and then the same as `Rescue`. Does nothing while
+    /// that runs.
+    NewHistory,
     Resume,
     /// A second one before the first has ended does nothing.
     Download,
@@ -111,6 +128,8 @@ impl Act {
             Act::StartListener => "try-again",
             Act::SaveSettings => "save-again",
             Act::AskPermission => "allow",
+            Act::Rescue => "rescue",
+            Act::NewHistory => "new-history",
             Act::Resume => "resume",
             Act::Download => "download",
         };
@@ -164,12 +183,13 @@ impl Point {
         }
     }
 
-    /// The words of the system come in its own language, in the frame `status.{frame}`.
+    /// The words of the system come in its own language, in the frame `status.{frame}`. Without any
+    /// the point stays as it is.
     fn reason(self, lang: &Lang, frame: &str, reason: &str) -> Point {
-        let reason = match reason {
-            "" => String::new(),
-            reason => lang.say(&format!("status.{frame}"), &[("reason", reason)]),
-        };
+        if reason.is_empty() {
+            return self;
+        }
+        let reason = lang.say(&format!("status.{frame}"), &[("reason", reason)]);
         Point { reason, ..self }
     }
 }
@@ -193,32 +213,36 @@ pub struct Page {
     pub report: String,
     /// It marks the log in its folder.
     pub log: Option<Words>,
-    /// Where the log is, for a copy that opens no folder.
-    pub log_place: String,
+    /// Where the data folder is, for a copy that cannot open it.
+    pub place: String,
     pub copy: Words,
 }
 
 pub fn page(lang: &Lang, known: &Known) -> Page {
     let points = points(lang, known);
-    let path = known.data.join(crate::log::FILE).display().to_string();
     let report = match known.has_log {
         true => "status.report",
         false => "status.report-no-log",
     };
     Page {
         title: lang.say("status.title", &[]),
-        headline: headline(lang, &known.health, &points),
+        headline: headline(lang, known, &points),
         needs_attention: lang.say("status.needs-attention", &[]),
         points,
         facts: facts(lang, known),
         report: lang.say(report, &[]),
-        log: (known.has_log && !known.elevated).then(|| words(lang, "log")),
-        log_place: match known.has_log && known.elevated {
-            true => lang.say("status.log-place", &[("path", &path)]),
-            false => String::new(),
+        log: (known.has_log && opens_folders(known)).then(|| words(lang, "log")),
+        place: match opens_folders(known) {
+            true => String::new(),
+            false => place(lang, known),
         },
         copy: words(lang, "copy"),
     }
+}
+
+fn place(lang: &Lang, known: &Known) -> String {
+    let path = known.data.display().to_string();
+    lang.say("status.place", &[("path", &path)])
 }
 
 fn setting<'a>(lang: &'a Lang, id: &'a str) -> &'a str {
@@ -240,31 +264,43 @@ fn choice(lang: &Lang, id: &str) -> Point {
     Point::new(id, false, what, todo)
 }
 
-/// An administrator copy starts no other program, and the one that shows folders is one.
+/// An administrator copy starts no other program, and the one that shows folders is one. That one
+/// takes no path in the form that `data_folder` keeps where Windows has no other way to write it.
+fn opens_folders(known: &Known) -> bool {
+    let path = known.data.as_os_str().as_encoded_bytes();
+    !known.elevated && !path.starts_with(br"\\?\")
+}
+
 fn show(known: &Known, file: &str) -> Option<Act> {
-    (!known.elevated).then(|| Act::Show(known.data.join(file)))
+    opens_folders(known).then(|| Act::Show(known.data.join(file)))
 }
 
 fn of_health(lang: &Lang, problem: &Problem, known: &Known) -> Point {
     let id = match problem {
         Problem::Hotkey(fault) => format!("hotkey {}", fault.command),
-        Problem::Sync(fault) => format!("sync {:?} {}", fault.way, fault.peer),
         other => other.key().into(),
     };
     let act = match problem {
-        Problem::Unread(_) | Problem::RecordsWithout(_) => show(known, settings::FILE),
+        Problem::Unread(_)
+        | Problem::NotRead(_)
+        | Problem::RecordsWithout(_)
+        | Problem::SettingsNotSaved(SettingsFault::Damaged) => show(known, settings::FILE),
         Problem::BrokenRules(lists) => lists.first().copied().map(Act::Setting),
+        Problem::NotSaved(NotSaved::Damaged) => Some(Act::NewHistory),
         Problem::NotSaved(NotSaved::Full | NotSaved::Locked | NotSaved::NotWritable) => {
             show(known, HISTORY)
         }
-        Problem::Listener(ListenerFault::NotStarted) => Some(Act::StartListener),
-        Problem::SettingsNotSaved(_) => Some(Act::SaveSettings),
+        // To go on is the same try then, and also ends what the recording waits for.
+        Problem::Listener(ListenerFault::NotStarted) => {
+            (!known.health.waits()).then_some(Act::StartListener)
+        }
+        Problem::SettingsNotSaved(SettingsFault::Other(_)) => Some(Act::SaveSettings),
         Problem::RulesNotAllowed(_) | Problem::Pasting(Blocked::NeedsPermission) => {
             (!known.elevated).then_some(Act::AskPermission)
         }
         Problem::Hotkey(fault) if fault.command == "win-v" => Some(Act::Setting("win-v")),
         Problem::Hotkey(_) => Some(Act::Keys),
-        Problem::SyncPort | Problem::Sync(_) => Some(Act::Setting("sync")),
+        Problem::SyncPort => Some(Act::Setting("sync")),
         _ => None,
     };
     let point = Point::new(&id, true, problem.sentence(lang), problem.todo(lang));
@@ -289,67 +325,107 @@ pub fn points(lang: &Lang, known: &Known) -> Vec<Point> {
         act: show(known, file),
         ..fault(lang, id, file)
     };
-    let backup = |id, said: &String| {
-        let point = Point::new(id, true, said.clone(), String::new());
-        point.act(Act::Setting("scheduled-backup"))
+    // These sentences say themselves what to do.
+    let said = |id: &str, sentence, setting| {
+        Point::new(id, true, sentence, String::new()).act(Act::Setting(setting))
+    };
+    let name = |path: &Path| {
+        let file = path.file_name().unwrap_or_default();
+        file.to_string_lossy().into_owned()
     };
 
     points.extend(known.folder.iter().map(|open| {
-        let point = Point::new(open.key(), true, open.sentence(lang), open.todo(lang));
-        point.reason(lang, "reason", open.reason())
+        let todo = open.todo(lang, known.portable);
+        let point = Point::new(open.key(), true, open.sentence(lang), todo);
+        let point = point.reason(lang, "reason", open.reason());
+        // Each of them asks for something that is done in this folder or with it.
+        let place = place(lang, known);
+        Point {
+            act: show(known, HISTORY),
+            reason: match &*point.reason {
+                "" => place,
+                said => format!("{said}\n{place}"),
+            },
+            ..point
+        }
     }));
-    let replaced = known.backup_replaced.iter();
-    points.extend(replaced.map(|said| backup("backup-replaced", said)));
-    points.extend(known.readable_copy.iter().map(|path| {
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        in_data("readable-copy", &file)
-    }));
+    let readable = known.readable_copy.iter();
+    points.extend(readable.map(|path| in_data("readable-copy", &name(path))));
 
+    // It has one of these places, by what it means for the clips.
+    let cause = start(ProblemKind::Settings);
+    let of_file = matches!(
+        health.recording,
+        Some(Problem::Unread(_) | Problem::NotRead(_) | Problem::RecordsWithout(_))
+    );
+    let mut recording = health.recording.as_ref().map(|problem| {
+        let reason = cause.filter(|_| of_file);
+        let reason = reason.map_or("", |cause| cause.reason.as_str());
+        of_health(problem).reason(lang, "settings-reason", reason)
+    });
+    if health.recording == Some(Problem::NoHistory) {
+        points.extend(recording.take());
+    }
     points.extend(health.saving.iter().map(of_health));
     // The other one says more exactly what is lost.
     if let Some(problem) = start(ProblemKind::DataFolder).filter(|_| health.saving.is_none()) {
         let point = in_data("data-folder", HISTORY);
         points.push(point.reason(lang, "reason", &problem.reason));
     }
-
-    let without = matches!(health.recording, Some(Problem::RecordsWithout(_)));
-    let unread = matches!(health.recording, Some(Problem::Unread(_)));
-    let recording = || health.recording.iter().map(of_health);
-    if without {
-        points.extend(recording());
+    if known.damaged && health.saving != Some(Problem::NotSaved(NotSaved::Damaged)) {
+        let what = lang.say("status.what.damaged-in-use", &[]);
+        let todo = lang.say("status.todo.not-saved-damaged", &[]);
+        points.push(Point::new("damaged-in-use", true, what, todo).act(Act::NewHistory));
     }
-    let old = known.left.settings.iter();
-    points.extend(old.map(|file| in_data("old-settings", file)));
+
+    if matches!(health.recording, Some(Problem::RecordsWithout(_))) {
+        points.extend(recording.take());
+    }
+    let old = known.old_settings.iter().flatten();
+    points.extend(old.map(|file| Point {
+        other: Some(Act::Setting("skip-apps")),
+        ..in_data("old-settings", file)
+    }));
     points.extend(health.rules.iter().map(of_health));
+    points.extend(recording);
 
-    let broken = start(ProblemKind::Settings);
-    if !without {
-        let reason = broken.filter(|_| unread);
-        let reason = reason.map_or("", |broken| broken.reason.as_str());
-        points.extend(recording().map(|point| point.reason(lang, "settings-reason", reason)));
-    }
     points.extend(health.listener.iter().map(of_health));
     points.extend(health.settings.iter().map(of_health));
-    let damaged = known.left.history.iter();
-    points.extend(damaged.map(|file| in_data("damaged-history", file)));
+    points.extend(known.old_history.iter().map(|path| {
+        let point = in_data("damaged-history", &name(path));
+        Point {
+            other: point.act.clone(),
+            ..point.act(Act::Rescue)
+        }
+    }));
 
     points.extend(health.pasting.iter().map(of_health));
     points.extend(health.hotkeys.iter().map(of_health));
-    // Its reason says that recording is paused, which is over once the person records anyway.
-    if let Some(problem) = broken.filter(|_| !unread && !without) {
+    if let Some(cause) = cause.filter(|_| !of_file) {
         let point = in_data("settings-partly", settings::FILE);
-        points.push(point.reason(lang, "settings-reason", &problem.reason));
+        points.push(point.reason(lang, "settings-reason", &cause.reason));
     }
     if known.sync && !known.elevated {
         points.extend(health.sync.iter().map(of_health));
+        let faults = known.sync_faults.iter();
+        points.extend(faults.map(|fault| {
+            let id = format!("sync {}", fault.id);
+            said(&id, fault.sentence.clone(), "sync")
+        }));
     }
-    let failed = known.backup_failed.iter();
-    points.extend(failed.map(|said| backup("backup", said)));
-    let foreign = known.backup_foreign.iter();
-    points.extend(foreign.map(|said| backup("backup-foreign", said)));
+    let foreign = known.foreign_backups.then_some(Trouble::Foreign);
+    for (id, trouble) in [("backup", known.backup_failed), ("backup-foreign", foreign)] {
+        points.extend(trouble.map(|it| said(id, it.sentence(lang), "scheduled-backup")));
+    }
 
     let login = |id| fault(lang, id, "autostart").act(Act::Setting("autostart"));
-    if let Some(problem) = start(ProblemKind::LoginEntry) {
+    // The person can have seen to it since.
+    let is_as_wanted = match known.login {
+        Some(Ok(LoginEntry::Current)) => known.wants_login,
+        Some(Ok(LoginEntry::Missing | LoginEntry::SwitchedOff)) => !known.wants_login,
+        _ => false,
+    };
+    if let Some(problem) = start(ProblemKind::LoginEntry).filter(|_| !is_as_wanted) {
         let point = match known.wants_login {
             true => login("login-not-set"),
             false => fault(lang, "login-not-removed", ""),
@@ -388,6 +464,9 @@ pub fn points(lang: &Lang, known: &Known) -> Vec<Point> {
         }
         points.push(point);
     }
+    if known.ended_early {
+        points.push(choice(lang, "ended-early"));
+    }
     if known.elevated {
         points.push(administrator(choice(lang, "administrator")));
     } else if known.prompt == Some(Prompt::Declined) {
@@ -404,13 +483,19 @@ pub fn points(lang: &Lang, known: &Known) -> Vec<Point> {
     points
 }
 
+/// Nobody knows yet if everything works, because a part of the app or the drive has not answered.
+fn is_starting(known: &Known) -> bool {
+    !known.health.ready || known.login.is_none() || known.old_settings.is_none()
+}
+
 /// The answer to "is my copy saved?" and "does the rest work?" in one line.
-fn headline(lang: &Lang, health: &health::Status, points: &[Point]) -> String {
+fn headline(lang: &Lang, known: &Known, points: &[Point]) -> String {
     let faults = points.iter().filter(|point| point.fault).count() as u64;
-    match (faults, health.paused) {
+    match (faults, known.health.paused) {
         (0, true) => lang.say("status.paused", &[]),
-        (0, false) if health.ready => lang.say("status.all-well", &[]),
-        (0, false) => lang.say("status.starting", &[]),
+        (0, false) if is_starting(known) => lang.say("status.starting", &[]),
+        (0, false) if known.health.win_v_waits => lang.say("status.all-but-win-v", &[]),
+        (0, false) => lang.say("status.all-well", &[]),
         (_, true) => lang.count("status.faults-paused", faults, &[]),
         (_, false) => lang.count("status.faults", faults, &[]),
     }
@@ -442,23 +527,24 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
     if records(known) {
         facts.push(fact("recording", value("recording-on", &[])));
     }
-    let held = known.history.map(|(clips, bytes)| {
-        let clips = lang.count("clips", clips, &[]);
-        value(
-            "history",
-            &[("clips", &clips), ("size", &size(lang, bytes))],
-        )
-    });
-    facts.push(fact(
-        "history",
-        held.unwrap_or_else(|| value("asking", &[])),
-    ));
+    let held = match known.history {
+        _ if known.health.recording == Some(Problem::NoHistory) => value("history-locked", &[]),
+        Some(Ok((clips, bytes))) => {
+            let clips = lang.count("clips", clips, &[]);
+            let size = size(lang, bytes);
+            value("history", &[("clips", &clips), ("size", &size)])
+        }
+        Some(Err(())) => value("unknown", &[]),
+        None => value("asking", &[]),
+    };
+    facts.push(fact("history", held));
     let setting_of_backups = [("setting", setting(lang, "scheduled-backup"))];
     let backup = match known.last_backup {
         None => value("asking", &[]),
-        Some(None) if known.backups == Every::Off => value("backup-off", &setting_of_backups),
-        Some(None) => value("no-backup", &[]),
-        Some(Some(made)) => {
+        Some(Err(())) => value("unknown", &[]),
+        Some(Ok(None)) if known.backups == Every::Off => value("backup-off", &setting_of_backups),
+        Some(Ok(None)) => value("no-backup", &[]),
+        Some(Ok(Some(made))) => {
             let age = age(lang, made, known.now);
             let values = [("age", age.as_str()), setting_of_backups[0]];
             match known.backups {
@@ -472,21 +558,27 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
     let sync = match (known.sync, known.elevated) {
         (false, _) => "sync-off",
         (true, true) => "sync-administrator",
+        (true, false) if known.never_send_is_cut => "sync-cut",
         (true, false) => "sync-on",
     };
-    facts.push(fact("sync", value(sync, &[])));
+    let never_send = [("setting", setting(lang, "never-send-apps"))];
+    facts.push(fact("sync", value(sync, &never_send)));
+    if known.health.win_v_waits {
+        facts.push(fact("win-v", value("win-v-later", &[])));
+    }
 
     let newer = known.newer.as_deref().unwrap_or_default();
     let compared = match &known.checked {
         // The download is the setup, which would put a second copy beside this one.
         _ if !newer.is_empty() && known.portable => "version-newer-portable",
         _ if !newer.is_empty() => "version-newer",
+        // An answer from before it was switched off grows old.
+        _ if !known.looks_for_updates => "version-off",
         Some(Checked::UpToDate) => "version-newest",
         Some(Checked::Failed(_)) => "version-failed",
         Some(_) => "version-unknown",
         // It is due once a day, and the answer of yesterday is not kept.
-        None if known.looks_for_updates => "version-soon",
-        None => "version-off",
+        None => "version-soon",
     };
     let values = [
         ("version", env!("CARGO_PKG_VERSION")),
@@ -528,13 +620,16 @@ pub fn copied(known: &Known, lines: &[String]) -> String {
         }
     };
     let mut more = Vec::new();
-    if !known.health.ready {
+    if is_starting(known) {
         more.push("starting");
     }
     if known.sync {
         more.push("sync");
     }
-    let history = known.history.map(|(clips, bytes)| {
+    if known.health.win_v_waits {
+        more.push("win-v-later");
+    }
+    let history = known.history.and_then(Result::ok).map(|(clips, bytes)| {
         let clips = english.count("clips", clips, &[]);
         format!("{clips}, {}", size(&english, bytes))
     });
@@ -550,38 +645,26 @@ pub fn copied(known: &Known, lines: &[String]) -> String {
     )
 }
 
-/// Files that an earlier run put aside, by their names in the data folder. A person who has seen to
-/// them deletes them, and until then nobody knows if the clips or the rules in them are missed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LeftBehind {
-    /// Settings that could not be read, from `Loaded::save`.
-    pub settings: Option<String>,
-    /// A damaged history, from `Store::open`.
-    pub history: Option<String>,
-}
-
-/// To be asked on a worker, when the screen opens and after settings were saved.
-pub fn left_behind(data: &Path) -> LeftBehind {
+/// The newest settings file that could not be read and that `Loaded::save` put aside, by its name
+/// in the data folder. A person who has seen to it deletes it, and until then nobody knows if the
+/// rules in it are missed. To be asked on a worker, when the screen opens and after settings were
+/// saved.
+pub fn old_settings(data: &Path) -> Option<String> {
+    let start = format!("{}.bad", settings::FILE);
+    // The first has no number.
+    let number = |file: &String| {
+        let end = file.strip_prefix(&start)?;
+        match end {
+            "" => Some(0),
+            end => end.parse::<u64>().ok(),
+        }
+    };
     let entries = fs::read_dir(data).into_iter().flatten().flatten();
-    let files: Vec<String> = entries
+    entries
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    let newest = |start: String| {
-        // The names end in a number, or for the first of the settings in none.
-        let number = |file: &&String| {
-            let end = file.strip_prefix(&start)?;
-            end.is_empty()
-                .then_some(0)
-                .or_else(|| end.parse::<u128>().ok())
-        };
-        let files = files.iter().filter(|file| number(file).is_some());
-        files.max_by_key(number).cloned()
-    };
-    LeftBehind {
-        settings: newest(format!("{}.bad", settings::FILE)),
-        history: newest(format!("{HISTORY}.damaged-")),
-    }
+        .filter(|file| number(file).is_some())
+        .max_by_key(number)
 }
 
 /// One change of the rows on the screen. The rows that come are those of the wanted list with the
@@ -627,7 +710,8 @@ pub fn steps(shown: &[&str], wanted: &[&str]) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::health::{Event, Health, HotkeyFault, Recording, Unlogged, Way, WhyNoHotkey};
+    use crate::health::{Event, Health, HotkeyFault, Recording, Unlogged, WhyNoHotkey};
+    use crate::rules_view::compile;
     use hoardling_sys::Pasted;
 
     const MINUTE: Duration = Duration::from_secs(60);
@@ -649,19 +733,23 @@ mod tests {
             login: Some(Ok(LoginEntry::Current)),
             folder: None,
             readable_copy: None,
-            left: LeftBehind::default(),
-            backup_replaced: None,
+            old_settings: Some(None),
+            old_history: None,
+            damaged: false,
             backup_failed: None,
-            backup_foreign: None,
+            foreign_backups: false,
             backups: Every::Day,
-            last_backup: Some(Some(now - 181 * MINUTE)),
+            last_backup: Some(Ok(Some(now - 181 * MINUTE))),
             elevated: false,
             elevation: None,
             prompt: None,
+            ended_early: false,
             removable: false,
             portable: false,
-            history: Some((1204, 50_540_000)),
+            history: Some(Ok((1204, 50_540_000))),
             sync: false,
+            never_send_is_cut: false,
+            sync_faults: Vec::new(),
             looks_for_updates: true,
             newer: None,
             checked: Some(Checked::UpToDate),
@@ -710,15 +798,6 @@ mod tests {
         Recording::Unread(vec!["skip_apps".into()])
     }
 
-    fn not_reached() -> Event {
-        Event::Synced {
-            peer: "laptop".into(),
-            way: Way::ToThere,
-            failed: true,
-            said: Some("“Mira's laptop” was not reached.".into()),
-        }
-    }
-
     /// Every fault, as many at once as there can be.
     fn everything() -> Known {
         let refused = WhyNoHotkey::Other(Unlogged("Access is denied.".into()));
@@ -727,13 +806,12 @@ mod tests {
             Event::Recording(Recording::Without(vec!["skip_apps".into()])),
             Event::RulesNotAllowed(vec!["skip-windows"]),
             Event::ListenerFailed(ListenerFault::NotStarted),
-            Event::SettingsNotSaved(Unlogged("The disk is full.".into())),
+            Event::SettingsNotSaved(SettingsFault::Other(Unlogged("The disk is full.".into()))),
             Event::MayUseApps(false),
             Event::Hotkeys(vec![
                 hotkey("hotkey", WhyNoHotkey::Taken),
                 hotkey("win-v", refused),
             ]),
-            not_reached(),
             Event::SyncListens(false),
         ];
         Known {
@@ -745,19 +823,23 @@ mod tests {
             ]
             .map(problem)
             .into(),
+            login: Some(Ok(LoginEntry::Missing)),
             folder: Some(OpenFolder::WasOpen),
             readable_copy: Some("data/hoardling.db.old".into()),
-            left: LeftBehind {
-                settings: Some("settings.toml.bad".into()),
-                history: Some("hoardling.db.damaged-17".into()),
-            },
-            backup_replaced: Some("Another account may have a copy.".into()),
-            backup_failed: Some("The backup folder was not found. Connect it.".into()),
-            backup_foreign: Some("Files of others are there.".into()),
+            old_settings: Some(Some("settings.toml.bad".into())),
+            old_history: Some("data/hoardling.db.kept-17".into()),
+            damaged: true,
+            backup_failed: Some(Trouble::Missing),
+            foreign_backups: true,
             elevation: Some(Elevation::NotAtLogin),
             prompt: Some(Prompt::Ended),
             removable: true,
+            ended_early: true,
             sync: true,
+            sync_faults: vec![sync_view::Fault {
+                id: "a1b2 unreached".into(),
+                sentence: "“Mira's laptop” was not reached.".into(),
+            }],
             checked: Some(Checked::Older),
             ..well()
         }
@@ -768,62 +850,211 @@ mod tests {
         points.map(|point| point.id).collect()
     }
 
+    type Row = (String, Option<Act>, Option<Act>);
+
+    fn row(id: &str, act: Option<Act>, other: Option<Act>) -> Row {
+        (id.into(), act, other)
+    }
+
+    fn rows(known: &Known) -> Vec<Row> {
+        let points = points(&english(), known).into_iter();
+        points.map(|p| (p.id, p.act, p.other)).collect()
+    }
+
+    fn file(name: &str) -> Option<Act> {
+        Some(Act::Show(Path::new("data").join(name)))
+    }
+
     #[test]
-    fn the_heaviest_comes_first() {
+    fn the_heaviest_comes_first_and_each_has_its_buttons() {
+        use Act::*;
+        let sync = || Some(Setting("sync"));
+        let backups = || Some(Setting("scheduled-backup"));
+        let settings = || file("settings.toml");
         let mut order = vec![
-            "folder-was-open",
-            "backup-replaced",
-            "readable-copy",
-            "not-saved-full",
-            "records-without",
-            "old-settings",
-            "rules-not-allowed",
-            "not-started",
-            "settings-not-saved",
-            "damaged-history",
-            "needs-permission",
-            "hotkey hotkey",
-            "hotkey win-v",
-            "sync-port",
-            "sync ToThere laptop",
-            "backup",
-            "backup-foreign",
-            "login-not-set",
-            "elevation-ended",
-            "update-older",
-            "login-rights",
-            "removable",
+            row("folder-was-open", file("hoardling.db"), None),
+            row("readable-copy", file("hoardling.db.old"), None),
+            row("not-saved-full", file("hoardling.db"), None),
+            row("damaged-in-use", Some(NewHistory), None),
+            row("records-without", settings(), None),
+            row(
+                "old-settings",
+                file("settings.toml.bad"),
+                Some(Setting("skip-apps")),
+            ),
+            row("rules-not-allowed", Some(AskPermission), None),
+            row("not-started", Some(StartListener), None),
+            row("settings-not-saved", Some(SaveSettings), None),
+            row(
+                "damaged-history",
+                Some(Rescue),
+                file("hoardling.db.kept-17"),
+            ),
+            row("needs-permission", Some(AskPermission), None),
+            row("hotkey hotkey", Some(Keys), None),
+            row("hotkey win-v", Some(Setting("win-v")), None),
+            row("sync-port", sync(), None),
+            row("sync a1b2 unreached", sync(), None),
+            row("backup", backups(), None),
+            row("backup-foreign", backups(), None),
+            row("login-not-set", Some(Setting("autostart")), None),
+            row("elevation-ended", Some(Setting("elevated-mode")), None),
+            row("update-older", None, None),
+            row("ended-early", None, None),
+            row("login-rights", None, None),
+            row("removable", None, None),
         ];
         let mut known = everything();
-        assert_eq!(ids(&known), order);
+        assert_eq!(rows(&known), order);
 
         // What rules out one of them stands in the same place, or in its own.
+        known.health.saving = Some(Problem::NotSaved(NotSaved::Damaged));
+        order[2] = row("not-saved-damaged", Some(NewHistory), None);
+        let in_use = order.remove(3);
+        assert_eq!(rows(&known), order);
         known.health.saving = None;
-        order[3] = "data-folder";
-        assert_eq!(ids(&known), order);
+        order[2] = row("data-folder", file("hoardling.db"), None);
+        order.insert(3, in_use);
+        assert_eq!(rows(&known), order);
+        known.health.settings = Some(Problem::SettingsNotSaved(SettingsFault::Damaged));
+        order[8] = row("settings-not-saved-damaged", settings(), None);
+        assert_eq!(rows(&known), order);
+
         known.health.recording = Some(Problem::Unread(Vec::new()));
         order.remove(4);
-        order.insert(6, "settings");
-        assert_eq!(ids(&known), order);
-        known.health.recording = Some(Problem::BrokenRules(vec!["skip-patterns"]));
-        order[6] = "rules";
-        order.insert(13, "settings-partly");
-        assert_eq!(ids(&known), order);
-        known.health.recording = None;
-        known.health.paused = true;
+        order.insert(6, row("settings", settings(), Some(RecordAnyway(vec![]))));
+        // Nobody may listen as long as nothing is recorded.
+        order[7] = row("not-started", None, None);
+        assert_eq!(rows(&known), order);
+        known.health.recording = Some(Problem::BrokenRules(vec!["skip-patterns", "file-rules"]));
+        order[6] = row("rules", Some(Setting("skip-patterns")), None);
+        order.insert(13, row("settings-partly", settings(), None));
+        assert_eq!(rows(&known), order);
+        known.health.recording = Some(Problem::NoHistory);
         order.remove(6);
-        order.insert(20, "paused");
-        assert_eq!(ids(&known), order);
+        order.insert(2, row("no-history", None, None));
+        assert_eq!(rows(&known), order);
+        known.health.recording = Some(Problem::NotRead(Vec::new()));
+        known.health.paused = true;
+        order.remove(2);
+        order.remove(12);
+        order.insert(6, row("settings-unread", settings(), None));
+        order.insert(20, row("paused", Some(Resume), None));
+        assert_eq!(rows(&known), order);
 
         // Nobody is reached while sync is off, or as administrator.
         known.sync = false;
-        order.retain(|id| !id.starts_with("sync"));
-        assert_eq!(ids(&known), order);
+        order.retain(|(id, ..)| !id.starts_with("sync"));
+        assert_eq!(rows(&known), order);
         known.sync = true;
         known.elevated = true;
-        let last = order.len() - 2;
-        order[last] = "administrator";
-        assert_eq!(ids(&known), order);
+        let ids = ids(&known);
+        assert_eq!(ids[ids.len() - 2..], ["administrator", "removable"]);
+        assert!(!ids.iter().any(|id| id.starts_with("sync")));
+    }
+
+    #[test]
+    fn a_button_does_what_it_says() {
+        let lang = english();
+        let button = |id: &str, known: &Known| {
+            let mut points = points(&lang, known).into_iter();
+            let act = points.find(|point| point.id == id).unwrap().act;
+            act.unwrap().words(&lang)
+        };
+        // Two can have the same label, so the description says which it is, and never where a file is.
+        let known = everything();
+        for (id, label, text) in [
+            (
+                "not-saved-full",
+                "Open the data folder",
+                "Shows hoardling.db in the data folder.",
+            ),
+            (
+                "not-started",
+                "Try again",
+                "Starts watching the clipboard again.",
+            ),
+            (
+                "settings-not-saved",
+                "Try again",
+                "Writes the settings into their file again.",
+            ),
+            (
+                "damaged-in-use",
+                "Begin a new history",
+                "Sets the damaged history aside, begins a new one and copies the clips that can still be read into it.",
+            ),
+            (
+                "damaged-history",
+                "Get my clips back",
+                "Copies the clips that can still be read into this history. The old file stays as it is.",
+            ),
+        ] {
+            let words = button(id, &known);
+            assert_eq!((&*words.label, &*words.text), (label, text));
+        }
+    }
+
+    #[test]
+    fn what_the_system_said_stands_below_its_fault() {
+        let known = everything();
+        let reason = |id: &str| {
+            let mut points = points(&english(), &known).into_iter();
+            points.find(|point| point.id == id).unwrap().reason
+        };
+        for (id, said) in [
+            ("folder-was-open", "The data folder is here: data"),
+            ("not-saved-full", ""),
+            (
+                "records-without",
+                "Found in settings.toml: Access is denied. (os error 5)",
+            ),
+            ("settings-not-saved", "Reason: The disk is full."),
+            ("hotkey hotkey", ""),
+            ("hotkey win-v", "Reason: Access is denied."),
+            ("login-not-set", "Reason: Access is denied. (os error 5)"),
+        ] {
+            assert_eq!(reason(id), said, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_open_to_others_says_where_it_is_and_how_to_move_it() {
+        let point = |open, portable, data: &str| {
+            let known = Known {
+                folder: Some(open),
+                portable,
+                data: data.into(),
+                ..well()
+            };
+            points(&english(), &known).remove(0)
+        };
+        let denied = || OpenFolder::NotClosed(Unlogged("Access is denied.".into()));
+        for open in [OpenFolder::WasOpen, OpenFolder::Drive, OpenFolder::Link] {
+            for portable in [false, true] {
+                let point = point(open.clone(), portable, "data");
+                assert_eq!(point.act, file("hoardling.db"));
+                assert_eq!(point.reason, "The data folder is here: data");
+                let moves_all = point.todo.contains("with the program in it");
+                assert_eq!(moves_all, portable && open == OpenFolder::Drive);
+                let sets = point.todo.contains("set HOARDLING_DATA to its new place");
+                assert_eq!(sets, !portable && open == OpenFolder::Drive);
+            }
+        }
+        assert_eq!(
+            point(denied(), false, "data").reason,
+            "Reason: Access is denied.\nThe data folder is here: data"
+        );
+
+        // The system would refuse to show it.
+        let known = Known {
+            folder: Some(denied()),
+            data: r"\\?\C:\Data.".into(),
+            ..well()
+        };
+        let page = page(&english(), &known);
+        assert!(page.points[0].act.is_none() && page.log.is_none());
+        assert_eq!(page.place, r"The data folder is here: \\?\C:\Data.");
     }
 
     #[test]
@@ -832,13 +1063,13 @@ mod tests {
             let points = points(&english(), known).into_iter();
             points.filter(|p| p.main).map(|p| p.id).collect()
         };
-        assert_eq!(filled(&everything()), ["backup-replaced"]);
+        assert_eq!(filled(&everything()), ["folder-was-open"]);
         assert_eq!(filled(&with(Event::Recording(unread()))), ["settings"]);
         assert_eq!(
             filled(&Known {
-                folder: Some(OpenFolder::Drive),
+                prompt: Some(Prompt::Failed),
                 login: Some(Ok(LoginEntry::Other)),
-                ..well()
+                ..with(Event::ListenerFailed(ListenerFault::ClipboardBusy))
             }),
             ["login-other"]
         );
@@ -877,13 +1108,23 @@ mod tests {
         paused.health.paused = false;
         assert_eq!(said(&paused).0, "2 things need attention.");
 
-        // Nothing has been heard of the listener yet.
+        // Nothing has been heard of the listener, the login entry or the drive yet.
         let starting = Known {
             health: health::Status::default(),
             ..well()
         };
-        assert_eq!(said(&starting).0, "Hoardling is still starting.");
         assert_eq!(facts(&english(), &starting)[0].id, "history");
+        let no_login = Known {
+            login: None,
+            ..well()
+        };
+        let no_drive = Known {
+            old_settings: None,
+            ..well()
+        };
+        for starting in [starting, no_login, no_drive] {
+            assert_eq!(said(&starting).0, "Hoardling is still starting.");
+        }
     }
 
     /// The other facts stay as they are.
@@ -918,6 +1159,7 @@ mod tests {
                 Event::Recording(unread()),
                 Event::Recording(Recording::Without(Vec::new())),
                 Event::Recording(Recording::BrokenRules(vec!["skip-patterns"])),
+                Event::Recording(Recording::PausedUnread(Vec::new())),
                 Event::ListenerFailed(ListenerFault::NotStarted),
             ]
             .map(with),
@@ -929,12 +1171,27 @@ mod tests {
         for known in stops {
             assert_eq!(all(&known), calm[1..], "{:?}", ids(&known));
         }
+        let mut locked = with(Event::Recording(Recording::NoHistory));
+        for history in [None, locked.history] {
+            locked.history = history;
+            let mut said = calm[1..].to_vec();
+            said[0] = "History: locked".into();
+            assert_eq!(all(&locked), said);
+        }
+        for (history, said) in [
+            (None, "History: being looked up"),
+            (Some(Err(())), "History: could not be looked up"),
+        ] {
+            let not_counted = Known { history, ..well() };
+            assert_eq!(all(&not_counted)[1], said);
+        }
 
         let why = || Unlogged(String::new());
         let mut goes_on: Vec<Known> = [
             Event::ListenerFailed(ListenerFault::ClipboardBusy),
+            Event::ListenerFailed(ListenerFault::NotRead),
             Event::RulesNotAllowed(vec!["skip-windows"]),
-            Event::SettingsNotSaved(why()),
+            Event::SettingsNotSaved(SettingsFault::Other(why())),
             Event::Hotkeys(vec![hotkey("hotkey", WhyNoHotkey::Taken)]),
             Event::MayUseApps(false),
         ]
@@ -943,18 +1200,53 @@ mod tests {
         goes_on.extend([
             Known {
                 folder: Some(OpenFolder::NotClosed(why())),
-                backup_replaced: Some("Somebody has a copy.".into()),
-                readable_copy: Some("data/hoardling.db.old".into()),
+                ..well()
+            },
+            Known {
+                backup_failed: Some(Trouble::Replaced),
+                ..well()
+            },
+            Known {
+                damaged: true,
                 ..well()
             },
             Known {
                 start: vec![problem(ProblemKind::LoginEntry)],
+                login: Some(Ok(LoginEntry::Missing)),
                 ..well()
             },
         ]);
         for known in goes_on {
             assert_eq!(all(&known), calm, "{:?}", ids(&known));
-            assert!(ids(&known).len() == 1 || known.folder.is_some());
+            assert_eq!(ids(&known).len(), 1);
+        }
+    }
+
+    /// The person sees to it in the settings of Hoardling or of the system.
+    #[test]
+    fn a_login_fault_ends_when_the_entry_is_as_wanted() {
+        use LoginEntry::*;
+        let failed = || vec![problem(ProblemKind::LoginEntry)];
+        for (start, wants_login, login, said) in [
+            (failed(), true, None, "login-not-set"),
+            (failed(), true, Some(Ok(Missing)), "login-not-set"),
+            (failed(), true, Some(Err(())), "login-not-set"),
+            (failed(), true, Some(Ok(Current)), ""),
+            (failed(), false, None, "login-not-removed"),
+            (failed(), false, Some(Ok(Current)), "login-not-removed"),
+            (failed(), false, Some(Ok(Missing)), ""),
+            (failed(), false, Some(Ok(SwitchedOff)), ""),
+            (vec![], true, Some(Ok(SwitchedOff)), "login-off"),
+            (vec![], false, Some(Ok(SwitchedOff)), ""),
+            (vec![], false, Some(Ok(Missing)), ""),
+        ] {
+            let known = Known {
+                start,
+                wants_login,
+                login,
+                ..well()
+            };
+            assert_eq!(ids(&known).concat(), said, "{wants_login} {login:?}");
         }
     }
 
@@ -965,13 +1257,14 @@ mod tests {
 
     #[test]
     fn a_backup_says_if_there_will_be_another() {
-        let at = |age: Duration| Some(Some(well().now - age));
+        let at = |age: Duration| Some(Ok(Some(well().now - age)));
         for (backups, last_backup, said) in [
             (Every::Day, None, "being looked up"),
-            (Every::Day, Some(None), "none yet"),
+            (Every::Day, Some(Err(())), "could not be looked up"),
+            (Every::Day, Some(Ok(None)), "none yet"),
             (
                 Every::Off,
-                Some(None),
+                Some(Ok(None)),
                 "none, because “Back up regularly” is off",
             ),
             (Every::Day, at(DAY + 23 * 60 * MINUTE), "47 hours ago"),
@@ -1004,8 +1297,11 @@ mod tests {
     #[test]
     fn the_version_says_only_what_is_known() {
         let version = env!("CARGO_PKG_VERSION");
+        let off = ", not compared with the newest, because “Look for updates” is off";
         for (checked, looks_for_updates, said) in [
             (Some(Checked::UpToDate), true, ", the newest"),
+            (Some(Checked::UpToDate), false, off),
+            (Some(Checked::Failed("No network.".into())), false, off),
             (
                 Some(Checked::Failed("No network.".into())),
                 true,
@@ -1017,11 +1313,7 @@ mod tests {
                 true,
                 ". Hoardling looks for a newer one within a day.",
             ),
-            (
-                None,
-                false,
-                ", not compared with the newest, because “Look for updates” is off",
-            ),
+            (None, false, off),
         ] {
             let known = Known {
                 checked,
@@ -1064,45 +1356,94 @@ mod tests {
             ..well()
         };
         let point = points(&english(), &administrator).remove(0);
-        assert!(point.todo.contains("does not sync"));
+        assert!(point.todo.contains("no scheduled backups"));
+    }
+
+    #[test]
+    fn it_does_not_say_that_all_is_sent_while_the_apps_to_leave_out_are_not_known() {
+        let cut = "on, but nothing is sent automatically, because “Never send from these apps” \
+                   could not be read whole";
+        for (sync, elevated, said) in [
+            (false, false, "off"),
+            (true, true, "off while Hoardling runs as administrator"),
+            (true, false, cut),
+        ] {
+            let known = Known {
+                sync,
+                elevated,
+                never_send_is_cut: true,
+                ..well()
+            };
+            assert_eq!(value("sync", &known), said);
+        }
+    }
+
+    #[test]
+    fn it_does_not_say_that_everything_works_before_win_v_does() {
+        let known = with(Event::WinVWaits(true));
+        let headline = |known: &Known| headline(&english(), known, &points(&english(), known));
+        let all_but = "Everything works, but Win+V only after you sign in to Windows again.";
+        assert_eq!(headline(&known), all_but);
+        assert_eq!(
+            value("win-v", &known),
+            "works after you sign in to Windows again"
+        );
+        assert!(copied(&known, &[]).contains("States: win-v-later\n"));
+
+        let starting = Known {
+            login: None,
+            ..known
+        };
+        assert_eq!(headline(&starting), "Hoardling is still starting.");
+
+        let then = |event| Known {
+            health: after(vec![Event::WinVWaits(true), event]),
+            ..well()
+        };
+        let paused = then(Event::Recording(Recording::Paused));
+        assert_eq!(headline(&paused), "Recording is paused.");
+        let known = then(Event::WinVWaits(false));
+        assert_eq!(headline(&known), "Everything works.");
+        assert!(facts(&english(), &known).iter().all(|f| f.id != "win-v"));
     }
 
     #[test]
     fn recording_in_spite_of_the_settings_is_offered_only_where_it_works() {
         let lang = english();
-        let first = |known: &Known| points(&lang, known).remove(0);
-        let file = || Some(Act::Show(Path::new("data").join("settings.toml")));
         let settings = |state| Known {
             start: vec![problem(ProblemKind::Settings)],
             ..with(Event::Recording(state))
         };
+        let first = |state| points(&lang, &settings(state)).remove(0);
+        let found = "Found in settings.toml: Access is denied. (os error 5)";
 
-        let point = first(&settings(unread()));
-        assert!(point.act == file() && point.todo.contains("settings.toml"));
-        assert!(point.reason.starts_with("Found in settings.toml: Access"));
+        let point = first(unread());
+        assert!(point.todo.contains("settings.toml") && point.reason == found);
         assert_eq!(
             point.other.unwrap().words(&lang).text,
-            "Records without “Apps to leave out”, until the file is corrected."
+            "Records without “Apps to leave out”, until you start Hoardling again."
         );
-        let point = first(&settings(Recording::Unread(Vec::new())));
+        let point = first(Recording::Unread(Vec::new()));
         assert_eq!(
             point.other.unwrap().words(&lang).text,
-            "Records everything, also from the apps you left out, until the file is corrected."
+            "Records everything, also from the apps you left out, until you start Hoardling again."
         );
 
-        let point = first(&settings(Recording::BrokenRules(vec!["skip-patterns"])));
-        assert_eq!(point.act, Some(Act::Setting("skip-patterns")));
+        let point = first(Recording::BrokenRules(vec!["skip-patterns"]));
         assert!(point.other.is_none() && point.reason.is_empty());
 
-        // It stays said, without the reason of a pause that is over.
-        let known = settings(Recording::Without(Vec::new()));
-        assert_eq!(ids(&known), ["records-without"]);
-        let point = first(&known);
-        assert!(point.act == file() && point.other.is_none() && point.reason.is_empty());
-        assert_eq!(
-            headline(&lang, &known.health, &[point]),
-            "One thing needs attention."
-        );
+        // It stays said, after that and while the person has paused as well.
+        for (state, said) in [
+            (Recording::Without(Vec::new()), &["records-without"][..]),
+            (
+                Recording::PausedUnread(Vec::new()),
+                &["settings-unread", "paused"],
+            ),
+        ] {
+            assert_eq!(ids(&settings(state.clone())), said);
+            let point = first(state);
+            assert!(point.other.is_none() && point.reason == found);
+        }
     }
 
     #[test]
@@ -1116,11 +1457,16 @@ mod tests {
                 let outside = matches!(point.act, Some(Act::Show(_) | Act::AskPermission));
                 assert!(!outside, "{}", point.id);
             }
-            let page = page(&english(), &known);
-            assert!(page.log.is_none() && page.log_place.contains("log.txt"));
+            // It says the way instead, since some of the points name a file in it.
+            for has_log in [false, true] {
+                known.has_log = has_log;
+                let page = page(&english(), &known);
+                assert!(page.log.is_none());
+                assert_eq!(page.place, "The data folder is here: data");
+            }
         }
         let page = page(&english(), &everything());
-        assert!(page.log.is_some() && page.log_place.is_empty());
+        assert!(page.log.is_some() && page.place.is_empty());
     }
 
     #[test]
@@ -1131,8 +1477,7 @@ mod tests {
             assert!(with_log.ends_with("Send only the file log.txt, not the folder."));
             known.has_log = false;
             let page = page(&english(), &known);
-            assert!(page.log.is_none() && page.log_place.is_empty());
-            assert!(!page.report.contains("log"));
+            assert!(page.log.is_none() && !page.report.contains("log"));
         }
     }
 
@@ -1152,13 +1497,9 @@ mod tests {
         };
 
         let mut known = everything();
-        for text in [
-            &mut known.backup_replaced,
-            &mut known.backup_failed,
-            &mut known.backup_foreign,
-        ] {
-            *text = Some(secret.into());
-        }
+        known.data = secret.into();
+        known.old_history = Some(Path::new(secret).join("hoardling.db.kept-17"));
+        known.sync_faults[0].sentence = secret.into();
         known.folder = Some(OpenFolder::NotClosed(Unlogged(secret.into())));
         let typed = Recording::Without(vec!["skip_hunter2".into()]);
         known.health.recording = with(Event::Recording(typed)).health.recording;
@@ -1170,7 +1511,7 @@ mod tests {
         }
         assert_eq!(
             kinds(&known, "States: "),
-            ["login-rights", "removable", "sync"]
+            ["ended-early", "login-rights", "removable", "sync"]
         );
 
         assert_eq!(kinds(&well(), "Faults: "), ["none"]);
@@ -1182,6 +1523,11 @@ mod tests {
         };
         assert_eq!(kinds(&known, "States: "), ["starting"]);
         assert_eq!(kinds(&known, "History: "), ["not counted"]);
+        known = Known {
+            old_settings: None,
+            ..well()
+        };
+        assert_eq!(kinds(&known, "States: "), ["starting"]);
     }
 
     /// Every state that `points` knows, a few at a time, because some rule others out.
@@ -1206,7 +1552,9 @@ mod tests {
             Recording::Paused,
             unread(),
             Recording::Unread(Vec::new()),
+            Recording::PausedUnread(Vec::new()),
             Recording::BrokenRules(vec!["only-apps", "app-formats"]),
+            Recording::NoHistory,
         ] {
             all.push(Known {
                 start: [ProblemKind::DataFolder, ProblemKind::Settings]
@@ -1215,7 +1563,13 @@ mod tests {
                 ..with(Event::Recording(state))
             });
         }
-        all.push(with(Event::ListenerFailed(ListenerFault::ClipboardBusy)));
+        for event in [
+            Event::ListenerFailed(ListenerFault::ClipboardBusy),
+            Event::ListenerFailed(ListenerFault::NotRead),
+            Event::SettingsNotSaved(SettingsFault::Damaged),
+        ] {
+            all.push(with(event));
+        }
         let mut missed = everything();
         missed.health.listener = Some(Problem::MissedCopy);
         all.push(missed);
@@ -1224,10 +1578,11 @@ mod tests {
             OpenFolder::Link,
             OpenFolder::NotClosed(Unlogged("Access is denied.".into())),
         ] {
-            all.push(Known {
-                folder: Some(folder),
+            all.extend([false, true].map(|portable| Known {
+                folder: Some(folder.clone()),
+                portable,
                 ..well()
-            });
+            }));
         }
         for login in [Err(()), Ok(LoginEntry::Other), Ok(LoginEntry::SwitchedOff)] {
             all.push(Known {
@@ -1264,6 +1619,7 @@ mod tests {
                 ids.extend(here);
                 let mut texts = vec![page(&lang, &known).headline];
                 for point in &points {
+                    // Those of `Trouble` and `Reach` say it themselves.
                     let whole = ["backup", "sync "].map(|own| point.id.starts_with(own));
                     assert_eq!(point.todo.is_empty(), whole.contains(&true), "{}", point.id);
                     let mut said = vec![&point.sentence, &point.todo];
@@ -1286,72 +1642,78 @@ mod tests {
             }
             ids.sort();
             ids.dedup();
-            assert_eq!(ids.len(), 46, "{ids:?}");
+            assert_eq!(ids.len(), 51, "{ids:?}");
         }
     }
 
     #[test]
-    fn what_was_put_aside_is_said_until_it_is_deleted() {
+    fn settings_that_were_put_aside_are_found_until_they_are_deleted() {
         let folder = tempfile::tempdir().unwrap();
         let data = folder.path();
-        assert_eq!(left_behind(&data.join("gone")), LeftBehind::default());
-        for other in [
-            settings::FILE,
-            HISTORY,
-            "settings.toml.badly",
-            "hoardling.db.damaged-20-wal",
-        ] {
+        assert_eq!(old_settings(&data.join("gone")), None);
+        for other in [settings::FILE, "settings.toml.badly", "hoardling.db.bad"] {
             fs::write(data.join(other), "").unwrap();
         }
         fs::create_dir(data.join("settings.toml.bad7")).unwrap();
-        assert_eq!(left_behind(data), LeftBehind::default());
+        assert_eq!(old_settings(data), None);
 
-        for (file, settings, history) in [
-            ("settings.toml.bad", "settings.toml.bad", None),
-            ("settings.toml.bad10", "settings.toml.bad10", None),
-            ("settings.toml.bad2", "settings.toml.bad10", None),
-            (
-                "hoardling.db.damaged-9",
-                "settings.toml.bad10",
-                Some("hoardling.db.damaged-9"),
-            ),
-            (
-                "hoardling.db.damaged-10",
-                "settings.toml.bad10",
-                Some("hoardling.db.damaged-10"),
-            ),
+        for (file, newest) in [
+            ("settings.toml.bad", "settings.toml.bad"),
+            ("settings.toml.bad10", "settings.toml.bad10"),
+            ("settings.toml.bad2", "settings.toml.bad10"),
         ] {
             fs::write(data.join(file), "").unwrap();
-            let left = LeftBehind {
-                settings: Some(settings.into()),
-                history: history.map(Into::into),
-            };
-            assert_eq!(left_behind(data), left);
+            assert_eq!(old_settings(data).as_deref(), Some(newest));
         }
     }
 
-    /// The one that nobody could learn of before: the rules are gone, and all looks well.
+    /// With the real file, from the start to the new one that has none of the rules in it.
     #[test]
-    fn settings_that_are_replaced_leave_a_trace() {
+    fn settings_that_are_damaged_are_said_as_long_as_that_matters() {
         let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join(settings::FILE);
+        let data = folder.path();
+        let file = data.join(settings::FILE);
         fs::write(&file, "skip_apps = ['KeePass']\nbroken [").unwrap();
-        let mut loaded = settings::Settings::load(folder.path());
-        assert_eq!(left_behind(folder.path()), LeftBehind::default());
-        // "Record anyway", and then any change.
-        loaded.pause_recording = false;
-        loaded.settings.ocr = true;
-        loaded.save(folder.path()).unwrap();
-        let next = settings::Settings::load(folder.path());
-        assert!(next.settings.skip_apps.is_empty() && next.problem.is_none());
-
-        let known = Known {
-            left: left_behind(folder.path()),
-            ..well()
+        let mut loaded = settings::Settings::load(data);
+        let known = |loaded: &settings::Loaded, unread: bool, paused, anyway| {
+            let rules = compile(loaded, &english());
+            let unread = unread.then_some(&loaded.unread[..]);
+            let state = Recording::now(paused, &rules, unread, anyway);
+            let cause = loaded.cause.as_deref();
+            Known {
+                start: startup::start_problems(None, cause, loaded.pause_recording, None),
+                old_settings: Some(old_settings(data)),
+                ..with(Event::Recording(state))
+            }
         };
-        let point = points(&english(), &known).remove(0);
-        assert_eq!(point.id, "old-settings");
-        assert!(point.todo.contains("settings.toml.bad in the data folder"));
+        let is_said = |known: &Known, id: &str| {
+            assert_eq!(ids(known)[0], id);
+            let reason = points(&english(), known).remove(0).reason;
+            let (_, cause) = reason.split_once("Found in settings.toml: ").unwrap();
+            // What follows from it is not always so, and the point says it.
+            assert!(!cause.is_empty() && !cause.contains("paused"), "{cause}");
+        };
+        is_said(&known(&loaded, true, false, false), "settings");
+        is_said(&known(&loaded, true, true, false), "settings-unread");
+
+        loaded.pause_recording = false;
+        let anyway = known(&loaded, true, false, true);
+        is_said(&anyway, "records-without");
+        assert_eq!(ids(&anyway).len(), 1);
+        // Nothing was changed, so nothing was written, and the file is as it was.
+        assert!(!loaded.save(data).unwrap());
+        is_said(&known(&loaded, true, false, true), "records-without");
+
+        loaded.settings.ocr = true;
+        assert!(loaded.save(data).unwrap());
+        let next = settings::Settings::load(data);
+        assert!(next.settings.skip_apps.is_empty() && next.problem.is_none());
+        for loaded in [loaded, next] {
+            let known = known(&loaded, false, false, true);
+            assert_eq!(ids(&known), ["old-settings"]);
+            let todo = points(&english(), &known).remove(0).todo;
+            assert!(todo.contains("settings.toml.bad in the data folder"));
+        }
     }
 
     #[test]

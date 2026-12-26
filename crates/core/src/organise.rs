@@ -277,6 +277,18 @@ impl Store {
         self.change_formats(id, |_| Ok(vec![plain_text(text)]))
     }
 
+    /// `set_text` for a picture.
+    pub fn set_image(&mut self, id: ClipId, png: &[u8]) -> Result<ClipId, Error> {
+        if png.len() as u64 > self.max_clip_bytes {
+            return Err(Error::TooLarge);
+        }
+        let image = || Format {
+            name: "image/png".into(),
+            data: png.into(),
+        };
+        self.change_formats(id, |_| Ok(vec![image()]))
+    }
+
     /// Undoes the cleaning of a text. Like `set_text`, this can end in another
     /// clip that already has the same text. Without an original nothing changes.
     pub fn restore_original(&mut self, id: ClipId) -> Result<ClipId, Error> {

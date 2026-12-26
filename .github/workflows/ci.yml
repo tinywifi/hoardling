@@ -2,14 +2,16 @@ name: checks
 
 on:
   push:
-    branches: [main, next, "work/win-*"]
+    branches: [main]
   pull_request:
+  # Started by hand it also runs on a Mac with an Intel processor.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -17,28 +19,63 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","windows-latest","macos-latest","macos-15-intel"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev
+        with:
+          # Pull requests read what main has kept. Caches of their own would push it out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # What the window needs to compile, and the fonts that its tests were written with.
+      - run: >-
+          sudo apt-get update -q && sudo apt-get install -yq libfontconfig1-dev fonts-dejavu-core fonts-dejavu-mono
+          fonts-liberation fonts-freefont-ttf fonts-ipafont-gothic fonts-wqy-zenhei fonts-unifont
+          fonts-noto-color-emoji fonts-tlwg-loma-otf
         if: runner.os == 'Linux'
       - run: cargo fmt --check
         if: runner.os == 'Linux'
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      # Clipboard and focus are shared by the whole desktop session.
-      - run: cargo test --workspace --no-fail-fast -- --test-threads=1
+      - run: python3 packaging/test_managers.py
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: bash .github/run-tests.sh ${{ runner.os == 'macOS' && 3 || 4 }}
+        if: ${{ !cancelled() }}
+        shell: bash
         env:
           # Some tests hand a file to another account, which only root may do.
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
-      - run: cargo test -p hoardling-sys --test https -- --ignored --nocapture
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-      # The ARM program is built on request only, so this is where a change that
-      # does not compile for it shows. Left off work branches to save minutes.
+      # The step before shows them as ignored.
+      - name: Tests that need root
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: sudo
+          CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER: sudo
+        run: >
+          cargo test --locked -p hoardling -p hoardling-sys --lib --
+          --ignored --exact --test-threads=1
+          backup_plan::tests::a_file_of_another_account_does_not_hold_a_backup_back
+          backup_plan::tests::a_new_backup_replaces_no_file_and_no_number_stops_it
+          backup_plan::tests::files_of_another_account_do_not_push_out_our_backups
+          data_folder::tests::a_file_of_another_account_is_seen_in_a_private_folder_too
+          data_folder::tests::a_file_of_another_account_stops_every_start_until_it_is_gone
+          data_folder::tests::a_file_that_looks_foreign_for_a_moment_stops_nobody
+          data_folder::tests::a_folder_of_another_account_is_refused_and_left_alone
+          data_folder::tests::a_folder_that_cannot_be_closed_is_used_only_without_files_of_others
+          data_folder::tests::a_link_in_the_folder_is_kept_and_not_followed
+          data_folder::tests::a_mark_that_is_taken_away_comes_back
+          transfer_view::tests::a_backup_with_its_key_file_is_encrypted
+          transfer_view::tests::a_file_of_another_account_is_not_even_opened
+          volume::tests::what_belongs_to_another_account_is_told_apart_and_can_be_taken_over
+      - run: cargo test --locked -p hoardling-sys --test https -- --ignored --nocapture
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+      # Only a release builds the ARM program, so this is where a change that does
+      # not compile for it shows.
       - name: Compile for Windows on ARM
-        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/heads/work/')
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
           rustup target add aarch64-pc-windows-msvc
           cargo check --locked --workspace --target aarch64-pc-windows-msvc

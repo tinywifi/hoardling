@@ -568,6 +568,36 @@ fn formats_that_are_never_read_are_not_written_either() {
     assert_eq!(read_capture().text(), Some("theirs"));
 }
 
+/// The text for somebody who asks for it whatever its marks are.
+fn read_on_request() -> Option<String> {
+    let with = Fields {
+        private: true,
+        ..Fields::default()
+    };
+    let copied = clipboard::read(&|_| Wanted::All, with).unwrap()?;
+    copied.capture.text().map(str::to_string)
+}
+
+#[test]
+fn a_field_of_ours_gets_our_own_and_private_texts() {
+    let _turn = serial();
+    clipboard::write(&[text_format("line\r\nours")]).unwrap();
+    assert!(read().unwrap().is_none());
+    assert_eq!(
+        clipboard::text(10).unwrap().as_deref(),
+        Some("line\r\nours")
+    );
+    let marker = format_id("ExcludeClipboardContentFromMonitorProcessing");
+    raw_set(&[
+        (CF_UNICODETEXT, utf16z("secret")),
+        (marker, vec![1, 0, 0, 0]),
+    ]);
+    assert_eq!(clipboard::text(6).unwrap().as_deref(), Some("secret"));
+    assert!(clipboard::text(3).is_err());
+    raw_set(&[(marker, vec![1, 0, 0, 0])]);
+    assert_eq!(clipboard::text(10).unwrap(), None);
+}
+
 #[test]
 fn private_marker_is_skipped() {
     let _turn = serial();
@@ -603,6 +633,7 @@ fn private_marker_is_skipped() {
     ] {
         raw_set(&[secret.clone(), (format_id(marker), vec![1, 0, 0, 0])]);
         assert_eq!(read(), None, "{marker}");
+        assert_eq!(read_on_request().as_deref(), Some("secret"), "{marker}");
     }
 
     let history = format_id("CanIncludeInClipboardHistory");

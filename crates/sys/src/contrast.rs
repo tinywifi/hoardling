@@ -1,4 +1,4 @@
-//! What the person has set for contrast and for the size of text.
+//! What the person has set for contrast, accent colour and text size.
 
 use std::cell::Cell;
 
@@ -14,6 +14,8 @@ pub use stand_in::{Watch, read, watch};
 pub struct Contrast {
     /// High contrast on Windows, "Increase contrast" on macOS.
     pub high: bool,
+    /// The system accent in sRGB, if available.
+    pub accent: Option<[u8; 3]>,
     /// The colours of the contrast theme. Windows only, and only while `high`.
     pub colours: Option<Colours>,
     /// 1.0 to 2.25, as set under Text size on Windows. Always 1.0 elsewhere.
@@ -35,6 +37,7 @@ impl Default for Contrast {
     fn default() -> Contrast {
         Contrast {
             high: false,
+            accent: None,
             colours: None,
             text_scale: 1.0,
         }
@@ -93,8 +96,15 @@ mod tests {
         now.set(larger);
         check();
         check();
+        let tinted = Contrast {
+            accent: Some([1, 2, 3]),
+            ..larger
+        };
+        now.set(tinted);
+        check();
+        check();
         now.set(Contrast::default());
         check();
-        assert_eq!(*seen.borrow(), [larger, Contrast::default()]);
+        assert_eq!(*seen.borrow(), [larger, tinted, Contrast::default()]);
     }
 }

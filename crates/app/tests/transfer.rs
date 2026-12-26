@@ -5,6 +5,7 @@ mod desk;
 use desk::*;
 use hoardling::backups;
 use hoardling::data_folder::HISTORY;
+use hoardling::notice_queue::Cause;
 use hoardling::settings::{Every, ScheduledBackup, Settings};
 use hoardling::transfer_view::{Failure, Form};
 use hoardling::transfer_work::{self as work, Export, Exported, Stopped};
@@ -134,6 +135,27 @@ fn import_shows_counts_and_reasons() {
     assert!(lines[1].contains("nothing stored: 1"), "{lines:?}");
     let clips = clips(&app);
     assert_eq!(clips.len(), 3, "{clips:?}");
+}
+
+#[test]
+fn a_damaged_history_from_before_does_not_stop_an_import() {
+    let app = app_on(&["mine"], Settings::default());
+    let path = app.dir.path().join(HISTORY);
+    app.view.send(Job::Reopen(Box::new(move || {
+        let old = format!("{HISTORY}.damaged-1700000000000");
+        fs::write(path.with_file_name(&old), "damaged").unwrap();
+        let db = Connection::open(&path).unwrap();
+        let note = "INSERT INTO meta(key, value) VALUES ('recovered', ?1)";
+        db.execute(note, [old]).unwrap();
+        drop(db);
+        let opened = Store::open(&path).unwrap();
+        assert!(opened.recovered_from.is_some());
+        (Some(opened.store), Box::new(|_| {}))
+    })));
+    let folder = tempfile::tempdir().unwrap();
+    let lines = import(&app, &ditto(folder.path(), &[Some("one")]));
+    assert!(lines[0].starts_with("Added 1 clip."), "{lines:?}");
+    assert_eq!(clips(&app).len(), 2);
 }
 
 #[test]
@@ -341,11 +363,11 @@ fn a_missing_folder_is_reported_once() {
         app.window().get_notice().contains(missing)
     });
     assert!(with(&app, |data| data.get_problem()).contains(missing));
-    app.window().set_notice("".into());
+    app.view.end_notice(Cause::Backup);
     backups::look(&app.view);
     app.wait();
     app.wait();
-    assert_eq!(app.window().get_notice(), "");
+    assert!(!app.window().get_notice().contains(missing));
     assert!(with(&app, |data| data.get_problem()).contains(missing));
 }
 

@@ -8,14 +8,15 @@ use hoardling::help;
 use hoardling::hotkeys::{Press, record_window};
 use hoardling::keys::Stroke;
 use hoardling::lang::Lang;
+use hoardling::notice_queue::Cause;
 use hoardling::screens::commands::{answer, fitting};
 use hoardling::screens::{Head, News, Page};
 use hoardling::settings::Settings;
 use hoardling::view::{Call, View};
 use hoardling::worker::Job;
 use hoardling::{
-    Commands, Frame, KeyHint, KeyList, MainWindow, PickRow, Screen, SettingKind, SettingLine,
-    SettingRow,
+    Clips, Commands, Frame, KeyHint, KeyList, MainWindow, PickRow, Screen, SettingKind,
+    SettingLine, SettingRow,
 };
 use hoardling::{SettingsSection, help::Control};
 use hoardling_core::{ClipId, Store};
@@ -31,21 +32,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-const SCREENS: [Screen; 14] = [
+const SCREENS: [Screen; 11] = [
     Screen::Commands,
     Screen::Groups,
     Screen::Text,
     Screen::Settings,
     Screen::Rules,
     Screen::Keys,
-    Screen::Scripts,
     Screen::Editor,
     Screen::Compare,
     Screen::Qr,
     Screen::Status,
-    Screen::Sync,
     Screen::Transfer,
-    Screen::Unlock,
 ];
 
 /// These have the field of the window as their own.
@@ -272,17 +270,22 @@ fn the_first_enter_after_the_hotkey_pastes_also_after_a_screen() {
 #[test]
 fn a_hotkey_pastes_nothing_because_of_an_older_enter() {
     let settings_button = |app: &App| {
+        app.go(Screen::Commands);
+        pause();
         app.press(Key::Tab);
         app.strike("Enter", Key::Return);
         app.view.close();
     };
     let field_of_a_screen = |app: &App| {
         app.go(Screen::Settings);
-        with_a_name(app);
+        let written = with_a_name(app);
         settle();
+        // A new page takes no Enter for a moment.
+        pause();
         app.press(Key::Tab);
         app.type_text("ok");
         app.strike("Enter", Key::Return);
+        assert_eq!(*written.borrow(), "ok");
         app.go(Screen::Clips);
         app.activate(false);
         app.until("the window is closed", |app| !app.view.is_open());
@@ -298,6 +301,7 @@ fn a_hotkey_pastes_nothing_because_of_an_older_enter() {
         app.wait();
         assert_eq!((app.view.is_open(), app.pastes()), (true, 0), "{at}");
         assert_eq!(app.lines(), ["one"]);
+        app.release(Key::Control);
     }
 }
 
@@ -319,6 +323,33 @@ fn letters_go_to_the_search_field_on_every_screen_that_has_one() {
     }
 }
 
+// On macOS Slint says Control for Cmd, and Meta for Control.
+#[test]
+fn keys_that_write_a_sign_search_and_a_shortcut_does_not() {
+    let mac = cfg!(target_os = "macos");
+    for (held, types) in [
+        (&[Key::Alt][..], mac),
+        (&[Key::Control, Key::Alt], !mac),
+        (&[Key::Meta, Key::Alt], false),
+        (&[Key::Control], false),
+        (&[Key::Meta], false),
+        (&[], true),
+    ] {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        assert!(!app.window().get_searching());
+        for key in held {
+            app.hold(*key);
+        }
+        app.press('@');
+        let typed = if types { "@" } else { "" };
+        assert_eq!(app.window().get_query(), typed, "{held:?}");
+        for key in held {
+            app.release(*key);
+        }
+    }
+}
+
 #[test]
 fn nothing_on_the_way_to_a_screen_or_back_reaches_the_clips() {
     let everything = |app: &App| {
@@ -328,8 +359,8 @@ fn nothing_on_the_way_to_a_screen_or_back_reaches_the_clips() {
             app.click_now(120.0, y);
             app.click_now(120.0, y);
         }
-        app.window().invoke_chosen(0, false);
-        app.window().invoke_removed(0);
+        app.window().global::<Clips>().invoke_chosen(0, false);
+        app.window().global::<Clips>().invoke_removed(0);
         app.view.run("paste-row:1", false);
         app.hold('q');
     };
@@ -415,7 +446,9 @@ fn a_command_from_a_key_the_list_a_click_and_a_hotkey_does_the_same() {
             app.press(Key::Return);
             app.arrived(Screen::Clips);
         }),
-        ("click", |app| app.window().invoke_removed(1)),
+        ("click", |app| {
+            app.window().global::<Clips>().invoke_removed(1)
+        }),
         ("hotkey", |app| {
             let here = app.view.marked();
             assert!(app.view.run_on("delete", &here));
@@ -527,8 +560,10 @@ fn a_clip_command_does_nothing_on_a_screen() {
         app.go(screen);
         pause();
         for id in ["delete", "paste-row:1", "paste", "paste-plain"] {
-            // In the command list Enter runs what is marked there.
-            if screen != Screen::Commands || !id.starts_with("paste") {
+            // In the command list Enter runs what is marked there, and in the list of the keys it opens
+            // the recorder.
+            let has_enter = matches!(screen, Screen::Commands | Screen::Keys);
+            if !has_enter || !id.starts_with("paste") {
                 app.view.run(id, false);
             }
         }
@@ -1005,7 +1040,9 @@ fn rows_and_previews_of_the_old_history_come_too_late() {
     // A list, an Enter that waits for it, and a preview.
     app.hold('o');
     app.hold(Key::Return);
-    app.window().invoke_moved(1, Default::default());
+    app.window()
+        .global::<Clips>()
+        .invoke_moved(1, Default::default());
     app.view.follow(News::Clips);
     let opening = reopen(&app, history_with("new"));
     assert_eq!((app.lines().len(), app.previewed()), (0, String::new()));
@@ -1019,7 +1056,7 @@ fn rows_and_previews_of_the_old_history_come_too_late() {
     }
     app.view.run("paste-row:1", false);
     app.window().set_query("".into());
-    app.window().invoke_search("".into());
+    app.window().global::<Clips>().invoke_search("".into());
     app.hold(Key::Return);
     drop(opening);
     app.until("the new clips", |app| app.lines() == ["new"]);
@@ -1050,7 +1087,7 @@ fn a_history_that_is_opened_again_shows_its_preview_again() {
     let path = dir.path().join("history.db");
     let mut store = Store::open(&path).unwrap().store;
     store.add(&capture("the clip")).unwrap();
-    let app = App::with(store, Settings::default());
+    let app = App::with(store, sheet());
     app.view.open();
     app.until("the preview", |app| app.previewed() == "the clip");
     drop(reopen(&app, Store::open(&path).unwrap().store));
@@ -1175,9 +1212,22 @@ fn quitting_saves_what_a_screen_still_has() {
 fn without_a_history_escape_closes_the_window() {
     let app = App::open_with(&["one"]);
     app.view.set_no_history(true);
-    app.go(Screen::Unlock);
+    app.go(Screen::Status);
     app.press(Key::Escape);
     assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_page_of_a_later_version_does_not_open() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Settings);
+    for screen in [Screen::Scripts, Screen::Sync, Screen::Unlock] {
+        app.view.go(screen, "");
+        app.view.go_and_back(screen, "", "");
+        settle();
+        let frame = app.window().global::<Frame>().get_screen();
+        assert_eq!(frame, Screen::Settings, "{screen:?}");
+    }
 }
 
 #[test]
@@ -1193,9 +1243,9 @@ fn a_setting_opens_in_its_section() {
     let theme = place();
     assert!(!theme.0.is_empty() && theme.1 == "theme");
     // The screen is open already.
-    app.view.go(Screen::Settings, "command-line");
+    app.view.go(Screen::Settings, "tray-icon");
     let other = place();
-    assert!(!other.0.is_empty() && other.0 != theme.0 && other.1 == "command-line");
+    assert!(!other.0.is_empty() && other.0 != theme.0 && other.1 == "tray-icon");
     app.go(Screen::Rules);
     assert_eq!(place(), (String::new(), String::new()));
 }
@@ -1453,15 +1503,21 @@ fn no_key_of_the_window_runs_while_one_is_recorded() {
 
     let window = app.window();
     let list = window.global::<KeyList>();
-    list.set_recording("window/delete".into());
-    for code in ["Escape", "Tab", "Enter", "KeyA", "ControlLeft"] {
+    list.invoke_record("window/delete".into());
+    for code in ["Tab", "Enter", "KeyA", "ControlLeft"] {
         assert!(app.view.on_press(plain(code), false), "{code}");
         assert!(app.view.on_release(code), "{code}");
     }
     app.view.on_event(HOTKEY);
     assert!(app.view.is_open());
 
-    list.set_recording("".into());
+    // Esc ends it, and does nothing else however long it is held.
+    for repeat in [false, true, true] {
+        assert!(app.view.on_press(plain("Escape"), repeat));
+        assert_eq!(list.get_recording(), "");
+    }
+    assert!(app.view.on_release("Escape"));
+    assert!(!app.view.on_press(plain("Escape"), false));
     assert!(!app.view.on_release("Escape"));
     app.view.on_event(HOTKEY);
     assert!(!app.view.is_open());
@@ -1512,16 +1568,19 @@ fn the_window_knows_every_key_that_the_recorder_takes() {
             app.hold(Key::Shift);
         }
         // Slint says Control for Cmd on macOS.
-        app.hold(if cfg!(target_os = "macos") {
+        let ctrl = if cfg!(target_os = "macos") {
             Key::Meta
         } else {
             Key::Control
-        });
+        };
+        app.hold(ctrl);
         app.view.on_press(press, false);
         app.press(text);
         assert_eq!(app.lines(), [""; 0], "{chord}");
         app.wait();
         assert_eq!(app.pastes(), 0);
+        app.release(ctrl);
+        app.release(Key::Shift);
     }
 }
 
@@ -1544,6 +1603,39 @@ fn a_key_does_what_is_printed_on_it() {
     app.press("y");
     app.wait();
     assert_eq!(app.lines(), ["one"]);
+}
+
+#[test]
+fn a_key_given_to_a_command_goes_before_the_field() {
+    let mac = cfg!(target_os = "macos");
+    let chord = if mac { "Cmd+Z" } else { "Ctrl+Z" };
+    let mut settings = Settings::default();
+    settings.keys.bind("delete", Some(chord)).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    for (n, text) in ["one", "only"].into_iter().enumerate() {
+        app.copy(text);
+        app.until("the copy", |app| app.lines().len() == n + 1);
+    }
+    app.type_text("on");
+    app.until("the matches", |app| app.lines().len() == 2);
+    let press = Press {
+        typed: "z",
+        ctrl: !mac,
+        meta: mac,
+        ..plain("KeyZ")
+    };
+    for repeat in [false, true, true] {
+        assert!(app.view.on_press(press, repeat));
+    }
+    app.wait();
+    assert_eq!(app.lines().len(), 1);
+    assert_eq!(app.window().get_query(), "on");
+
+    // Nothing can be deleted there, so its field gets the key.
+    app.go(Screen::Keys);
+    pause();
+    assert!(!app.view.on_press(press, false));
 }
 
 #[test]
@@ -1577,4 +1669,41 @@ fn on_a_screen_escape_always_goes_back() {
     app.go(Screen::Rules);
     app.press(Key::Escape);
     app.arrived(Screen::Clips);
+}
+
+#[test]
+fn a_click_on_the_way_back_does_what_escape_does() {
+    let app = App::open_with(&["one"]);
+    let way_back = || {
+        let window = app.window();
+        let mut found = ElementHandle::find_by_element_type_name(&window, "KeyButton");
+        found.next().expect("the way back")
+    };
+    let click = |found: ElementHandle| {
+        pause();
+        let (at, size) = (found.absolute_position(), found.size());
+        app.click(at.x + size.width / 2.0, at.y + size.height / 2.0);
+    };
+    for screen in SCREENS {
+        app.go(screen);
+        // There is room for it beside a sentence too, and in the smallest window.
+        app.view.tell(Cause::SettingsProblem, "Something happened.");
+        app.resize(480, 260);
+        click(way_back());
+        app.arrived(Screen::Clips);
+        assert!(app.window().get_searching(), "{screen:?}");
+    }
+
+    // A search goes first, as it does for the key.
+    app.go(Screen::Commands);
+    app.type_text("x");
+    app.wait();
+    app.press(Key::Escape);
+    let after_the_key = (app.view.shown(), app.window().get_query());
+    app.go(Screen::Commands);
+    app.type_text("x");
+    app.wait();
+    click(way_back());
+    app.wait();
+    assert_eq!((app.view.shown(), app.window().get_query()), after_the_key);
 }

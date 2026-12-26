@@ -1,4 +1,7 @@
-use std::io;
+use crate::settings::{Look, Settings};
+use crate::{FileColours, LookName, MainWindow};
+use slint::{Color, ComponentHandle};
+use std::io::{self, Read};
 use toml_edit::{Document, Item};
 
 const VERSION: i64 = 1;
@@ -51,7 +54,7 @@ const fn solid(rgb: u32) -> Colour {
     }
 }
 
-/// The same values as in `ui/theme.slint`.
+/// Version 1 defaults are frozen. Partial files must keep their original colours.
 pub const fn built_in(base: Base) -> Theme {
     match base {
         Base::Light => Theme {
@@ -243,8 +246,7 @@ fn check(theme: &Theme) -> Result<(), String> {
     let surface = [theme.surface.red, theme.surface.green, theme.surface.blue].map(f64::from);
     for (least, ink_name, ink, back_name, back) in pairs {
         let back = over(back, surface);
-        let (a, b) = (luminance(over(ink, back)), luminance(back));
-        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        let ratio = contrast(ink, back);
         if ratio < least {
             // Rounded down, so that 4.497 is not shown as 4.5.
             let shown = (ratio * 10.0).floor() / 10.0;
@@ -255,6 +257,11 @@ fn check(theme: &Theme) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn contrast(ink: Colour, back: [f64; 3]) -> f64 {
+    let (a, b) = (luminance(over(ink, back)), luminance(back));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 fn over(colour: Colour, under: [f64; 3]) -> [f64; 3] {
@@ -287,6 +294,215 @@ pub fn load(read: impl FnOnce(u64) -> io::Result<Vec<u8>>) -> Result<Theme, Stri
     let text = String::from_utf8(bytes)
         .map_err(|_| "The theme file is not UTF-8 text; save it as UTF-8.")?;
     parse(&text)
+}
+
+impl From<Colour> for Color {
+    fn from(c: Colour) -> Self {
+        Color::from_argb_u8(c.alpha, c.red, c.green, c.blue)
+    }
+}
+
+impl Theme {
+    fn colours(self, danger: Color) -> FileColours {
+        let surface = [self.surface.red, self.surface.green, self.surface.blue].map(f64::from);
+        let opaque = |c| {
+            let [r, g, b] = over(c, surface).map(|v| v as u8);
+            Color::from_rgb_u8(r, g, b)
+        };
+        let grounds = [
+            surface,
+            over(self.hover, surface),
+            over(self.marked, surface),
+        ];
+        let edge = |c: &Colour| grounds.iter().all(|&g| contrast(*c, g) >= STATE_CONTRAST);
+        let control = [self.line, self.mark]
+            .into_iter()
+            .find(edge)
+            .unwrap_or(self.text);
+        let quiet = if contrast(self.quiet, grounds[2]) >= TEXT_CONTRAST {
+            self.quiet
+        } else {
+            self.text
+        };
+        let warning = solid(danger.as_argb_encoded());
+        FileColours {
+            active: true,
+            dark: self.base == Base::Dark,
+            surface: self.surface.into(),
+            text: self.text.into(),
+            quiet: quiet.into(),
+            line: self.line.into(),
+            mark: self.mark.into(),
+            control_line: control.into(),
+            focus: if edge(&self.accent) {
+                self.accent
+            } else {
+                self.text
+            }
+            .into(),
+            danger: if grounds[..2]
+                .iter()
+                .all(|&g| contrast(warning, g) >= TEXT_CONTRAST)
+            {
+                danger
+            } else {
+                self.text.into()
+            },
+            hover: opaque(self.hover),
+            marked: opaque(self.marked),
+            found: opaque(self.found),
+            found_on_marked: opaque(self.found_on_marked),
+            accent: opaque(self.accent),
+            on_accent: self.on_accent.into(),
+        }
+    }
+}
+
+// The anonymous Slint struct has its fields in alphabetical order: edge, fine, ink, swap.
+fn resolve_dye(fill: Color, dark: bool, grounds: [Color; 5]) -> (Color, Color, Color, bool) {
+    let rgb = |c: Color| [c.red(), c.green(), c.blue()].map(f64::from);
+    let y = |c| luminance(rgb(c)) + 0.05;
+    let ratio = |a: f64, b: f64| a.max(b) / a.min(b);
+    let ink = |v: f64| {
+        if v * v >= 0.05 * 1.05 {
+            Color::from_rgb_u8(0, 0, 0)
+        } else {
+            Color::from_rgb_u8(255, 255, 255)
+        }
+    };
+    let setup = if dark {
+        [0x20262e, 0x161c24]
+    } else {
+        [0xffffff, 0xedf2f7]
+    };
+    let mut limiting = if dark { 0. } else { 1.05 };
+    let mut edge = fill;
+    let value = y(fill);
+    for ground in grounds
+        .into_iter()
+        .chain(setup.map(|c| Color::from(solid(c))))
+    {
+        let back = y(ground);
+        limiting = if dark {
+            back.max(limiting)
+        } else {
+            back.min(limiting)
+        };
+        if ratio(value, back) < STATE_CONTRAST {
+            edge = ink(back);
+        }
+    }
+    let mut fine = fill;
+    if ratio(value, limiting) < TEXT_CONTRAST {
+        // At fixed HSL hue and saturation each channel's distance from lightness
+        // scales with min(L, 1-L). Work in byte units until rounding.
+        let [r, g, b] = rgb(fill);
+        let light = (r.min(g).min(b) + r.max(g).max(b)) / 2.;
+        let span = |l: f64| l.min(255. - l);
+        let slope = rgb(fill).map(|v| {
+            if span(light) == 0. {
+                0.
+            } else {
+                (v - light) / span(light)
+            }
+        });
+        fine = ink(limiting);
+        let mut good = f64::from(fine.red());
+        let mut bad = light;
+        for _ in 0..12 {
+            let mid = (good + bad) / 2.;
+            let [r, g, b] = slope.map(|s| (mid + s * span(mid)).round_ties_even() as u8);
+            let candidate = Color::from_rgb_u8(r, g, b);
+            if ratio(y(candidate), limiting) >= TEXT_CONTRAST {
+                good = mid;
+                fine = candidate;
+            } else {
+                bad = mid;
+            }
+        }
+    }
+    let swap = ratio(value, y(Color::from_rgb_u8(255, 211, 105))) < STATE_CONTRAST;
+    (edge, fine, ink(value), swap)
+}
+
+fn network_path(path: &str) -> bool {
+    if let Some(local) = path.strip_prefix(r"\\?\")
+        && matches!(
+            local.as_bytes(),
+            [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]
+        )
+    {
+        return false;
+    }
+    matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+}
+
+pub fn apply(window: &MainWindow, settings: &Settings) {
+    let t = window.global::<crate::Theme>();
+    t.set_look(look_name(settings.look));
+    let system = hoardling_sys::contrast::read();
+    t.on_resolve_dye(|fill, dark, sheet, list, hover, marked, key| {
+        resolve_dye(fill, dark, [sheet, list, hover, marked, key])
+    });
+    t.set_dye(
+        settings
+            .accent
+            .rgb(system.accent)
+            .map(|[r, g, b]| Color::from_rgb_u8(r, g, b))
+            .unwrap_or_default(),
+    );
+    t.set_scale(system.text_scale);
+    t.set_hc(system.high);
+    t.set_file(FileColours::default());
+    if system.high {
+        if let Some(c) = system.colours {
+            let rgb = |[r, g, b]: [u8; 3]| Color::from_rgb_u8(r, g, b);
+            t.set_window_ground(rgb(c.window));
+            t.set_window_ink(rgb(c.window_text));
+            t.set_highlight(rgb(c.highlight));
+            t.set_highlight_ink(rgb(c.highlight_text));
+            t.set_ring(rgb(c.window_text));
+        }
+        return;
+    }
+    let Some(path) = settings.theme_file.as_deref().filter(|p| !p.is_empty()) else {
+        return;
+    };
+    if network_path(path) {
+        let lang =
+            crate::lang::Lang::new(&settings.language, &hoardling_sys::language::ui_languages());
+        window.set_notice(lang.say("settings.network-theme", &[]).into());
+        return;
+    }
+    match load(|limit| {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(limit)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }) {
+        Ok(theme) => {
+            // The file's base determines the danger ink even if the system is in the other mode.
+            t.set_file(FileColours {
+                active: true,
+                dark: theme.base == Base::Dark,
+                ..Default::default()
+            });
+            t.set_file(theme.colours(t.get_native_danger()));
+        }
+        Err(why) => window.set_notice(why.into()),
+    }
+}
+
+pub(crate) fn look_name(look: Look) -> LookName {
+    match look {
+        Look::Sheet => LookName::Sheet,
+        Look::Menu => LookName::Menu,
+        Look::Workbench => LookName::Workbench,
+        Look::Glide => LookName::Glide,
+        Look::Still => LookName::Still,
+        Look::Inset => LookName::Inset,
+    }
 }
 
 #[cfg(test)]
@@ -417,6 +633,26 @@ mod tests {
         ] {
             let said = refusal(&format!("{LIGHT}{line}\n"));
             assert!(!said.contains("hunter2"), "{said}");
+        }
+    }
+
+    #[test]
+    fn network_paths_are_recognised_without_opening_the_file() {
+        for path in [
+            r"\\server\share\theme",
+            "//server/share/theme",
+            r"\\?\UNC\server\share\theme",
+            r"\/server/share",
+        ] {
+            assert!(network_path(path));
+        }
+        for path in [
+            "theme.toml",
+            "/home/user/theme",
+            r"C:\theme",
+            r"\\?\C:\theme",
+        ] {
+            assert!(!network_path(path));
         }
     }
 

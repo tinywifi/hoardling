@@ -134,8 +134,8 @@ component Toggle inherits TouchArea {
             width: 26px;
             height: 14px;
             border-radius: self.height / 2;
-            border-width: 1px;
-            border-color: root.ink;
+            border-width: root.on && !root.locked && Theme.outline ? 2px : 1px;
+            border-color: root.on && !root.locked ? Theme.outline-ink : root.ink;
             background: root.on ? root.ink : transparent;
 
             Rectangle {
@@ -178,6 +178,8 @@ component Line inherits Described {
         Rectangle {
             border-radius: Theme.radius;
             background: root.current ? Theme.accent : root.pointed ? Theme.hover : transparent;
+            border-width: root.current ? Theme.accent-border : 0px;
+            border-color: Theme.outline-ink;
 
             VerticalLayout {
                 HorizontalLayout {

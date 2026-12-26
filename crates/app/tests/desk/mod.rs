@@ -3,11 +3,12 @@
 // Each test program uses only some of it.
 #![allow(dead_code)]
 
-use hoardling::MainWindow;
 use hoardling::cli::Command;
 use hoardling::instance::Answer;
-use hoardling::settings::{Loaded, Settings};
+use hoardling::settings::{Loaded, Look, Settings};
 use hoardling::view::{self, Call, View};
+use hoardling::worker::Job;
+use hoardling::{Clips, MainWindow};
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::Event;
 use hoardling_sys::fake::Fake;
@@ -16,6 +17,8 @@ use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Model, SharedString};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -23,6 +26,15 @@ use tempfile::TempDir;
 
 pub const PATIENCE: Duration = Duration::from_secs(20);
 pub const HOTKEY: Event = Event::Hotkey(1);
+
+thread_local! {
+    static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For a test that has set a platform of its own, such as one that draws.
+pub fn has_platform() {
+    READY.set(true);
+}
 
 pub struct App {
     pub view: Rc<View>,
@@ -35,7 +47,7 @@ pub struct App {
 
 impl App {
     pub fn new() -> App {
-        App::with(Store::in_memory().unwrap(), Settings::default())
+        App::with(Store::in_memory().unwrap(), sheet())
     }
 
     pub fn with(store: Store, settings: Settings) -> App {
@@ -49,17 +61,19 @@ impl App {
     }
 
     pub fn loaded(fake: Fake, store: Store, loaded: Loaded) -> App {
-        thread_local! {
-            static READY: () = i_slint_backend_testing::init_no_event_loop();
-        }
+        App::in_dir(tempfile::tempdir().unwrap(), fake, store, loaded)
+    }
+
+    pub fn in_dir(dir: TempDir, fake: Fake, store: Store, loaded: Loaded) -> App {
         // Only once for each test, even if it has several apps.
-        READY.with(|()| {});
+        if !READY.replace(true) {
+            i_slint_backend_testing::init_no_event_loop();
+        }
         let (post, calls) = mpsc::channel();
         let send = post.clone();
         let later = move |call| {
             let _ = send.send(call);
         };
-        let dir = tempfile::tempdir().unwrap();
         let platform = Box::new(fake.clone());
         let view = View::new(dir.path(), store, loaded, platform, later).unwrap();
         App {
@@ -143,10 +157,20 @@ impl App {
         for text in texts {
             store.add(&capture(text)).unwrap();
         }
-        let app = App::with(store, Settings::default());
+        let app = App::with(store, sheet());
         app.view.on_event(HOTKEY);
         app.until("the rows", |app| app.lines().len() == texts.len());
         app
+    }
+
+    /// Handles all that the history was asked for so far.
+    pub fn catch_up(&self) {
+        let done = Arc::new(AtomicBool::default());
+        let tell = done.clone();
+        self.view.send(Job::Read(Box::new(move |_| {
+            Box::new(move |_| tell.store(true, Ordering::SeqCst))
+        })));
+        self.until("the answers", |_| done.load(Ordering::SeqCst));
     }
 
     /// Opens the window on these clips, the last one on top.
@@ -177,7 +201,9 @@ impl App {
     pub fn select(&self, index: i32) {
         let window = self.window();
         window.set_selected(index);
-        window.invoke_moved(index, KeyboardModifiers::default());
+        window
+            .global::<Clips>()
+            .invoke_moved(index, KeyboardModifiers::default());
         settle();
     }
 
@@ -214,6 +240,14 @@ impl App {
             .dispatch_event(WindowEvent::KeyPressed { text });
     }
 
+    /// Slint knows the held keys of a thread, so the next app there would still have this one.
+    pub fn release(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        self.window()
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
     pub fn type_text(&self, text: &str) {
         for letter in text.chars() {
             self.press(letter);
@@ -224,6 +258,14 @@ impl App {
         let calls = self.fake.calls();
         let at = calls.iter().rposition(|call| *call == after).unwrap();
         calls[at + 1..].to_vec()
+    }
+}
+
+/// Most tests need a preview beside the rows.
+pub fn sheet() -> Settings {
+    Settings {
+        look: Look::Sheet,
+        ..Settings::default()
     }
 }
 

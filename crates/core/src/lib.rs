@@ -16,6 +16,8 @@ pub mod compare;
 pub mod ditto;
 #[cfg(feature = "store")]
 mod expire;
+#[cfg(feature = "store")]
+mod head;
 mod incoming;
 #[cfg(feature = "store")]
 mod layout;

@@ -633,6 +633,31 @@ fn an_edit_over_the_size_limit_changes_nothing() {
 }
 
 #[test]
+fn an_edited_picture_replaces_every_format() {
+    let mut store = Store::in_memory().unwrap();
+    let mut old = text("");
+    old.formats = vec![format("image/png", "old"), format("text/html", "<img>")];
+    let Added::New(id) = store.add(&old).unwrap() else {
+        panic!("not new")
+    };
+    let mut other = text("");
+    other.formats = vec![format("image/png", "other")];
+    let Added::New(twin) = store.add(&other).unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(store.set_image(id, b"new").unwrap(), id);
+    assert_eq!(store.formats(id).unwrap(), [format("image/png", "new")]);
+    store.set_max_clip_bytes(5);
+    assert!(matches!(
+        store.set_image(id, b"far too large"),
+        Err(Error::TooLarge)
+    ));
+    assert_eq!(store.formats(id).unwrap(), [format("image/png", "new")]);
+    assert_eq!(store.set_image(id, b"other").unwrap(), twin);
+    assert!(matches!(store.set_image(id, b"x"), Err(Error::Missing)));
+}
+
+#[test]
 fn text_from_before_an_edit_is_not_in_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
@@ -1398,6 +1423,7 @@ fn a_template_mark_stays_with_the_clip() {
     store.set_template(a, true).unwrap();
     store.add(&text("a")).unwrap();
     assert!(template(&store, a));
+    assert!(row(&store, a).template && !row(&store, b).template);
     assert_eq!(store.set_text(a, "Dear {name}").unwrap(), a);
     assert!(template(&store, a));
     assert_eq!(store.set_text(a, "b").unwrap(), b);
@@ -1477,11 +1503,13 @@ fn the_numbers_for_the_questions_before_a_clear_match_what_goes() {
     let mut store = store_with_protected_clips();
     assert_eq!(store.clearable().unwrap(), 2);
     assert_eq!(store.deleted_waiting().unwrap(), 0);
+    assert_eq!(store.clips().unwrap(), 6);
     let kept = store.pinned().unwrap()[0].id;
     store.delete(&[kept]).unwrap();
     assert_eq!(store.clear_history().unwrap(), 2);
     assert_eq!(store.clearable().unwrap(), 0);
     assert_eq!(store.deleted_waiting().unwrap(), 3);
+    assert_eq!(store.clips().unwrap(), 3);
 
     store.undo_delete().unwrap();
     assert_eq!(store.clearable().unwrap(), 2);
@@ -1491,6 +1519,7 @@ fn the_numbers_for_the_questions_before_a_clear_match_what_goes() {
     assert_eq!(store.deleted_waiting().unwrap(), 1);
     purge(&mut store);
     assert_eq!(store.deleted_waiting().unwrap(), 0);
+    assert_eq!(store.clips().unwrap(), 5);
 }
 
 #[test]

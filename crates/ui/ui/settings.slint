@@ -3,7 +3,9 @@ import { Describe, Described, Help } from "describe.slint";
 import { Button, Calm, Choice, Chord, Dot, EntryList, Keys, Label, Link, Notice, Number, QuietLabel, Switch, Table, TextLine, Word } from "parts.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
-// The app puts Describe.in-place on while this screen is shown.
+// The app puts Describe.in-place on while this screen is shown. It makes the screen anew each time, calls
+// `open` and perhaps `open-at` in its `init`, and gives the focus to something else one turn before it takes
+// the screen away. What was typed is then handed over if it can be taken as it is.
 
 // The last two are no settings: one of the two answers beneath a limit, and the bar above the rows.
 export enum SettingKind { nothing, sections, switch, number, choice, text, list, table, link, key, button, answer, notice }
@@ -131,9 +133,8 @@ export global Settings {
     callback run(command: string);
     // The notice leads somewhere, and somebody goes there.
     callback noticed();
-    // Everything typed is handed over, and no question got a yes. An entry that was refused stays open in
-    // its list until the rows are set anew, so this is the time to do that.
-    callback left();
+    // The focus is on another control or line, or Esc does something else there now.
+    callback moved();
 
     // The rest is between the components below.
     // The line that the keys work on in the list in focus.
@@ -223,6 +224,8 @@ component Problem inherits HorizontalLayout {
 component Answer inherits Described {
     in property <string> text;
     in property <string> question;
+    // Tab passes over it, or whoever types one limit after the other says yes with the next Enter.
+    in property <bool> deletes;
     callback chosen();
 
     names-itself: true;
@@ -234,7 +237,7 @@ component Answer inherits Described {
     Rectangle {
         border-radius: Theme.radius;
         border-width: root.focused ? 2px : 0;
-        border-color: Theme.accent;
+        border-color: Theme.focus;
     }
 
     Word {
@@ -246,6 +249,7 @@ component Answer inherits Described {
 
         scope := FocusScope {
             focus-on-click: false;
+            focus-on-tab-navigation: !root.deletes;
             key-pressed(event) => {
                 if !Keys.press(event) {
                     return reject;
@@ -290,7 +294,7 @@ component KeyLine inherits Described {
         height: parent.height - Theme.gap;
         border-radius: Theme.radius;
         border-width: root.focused ? 2px : 0;
-        border-color: Theme.accent;
+        border-color: Theme.focus;
         background: root.pointed ? Theme.hover : Theme.surface;
     }
 
@@ -415,7 +419,8 @@ component Control inherits VerticalLayout {
 
     changed here => { if root.focused { Settings.enter(root.here); } }
     changed roll => { if root.focused { Settings.enter(root.here); } }
-    property <string> question: root.line.question;
+    // Without a count the words are the same for every number.
+    property <string> question: root.asks ? root.line.question + root.line.value : "";
     changed question => { Settings.shifts += 1; }
 
     if root.line.kind == SettingKind.switch: Switch {
@@ -435,10 +440,27 @@ component Control inherits VerticalLayout {
     if root.line.kind == SettingKind.number: FocusScope {
         // The answer in focus.
         property <int> at;
+        // Where the last arrow key leads, and how many there were.
+        property <int> to;
+        property <int> steps;
+        property <bool> asked: root.asks;
+
+        // It ends without an answer if the old number is typed again or nothing would be deleted.
+        changed asked => {
+            let now = Settings.focused;
+            if !self.asked && now.kind == SettingKind.answer && now.id == root.id && now.part == root.part {
+                number.focus();
+            }
+        }
 
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(event) => {
+            if Settings.focused.kind == SettingKind.answer && (event.text == Key.LeftArrow || event.text == Key.RightArrow) && Keys.alone(event) {
+                self.to = event.text == Key.RightArrow ? 1 : 0;
+                self.steps += 1;
+                return accept;
+            }
             if !root.asks || event.text != Key.Escape {
                 return reject;
             }
@@ -502,16 +524,19 @@ component Control inherits VerticalLayout {
                     text: root.line.question;
                 }
 
-                for delete[index] in [true, false]: VerticalLayout {
+                for delete[index] in [false, true]: VerticalLayout {
                     alignment: start;
 
                     Answer {
                         property <SettingInFocus> here: { kind: SettingKind.answer, id: root.id, part: root.part, open: true };
+                        property <int> called: to == index ? steps : 0;
 
                         height: 23px;
+                        deletes: delete;
                         text: delete ? root.line.delete : root.line.keep;
                         question: root.line.question;
                         chosen => { answer(delete); }
+                        changed called => { if self.called > 0 { self.focus(); } }
                         changed focused => {
                             if self.focused {
                                 at = index;
@@ -609,7 +634,7 @@ component Control inherits VerticalLayout {
         changed open => { root.open = self.open; }
         changed height => {
             // Enter goes on with the next new entry, so a longer list is no reason to pause.
-            if self.count == self.last-count {
+            if self.count <= self.last-count {
                 Settings.shifts += 1;
             }
             self.last-count = self.count;
@@ -693,6 +718,10 @@ component Row inherits VerticalLayout {
             Settings.arrived = { y: root.absolute-position.y, height: root.height };
         }
     }
+
+    // The sentence moves everything beneath it.
+    property <string> said: root.setting.line.problem;
+    changed said => { Settings.shifts += 1; }
 
     // The field for a text of their own goes when the text is one of the choices.
     changed parts => {
@@ -902,11 +931,17 @@ component Sections inherits Described {
                         x: Theme.gap;
                         width: parent.width - 2 * Theme.gap;
                         height: parent.height - 2px;
-                        border-radius: Theme.radius;
-                        border-width: here ? 2px : 0;
-                        border-color: Theme.accent;
-                        // As in the list of clips, except that the focus may be elsewhere.
-                        background: shown && root.focused ? Theme.accent : shown ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+                        border-radius: Theme.row-radius;
+                        border-width: here || (shown && root.focused) ? 2px : 0;
+                        border-color: Theme.focus;
+                        background: shown ? Theme.sheet : touch.has-hover ? Theme.hover : transparent;
+
+                        if shown: Rectangle {
+                            x: 4px;
+                            width: 3px;
+                            height: parent.height * 0.6;
+                            background: Theme.focus;
+                        }
                     }
 
                     Label {
@@ -915,7 +950,8 @@ component Sections inherits Described {
                         height: parent.height;
                         accessible-role: none;
                         text: section.label;
-                        color: shown && root.focused ? Theme.on-accent : root.searching && !section.found ? Theme.quiet : Theme.text;
+                        font-weight: shown ? 600 : 400;
+                        color: root.searching && !section.found ? Theme.quiet : Theme.text;
                     }
                 }
             }
@@ -956,27 +992,12 @@ export component SettingsScreen inherits Rectangle {
         sections.pick(section, setting);
     }
 
-    // Before the window hides and before another screen comes. What was typed is handed over if it can
-    // be taken as it is, and dropped if not. `Settings.left` says when that is done.
-    public function leave() {
-        sections.focus();
-        leaving.running = true;
-    }
-
-    leaving := Timer {
-        interval: 1ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            Settings.left();
-        }
-    }
-
     // The control in focus, which also has the last word of the pointer on keys.
     property <{ id: int, height: length }> spot: { id: Describe.subject.id, height: Describe.subject.height };
     property <int> last-id;
     property <int> moves: Describe.moves;
     property <int> entry: Settings.entry;
+    property <SettingInFocus> focused: Settings.focused;
     property <int> asks: Settings.asks;
     property <SettingPlace> arrived: Settings.arrived;
     property <SettingPlace> refused: Settings.refused;
@@ -1058,7 +1079,9 @@ export component SettingsScreen inherits Rectangle {
             Settings.refused = { height: 0px };
         }
     }
+    changed focused => { Settings.moved(); }
     changed entry => {
+        Settings.moved();
         if root.holds-focus() {
             root.reveal-focus();
         }
@@ -1092,7 +1115,21 @@ export component SettingsScreen inherits Rectangle {
 
     function turn-over() {
         root.scroll(0px);
+        let was = Settings.focused.kind;
         Settings.call-the-roll();
+        // The control that had the focus may be gone.
+        roll-called.running = was != SettingKind.nothing && was != SettingKind.sections;
+    }
+
+    roll-called := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if Settings.focused.kind == SettingKind.nothing {
+                sections.focus();
+            }
+        }
     }
 
     // The second half of a double click must not leave the page with a question that just came up.
@@ -1101,6 +1138,7 @@ export component SettingsScreen inherits Rectangle {
         width: round(min(sections.wide, 0.4 * root.width) / 1phx) * 1phx;
         page: Settings.refusals;
 
+        Rectangle { background: Theme.list; }
         sections := Sections {
             x: 0;
             width: parent.width;

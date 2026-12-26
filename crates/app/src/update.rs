@@ -88,6 +88,7 @@ pub trait Fetch {
 
 /// Fetches through the operating system. Blocks, so call it from a worker thread.
 #[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone)]
 pub struct System;
 
 #[cfg(any(windows, target_os = "macos"))]

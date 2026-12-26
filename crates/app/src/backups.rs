@@ -1,6 +1,7 @@
 //! The backups that Hoardling makes by itself: when it looks whether one is due, and what became of it.
 
 use crate::backup_plan::{BackupPlan, COPY_FILE, Ran, Step, Trouble};
+use crate::notice_queue::Cause;
 use crate::screens::transfer;
 use crate::settings::{Every, ScheduledBackup};
 use crate::transfer_view::BackupFile;
@@ -67,6 +68,15 @@ pub fn look(view: &Rc<View>) {
     if settings.every == Every::Off {
         return run(view, settings);
     }
+    if settings.folder.is_empty() {
+        // The settings say so beside the folder, and whoever has just switched them on goes there next.
+        *backups.state.borrow_mut() = State {
+            trouble: Some(Trouble::NoFolder),
+            ..State::default()
+        };
+        backups.at_work.set(false);
+        return view.show_status();
+    }
     ask_for_deleted(view, settings);
 }
 
@@ -117,7 +127,7 @@ fn run(view: &Rc<View>, settings: ScheduledBackup) {
     };
     let thread = thread::Builder::new().name("backup".into());
     if let Err(e) = thread.spawn(work) {
-        view.tell(&sentence(&e.to_string()));
+        view.tell(Cause::Backup, &sentence(&e.to_string()));
         view.backups.at_work.set(false);
         again(view, LONGEST);
     }
@@ -175,10 +185,16 @@ fn done(view: &Rc<View>, ran: Ran, files: Option<Vec<BackupFile>>) {
         state.trouble = tell.or(state.trouble);
         state.last = files.map(|files| newest(&files));
     }
-    for trouble in tell.into_iter().chain(ran.foreign) {
-        view.tell(&trouble.sentence(&lang));
+    if is_well {
+        view.end_notice(Cause::Backup);
+    }
+    let news = tell.into_iter().chain(ran.foreign);
+    let news: Vec<String> = news.map(|trouble| trouble.sentence(&lang)).collect();
+    if !news.is_empty() {
+        view.tell(Cause::Backup, &news.join(" "));
     }
     look_for_foreign(view);
+    view.show_status();
     transfer::refresh(view);
     match ran.again_in {
         Some(after) => again(view, after),
@@ -221,7 +237,7 @@ pub(crate) fn count_removed(
         let made = thread::Builder::new().name("backup".into()).spawn(work);
         Box::new(move |view| {
             if let Err(e) = made {
-                view.tell(&sentence(&e.to_string()));
+                view.tell(Cause::NotDone, &sentence(&e.to_string()));
             }
         })
     })));

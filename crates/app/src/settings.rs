@@ -205,8 +205,20 @@ macro_rules! choices {
     )+};
 }
 
+impl Look {
+    pub const ALL: [Self; 6] = [
+        Self::Sheet,
+        Self::Menu,
+        Self::Workbench,
+        Self::Glide,
+        Self::Still,
+        Self::Inset,
+    ];
+}
+
 // Where a choice is a command, its name is the id of that command.
 choices! {
+    Look { Sheet = "sheet", Menu = "menu", Workbench = "workbench", Glide = "glide", Still = "still", Inset = "inset" }
     Theme { System = "system", Light = "light", Dark = "dark" }
     HotkeyAgain { Close = "close", Next = "next" }
     OpenAt { Caret = "caret", Pointer = "pointer", Centre = "centre", Last = "last" }
@@ -220,6 +232,73 @@ choices! {
     ClickDoes { Select = "select", CopyOnly = "copy-only", Paste = "paste" }
     DoubleClickDoes { CopyOnly = "copy-only", Paste = "paste" }
     Every { Off = "off", Day = "day", Week = "week" }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Accent {
+    #[default]
+    Default,
+    System,
+    Colour(String),
+}
+
+impl Accent {
+    pub const DYES: &[(&str, u32)] = &[
+        ("indigo", 0x203968),
+        ("teal", 0x006c71),
+        ("pine", 0x396744),
+        ("yellow", 0xf7cc46),
+        ("rust", 0xb34929),
+        ("madder", 0xa12639),
+        ("plum", 0x79365e),
+        ("violet", 0x654d97),
+    ];
+
+    fn colour(name: &str) -> Option<u32> {
+        if let Some(hex) = name.strip_prefix('#') {
+            return (hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+                .then(|| u32::from_str_radix(hex, 16).ok())?;
+        }
+        Self::DYES
+            .iter()
+            .find(|(id, _)| *id == name)
+            .map(|(_, rgb)| *rgb)
+    }
+
+    pub fn rgb(&self, system: Option<[u8; 3]>) -> Option<[u8; 3]> {
+        match self {
+            Self::Default => None,
+            Self::System => system,
+            Self::Colour(name) => {
+                let [_, r, g, b] = Self::colour(name)?.to_be_bytes();
+                Some([r, g, b])
+            }
+        }
+    }
+}
+
+impl Stored for Accent {
+    fn value(&self) -> Value {
+        Value::from(match self {
+            Self::Default => "default",
+            Self::System => "system",
+            Self::Colour(name) => name,
+        })
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let found = value.as_str().and_then(|s| match s {
+            "default" => Some(Self::Default),
+            "system" => Some(Self::System),
+            _ => Self::colour(s).map(|_| Self::Colour(s.to_owned())),
+        });
+        take(
+            self,
+            found,
+            problems,
+            format!("{name} must be default, system, a dye name or a colour like #2F6F62"),
+        );
+    }
 }
 
 macro_rules! parts {
@@ -354,6 +433,9 @@ parts! {
         /// Percent of the window.
         preview_width: u32 = 60,
         fixed_width: bool = false,
+        look: Look = Look::Menu,
+        paper_slips: bool = false,
+        accent: Accent = Accent::Default,
         theme: Theme = Theme::System,
         /// `None` stands for the built-in colours.
         theme_file: Option<String> = None,
@@ -446,9 +528,13 @@ impl Stored for AlwaysOn {
 }
 
 /// The settings while the app runs, and what the file held.
+#[derive(Clone)]
 pub struct Loaded {
     pub settings: Settings,
     pub problem: Option<String>,
+    /// Only what was found in the file, without what follows from it. That can be over while the
+    /// file is still as it is, as when the person records anyway.
+    pub cause: Option<String>,
     /// Set when it is not known what must be left out. The app then records nothing until the
     /// person chooses to go on, and sets this to false.
     pub pause_recording: bool,
@@ -462,15 +548,27 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    fn new(settings: Settings, problems: Vec<String>, unread: Option<Vec<String>>) -> Loaded {
+    fn new(
+        settings: Settings,
+        problems: Vec<String>,
+        causes: Vec<String>,
+        unread: Option<Vec<String>>,
+    ) -> Loaded {
+        let joined = |all: Vec<String>| (!all.is_empty()).then(|| all.join("; "));
         Loaded {
             saved: settings.clone(),
             settings,
-            problem: (!problems.is_empty()).then(|| problems.join("; ")),
+            problem: joined(problems),
+            cause: joined(causes),
             pause_recording: unread.is_some(),
             unread: unread.unwrap_or_default(),
             never_send_is_cut: false,
         }
+    }
+
+    /// Whether the file holds everything that counts.
+    pub fn is_saved(&self) -> bool {
+        self.settings == self.saved
     }
 
     /// The list for `Peers::load` and `Peers::set_never_send`.
@@ -481,39 +579,59 @@ impl Loaded {
     /// Writes what the app changed since the file was loaded or last saved. Everything else in the
     /// file stays as it is now: comments, order, unknown keys, values we could not read and edits
     /// made by hand in the meantime. Defaults are not written, so that a better one in a later
-    /// version reaches everybody. A damaged file is not replaced while recording is paused.
-    pub fn save(&mut self, dir: &Path) -> io::Result<()> {
+    /// version reaches everybody. Only a new file always names the look, because without it `load`
+    /// takes the file for an older one. A damaged file is not replaced while recording is paused, and
+    /// the error is `InvalidData` then and only then.
+    ///
+    /// Returns whether a new file took the place of a damaged one. Its problem is over then, and so
+    /// `problem` and `cause` are empty.
+    pub fn save(&mut self, dir: &Path) -> io::Result<bool> {
+        if self.is_saved() {
+            return Ok(false);
+        }
+        self.write(dir)
+    }
+
+    /// Finishing setup needs a file even when every choice matches the defaults.
+    pub(crate) fn write(&mut self, dir: &Path) -> io::Result<bool> {
         self.save_as(dir, crate::instance::elevated())
     }
 
-    fn save_as(&mut self, dir: &Path, elevated: bool) -> io::Result<()> {
-        if self.settings == self.saved {
-            return Ok(());
-        }
+    fn save_as(&mut self, dir: &Path, elevated: bool) -> io::Result<bool> {
         let path = dir.join(FILE);
+        let mut was_damaged = false;
         let in_file = match fs::read(&path) {
-            Ok(bytes) => match parse(&bytes) {
-                None if self.pause_recording => {
-                    return Err(io::Error::other(format!(
-                        "{FILE} is damaged, and is not replaced while recording is paused"
-                    )));
+            Ok(bytes) => {
+                let doc = parse(&bytes);
+                was_damaged = doc.is_none();
+                if was_damaged && self.pause_recording {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{FILE} is damaged, and is not replaced while recording is paused"),
+                    ));
                 }
                 // The link may lead to a file that only administrators can read, and any program
                 // of the person could have planted it. Only the link is replaced.
-                _ if elevated && fs::read_link(&path).is_ok() => None,
-                Some(doc) => Some(doc),
-                None => {
-                    back_up(&path, &bytes)?;
+                if elevated && fs::read_link(&path).is_ok() {
                     None
+                } else {
+                    if was_damaged {
+                        back_up(&path, &bytes)?;
+                    }
+                    doc
                 }
-            },
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err),
         };
         // A new file has to hold everything the app knows, not only the last change.
         let before = match in_file {
-            Some(_) => table_of(&self.saved),
-            None => table_of(&Settings::default()),
+            Some(ref doc) if !doc.is_empty() => table_of(&self.saved),
+            _ => {
+                let mut defaults = table_of(&Settings::default());
+                defaults.remove("look");
+                defaults
+            }
         };
         let mut doc = in_file.unwrap_or_default();
         write_changes(doc.as_table_mut(), &before, &table_of(&self.settings));
@@ -521,11 +639,26 @@ impl Loaded {
         let target = linked_to(path, elevated);
         replace_private(&target, doc.to_string().as_bytes())?;
         self.saved = self.settings.clone();
-        Ok(())
+        if was_damaged {
+            self.problem = None;
+            self.cause = None;
+        }
+        Ok(was_damaged)
     }
 }
 
 impl Settings {
+    /// Only a missing file starts setup. In particular a broken link or unreadable file is not new.
+    pub fn for_start(dir: &Path) -> (Loaded, bool) {
+        let missing = matches!(dir.join(FILE).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        let mut loaded = Self::load(dir);
+        let first = missing && loaded.problem.is_none();
+        if first {
+            loaded.settings.hotkey.clear();
+        }
+        (loaded, first)
+    }
+
     pub fn load(dir: &Path) -> Loaded {
         let doc = match fs::read_to_string(dir.join(FILE)) {
             Ok(text) => text
@@ -535,7 +668,15 @@ impl Settings {
             Err(err) => Err(err.to_string()),
         };
         match doc {
-            Ok(doc) => Settings::from_table(doc.as_table()),
+            Ok(doc) => {
+                let mut loaded = Settings::from_table(doc.as_table());
+                // Whoever has a file without a look has only ever seen the first one.
+                if !doc.is_empty() && !doc.contains_key("look") {
+                    loaded.settings.look = Look::Sheet;
+                    loaded.saved.look = Look::Sheet;
+                }
+                loaded
+            }
             Err(why) => {
                 // Nobody knows which limits were set, and a wrong one removes clips for good.
                 let settings = Settings {
@@ -548,7 +689,7 @@ impl Settings {
                 );
                 Loaded {
                     never_send_is_cut: true,
-                    ..Loaded::new(settings, vec![problem], Some(Vec::new()))
+                    ..Loaded::new(settings, vec![problem], vec![why], Some(Vec::new()))
                 }
             }
         }
@@ -585,22 +726,23 @@ impl Settings {
             }
         }
 
+        let mut causes = problems.clone();
+        let mut add = |follows: &str, cause: String| {
+            problems.insert(0, format!("{follows}, because {cause}"));
+            causes.insert(0, cause);
+        };
         let all = Value::InlineTable(table.clone().into_inline_table());
         without_effect(&all, "", &["max_"], &mut limits);
         if !limits.is_empty() && !table.contains_key("max_clips") {
             settings.max_clips = None;
             let names = limits.join(" and ");
-            let why =
-                format!("the number of clips is not limited, because {names} could not be used");
-            problems.insert(0, why);
+            let cause = format!("{names} could not be used");
+            add("the number of clips is not limited", cause);
         }
         without_effect(&all, "", &["never_"], &mut never_send);
         if !never_send.is_empty() {
-            let names = never_send.join(" and ");
-            let why = format!(
-                "nothing is sent to other machines by itself, because {names} could not be read whole"
-            );
-            problems.insert(0, why);
+            let cause = format!("{} could not be read whole", never_send.join(" and "));
+            add("nothing is sent to other machines by itself", cause);
         }
         without_effect(
             &all,
@@ -609,14 +751,13 @@ impl Settings {
             &mut unread,
         );
         if !unread.is_empty() {
-            let names = unread.join(" and ");
-            let why = format!("recording is paused, because {names} could not be read whole");
-            problems.insert(0, why);
+            let cause = format!("{} could not be read whole", unread.join(" and "));
+            add("recording is paused", cause);
         }
         let unread = (!unread.is_empty()).then_some(unread);
         Loaded {
             never_send_is_cut: !never_send.is_empty(),
-            ..Loaded::new(settings, problems, unread)
+            ..Loaded::new(settings, problems, causes, unread)
         }
     }
 
@@ -1183,7 +1324,8 @@ mod tests {
             let mut loaded = Settings::load(&data);
             std::os::unix::fs::symlink(&protected, data.join(FILE)).unwrap();
             loaded.settings.max_clips = Some(5);
-            loaded.save_as(&data, true).unwrap();
+            let replaced = loaded.save_as(&data, true).unwrap();
+            assert_eq!(replaced, text.contains("damaged"));
             assert!(!read(&data).contains("secret"));
             assert!(read(&data).contains("max_clips = 5"));
             assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
@@ -1265,12 +1407,66 @@ mod tests {
     }
 
     #[test]
+    fn accents_round_trip_and_bad_colours_fall_back_to_default() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "default", "system", "indigo", "teal", "pine", "yellow", "rust", "madder", "plum",
+            "violet", "#2F6f62",
+        ] {
+            write(dir.path(), &format!("accent = \"{name}\"\n"));
+            let loaded = Settings::load(dir.path());
+            assert!(loaded.problem.is_none());
+            assert_eq!(loaded.settings.accent.value().as_str(), Some(name));
+        }
+        for bad in [
+            "true",
+            "\"unknown\"",
+            "\"#fff\"",
+            "\"#+00000\"",
+            "\"#000000ff\"",
+        ] {
+            write(dir.path(), &format!("accent = {bad}\n"));
+            let loaded = Settings::load(dir.path());
+            assert!(loaded.problem.unwrap().contains("accent"));
+            assert_eq!(loaded.settings.accent, Accent::Default);
+        }
+        assert_eq!(Accent::System.rgb(None), None);
+        assert_eq!(Accent::System.rgb(Some([12, 34, 56])), Some([12, 34, 56]));
+    }
+
+    #[test]
+    fn only_a_new_installation_gets_the_menu() {
+        let dir = tempfile::tempdir().unwrap();
+        let look = |dir: &Path| Settings::load(dir).settings.look;
+        assert_eq!(look(dir.path()), Look::Menu);
+        // It keeps it, whatever else is saved first.
+        for before in [None, Some(""), Some("# mine\n")] {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(before) = before {
+                write(dir.path(), before);
+            }
+            change(dir.path(), |s| s.ocr = true);
+            assert_eq!(look(dir.path()), Look::Menu, "{before:?}");
+        }
+
+        write(dir.path(), "ocr = true\n");
+        assert_eq!(look(dir.path()), Look::Sheet);
+        change(dir.path(), |s| s.ocr = false);
+        assert_eq!(look(dir.path()), Look::Sheet);
+        for look in Look::ALL {
+            change(dir.path(), |s| s.look = look);
+            assert_eq!(Settings::load(dir.path()).settings.look, look);
+        }
+    }
+
+    #[test]
     fn partial_file_keeps_other_defaults() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "theme = \"dark\"\nmax_clips = 50\n");
         let loaded = Settings::load(dir.path());
         assert!(loaded.problem.is_none());
         let expect = Settings {
+            look: Look::Sheet,
             theme: Theme::Dark,
             max_clips: Some(50),
             ..Settings::default()
@@ -1341,15 +1537,22 @@ mod tests {
         let problem = file.problem.clone().unwrap();
         assert!(problem.contains("recording is paused"), "{problem}");
         assert!(problem.contains(FILE), "{problem}");
+        let cause = file.cause.clone().unwrap();
+        assert!(problem.ends_with(&cause) && !cause.contains("paused"));
 
-        file.save(dir.path()).unwrap();
+        assert!(!file.save(dir.path()).unwrap(), "nothing has changed");
         file.settings.theme = Theme::Dark;
-        assert!(file.save(dir.path()).is_err());
+        let refused = file.save(dir.path()).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
         assert_eq!(read(dir.path()), DAMAGED);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(file.problem.is_some() && file.cause.is_some());
 
         file.pause_recording = false;
-        file.save(dir.path()).unwrap();
+        assert!(file.save(dir.path()).unwrap(), "the new one is whole");
+        assert_eq!((&file.problem, &file.cause), (&None, &None));
+        file.settings.ocr = true;
+        assert!(!file.save(dir.path()).unwrap());
         let kept = fs::read_to_string(dir.path().join("settings.toml.bad")).unwrap();
         assert_eq!(kept, DAMAGED);
         let next = Settings::load(dir.path());
@@ -1367,7 +1570,8 @@ mod tests {
         let mended = "max_clips = 5000\nskip_apps = [\"KeePass\"]\n";
         write(dir.path(), mended);
         file.settings.ocr = true;
-        file.save(dir.path()).unwrap();
+        // Only the next start reads it.
+        assert!(!file.save(dir.path()).unwrap() && file.problem.is_some());
         assert_eq!(read(dir.path()), format!("{mended}ocr = true\n"));
     }
 
@@ -1457,6 +1661,8 @@ mod tests {
                 "nothing is sent to other machines by itself, because {name} could not be read whole"
             );
             assert!(problem.starts_with(&start), "{problem}");
+            let cause = file.cause.clone().unwrap();
+            assert!(cause.starts_with(&format!("{name} could not")), "{cause}");
             file.never_send_is_cut = false;
             assert_eq!(file.never_send(), Some(&*file.settings.never_send_apps));
         }
@@ -1507,6 +1713,8 @@ mod tests {
             let problem = file.problem.unwrap_or_default();
             assert!(problem.contains(name), "{body}: {problem}");
             assert_eq!(problem.starts_with("recording is paused"), pauses);
+            let cause = file.cause.unwrap();
+            assert!(cause.contains(name) && !cause.contains("paused"), "{cause}");
             change(dir.path(), |s| s.ocr = true);
             let text = read(dir.path());
             assert!(body.lines().all(|line| text.contains(line)), "{text}");
@@ -1532,6 +1740,8 @@ mod tests {
             assert!(!file.pause_recording);
             let problem = file.problem.unwrap();
             assert!(problem.contains(name), "{body}: {problem}");
+            let cause = file.cause.unwrap();
+            assert!(cause.starts_with(&format!("{name} could not")), "{cause}");
         }
         write(dir.path(), "max_clips = 50\nmax_clip = 0\n");
         let file = Settings::load(dir.path());
@@ -1692,7 +1902,12 @@ mod tests {
         assert_eq!(file.settings.skip_patterns, [rule("a"), rule("b")]);
 
         change(dir.path(), |s| s.skip_patterns.clear());
-        assert_eq!(read(dir.path()), "", "an empty list would stand in the way");
+        let left = "look = \"menu\"\n";
+        assert_eq!(
+            read(dir.path()),
+            left,
+            "an empty list would stand in the way"
+        );
         write(dir.path(), by_hand);
         assert_eq!(Settings::load(dir.path()).problem, None);
     }
@@ -1934,6 +2149,9 @@ mod tests {
             row_height: 3,
             preview_width: 40,
             fixed_width: true,
+            look: Look::Workbench,
+            paper_slips: true,
+            accent: Accent::Colour("teal".into()),
             theme: Theme::Light,
             theme_file: Some("C:\\themes\\warm \"2\".toml".to_string()),
             language: "pt-BR".to_string(),
@@ -2101,7 +2319,8 @@ mod tests {
             s.kind_limits.image = Some(30);
         });
         let text = read(dir.path());
-        assert_eq!(text, "max_clips = 0\n\n[kind_limits]\nimage = 30\n");
+        let changed = "max_clips = 0\n\n[kind_limits]\nimage = 30\n";
+        assert_eq!(text, format!("look = \"menu\"\n{changed}"));
     }
 
     #[test]
@@ -2228,7 +2447,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "[keys]\npage-up = \"Ctrl+Up\"\n");
         let loaded = Settings::load(dir.path());
-        assert_eq!(loaded.settings, Settings::default());
+        let expect = Settings {
+            look: Look::Sheet,
+            ..Settings::default()
+        };
+        assert_eq!(loaded.settings, expect);
         assert!(loaded.problem.unwrap().contains("page_up"));
     }
 

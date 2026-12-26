@@ -344,7 +344,7 @@ mod tests {
         let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
         for (prefix, source, least) in [
             ("edit.", include_str!("edit_view.rs"), 25),
-            ("external.", include_str!("external.rs"), 11),
+            ("external.", include_str!("external.rs"), 12),
         ] {
             let keys: BTreeSet<&str> = source
                 .split('"')

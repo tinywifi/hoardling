@@ -2,21 +2,22 @@
 // with a deprecated constant.
 #![allow(deprecated)]
 
-#[path = "clip_screens/changes.rs"]
-mod changes;
 mod clip_screens;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use changes::ChangeRows;
 use clip_screens::*;
-use hoardling::edit_view::{Comparison, comparison};
+use hoardling::direction::is_rtl;
+use hoardling::edit_view::{Comparison, Row, Rows, comparison, folded_sentence};
 use hoardling::lang::Lang;
+use hoardling_core::compare::{Change, compare};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::language::ColorScheme;
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, ModelTracker, SharedString, StyledText, VecModel};
+use unicode_segmentation::UnicodeSegmentation;
 
 slint::slint! {
     import { Theme } from "../../ui/ui/theme.slint";
@@ -64,13 +65,8 @@ const NEW_ARABIC: &str =
 const OLD_CODE: &str = "use std::collections::HashMap;\n\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split(' ') {\n        *counts.entry(word.to_string()).or_insert(0) += 1;\n    }\n    counts\n}\n\npub fn most_common(text: &str) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1));\n    words\n}\n";
 const NEW_CODE: &str = "use std::collections::HashMap;\n\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        let word = word.trim_matches(|c: char| !c.is_alphanumeric());\n        if word.is_empty() {\n            continue;\n        }\n        *counts.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    counts\n}\n\npub fn most_common(text: &str, limit: usize) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1));\n    words.truncate(limit);\n    words\n}\n";
 
-fn help([label, description, cost]: [SharedString; 3]) -> Help {
-    Help {
-        label,
-        description,
-        cost,
-    }
-}
+include!("../src/screens/compare_desk.rs");
+include!("../src/screens/changes_desk.rs");
 
 struct Fixture {
     stage: Stage,
@@ -86,19 +82,10 @@ impl Fixture {
 
     fn on_this_platform(old: &str, new: &str, lang: &'static str) -> Fixture {
         let stage = Stage::new().unwrap();
-        let words = Lang::new(lang, &[]);
         let screen = stage.global::<Compare>();
-        let say = |key: &str| help(control(&words, &format!("compare.{key}"), &[]));
-        screen.set_lines(say("lines"));
-        screen.set_previous(say("previous"));
-        screen.set_next(say("next"));
+        set_words(&screen, Arc::new(Lang::new(lang, &[])));
         screen.set_left_name("Yesterday, 16:42".into());
         screen.set_right_name("Today, 09:15".into());
-        screen.on_place(move |present, count| {
-            let [number, count] = [present + 1, count].map(|n| words.number(n.max(0) as u64));
-            let values = [("number", &*number), ("count", &*count)];
-            words.say("compare.place", &values).into()
-        });
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
         let around = stage.global::<Around>();
@@ -115,19 +102,8 @@ impl Fixture {
     /// What the feature does with two clips.
     fn load(&self, old: &str, new: &str) {
         let screen = self.stage.global::<Compare>();
-        let lang = Lang::new(self.lang, &[]);
-        let rows = match comparison(Some(old), Some(new)) {
-            Comparison::NoRows(why) => {
-                screen.set_sentence(why.sentence(&lang).into());
-                return;
-            }
-            Comparison::Rows(rows) => ChangeRows::new(rows, lang),
-        };
-        screen.set_sentence("".into());
-        screen.set_note(rows.note().unwrap_or_default().into());
-        screen.set_changes(ModelRc::new(VecModel::from(rows.firsts().to_vec())));
-        screen.set_present(0);
-        screen.set_rows(ModelRc::new(rows));
+        let lang = Arc::new(Lang::new(self.lang, &[]));
+        fill(&screen, comparison(Some(old), Some(new)), &lang);
         wait(1);
     }
 
@@ -136,7 +112,7 @@ impl Fixture {
         let Comparison::Rows(rows) = comparison(Some(old), Some(new)) else {
             panic!("they differ");
         };
-        let rows = ChangeRows::new(rows, Lang::new("en", &[]));
+        let rows = ChangeRows::new(rows, Arc::new(Lang::new("en", &[])));
         let firsts = VecModel::from(rows.firsts().to_vec());
         self.stage.set_changes(ModelRc::new(firsts));
         self.stage.set_rows(ModelRc::new(rows));
@@ -364,13 +340,7 @@ fn long_words_and_lines_stay_in_a_small_window() {
             screen.set_previous(long(screen.get_previous()));
             screen.set_next(long(screen.get_next()));
         }
-        let say = |key: &str| {
-            help(control(
-                &Lang::new("de", &[]),
-                &format!("compare.{key}"),
-                &[],
-            ))
-        };
+        let say = |key: &str| control(&Lang::new("de", &[]), &format!("compare.{key}"));
         screen.set_previous(say("previous"));
         screen.set_next(say("next"));
     }
@@ -686,6 +656,195 @@ fn pictures() {
             }
         }
     }
+}
+
+/// Every sign of Markdown and HTML must come through as it is.
+#[test]
+fn a_line_of_code_is_shown_as_it_is() {
+    let lines = [
+        "    if a < b && *c == '_' { print(\"<u>#1</u> ~~x~~ \\n\") } ",
+        "# not a heading",
+        "1. not a list",
+        "- [ ] https://example.org/a_b_c?d=e&f=g <mail@example.org> &amp;",
+        "```",
+        "| a | b |",
+    ];
+    for line in lines {
+        let shown = format!("{:?}", styled(&[(line, false)], (false, false)));
+        let words: Vec<_> = line.split_whitespace().collect();
+        for word in words.iter().filter(|word| word.is_ascii()) {
+            let quoted = format!("{word:?}");
+            assert!(
+                shown.contains(quoted.trim_matches('"')),
+                "{word} in {shown}"
+            );
+        }
+    }
+    let signs = StyledText::from_markdown(&("\u{a0}".repeat(8) + "x\u{fffd}")).unwrap();
+    assert_eq!(styled(&[("\t\tx\u{7}", false)], (false, false)), signs);
+}
+
+#[test]
+fn letters_that_nobody_can_see_are_shown() {
+    for (line, shown) in [
+        ("port\u{200b} 80\u{feff}", "port\u{fffd} 80\u{fffd}"),
+        (
+            "a\u{200d}b\u{202e}c \u{200c}",
+            "a\u{fffd}b\u{fffd}c \u{fffd}",
+        ),
+        ("key\u{e0061}\u{e0062}", "key\u{fffd}\u{fffd}"),
+        // These are needed where they stand.
+        ("👩\u{200d}👧", "👩\u{200d}👧"),
+        (
+            "🏴\u{e0065}\u{e006e}\u{e007f}",
+            "🏴\u{e0065}\u{e006e}\u{e007f}",
+        ),
+        ("می\u{200c}خواهم", "می\u{200c}خواهم"),
+    ] {
+        let expected = StyledText::from_markdown(shown).unwrap();
+        assert_eq!(styled(&[(line, false)], (false, false)), expected);
+    }
+}
+
+#[test]
+fn only_the_words_that_differ_are_marked() {
+    let (old, new) = words("  the van comes at 4 pm", "  the van comes at 5 pm!");
+    assert_eq!(
+        old,
+        [("  the van comes at ", false), ("4", true), (" pm", false)]
+    );
+    assert_eq!(
+        new,
+        [
+            ("  the van comes at ", false),
+            ("5", true),
+            (" pm", false),
+            ("!", true)
+        ]
+    );
+    let (old, new) = words("Kind regards,", "See you on Friday at the library");
+    assert!(old.iter().chain(&new).all(|(_, changed)| !changed));
+}
+
+fn compared(old: &str, new: &str) -> ChangeRows {
+    let Comparison::Rows(rows) = comparison(Some(old), Some(new)) else {
+        panic!("they differ");
+    };
+    ChangeRows::new(rows, Arc::new(Lang::new("en", &[])))
+}
+
+#[test]
+fn a_removed_line_stands_beside_the_one_that_took_its_place() {
+    let rows = compared("a\nb\nc\nd\n", "a\nx\nc\nd\ne\n");
+    let kinds: Vec<_> = rows.iter().map(|row| (row.kind, row.change)).collect();
+    use ChangeKind::*;
+    assert_eq!(
+        kinds,
+        [(Same, -1), (Changed, 0), (Same, -1), (Same, -1), (Added, 1)]
+    );
+    assert_eq!(rows.firsts(), [1, 4]);
+    let row = rows.row_data(1).unwrap();
+    assert_eq!((&*row.left.number, &*row.right.number), ("2", "2"));
+    assert_eq!(row.spoken, "Changed: b. Now: x");
+}
+
+#[test]
+fn a_changed_line_finds_its_old_one_past_a_removed_one() {
+    let old = "- a trolley\n- a permit for one van\n- tea\n";
+    let new = "- a permit for two vans\n- tea\n- milk\n";
+    let rows = compared(old, new);
+    let spoken: Vec<_> = rows.iter().map(|row| row.spoken).collect();
+    assert_eq!(
+        spoken,
+        [
+            "Removed: - a trolley",
+            "Changed: - a permit for one van. Now: - a permit for two vans",
+            "- tea",
+            "Added: - milk"
+        ]
+    );
+}
+
+/// The numbers and the marks as the window gets them.
+#[test]
+fn a_row_has_its_numbers_and_its_marks() {
+    let old = "a\nold line\nb\nport 80 is open\n\u{5d0} \u{5d1}\nz\n";
+    let new = "a\nb\nport 8080 is open\n\u{5d0} \u{5d1}\nz\nnew line\n";
+    let rows = compared(old, new);
+    let numbers: Vec<_> = rows
+        .iter()
+        .map(|row| [row.left.number, row.right.number].map(String::from))
+        .collect();
+    let expected = [
+        ["1", "1"],
+        ["2", ""],
+        ["3", "2"],
+        ["4", "3"],
+        ["5", "4"],
+        ["6", "5"],
+        ["", "6"],
+    ];
+    assert_eq!(numbers, expected);
+
+    let marked = |text| StyledText::from_markdown(text).unwrap();
+    let row = rows.row_data(3).unwrap();
+    assert_eq!(row.kind, ChangeKind::Changed);
+    assert_eq!(row.left.text, marked("port <u>80</u> is open"));
+    assert_eq!(row.right.text, marked("port <u>8080</u> is open"));
+    let rtl: Vec<_> = rows
+        .iter()
+        .map(|row| (row.left.rtl, row.right.rtl))
+        .collect();
+    assert_eq!(rtl[4], (true, true));
+    assert_eq!(rtl.iter().filter(|rtl| rtl.0 || rtl.1).count(), 1);
+}
+
+#[test]
+fn two_long_lines_show_where_they_differ() {
+    let long = "word ".repeat(400);
+    let rows = compared(&format!("short\n{long}old"), &format!("{long}new"));
+    let kinds: Vec<_> = rows.iter().map(|row| row.kind).collect();
+    assert_eq!(kinds, [ChangeKind::Removed, ChangeKind::Changed]);
+    let row = rows.row_data(1).unwrap();
+    let shown = "word ".repeat(16);
+    for (line, word) in [(row.left, "old"), (row.right, "new")] {
+        let text = format!("\u{2026}{shown}<u>{word}</u>");
+        assert_eq!(line.text, StyledText::from_markdown(&text).unwrap());
+    }
+    assert_eq!(
+        row.spoken,
+        format!("Changed: {shown}old, shortened. Now: {shown}new, shortened")
+    );
+    // At the end as well, and in a line that stands alone.
+    let rows = compared("a", &format!("a\n{long}"));
+    let row = rows.row_data(1).unwrap();
+    assert!(format!("{:?}", row.right.text).contains("word \u{2026}"));
+    assert!(row.spoken.ends_with(", shortened"), "{}", row.spoken);
+}
+
+#[test]
+fn where_two_long_lines_are_cut_is_no_change() {
+    let old: String = (0..400).map(|n| format!("w{n} ")).collect();
+    let shown = |line: &str, changed: &str| {
+        let marked = line[..500].replacen(changed, &format!("<u>{changed}</u>"), 1);
+        StyledText::from_markdown(&(marked + "\u{2026}")).unwrap()
+    };
+    let longer = old.replacen("w3", "something_longer", 1);
+    // Only the end differs, and that is the change.
+    let end = old.replacen("w119", "last", 1);
+    for (new, was, is) in [(&longer, "w3", "something_longer"), (&end, "w119", "last")] {
+        let row = compared(&old, new).row_data(0).unwrap();
+        assert_eq!(row.left.text, shown(&old, was));
+        assert_eq!(row.right.text, shown(new, is));
+    }
+    let shorter = old.replacen("w3 ", "", 1);
+    let row = compared(&old, &shorter).row_data(0).unwrap();
+    assert_eq!(row.left.text, shown(&old, "w3 "));
+    let unmarked = format!("{}\u{2026}", &shorter[..500]);
+    assert_eq!(
+        row.right.text,
+        StyledText::from_markdown(&unmarked).unwrap()
+    );
 }
 
 /// cargo test --release -p hoardling --test compare_screen -- --ignored --nocapture timing

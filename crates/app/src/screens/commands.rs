@@ -2,7 +2,9 @@ use super::{Head, News, Page};
 use crate::commands::{self, Here};
 use crate::direction::is_rtl;
 use crate::help::{self, Cost};
+use crate::hotkeys::printed_in_window;
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::palette::{self, Applies, Palette};
 use crate::view::View;
 use crate::{Hit, KeyHint, MainWindow, PickRow, Screen, cues};
@@ -37,7 +39,7 @@ impl Commands {
             _ => commands::find(id).map_or(Applies::No, |c| (c.applies)(view, &self.here)),
         };
         let keys = view.settings().keys;
-        let palette = Palette::new(&view.lang(), &keys, |_| None, applies);
+        let palette = Palette::new(&view.lang(), &keys, printed_in_window, applies);
         self.palette.replace(Some(palette));
     }
 
@@ -66,7 +68,11 @@ impl Commands {
     fn chosen(self: &Rc<Self>, view: &Rc<View>, id: &str, _: &str) {
         let Some(entry) = help::entry(id) else { return };
         if entry.control != help::Control::None {
-            return view.go(Screen::Settings, entry.id);
+            let page = match entry.id {
+                "look" | "theme" | "paper-slips" | "accent" => Screen::Look,
+                _ => Screen::Settings,
+            };
+            return view.go(page, entry.id);
         }
         view.used(entry.id);
         view.go(Screen::Clips, "");
@@ -210,12 +216,10 @@ impl Choice {
 
     fn chosen(self: &Rc<Self>, view: &Rc<View>, id: &str, typed: &str) {
         // Only what this answer tells is still there after it, and not why an earlier one was refused.
-        if let Some(window) = view.window() {
-            window.set_notice("".into());
-        }
+        view.end_notice(Cause::CommandRefused);
         match (self.then)(view, id, typed) {
             Ok(()) => view.done_with(self),
-            Err(why) => view.tell(&why),
+            Err(why) => view.tell(Cause::CommandRefused, &why),
         }
     }
 }

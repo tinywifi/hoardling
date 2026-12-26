@@ -1,13 +1,14 @@
 //! Import, export and backups. Everything slow runs on another thread, and only the answers come here.
 
+use super::status::recovery;
 use super::{Head, News, Page};
 use crate::backup_plan::Trouble;
 use crate::backups::count_removed;
 use crate::data_folder::HISTORY;
 use crate::help::{self, Cost};
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::settings::{Every, KindLimits, ScheduledBackup, Settings};
-use crate::startup::damaged;
 use crate::transfer_view::{
     BackupFile, BackupRow, Failure, Form, Import, What, age, export_choices, export_done,
     export_name, export_notes, restore_list, restore_question,
@@ -18,7 +19,7 @@ use crate::worker::{Job, max_clip_bytes, now_ms};
 use crate::{BackupLine, Help, KeyHint, MainWindow, Screen, TransferAction, TransferPage};
 use hoardling_core::ditto::usual_places;
 use hoardling_core::transform::timestamp;
-use hoardling_core::{ClipId, Outcome, Store};
+use hoardling_core::{ClipId, Opened, Outcome, Store};
 use hoardling_sys::{Chosen, utc_offset_minutes};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
@@ -180,7 +181,7 @@ impl Transfer {
             }));
         });
         if let Err(e) = made {
-            view.tell(&sentence(&e.to_string()));
+            view.tell(Cause::NotDone, &sentence(&e.to_string()));
         }
     }
 
@@ -520,11 +521,12 @@ impl Transfer {
                 }
             }
             match open_again(history) {
-                Ok(opened) => {
-                    lines.extend(opened.recovered_from.map(|old| damaged(&old)));
-                    let mut store = opened.store;
-                    store.set_max_clip_bytes(most);
-                    (Some(store), lines)
+                Ok(mut opened) => {
+                    opened.store.set_max_clip_bytes(most);
+                    if new_after_damage(&opened).is_some() {
+                        lines.push(lang.say("screens.old-history", &[]));
+                    }
+                    (Some(opened), lines)
                 }
                 Err(e) => {
                     lines.push(not_open(&lang, &e));
@@ -546,18 +548,18 @@ impl Transfer {
         self.enter(view, Running::step(doing));
         let (lang, most) = (view.lang(), max_clip_bytes(&view.settings()));
         self.reopen(view, move |history, goes_on| {
-            let opened = match open_again(history) {
+            let mut opened = match open_again(history) {
                 Ok(opened) => opened,
                 Err(e) => return (None, vec![not_open(&lang, &e)]),
             };
-            let mut store = opened.store;
-            store.set_max_clip_bytes(most);
-            let lines = match opened.recovered_from {
-                // It is a new and empty one, which is not what the person meant.
-                Some(old) => vec![damaged(&old)],
-                None => work(&mut store, goes_on, &lang),
+            opened.store.set_max_clip_bytes(most);
+            let lines = if new_after_damage(&opened).is_some() {
+                // The person did not mean an empty one.
+                vec![lang.say("screens.old-history", &[])]
+            } else {
+                work(&mut opened.store, goes_on, &lang)
             };
-            (Some(store), lines)
+            (Some(opened), lines)
         });
     }
 
@@ -565,7 +567,7 @@ impl Transfer {
     fn reopen(
         &self,
         view: &Rc<View>,
-        work: impl FnOnce(&Path, &mut GoesOn<'_>) -> (Option<Store>, Vec<String>) + Send + 'static,
+        work: impl FnOnce(&Path, &mut GoesOn<'_>) -> (Option<Opened>, Vec<String>) + Send + 'static,
     ) {
         let Some(serial) = view.serial(self) else {
             return;
@@ -586,9 +588,20 @@ impl Transfer {
                 }
                 !stop.load(Ordering::SeqCst)
             };
-            let (store, lines) = work(&history, &mut goes_on);
-            let then: Call = Box::new(move |view| ended(view, serial, Some(lines)));
-            (store, then)
+            let began = SystemTime::now();
+            let (opened, lines) = work(&history, &mut goes_on);
+            let is_open = opened.is_some();
+            let old = opened.as_ref().and_then(new_after_damage);
+            let then: Call = Box::new(move |view| {
+                if let Some(old) = old {
+                    recovery::at_start(view, old, began);
+                }
+                if !is_open {
+                    view.on_history_gone();
+                }
+                ended(view, serial, Some(lines));
+            });
+            (opened.map(|opened| opened.store), then)
         }));
         let refused: Call = Box::new(move |view| ended(view, serial, None));
         let job = Job::OrElse(Box::new(job), refused);
@@ -1093,6 +1106,11 @@ impl Backups {
     }
 }
 
+/// The history that opening it has just set aside. One from before says nothing about this one.
+fn new_after_damage(opened: &Opened) -> Option<PathBuf> {
+    opened.recovered_from.clone().filter(|_| opened.created)
+}
+
 /// The regular backup has come to something new.
 pub(crate) fn refresh(view: &Rc<View>) {
     if let Some(window) = shown(view) {
@@ -1117,7 +1135,7 @@ fn ended(view: &Rc<View>, serial: u64, lines: Option<Vec<String>>) {
                 page.step.replace(Step::Home);
             }
             if let Some(lines) = lines {
-                view.tell(&lines.join(" "));
+                view.tell(Cause::Done, &lines.join(" "));
             }
             view.let_go();
         }
@@ -1136,11 +1154,10 @@ fn change_backups(view: &Rc<View>, change: impl FnOnce(&mut ScheduledBackup)) {
 
 fn not_chosen(view: &View, why: &hoardling_sys::Error) {
     let why = why.to_string();
-    view.tell(
-        &view
-            .lang()
-            .say("transfer.screen.not-chosen", &[("why", &why)]),
-    );
+    let said = view
+        .lang()
+        .say("transfer.screen.not-chosen", &[("why", &why)]);
+    view.tell(Cause::NotDone, &said);
 }
 
 fn not_open(lang: &Lang, why: &hoardling_core::Error) -> String {
@@ -1165,9 +1182,11 @@ fn exported(lang: &Lang, done: Exported) -> Vec<String> {
 /// The clean-up goes by the limits soon after, also for clips that have just come. `clips` is how many
 /// there will be, if that is known.
 fn about_limits(lang: &Lang, settings: &Settings, clips: Option<u64>) -> Option<String> {
+    // Nobody knows yet how large the history will be.
+    let by_size = settings.max_history_mb.is_some();
     let by_age = settings.max_age_days.is_some() || settings.kind_limits != KindLimits::default();
     let is_over = |most: u32| clips.is_none_or(|clips| clips > u64::from(most));
-    let goes = by_age || settings.max_clips.is_some_and(is_over);
+    let goes = by_age || by_size || settings.max_clips.is_some_and(is_over);
     goes.then(|| lang.say("transfer.limits", &[]))
 }
 

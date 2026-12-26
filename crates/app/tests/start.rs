@@ -35,9 +35,8 @@ fn hoardling(data: &Path, args: &[&str]) -> (Output, String) {
 #[test]
 fn a_folder_with_other_files_is_left_alone() {
     let dir = open_folder("holiday.jpg");
-    let (output, said) = hoardling(dir.path(), &["list"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(said.contains("not running"), "{said}");
+    let (output, said) = hoardling(dir.path(), &["hide"]);
+    assert_eq!((output.status.code(), said.as_str()), (Some(0), ""));
 
     // Setup sends this one, and it has to work with any folder.
     let (output, said) = hoardling(dir.path(), &["quit"]);
@@ -51,9 +50,9 @@ fn a_folder_with_other_files_is_left_alone() {
 #[test]
 fn only_a_start_closes_an_open_folder_and_tells_it_once() {
     let dir = open_folder("hoardling.db");
-    for (command, code) in [("hide", 0), ("list", 1), ("pause", 1)] {
+    for command in ["hide", "quit"] {
         let (output, said) = hoardling(dir.path(), &[command]);
-        assert_eq!(output.status.code(), Some(code), "{command}");
+        assert_eq!(output.status.code(), Some(0), "{command}");
         assert!(!said.contains("other accounts"), "{said}");
         assert_eq!(mode(dir.path()), 0o755);
     }

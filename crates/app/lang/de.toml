@@ -51,6 +51,19 @@ group-delete-ask = "Die Gruppe „{group}“ löschen?"
 group-delete-all = "Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen."
 group-deleted = "„{group}“ gelöscht. Rückgängig holt sie zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
 
+[say.notices]
+paused = "Die Aufzeichnung ist angehalten."
+resume = "Aufzeichnung fortsetzen"
+status = "Status anzeigen"
+settings = "Einstellungen"
+undo = "Rückgängig"
+cancel = "Abbrechen"
+dismiss = "Schließen"
+
+[say.notices.more]
+one = "{count} weiterer Hinweis"
+other = "{count} weitere Hinweise"
+
 [say.group-title-move-clips]
 one = "{count} Clip in eine Gruppe verschieben"
 other = "{count} Clips in eine Gruppe verschieben"
@@ -91,6 +104,98 @@ other = "{count} Treffer"
 one = "Mindestens {count} Treffer"
 other = "Mindestens {count} Treffer"
 
+[say.picked]
+one = "{count} Clip ausgewählt"
+other = "{count} Clips ausgewählt"
+
+[say.list]
+blank = "(leer)"
+found = "{found} von {all}"
+rgb = "RGB {red}, {green}, {blue}"
+line-break = "Endet mit einem Zeilenumbruch"
+match = "Treffer {at} von {all}"
+pixels = "{width} × {height}"
+
+[say.list.files]
+one = "{count} Datei"
+other = "{count} Dateien"
+
+[say.place]
+all = "Alle"
+kept = "Behalten"
+text = "Text"
+code = "Code"
+link = "Links"
+image = "Bilder"
+files = "Dateien"
+
+[say.do]
+paste = "Einfügen"
+paste-into = "In {app} einfügen"
+paste-plain = "Nur Text einfügen"
+paste-paths = "Pfade einfügen"
+paste-formatted = "Mit Formatierung einfügen"
+paste-enter = "Einfügen, dann Eingabetaste"
+copy = "Kopieren"
+keep = "Behalten"
+stop-keeping = "Nicht mehr behalten"
+delete = "Entfernen"
+preview = "Vorschau"
+places = "Orte"
+commands = "Befehle"
+actions = "Aktionen"
+clear = "Suche leeren"
+close = "Schließen"
+
+[say.do-several.paste]
+one = "{count} einfügen"
+other = "{count} einfügen"
+
+[say.do-several.paste-plain]
+one = "Nur Text von {count} einfügen"
+other = "Nur Text von {count} einfügen"
+
+[say.do-several.paste-paths]
+one = "Pfade von {count} einfügen"
+other = "Pfade von {count} einfügen"
+
+[say.do-several.paste-formatted]
+one = "{count} mit Formatierung einfügen"
+other = "{count} mit Formatierung einfügen"
+
+[say.do-several.paste-enter]
+one = "{count} einfügen, dann Eingabetaste"
+other = "{count} einfügen, dann Eingabetaste"
+
+[say.do-several.keep]
+one = "{count} behalten"
+other = "{count} behalten"
+
+[say.do-several.stop-keeping]
+one = "{count} nicht mehr behalten"
+other = "{count} nicht mehr behalten"
+
+[say.do-several.delete]
+one = "{count} entfernen"
+other = "{count} entfernen"
+
+[say.age]
+now = "jetzt"
+just-now = "gerade eben"
+minute = "m"
+hour = "h"
+day = "T"
+week = "W"
+year = "J"
+
+[say.age.weeks]
+one = "vor {count} Woche"
+other = "vor {count} Wochen"
+
+[say.age.years]
+one = "vor {count} Jahr"
+other = "vor {count} Jahren"
+
 [say.choice.hotkey-again]
 close = "Fenster schließen"
 next = "Zum nächsten Clip gehen"
@@ -119,6 +224,14 @@ paste = "Den Clip einfügen"
 [say.choice.double-click-does]
 copy-only = "Den Clip kopieren"
 paste = "Den Clip einfügen"
+
+[say.choice.look]
+sheet = "Blatt"
+menu = "Menü"
+workbench = "Werkbank"
+glide = "Gleiten"
+still = "Ruhe"
+inset = "Einsatz"
 
 [say.choice.theme]
 system = "Wie das System"
@@ -157,7 +270,7 @@ moment = "{day}.{month}.{year}, {time}"
 spared = "Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 windows-only = "Nur unter Windows."
 admin-command-line = "Hoardling läuft als Administrator und nimmt deshalb von der Befehlszeile nur show, hide und quit an."
-admin-programs = "Hoardling läuft als Administrator. Deshalb können Skripte keine Programme starten, und „In anderem Programm bearbeiten“ wird abgelehnt."
+admin-programs = "Hoardling läuft als Administrator. Deshalb wird „In anderem Programm bearbeiten“ abgelehnt."
 admin-backup = "Regelmäßige Sicherungen laufen nicht, solange Hoardling als Administrator läuft. Sichern Sie von Hand, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
 admin-scripts = "Hoardling läuft als Administrator, deshalb laufen Ihre Skripte nicht beim Einfügen in ein Administratorfenster. Der Clip kommt dort unverändert an."
 admin-sync = "Die Synchronisierung ist ausgeschaltet, solange Hoardling als Administrator läuft. Beenden Sie Hoardling und starten Sie es ohne Administratorrechte, um sie zu verwenden."
@@ -167,6 +280,7 @@ programs-off = "Wirkt nicht, solange „Skripte dürfen Programme starten“ aus
 sync-off = "Wirkt nicht, solange „Clips synchronisieren“ ausgeschaltet ist."
 nothing-cleans = "Wirkt nicht, solange „Tracker beim Kopieren entfernen“, „Leerzeilen beim Kopieren entfernen“ und „Zeilenenden beim Kopieren säubern“ ausgeschaltet sind und „Text beim Kopieren ersetzen“ leer ist."
 history-at = "Der Verlauf liegt in {path}."
+win-v-waits = "Win+V öffnet Hoardling, sobald Sie sich wieder bei Windows angemeldet haben."
 list-changed = "{setting}: Das hat sich inzwischen geändert. Versuchen Sie es noch einmal."
 own-screen = "{setting}: Das wird in einer eigenen Ansicht geändert."
 no-parts = "{setting} hat keine Teile."
@@ -185,6 +299,7 @@ hotkey-shortcut = "Andere Apps verlieren dieses Tastenkürzel, solange Hoardling
 hotkey-field = "In einem Textfeld bearbeitet diese Taste den Text. Hoardling führt stattdessen diesen Befehl aus."
 
 [say.settings]
+network-theme = "Wählen Sie eine lokale Farbdatei. Beim Warten auf ein Netzlaufwerk könnte das Fenster einfrieren."
 sections = "Bereiche"
 place = "{section} › {group}"
 no-hits = "Keine Einstellung passt dazu. Versuchen Sie ein anderes Wort."
@@ -200,21 +315,35 @@ add-app = "App hinzufügen"
 add-title = "Fenstertitel hinzufügen"
 add-page = "Adresse hinzufügen"
 remove = "Entfernen"
-emptied = "Drücken Sie Entf, um den Eintrag zu entfernen."
+emptied = "Drücken Sie Esc und dann Entf, um den Eintrag zu entfernen."
 on = "ein"
 off = "aus"
 no-key = "keine Taste"
 other-clips = "Clips anderer Art, also weder Text noch Bilder noch Dateien."
 lost-uncounted = "Clips könnten endgültig gelöscht werden."
+lost-backups-uncounted = "Ältere Sicherungen könnten gelöscht werden."
 keep = "{value} behalten"
-keep-all = "Behalten"
 paused = "Die Aufzeichnung ist angehalten. Der Grund ist „{setting}“."
 paused-until = "Die Aufzeichnung ist angehalten, bis Sie das korrigieren."
 all-paused = "Die Aufzeichnung ist angehalten, weil die Einstellungen nicht vollständig gelesen werden konnten."
 unread = "Einige Einstellungen konnten nicht gelesen werden, deshalb gelten dafür die üblichen."
 unsaved = "Die Einstellungen konnten nicht gespeichert werden. Die letzten Änderungen gehen verloren, wenn Hoardling beendet wird."
+old-limits-stay = "Die Einstellungen konnten nicht gespeichert werden. Deshalb bleiben die alten Grenzen, und es werden keine Clips gelöscht."
+old-backups-stay = "Die Einstellungen konnten nicht gespeichert werden. Deshalb bleibt die alte Zahl der Sicherungen, und es wird keine gelöscht."
+others-unsaved = "Die anderen Änderungen gehen verloren, wenn Hoardling beendet wird."
 change = "Ändern"
 details = "Einzelheiten"
+answer = "Antworten"
+limit-held = "„{setting}“ ist in der Einstellungsdatei strenger als bisher. Die alte Grenze bleibt, bis Sie in den Einstellungen geantwortet haben."
+compacting = "Die Verlaufsdatei wird verkleinert."
+compacted = "Die Verlaufsdatei ist verkleinert und braucht jetzt {size}."
+exported = "Die Einstellungen stehen jetzt auch in {path}."
+nothing-new = "In der Datei stehen dieselben Einstellungen wie auf diesem Computer."
+take-nothing = "Nichts übernehmen"
+not-taken = "Nicht übernommen:"
+not-known = "Diese Version kennt nicht: {names}"
+changed-since = "In der Zwischenzeit geändert und so gelassen: {settings}."
+not-chosen = "Es konnte keine Datei gewählt werden: {why}."
 no-backup-folder = "Es entsteht keine Sicherung, bis Sie den vollständigen Pfad eines Ordners angeben."
 never-send-cut = "Diese Liste konnte nicht vollständig gelesen werden, deshalb wird nichts automatisch gesendet."
 
@@ -255,9 +384,39 @@ more = "Weiteres"
 one = "{count} Clip würde endgültig gelöscht."
 other = "{count} Clips würden endgültig gelöscht."
 
+[say.settings.lost-backups]
+one = "{count} ältere Sicherung würde gelöscht."
+other = "{count} ältere Sicherungen würden gelöscht."
+
 [say.settings.delete]
 one = "Löschen"
 other = "Löschen"
+
+[say.settings.keep-all]
+one = "Behalten"
+other = "Behalten"
+
+[say.settings.take-over]
+one = "{count} Einstellung übernehmen"
+other = "{count} Einstellungen übernehmen"
+
+[say.settings.taken-over]
+one = "{count} Einstellung wurde übernommen."
+other = "{count} Einstellungen wurden übernommen."
+
+[say.settings.key]
+section = "Bereich"
+switch = "ein- oder ausschalten"
+step = "ein Schritt"
+take = "übernehmen"
+choose = "wählen"
+change = "ändern"
+remove = "entfernen"
+add = "hinzufügen"
+open = "öffnen"
+run = "starten"
+next = "weiter"
+keep = "nicht ändern"
 
 [say.settings.hits]
 one = "{count} Einstellung passt."
@@ -611,7 +770,7 @@ label = "Webadresse dekodieren"
 text = "Wandelt Codes wie %20 zurück in Zeichen; ein + bleibt ein +."
 [help.text-strip-trackers]
 label = "Tracker aus Links entfernen"
-text = "Entfernt bekannte Tracking-Parameter wie utm_source aus Webadressen."
+text = "Fügt den Text ohne bekannte Tracking-Parameter wie utm_source in seinen Links ein. Der Eintrag bleibt, wie er ist, und die Formatierung wird nicht mit eingefügt."
 [help.text-split-lines]
 label = "In Zeilen aufteilen"
 text = "Macht aus jeder Zeile, die mehr als Leerzeichen enthält, einen eigenen Clip. Wären das mehr als 1.000 Clips, wird nichts erzeugt."
@@ -789,6 +948,15 @@ text = "Legt fest, wie viel des Fensters die Vorschau einnimmt."
 [help.image-zoom]
 label = "Zoom"
 text = "Macht ein Bild in der Vorschau größer oder kleiner."
+[help.look]
+label = "Ansicht"
+text = "Ändert die Anordnung des Fensters. Befehle und Tasten bleiben gleich."
+[help.paper-slips]
+label = "Zettel"
+text = "Zeigt die ersten Zeilen eines Clips in der Ansicht Blatt als kleine Seite."
+[help.accent]
+label = "Akzentfarbe"
+text = "Färbt den ausgewählten Clip, Schalter und die wichtigste Schaltfläche. Text bleibt mit jeder Farbe lesbar."
 [help.theme]
 label = "Hell oder dunkel"
 text = "Folgt dem System oder ist immer hell oder immer dunkel."
@@ -842,19 +1010,19 @@ label = "Als Text oder CSV exportieren"
 text = "Schreibt Textclips in eine Text- oder CSV-Datei und Bilder in einen Ordner, mit der Uhrzeit im Dateinamen. Die Dateien sind nicht verschlüsselt."
 [help.backup-now]
 label = "Jetzt sichern"
-text = "Schreibt eine Kopie des ganzen Verlaufs in eine Datei Ihrer Wahl. Ist der Verlauf verschlüsselt, kommt eine zweite Datei mit der Endung .key daneben, und zum Wiederherstellen brauchen Sie beide Dateien und das damalige Passwort."
+text = "Schreibt eine Kopie des ganzen Verlaufs in eine Datei Ihrer Wahl."
 [help.restore-backup]
 label = "Sicherung wiederherstellen"
-text = "Ersetzt den Verlauf durch eine Sicherung und bewahrt den jetzigen Verlauf daneben auf. Für eine verschlüsselte Sicherung brauchen Sie ihre .key-Datei und das damalige Passwort."
+text = "Ersetzt den Verlauf durch eine Sicherung und bewahrt den jetzigen Verlauf daneben auf."
 [help.scheduled-backup]
 label = "Regelmäßig sichern"
-text = "Schreibt täglich oder wöchentlich eine Kopie des Verlaufs, bei einem verschlüsselten Verlauf mit seiner .key-Datei, in einen Ordner Ihrer Wahl und behält nur die neuesten davon. Schrumpft der Verlauf stark, bleibt außerdem eine Sicherung von vorher erhalten; wenn Sie ihn aus Datenschutzgründen leeren, löschen Sie deshalb auch die Sicherungen."
+text = "Schreibt täglich oder wöchentlich eine Kopie des Verlaufs in einen Ordner Ihrer Wahl und behält nur die neuesten davon. Schrumpft der Verlauf stark, bleibt außerdem eine Sicherung von vorher erhalten; wenn Sie ihn aus Datenschutzgründen leeren, löschen Sie deshalb auch die Sicherungen."
 [help.export-settings]
 label = "Einstellungen exportieren"
-text = "Schreibt Einstellungen, Tasten und Regeln in eine Datei. Passwörter, gekoppelte Computer und was zu diesem Computer gehört, etwa Ordner und Programme, bleiben außen vor."
+text = "Schreibt Einstellungen, Tasten und Regeln in eine Datei. Was zu diesem Computer gehört, etwa Ordner und Programme, bleibt außen vor."
 [help.import-settings]
 label = "Einstellungen importieren"
-text = "Übernimmt Einstellungen aus einer Datei und zeigt vorher, was sich ändert. Skripte, die Synchronisierung und alles, was Programme ausführt oder diesen Computer für andere öffnet, werden dabei nicht eingeschaltet."
+text = "Übernimmt Einstellungen aus einer Datei und zeigt vorher, was sich ändert. Was Programme ausführt oder von selbst tippt, wird dabei nicht eingeschaltet."
 [help.sync]
 label = "Clips synchronisieren"
 text = "Damit können Sie Clips verschlüsselt über das lokale Netzwerk an Ihre gekoppelten Computer senden. Solange die Synchronisierung eingeschaltet ist, wartet dieser Computer auf Verbindungen, und andere im Netzwerk können den offenen Port sehen."
@@ -902,7 +1070,7 @@ label = "Nach Updates suchen"
 text = "Fragt einmal täglich den Download-Server nach einer neuen Version und installiert nichts von selbst. Der Server sieht Ihre IP-Adresse, aber keine Clips."
 [help.elevated-mode]
 label = "In Administratorfenster einfügen"
-text = "Führt Hoardling als Administrator aus, um auch in Fenster von Programmen einzufügen, die als Administrator laufen (nur unter Windows); damit vertrauen Sie diese Rechte auch Ihren anderen Programmen an. Windows fragt nur nach, wenn Sie Hoardling selbst starten, nie beim Anmelden; regelmäßige Sicherungen, die Synchronisierung, andere Programme zum Bearbeiten und für Skripte und die meisten Befehle der Befehlszeile sind dann ausgeschaltet."
+text = "Führt Hoardling als Administrator aus, um auch in Fenster von Programmen einzufügen, die als Administrator laufen (nur unter Windows); damit vertrauen Sie diese Rechte auch Ihren anderen Programmen an. Windows fragt nur nach, wenn Sie Hoardling selbst starten, nie beim Anmelden; regelmäßige Sicherungen und das Bearbeiten in anderen Programmen sind dann ausgeschaltet."
 [help.status]
 label = "Status"
 text = "Zeigt, ob Aufzeichnung, Tastenkürzel und Einfügen funktionieren, und was zu tun ist, wenn etwas davon nicht funktioniert."
@@ -1272,6 +1440,10 @@ setting = "„{setting}“"
 entry = "„{setting}“, Eintrag {row}"
 rule-pauses = "Es wird nichts aufgezeichnet, und zwar wegen {place}. {why} Wenn Sie das in der Datei settings.toml tun, starten Sie Hoardling danach neu."
 
+[say.copy.saved]
+one = "{count} Clip gespeichert"
+other = "{count} Clips gespeichert"
+
 [say.rules]
 not-used = "Die Regel wird nicht verwendet."
 whole-list = "Kein Eintrag dieser Liste ist verwendbar, daher wird nichts gespeichert. Korrigieren Sie einen oder leeren Sie die Liste."
@@ -1345,6 +1517,19 @@ empty = "Kein Befehl, Clip oder keine Gruppe passt."
 how = "Zum Übernehmen loslassen. Esc lässt alles, wie es ist."
 both-sides = "Ein Tastenkürzel wirkt mit der linken und der rechten Strg-, Alt-, Umschalt- und Windows-Taste, außer AltGr."
 both-sides-mac = "Ein Tastenkürzel wirkt mit der linken und der rechten Control-, Wahl-, Umschalt- und Befehlstaste."
+nothing-to-do = "Für „{command}“ gibt es gerade nichts zu tun."
+which-group = "Tastenkürzel für welche Gruppe?"
+not-saved = "Das Tastenkürzel konnte nicht gespeichert werden: {why}."
+
+[say.keys.key]
+change = "Tasten ändern"
+change-text = "Drücken Sie die neuen Tasten und lassen Sie los. Esc lässt die alten, wie sie sind."
+remove = "entfernen"
+remove-text = "Nimmt die Tasten weg. Der Befehl, der Clip oder die Gruppe selbst bleibt."
+standard = "Standardtaste"
+standard-text = "Kehrt zu den Tasten zurück, mit denen Hoardling kam."
+keep = "so lassen"
+keep-text = "Wählt keine neuen Tasten. Die Zeile behält, was sie hatte."
 
 [say.keys.name]
 ctrl = "Strg"
@@ -1553,7 +1738,17 @@ keep = "Abbrechen"
 keep-text = "Öffnet nichts und schreibt keine Datei."
 open = "In {program} öffnen"
 open-text = "Schreibt den Text in eine Datei, die jeder mit Zugriff darauf lesen kann, bis Sie das Bearbeiten beenden."
+no-clip = "Hier ist kein Clip geöffnet. Wählen Sie einen in der Liste, um ihn zu bearbeiten."
+other-program = "einem anderen Programm"
+undo = "Rückgängig machen"
+undo-text = "Nimmt die letzte Änderung am Text zurück."
 not-saved = "Der geänderte Text ist noch nicht gespeichert, und Hoardling behält ihn nur bis zum Beenden. Bearbeiten Sie den Clip noch einmal, um ihn zu speichern."
+
+[say.editor.key]
+find = "suchen"
+undo = "rückgängig"
+next = "nächste Stelle"
+previous = "vorherige Stelle"
 
 [say.compare]
 lines = "Zeilen beider Clips"
@@ -1568,6 +1763,10 @@ removed = "Entfernt: {text}"
 added = "Hinzugefügt: {text}"
 changed = "Geändert: {old}. Jetzt: {new}"
 cut = "{text}, gekürzt"
+
+[say.compare.key]
+next = "nächste Änderung"
+previous = "vorherige Änderung"
 
 [say.qr]
 code = "QR-Code"
@@ -1639,6 +1838,8 @@ not-utf8 = "Was Sie gespeichert haben, ist kein Text in UTF-8, deshalb wurde der
 not-png = "Was Sie gespeichert haben, ist kein PNG-Bild, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als PNG. Ihre Datei liegt noch hier: {path}"
 too-large = "Was Sie gespeichert haben, ist größer als die maximale Clipgröße, deshalb wurde der Clip nicht geändert. Verkleinern Sie es und speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
 not-stored = "Was Sie gespeichert haben, konnte nicht übernommen werden, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
+given-up = "Im anderen Programm wurde einen Tag lang nichts gespeichert, deshalb übernimmt Hoardling nicht mehr, was Sie dort speichern. Öffnen Sie den Clip noch einmal darin, um weiterzumachen."
+elevated = "Hoardling läuft als Administrator und öffnet kein anderes Programm zum Bearbeiten. Bearbeiten Sie den Clip hier, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
 
 [say.external.left]
 one = "Eine Datei vom Bearbeiten in einem anderen Programm enthält Änderungen, die dem Clip fehlen, und wurde deshalb nicht gelöscht. Sie liegt hier: {files}"
@@ -1916,6 +2117,7 @@ ready = "fertige Vorlagen für häufige Fälle"
 unnamed = "neue Regel"
 remove = "Entfernen"
 gone = "Diese Regel gibt es nicht mehr."
+pending = "Ihre letzte Änderung gilt noch nicht. Um sie zu übernehmen, öffnen Sie die Regel und drücken Sie die Eingabetaste."
 taken-out = "„{rule}“ wurde entfernt."
 undo = "Rückgängig"
 go-on = "Fortsetzen"
@@ -1929,6 +2131,17 @@ into = "in {group}"
 [say.rules-screen.rules]
 one = "{count} Regel"
 other = "{count} Regeln"
+[say.rules-screen.key]
+open = "öffnen"
+go-on = "fortsetzen"
+change = "ändern"
+remove = "entfernen"
+add = "hinzufügen"
+undo = "rückgängig"
+next = "weiter"
+keep = "übernehmen"
+switch = "an oder aus"
+show = "zeigen"
 [say.rules-screen.unused]
 one = "{count} unwirksam"
 other = "{count} unwirksam"
@@ -1969,6 +2182,7 @@ rest = "Alles andere"
 cards = "Kartennummern"
 codes = "Codes aus sechs Ziffern"
 passwords = "Passwörter mit Beschriftung"
+passwords-also = "auch in Code"
 keys = "Gängige Zugangsschlüssel"
 private-keys = "Private Schlüssel"
 accounts = "Kontonummern (IBAN)"
@@ -2020,6 +2234,19 @@ save = "Neuer Clip"
 save-help = "Speichert das Ergebnis als neuen Clip. Der ursprüngliche Clip bleibt, wie er ist."
 paste = "Einfügen"
 paste-help = "Fügt das Ergebnis ein. Der Clip bleibt, wie er ist."
+no-text = "Dieser Eintrag hat keinen Text oder ist nicht mehr da."
+not-saved = "Der neue Eintrag konnte nicht gespeichert werden: {why}"
+not-split = "Der Text konnte nicht geteilt werden: {why}"
+split-here = "Hier teilen"
+split-by = "Woran teilen? Ein Muster, zum Beispiel ein Komma"
+slow = "Das Entfernen der Tracker hat zu lange gedauert, deshalb wurde nichts eingefügt."
+[say.text-tools.key]
+keep = "übernehmen"
+paste = "einfügen"
+new-clip = "neuer Eintrag"
+add-step = "Schritt hinzufügen"
+take-back = "zurücknehmen"
+remove = "entfernen"
 [say.text-tools.lines]
 one = "{count} Zeile"
 other = "{count} Zeilen"
@@ -2039,7 +2266,8 @@ unknown = "Es gibt kein Werkzeug namens „{step}“."
 
 [say.screens]
 not-recording = "Nichts wird aufgezeichnet. Das Hoardling-Symbol sagt, warum."
-unread-settings = "Es wird nichts aufgezeichnet, bis Sie die Datei settings.toml korrigieren und Hoardling neu starten."
+unread-settings = "Es wird nichts aufgezeichnet, weil Ihre Einstellungen nicht zu lesen waren. Korrigieren Sie die Datei settings.toml und starten Sie Hoardling neu, oder wählen Sie im Status „Trotzdem aufzeichnen“."
+old-history = "Der Verlauf war beschädigt, daher ist dies ein neuer. Im Status können Sie Ihre Clips zurückholen."
 back = "zurück"
 close = "schließen"
 choose = "auswählen"
@@ -2072,6 +2300,8 @@ next = "weiter"
 setting = "Einstellung öffnen"
 
 [say.groups]
+search-in = "In „{group}“ suchen"
+no-clips = "Keine Clips in dieser Gruppe"
 name = "Gruppen"
 find = "Gruppe suchen oder anlegen"
 find-only = "Gruppe suchen"
@@ -2125,24 +2355,57 @@ make = "anlegen"
 delete = "löschen"
 back = "zurück"
 
+[say.images]
+title = "Text aus Bild"
+reading = "Der Text im Bild wird gelesen. Mit Esc brechen Sie ab."
+stopped = "Das Bild wird nicht weiter gelesen."
+busy = "Ein anderes Bild wird noch gelesen. Warten Sie, bis es fertig ist, oder brechen Sie es mit Esc ab."
+text-saved = "Der Text im Bild wurde als Clip gespeichert."
+text-not-saved = "Der Text im Bild wurde nicht gespeichert."
+no-text = "Im Bild wurde kein Text gefunden."
+not-fetched = "Das Bild ließ sich nicht aus dem Verlauf holen: {reason}."
+not-chosen = "Für das Bild ließ sich keine Datei wählen: {reason}."
+no-picture = "Dieser Clip enthält kein Bild. Wählen Sie einen Clip mit einem Bild."
+no-language = "Es ist keine Sprache für die Texterkennung installiert. Öffnen Sie die Systemeinstellungen und fügen Sie unter „Sprache & Region“ die Sprache des Textes hinzu."
+no-language-windows = "In Windows ist keine Sprache für die Texterkennung installiert. Öffnen Sie in den Einstellungen „Zeit und Sprache“, dann „Sprache und Region“, und fügen Sie die Sprache des Textes mit ihrer Texterkennung hinzu."
+not-readable = "Dieses Bild ließ sich nicht lesen, oder es ist zu groß. Öffnen Sie es in einem Bildprogramm, verkleinern Sie es und kopieren Sie das Bild erneut."
+not-read = "Der Text ließ sich nicht lesen: {reason}. Versuchen Sie es noch einmal."
+saved = "Das Bild wurde gespeichert."
+exists = "Eine Datei mit diesem Namen gibt es schon. Wählen Sie einen anderen Namen, oder ersetzen Sie sie."
+folder = "Es gibt einen Ordner mit diesem Namen. Wählen Sie einen anderen Namen für das Bild."
+not-replaced = "Die Datei ließ sich nicht ersetzen. Schließen Sie das Programm, in dem sie geöffnet ist, oder wählen Sie einen anderen Namen."
+not-saved = "Das Bild wurde nicht gespeichert: {reason}. Prüfen Sie den Ordner und seinen freien Platz, und versuchen Sie es dann noch einmal."
+
+[say.system]
+icon-not-hidden = "Das Symbol im Infobereich ließ sich nicht ausblenden: {reason}"
+icon-not-shown = "Das Symbol im Infobereich ließ sich nicht einblenden: {reason}"
+newer = "Hoardling {version} ist erschienen. Sie können es auf der Seite „{screen}“ herunterladen."
+newer-portable = "Hoardling {version} ist erschienen. Entpacken Sie die neue portable ZIP-Datei in den Ordner dieser Kopie."
+downloaded = "Hoardling {version} liegt als {file} bei Ihren Downloads. Öffnen Sie diese Datei, um es zu installieren."
+not-downloaded = "Hoardling {version} ließ sich nicht herunterladen: {reason}"
+
 [say.status]
 title = "Status"
 all-well = "Alles funktioniert."
+all-but-win-v = "Alles funktioniert, Win+V aber erst nach der nächsten Anmeldung bei Windows."
 paused = "Die Aufzeichnung ist angehalten."
 starting = "Hoardling startet noch."
 not-done = "Das hat nicht funktioniert."
+copied = "Kopiert."
+next = "weiter"
 needs-attention = "Achtung"
 quoted = "„{name}“"
 and = "{first} und {last}"
 settings-file = "die Einstellungsdatei"
 privacy-rule = "eine Regel zum Datenschutz"
+hotkey-window = "Das Tastenkürzel für das Fenster"
 hotkey-for = "Das Tastenkürzel für „{name}“"
 hotkey-keys = "Das Tastenkürzel {keys}"
 reason = "Grund: {reason}"
 settings-reason = "In settings.toml gefunden: {reason}"
 report = "Wenn Sie einen Fehler melden, schicken Sie das Protokoll und diese Angaben mit. Beide enthalten nichts aus Ihren Clips. Schicken Sie nur die Datei log.txt, nicht den Ordner."
 report-no-log = "Wenn Sie einen Fehler melden, schicken Sie diese Angaben mit. Sie enthalten nichts aus Ihren Clips."
-log-place = "Das Protokoll liegt hier: {path}"
+place = "Der Datenordner liegt hier: {path}"
 
 [say.status.faults]
 one = "Um eine Sache sollten Sie sich kümmern."
@@ -2158,21 +2421,26 @@ folder-open = "Andere Konten dieses Computers können Ihre Clips lesen und Hoard
 folder-open-drive = "Andere Konten dieses Computers können Ihre Clips lesen und Hoardling Programme starten lassen, weil das Laufwerk mit dem Datenordner Dateien nicht vor anderen schützen kann."
 folder-open-link = "Andere Konten dieses Computers können Ihre Clips lesen und Hoardling Programme starten lassen, weil der Datenordner ein Verweis auf einen anderen Ort ist, dessen Berechtigungen Hoardling nicht ändert."
 readable-copy = "Neben dem verschlüsselten Verlauf liegt eine lesbare Kopie davon, die Hoardling nicht löschen konnte."
+no-history = "Was Sie kopieren, wird nicht gespeichert, weil der Verlauf gesperrt ist."
 not-saved = "Neue Kopien werden nicht gespeichert, weil das Schreiben in den Verlauf fehlgeschlagen ist."
 not-saved-full = "Neue Kopien werden nicht gespeichert, weil das Laufwerk mit dem Verlauf voll ist."
 not-saved-damaged = "Neue Kopien werden nicht gespeichert, weil der Verlauf beschädigt ist."
 not-saved-locked = "Neue Kopien werden nicht gespeichert, weil ein anderes Programm den Verlauf sperrt."
 not-saved-not-writable = "Neue Kopien werden nicht gespeichert, weil Hoardling nicht in den Verlauf schreiben darf."
+damaged-in-use = "Der Verlauf ist beschädigt. Gelöschte Clips können noch in seiner Datei stehen, und manche Änderungen schlagen vielleicht fehl."
 data-folder = "Hoardling kann nicht in seinem Datenordner speichern."
 records-without = "Hoardling zeichnet ohne {what} auf und speichert daher auch, was Sie ausschließen wollten."
 old-settings = "Hoardling konnte die alte Einstellungsdatei nicht lesen und hat eine neue begonnen. Daher wird womöglich gespeichert, was Sie ausschließen wollten."
 rules-not-allowed = "Die Regeln unter {what} bewirken nichts, weil Hoardling andere Apps nicht ansehen darf."
 settings = "Die Aufzeichnung ist angehalten, weil Hoardling {what} nicht lesen konnte."
+settings-unread = "Hoardling konnte {what} nicht lesen."
 rules = "Die Aufzeichnung ist angehalten, weil sich nicht alle Regeln unter {what} verwenden lassen."
 not-started = "Hoardling kann die Zwischenablage nicht beobachten, daher wird nichts Neues gespeichert."
 clipboard-busy = "Ein anderes Programm hat die Zwischenablage blockiert, daher wurde eine Kopie nicht gespeichert."
+copy-not-read = "Eine Kopie ließ sich nicht aus der Zwischenablage lesen, daher wurde sie nicht gespeichert."
 missed-copy = "Eine Kopie wurde verpasst, daher beobachtet Hoardling die Zwischenablage jetzt von Neuem."
 settings-not-saved = "Ihre Einstellungen ließen sich nicht speichern, daher ist die letzte Änderung nach dem nächsten Start verloren."
+settings-not-saved-damaged = "Ihre Einstellungen ließen sich nicht speichern, weil ihre Datei beschädigt ist. Daher ist die letzte Änderung nach dem nächsten Start verloren."
 damaged-history = "Der Verlauf war beschädigt, daher hat Hoardling ihn beiseitegelegt und einen neuen begonnen."
 needs-permission = "Hoardling darf nicht in andere Apps einfügen."
 elevated-target = "Die App, in die Sie einfügen wollten, läuft als Administrator, daher wurde der Clip kopiert, aber nicht eingefügt."
@@ -2194,29 +2462,34 @@ elevation-failed = "Windows konnte Hoardling nicht als Administrator starten, da
 update-older = "Der Update-Server hat eine ältere Version als zuvor gemeldet, daher wurde sie nicht verwendet."
 
 [say.status.todo]
-folder-was-open = "Sehen Sie Ihre Einstellungen, Skripte und Programme durch, weil jemand sie geändert haben kann. Starten Sie auch den Computer einmal neu, weil ein Programm, das eine Datei geöffnet hat, sie weiterhin lesen kann."
-folder-open = "Machen Sie Ihr Konto zum Besitzer des Datenordners mit allem, was darin liegt, oder wählen Sie einen anderen."
-folder-open-drive = "Verschieben Sie den Datenordner auf ein anderes Laufwerk."
-folder-open-drive-mac = "Verschieben Sie den Datenordner auf das interne Laufwerk. Hat dieses Laufwerk das Format APFS, genügt es, im Infofenster des Finders dafür „Eigentümer auf diesem Volume ignorieren“ auszuschalten."
-folder-open-drive-windows = "Verschieben Sie den Datenordner auf ein Laufwerk mit NTFS."
+folder-was-open = "Sehen Sie Ihre Einstellungen durch, weil jemand sie geändert haben kann. Starten Sie auch den Computer einmal neu, weil ein Programm, das eine Datei geöffnet hat, sie weiterhin lesen kann."
+folder-open = "Machen Sie Ihr Konto zum Besitzer des Datenordners mit allem, was darin liegt."
+folder-open-drive = "Beenden Sie Hoardling, verschieben Sie den Datenordner auf ein Laufwerk mit NTFS und setzen Sie HOARDLING_DATA auf den neuen Ort. Sonst beginnt Hoardling mit einem leeren Verlauf."
+folder-open-drive-portable = "Beenden Sie Hoardling und verschieben Sie den ganzen Ordner dieser Kopie samt dem Programm auf ein Laufwerk mit NTFS."
+folder-open-drive-portable-mac = "Beenden Sie Hoardling und verschieben Sie den ganzen Ordner dieser Kopie samt dem Programm auf das interne Laufwerk. Hat dieses Laufwerk das Format APFS, genügt es, im Infofenster des Finders dafür „Eigentümer auf diesem Volume ignorieren“ auszuschalten."
+folder-open-drive-mac = "Beenden Sie Hoardling, verschieben Sie den Datenordner auf das interne Laufwerk und setzen Sie HOARDLING_DATA auf den neuen Ort. Sonst beginnt Hoardling mit einem leeren Verlauf. Hat dieses Laufwerk das Format APFS, genügt es, im Infofenster des Finders dafür „Eigentümer auf diesem Volume ignorieren“ auszuschalten."
 folder-open-link = "Entfernen Sie den Verweis, dann legt Hoardling dort selbst einen Ordner an."
 readable-copy = "Beenden Sie Programme, die sie geöffnet haben können, etwa ein Sicherungsprogramm, und starten Sie Hoardling neu. Es versucht dann noch einmal, {file} im Datenordner zu löschen."
+no-history = "Entsperren Sie ihn mit seinem Passwort."
 not-saved = "Beenden Sie Hoardling und starten Sie es neu. Geschieht es wieder, melden Sie es mit dem Protokoll."
 not-saved-full = "Schaffen Sie dort Platz und kopieren Sie es dann noch einmal."
-not-saved-damaged = "Beenden Sie Hoardling und starten Sie es neu. Hilft das nicht, stellen Sie eine Sicherung wieder her."
-not-saved-locked = "Beenden Sie Programme, die mit dieser Datei arbeiten, etwa ein Sicherungsprogramm."
-not-saved-not-writable = "Prüfen Sie, ob Sie in den Datenordner schreiben dürfen und ob sein Laufwerk angeschlossen ist."
+not-saved-damaged = "Beginnen Sie einen neuen Verlauf. Die noch lesbaren Clips werden hineinkopiert. Fehlen danach welche, stellen Sie eine Sicherung wieder her."
+not-saved-locked = "Beenden Sie Programme, die mit dieser Datei arbeiten, etwa ein Sicherungsprogramm, und kopieren Sie es dann noch einmal."
+not-saved-not-writable = "Prüfen Sie, ob Sie in den Datenordner schreiben dürfen und ob sein Laufwerk angeschlossen ist, und kopieren Sie es dann noch einmal."
 data-folder = "Prüfen Sie, ob Sie dort schreiben dürfen und ob das Laufwerk voll ist."
 records-without = "Korrigieren Sie die Datei settings.toml und starten Sie Hoardling neu."
 old-settings = "Stellen Sie wieder ein, was fehlt. Die alte Datei ist {file} im Datenordner, und dieser Hinweis bleibt, bis Sie sie löschen."
 rules-not-allowed = "Erlauben Sie es Hoardling in den Systemeinstellungen unter „Bedienungshilfen“."
 settings = "Korrigieren Sie die Datei settings.toml und starten Sie Hoardling neu, oder zeichnen Sie trotzdem auf."
+settings-unread = "Korrigieren Sie die Datei settings.toml und starten Sie Hoardling neu."
 rules = "Korrigieren Sie sie in den Einstellungen."
 not-started = "Versuchen Sie es erneut. Hilft das nicht, beenden Sie Hoardling und starten Sie es neu."
 clipboard-busy = "Kopieren Sie es noch einmal."
+copy-not-read = "Kopieren Sie es noch einmal."
 missed-copy = "Kopieren Sie es noch einmal, wenn es nicht in der Liste steht."
 settings-not-saved = "Prüfen Sie, ob Sie in den Datenordner schreiben dürfen und ob das Laufwerk voll ist, und versuchen Sie es dann erneut."
-damaged-history = "Um Ihre Clips zurückzuholen, stellen Sie eine Sicherung wieder her. Die beschädigte Datei ist {file} im Datenordner, und dieser Hinweis bleibt, bis Sie sie löschen oder verschieben."
+settings-not-saved-damaged = "Korrigieren Sie zuerst die Datei settings.toml und starten Sie Hoardling neu. Machen Sie die Änderung dann noch einmal."
+damaged-history = "Holen Sie Ihre Clips aus der alten Datei zurück. Fehlen danach welche, stellen Sie eine Sicherung wieder her. Dieser Hinweis bleibt, bis die Clips kopiert sind oder {file} nicht mehr im Datenordner liegt."
 needs-permission = "Erlauben Sie es Hoardling in den Systemeinstellungen unter „Bedienungshilfen“."
 elevated-target = "Fügen Sie ihn mit Strg+V ein."
 no-target = "Klicken Sie dorthin, wo er stehen soll, und fügen Sie ihn dort ein."
@@ -2243,25 +2516,60 @@ administrator = "Hoardling läuft als Administrator."
 login-rights = "Hoardling wurde beim Anmelden ohne Administratorrechte gestartet."
 declined = "Sie haben Hoardling keine Administratorrechte gegeben."
 removable = "Der Verlauf liegt auf einem Wechseldatenträger."
+ended-early = "Hoardling wurde beim letzten Mal beendet, während es noch am Verlauf arbeitete."
 
 [say.status.choice-todo]
 paused = "Was Sie kopieren, wird erst wieder gespeichert, wenn Sie die Aufzeichnung fortsetzen."
-administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, synchronisiert nicht, öffnet keine Clips in anderen Programmen, startet keine Programme für Skripte, verwendet in Administratorfenstern weder Ihre Skripte noch Ihre eigenen Tasten zum Einfügen und nimmt von der Befehlszeile nur show, hide und quit an."
+administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, öffnet keine Clips in anderen Programmen und verwendet in Administratorfenstern nicht Ihre eigenen Tasten zum Einfügen."
 login-rights = "Um in Administratorfenster einzufügen, beenden Sie es und starten Sie es neu."
 declined = "Daher kann es nicht in Administratorfenster einfügen. Um das zu erlauben, beenden Sie es und starten Sie es neu."
 removable = "Beenden Sie Hoardling, bevor Sie ihn entfernen."
+ended-early = "Die letzten Kopien und Änderungen von damals können fehlen."
+
+[say.status.old]
+running = "Die Clips des alten Verlaufs werden in diesen kopiert. Sie können weiterarbeiten."
+not-along = "Seine Puffer und die Tastenkürzel seiner Gruppen kommen nicht mit."
+failed = "Nicht alle Clips des alten Verlaufs konnten kopiert werden: {reason}."
+unreadable = "Aus {file} war nichts zu lesen. Die Datei bleibt im Datenordner."
+not-begun = "Es wurde kein neuer Verlauf begonnen: {reason}."
+closed = "Der beschädigte Verlauf heißt jetzt {file}, aber es konnte kein neuer geöffnet werden: {reason}. Beenden Sie Hoardling und starten Sie es neu."
+ask-empty = "Dieser Verlauf ist leer. Möchten Sie die Clips des alten zurückhaben?"
+leave = "Weglassen"
+leave-text = "Die alte Datei bleibt im Datenordner, und Hoardling bietet sie nicht mehr an."
+ask-delete = "Brauchen Sie die alte Datei noch?"
+keep = "Alte Datei behalten"
+keep-text = "{file} bleibt im Datenordner, bis Sie die Datei dort löschen."
+delete = "Alte Datei löschen"
+delete-text = "Sie enthält alle Clips, auch die von Ihnen gelöschten. Sie lassen sich nicht zurückholen."
+deleted = "Die alte Datei ist gelöscht."
+not-deleted = "{file} im Datenordner konnte nicht gelöscht werden: {reason}."
+
+[say.status.old.done]
+one = "{count} Clip des alten Verlaufs ist jetzt in diesem."
+other = "{count} Clips des alten Verlaufs sind jetzt in diesem."
+
+[say.status.old.lost]
+one = "{count} Clip war nicht vollständig zu lesen."
+other = "{count} Clips waren nicht vollständig zu lesen."
+
+[say.status.old.delete-lost]
+one = "Alte Datei löschen, samt {count} nicht vollständig kopierten Clip"
+other = "Alte Datei löschen, samt {count} nicht vollständig kopierten Clips"
 
 [say.status.fact]
 recording = "Aufzeichnung"
 history = "Verlauf"
 backup = "Letzte Sicherung"
 sync = "Synchronisierung"
+win-v = "Win+V"
 version = "Version"
 
 [say.status.value]
 asking = "wird gerade ermittelt"
+unknown = "ließ sich nicht ermitteln"
 recording-on = "läuft"
 history = "{clips}, {size}"
+history-locked = "gesperrt"
 no-backup = "noch keine"
 backup-off = "keine, weil „{setting}“ ausgeschaltet ist"
 backup-old = "{age}, und „{setting}“ ist ausgeschaltet"
@@ -2269,6 +2577,8 @@ backup-overdue = "{age}, daher ist eine neue überfällig"
 sync-off = "ausgeschaltet"
 sync-on = "eingeschaltet"
 sync-administrator = "ausgeschaltet, solange Hoardling als Administrator läuft"
+sync-cut = "eingeschaltet, aber es wird nichts automatisch gesendet, weil „{setting}“ nicht vollständig gelesen werden konnte"
+win-v-later = "funktioniert nach der nächsten Anmeldung bei Windows"
 version-newest = "{version}, die neueste"
 version-newer = "{version}, und {newer} ist erschienen"
 version-newer-portable = "{version}, und {newer} ist erschienen. Entpacken Sie die neue portable ZIP-Datei in den Ordner dieser Kopie."
@@ -2284,6 +2594,8 @@ keys = "Andere Tasten wählen"
 record-anyway = "Trotzdem aufzeichnen"
 try-again = "Erneut versuchen"
 save-again = "Erneut versuchen"
+rescue = "Clips zurückholen"
+new-history = "Neuen Verlauf beginnen"
 allow = "Um Erlaubnis bitten"
 resume = "Aufzeichnung fortsetzen"
 download = "Herunterladen"
@@ -2294,12 +2606,276 @@ copy = "Angaben kopieren"
 folder = "Zeigt {file} im Datenordner."
 setting = "Zeigt diese Einstellung."
 keys = "Zeigt die Liste der Tasten."
-record-anyway = "Zeichnet alles auf, auch aus den Apps, die Sie ausgeschlossen haben, bis die Datei korrigiert ist."
-record-anyway-partly = "Zeichnet ohne {what} auf, bis die Datei korrigiert ist."
+record-anyway = "Zeichnet alles auf, auch aus den Apps, die Sie ausgeschlossen haben, bis Sie Hoardling neu starten."
+record-anyway-partly = "Zeichnet ohne {what} auf, bis Sie Hoardling neu starten."
 try-again = "Beobachtet die Zwischenablage von Neuem."
 save-again = "Schreibt die Einstellungen noch einmal in ihre Datei."
+rescue = "Kopiert die noch lesbaren Clips in diesen Verlauf. Die alte Datei bleibt, wie sie ist."
+new-history = "Legt den beschädigten Verlauf beiseite, beginnt einen neuen und kopiert die noch lesbaren Clips hinein."
 allow = "Fragt das System. Es zeigt, wo Sie es erlauben."
 resume = "Speichert ab jetzt wieder, was Sie kopieren."
 download = "Prüft, ob sie echt ist. Installiert wird nichts von selbst."
 log = "Zeigt die Datei log.txt. Daneben liegt Ihr ganzer Verlauf."
 copy = "Version, System, Zustände und die letzten Zeilen des Protokolls, als Text."
+
+[say.setup]
+option-shift-v = "Option+Umschalt+V"
+alt-shift-v = "Alt+Umschalt+V"
+return = "Return"
+enter = "Enter"
+use-the-menu-bar-only = "Nur über die Menüleiste öffnen"
+use-the-tray-icon-only = "Nur über den Infobereich öffnen"
+menu-bar-only = "Nur Menüleiste"
+tray-only = "Nur Infobereich"
+inset = "Einsatz"
+menu = "Menü"
+still = "Ruhe"
+glide = "Gleiten"
+sheet = "Blatt"
+workbench = "Werkbank"
+see-ten-clips-in-a = "Zehn Clips passen in ein kleines Fenster."
+small-with-the-numbers-that = "Klein, und die Ziffern zum Einfügen sind immer zu sehen."
+find-your-latest-copy-just = "Der neueste Clip steht direkt über dem Suchfeld."
+read-the-first-few-lines = "Lesen Sie die ersten Zeilen direkt in der Liste."
+read-the-whole-clip-before = "Lesen Sie den ganzen Clip vor dem Einfügen."
+groups-clips-and-preview-side = "Gruppen, Clips und Vorschau nebeneinander."
+look = "Aussehen"
+previous-look = "Vorherige Ansicht"
+next-look = "Nächste Ansicht"
+colour = "Farbe"
+default = "Standard"
+indigo = "Indigo"
+teal = "Petrol"
+pine = "Tanne"
+yellow = "Gelb"
+rust = "Rost"
+red = "Rot"
+plum = "Pflaume"
+violet = "Violett"
+system = "System"
+custom = "Eigene…"
+clip-marks = "Zeichen vor Clips"
+symbols = "Symbole"
+paper-slips = "Zettel"
+how-will-you-open-hoardling = "Wie öffnen Sie Hoardling?"
+win-v-will-open-hoardling = "Win+V öffnet Hoardling anstelle des Zwischenablageverlaufs von Windows."
+press-your-own-shortcut-or = "Drücken Sie Ihre Tastenkombination oder übernehmen Sie den Vorschlag."
+esc-use-suggestion = "Esc   Vorschlag verwenden"
+suggested-shortcut = "Vorschlag"
+continue = "Weiter"
+use-shortcut = "Übernehmen"
+choose-a-look-for-hoardling = "Wie soll Hoardling aussehen?"
+start-when-i-sign-in = "Bei der Anmeldung starten"
+import-your-clips-from-ditto = "Clips aus Ditto importieren"
+hoardling-keeps-what-you-copy = "Hoardling speichert Kopien auf diesem Gerät und überspringt Kopien, die Passwortmanager als privat markieren."
+start = "Starten"
+of = " von "
+use = "{key} verwenden"
+change = "Ändern"
+hold = "Halten Sie {key} gedrückt und drücken Sie eine weitere Taste."
+taken = "Eine andere App verwendet {key}. Drücken Sie andere Tasten."
+invalid = "Wählen Sie eine andere Tastenkombination."
+sample = "Können wir das Gespräch am Donnerstag auf 15 Uhr verschieben? Der Raum ist bis halb drei belegt."
+colour-code = "Geben Sie eine Farbe im Format #006C71 ein."
+meeting = "Besprechungsnotizen"
+apply = "Übernehmen"
+save = "Die Einstellungen konnten nicht gespeichert werden. Prüfen Sie den Ordner und versuchen Sie es erneut."
+mode = "Hell oder dunkel"
+light = "Hell"
+dark = "Dunkel"
+ctrl = "Strg"
+shift = "Umschalt"
+
+[say.paste]
+copied = "Kopiert."
+gone = "Dieser Clip ist nicht mehr da."
+nothing = "Nicht eingefügt, denn darin ist nichts zum Einfügen."
+replaced = "Nicht eingefügt, denn ein anderes Programm hat inzwischen die Zwischenablage geändert."
+not-pasted = "Nicht eingefügt: {why}."
+not-copied = "Nicht kopiert: {why}."
+not-changed = "Nicht geändert: {why}."
+only-copied = "Kopiert, aber nicht eingefügt: {why}."
+perhaps-pasted = "Kopiert, aber vielleicht nicht eingefügt: {why}."
+keys-held = "Kopiert, aber nicht eingefügt, denn die Tasten waren noch gedrückt. Lassen Sie sie los und fügen Sie noch einmal ein."
+no-enter = "Eingefügt, aber die Eingabetaste wurde nicht gedrückt: {why}."
+no-cursor = "Eingefügt, aber der Cursor steht nicht an seiner Stelle: {why}."
+cursor-stays = "Eingefügt, aber der Cursor bleibt am Ende, denn die Pfeiltasten würden nicht zu seiner Stelle führen."
+left-out = "Weggelassen, weil darin nichts zum Einfügen war: {count}."
+how-far = "Eingefügt: {done} von {all} Clips."
+only-one = "Das geht nur mit einem einzelnen Clip."
+lined-up = "Clips in der Warteschlange: {count}. „{next}“ fügt einen nach dem anderen ein."
+no-line = "Kein Clip ist in der Warteschlange. Wählen Sie Clips aus und nehmen Sie zuerst „Nacheinander einfügen“."
+line-over = "Die Warteschlange ist zu Ende."
+passed-over = "Clips, die nicht eingefügt werden konnten und übergangen wurden: {count}."
+missed = "Der nächste Clip wurde ausgelassen: {why}."
+template-on = "Ab jetzt werden die Platzhalter beim Einfügen ausgefüllt."
+template-off = "Ab jetzt wird der Text so eingefügt, wie er dasteht."
+ask = "{name}?"
+ask-use = "„{text}“ verwenden"
+ask-empty = "Leer lassen"
+type-ask = "Den Clip tippen?"
+type-yes = "Tippen"
+type-no = "Nicht tippen"
+type-enters = "Er hat Zeilenumbrüche, und jeder davon drückt die Eingabetaste. Das kann eine Nachricht senden oder einen Befehl ausführen."
+nothing-to-type = "Dieser Clip hat keinen Text zum Tippen."
+not-typed = "Es wurde nichts getippt: {why}."
+not-typed-unasked = "Es wurde nichts getippt, denn das Tippen der ausgefüllten Vorlage dauert lange, oder sie hat Zeilenumbrüche, die die Eingabetaste drücken. Fügen Sie sie stattdessen ein."
+typing-stopped = "Das Tippen wurde beendet, der Text ist also nicht vollständig."
+typing-refused = "Der Clip konnte nicht getippt werden: {why}."
+administrator-ask = "Dieses Fenster gehört zu einem Programm, das als Administrator läuft. Dort einfügen?"
+administrator-yes = "Dort einfügen"
+administrator-no = "Nicht einfügen"
+no-path = "Dieser Clip hat keinen Pfad zu einer Datei auf diesem Computer."
+not-opened = "Nicht geöffnet: {why}."
+no-programs = "Hoardling läuft als Administrator und startet keine anderen Programme. Beenden Sie es und starten Sie es ohne Administratorrechte, um sie zu nutzen."
+
+[say.paste.type-long]
+one = "Das Tippen dauert etwa {count} Minute, und so lange muss das Fenster im Vordergrund bleiben."
+other = "Das Tippen dauert etwa {count} Minuten, und so lange muss das Fenster im Vordergrund bleiben."
+
+[say.paste.blocked]
+needs-permission = "Kopiert, aber Hoardling darf Cmd+V erst für Sie drücken, wenn es die Berechtigung „Bedienungshilfen“ hat."
+elevated-target = "Kopiert, aber dieses Fenster läuft als Administrator. Drücken Sie dort selbst Strg+V."
+no-target = "Kopiert, aber es gibt kein Fenster zum Einfügen. Fügen Sie den Clip selbst ein."
+not-in-front = "Kopiert, aber nicht eingefügt, weil dieses Fenster nicht im Vordergrund war. Fügen Sie den Clip selbst ein."
+
+[say.paste.why]
+late = "es hat zu lange gedauert. Versuchen Sie es noch einmal"
+moved = "inzwischen wurde ein anderes Fenster gewählt. Versuchen Sie es noch einmal"
+closed = "das Fenster von Hoardling wurde inzwischen geschlossen. Versuchen Sie es noch einmal"
+other-history = "inzwischen wurde ein anderer Verlauf geöffnet"
+empty = "darin ist nichts"
+template-changed = "die Vorlage fragt inzwischen nach etwas anderem. Versuchen Sie es noch einmal"
+clipboard-not-read = "die Vorlage braucht den Text aus der Zwischenablage, und der ist zu groß oder war nicht zu lesen"
+needs-permission = "Hoardling hat die Berechtigung „Bedienungshilfen“ nicht"
+elevated-target = "dieses Fenster läuft als Administrator"
+no-target = "es gibt kein Fenster dafür"
+not-in-front = "dieses Fenster war nicht im Vordergrund"
+target-changed = "inzwischen wurde ein anderes Fenster gewählt"
+replaced = "inzwischen wurde etwas anderes kopiert"
+ended = "eine neue Warteschlange hat diese ersetzt"
+keys-held = "die Tasten waren noch gedrückt"
+
+[say.history]
+no-clip = "Es ist kein Clip ausgewählt. Wählen Sie zuerst einen Clip aus."
+undo-off = "Rückgängig ist ausgeschaltet, deshalb lassen sich gelöschte Clips nicht zurückholen."
+none-waiting = "Es warten keine gelöschten Clips darauf, entfernt zu werden."
+nothing-to-clear = "Es gibt nichts zu leeren. Jeder Clip wird behalten, ist angeheftet, liegt in einer Gruppe oder hat ein Tastenkürzel."
+delete-stays = "Alle anderen Clips bleiben."
+clear-stays = "Clips, die behalten werden, angeheftet sind, in einer Gruppe liegen oder ein Tastenkürzel haben, bleiben."
+no-undo = "Das lässt sich nicht rückgängig machen."
+forget-stays = "Die Clips in der Liste bleiben. Früher erstellte Sicherungen und Exporte enthalten die gelöschten weiterhin."
+group-back = "Die gelöschte Gruppe ist wieder da."
+nothing-to-undo = "Es gibt nichts zurückzuholen."
+pinned-top-already = "Der Clip ist schon oben angeheftet."
+pinned-bottom-already = "Der Clip ist schon unten angeheftet."
+not-pinned = "Keiner der ausgewählten Clips ist angeheftet."
+kept-only-on = "Nur behaltene und angeheftete Clips werden angezeigt. Wählen Sie den Befehl erneut, um alle zu sehen."
+kept-only-off = "Alle Clips werden angezeigt."
+kept-first-on = "Behaltene Clips stehen oben."
+kept-first-off = "Behaltene Clips stehen an ihrem gewohnten Platz."
+expiry-never = "Nie"
+expires-now = "Läuft jetzt ab"
+time-empty = "Geben Sie eine Zeit ein, zum Beispiel „3 Tage“ oder „2 Std“."
+time-unknown = "Das ist keine Zeit. Geben Sie eine ganze Zahl und eine Einheit ein, zum Beispiel „3 Tage“ oder „2 Std“."
+time-m = "„m“ kann Minuten oder Monate bedeuten. Geben Sie „min“ für Minuten ein, oder verwenden Sie Tage oder Wochen."
+time-zero = "Die Zeit muss mindestens eine Minute sein."
+time-long = "Das liegt zu weit in der Zukunft. Verwenden Sie höchstens 3650 Tage."
+one-clip = "Wählen Sie dafür nur einen Clip aus."
+clip-gone = "Dieser Clip ist nicht mehr im Verlauf."
+paste-moves-up-on = "Ein eingefügter Clip rückt jetzt nach oben."
+paste-moves-up-off = "Ein eingefügter Clip bleibt jetzt an seinem Platz."
+open-on-last = "Das Fenster öffnet sich jetzt beim zuletzt verwendeten Clip."
+open-on-newest = "Das Fenster öffnet sich jetzt beim neuesten Clip."
+cancel = "Abbrechen"
+delete-for-good = "Endgültig löschen"
+title-to = "Den Titel „{title}“ setzen"
+title-remove = "Den Titel entfernen"
+title-set = "Titel gespeichert."
+title-removed = "Titel entfernt."
+original-back = "Das Original ist wieder da."
+no-original = "Dieser Clip hat kein anderes Original: Sein Text wurde nicht bereinigt."
+
+[say.history.delete-ask]
+one = "{count} Clip löschen?"
+other = "{count} Clips löschen?"
+
+[say.history.clear-ask]
+one = "Den Verlauf leeren und {count} Clip löschen?"
+other = "Den Verlauf leeren und {count} Clips löschen?"
+
+[say.history.forget-ask]
+one = "{count} gelöschten Clip endgültig aus der Verlaufsdatei entfernen? Er lässt sich nicht zurückholen."
+other = "{count} gelöschte Clips endgültig aus der Verlaufsdatei entfernen? Sie lassen sich nicht zurückholen."
+
+[say.history.deleted-back]
+one = "{count} Clip gelöscht, {key} holt ihn zurück."
+other = "{count} Clips gelöscht, {key} holt sie zurück."
+
+[say.history.deleted-command]
+one = "{count} Clip gelöscht, „Löschen rückgängig machen“ holt ihn zurück."
+other = "{count} Clips gelöscht, „Löschen rückgängig machen“ holt sie zurück."
+
+[say.history.deleted]
+one = "{count} Clip gelöscht."
+other = "{count} Clips gelöscht."
+
+[say.history.brought-back]
+one = "{count} Clip zurückgeholt."
+other = "{count} Clips zurückgeholt."
+
+[say.history.forgotten]
+one = "{count} gelöschter Clip endgültig entfernt."
+other = "{count} gelöschte Clips endgültig entfernt."
+
+[say.history.kept]
+one = "{count} Clip wird behalten."
+other = "{count} Clips werden behalten."
+
+[say.history.unkept]
+one = "{count} Clip wird nicht mehr behalten."
+other = "{count} Clips werden nicht mehr behalten."
+
+[say.history.pinned-top]
+one = "{count} Clip oben angeheftet."
+other = "{count} Clips oben angeheftet."
+
+[say.history.pinned-bottom]
+one = "{count} Clip unten angeheftet."
+other = "{count} Clips unten angeheftet."
+
+[say.history.unpinned]
+one = "{count} Clip gelöst. Heften Sie ihn wieder an, um ihn festzuhalten."
+other = "{count} Clips gelöst. Heften Sie sie wieder an, um sie festzuhalten."
+
+[say.history.expiry-after-minutes]
+one = "Nach {count} Minute"
+other = "Nach {count} Minuten"
+
+[say.history.expiry-after-hours]
+one = "Nach {count} Stunde"
+other = "Nach {count} Stunden"
+
+[say.history.expiry-after-days]
+one = "Nach {count} Tag"
+other = "Nach {count} Tagen"
+
+[say.history.expires-minutes]
+one = "Läuft in {count} Minute ab"
+other = "Läuft in {count} Minuten ab"
+
+[say.history.expires-hours]
+one = "Läuft in {count} Stunde ab"
+other = "Läuft in {count} Stunden ab"
+
+[say.history.expires-days]
+one = "Läuft in {count} Tag ab"
+other = "Läuft in {count} Tagen ab"
+
+[say.history.expiry-set]
+one = "{count} Clip läuft ab."
+other = "{count} Clips laufen ab."
+
+[say.history.expiry-removed]
+one = "{count} Clip läuft nicht mehr zu einer festen Zeit ab."
+other = "{count} Clips laufen nicht mehr zu einer festen Zeit ab."
