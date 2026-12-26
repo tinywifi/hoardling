@@ -4,18 +4,21 @@
 
 mod clip_screens;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::mem;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use clip_screens::*;
 use hoardling::draft::Draft;
 use hoardling::edit_view::{self, Find};
 use hoardling::external;
+use hoardling::help::entry;
 use hoardling::lang::Lang;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::language::ColorScheme;
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::slint! {
     import { Theme } from "../../ui/ui/theme.slint";
@@ -29,7 +32,7 @@ slint::slint! {
     export component Stage inherits Frame {
         public function open() { screen.open(); }
         public function find() { screen.find(); }
-        out property <bool> searching: screen.searching;
+        out property <bool> searching: Editor.searching;
 
         screen := EditorScreen { }
     }
@@ -45,218 +48,24 @@ const TEXT: &str = "Text of the clip";
 const FIND: &str = "Find";
 const REPLACE: &str = "Replace with";
 
-fn help([label, description, cost]: [SharedString; 3]) -> Help {
-    Help {
-        label,
-        description,
-        cost,
-    }
-}
+type EditorWindow = Stage;
 
-fn words(lang: &Lang, program: &str) -> EditorWords {
-    let say = |key: &str| {
-        let key = format!("editor.{key}");
-        help(control(lang, &key, &[("program", program)]))
-    };
-    EditorWords {
-        text: say("text"),
-        title: help(feature(lang, "set-title")),
-        find: help(feature(lang, "find-replace")),
-        wanted: say("wanted"),
-        match_case: say("match-case"),
-        previous: say("previous"),
-        next: say("next"),
-        replacement: say("replacement"),
-        replace: say("replace"),
-        replace_all: say("replace-all"),
-        finish: say("finish"),
-        keep: say("keep"),
-        open: say("open"),
-    }
-}
-
-/// The clip that is being edited. The feature needs the same.
-struct Edited {
-    lang: Lang,
-    draft: Draft,
-    original: String,
-    formatted: bool,
-    /// The maximum size of a clip in bytes.
-    most: u64,
-    found: Find,
-    /// Stands for the clipboard of the system. `None` is a picture or nothing at all.
-    clipboard: Option<String>,
-    /// Another program holds the clipboard open.
-    refuses: bool,
-}
-
-impl Edited {
-    fn new(text: &str, lang: &Lang) -> Edited {
-        Edited {
-            lang: Lang::new(lang.code(), &[]),
-            draft: Draft::new(text),
-            original: text.into(),
-            formatted: false,
-            most: 64 << 20,
-            found: Find::default(),
-            clipboard: None,
-            refuses: false,
-        }
-    }
-
-    fn act(&mut self, editor: &Editor, what: EditorAct, page: i32) -> EditorPart {
-        let selection = self.draft.selection();
-        let wanted = editor.get_wanted();
-        let mut go_from = None;
-        match what {
-            EditorAct::Show => {}
-            EditorAct::Undo | EditorAct::Redo => {
-                if what == EditorAct::Undo {
-                    self.draft.undo();
-                } else {
-                    self.draft.redo();
-                }
-                self.tell(editor);
-            }
-            EditorAct::All => {
-                self.draft.select(0, usize::MAX);
-                return self.part();
-            }
-            EditorAct::Copy => {
-                self.copy();
-                return self.part();
-            }
-            EditorAct::Cut => {
-                if self.copy() {
-                    self.draft.change(selection, "");
-                    self.tell(editor);
-                }
-            }
-            EditorAct::Paste => {
-                if let Some(text) = &self.clipboard {
-                    self.draft.paste(text);
-                    self.tell(editor);
-                }
-            }
-            EditorAct::Before => self.draft.go(selection.start, false),
-            EditorAct::After => self.draft.go(selection.end, false),
-            EditorAct::Previous => {
-                self.look(editor);
-                go_from = self.found.previous(selection.start);
-            }
-            EditorAct::Next => {
-                self.look(editor);
-                go_from = self.found.next(selection.end);
-            }
-            EditorAct::Replace => {
-                let (text, case) = (self.draft.text(), editor.get_match_case());
-                let replacement = editor.get_replacement();
-                let place = selection.clone();
-                match edit_view::replace_one(text, place, &wanted, case, &replacement) {
-                    Ok(Some((_, to))) => {
-                        self.draft.change(selection, &replacement);
-                        self.tell(editor);
-                        go_from = self.found.next(to);
-                    }
-                    Ok(None) => {
-                        self.look(editor);
-                        go_from = self.found.next(selection.start);
-                    }
-                    Err(error) => editor.set_status(error.sentence(&self.lang).into()),
-                }
-            }
-            EditorAct::ReplaceAll => {
-                let (text, case) = (self.draft.text(), editor.get_match_case());
-                match edit_view::replace_all(text, &wanted, case, &editor.get_replacement()) {
-                    Ok((new, count)) => {
-                        let cursor = self.draft.cursor();
-                        self.draft.change(0..self.draft.text().len(), &new);
-                        self.draft.go(cursor, false);
-                        self.tell(editor);
-                        editor.set_status(edit_view::replaced_sentence(count, &self.lang).into());
-                    }
-                    Err(error) => editor.set_status(error.sentence(&self.lang).into()),
-                }
-            }
-        }
-        if let Some(index) = go_from {
-            let place = self.found.get(index).unwrap();
-            self.draft.select(place.start, place.end);
-            editor.set_status(self.found.status(Some(index), &self.lang).into());
-        }
-        self.view(self.draft.cursor(), page)
-    }
-
-    /// Whether the clipboard has the selection now. Cut only takes away what is there.
-    fn copy(&mut self) -> bool {
-        let selection = self.draft.selection();
-        let copied = !selection.is_empty() && !self.refuses;
-        if copied {
-            self.clipboard = Some(self.draft.copied(selection));
-        }
-        copied
-    }
-
-    fn view(&mut self, at: usize, page: i32) -> EditorPart {
-        self.draft.show(at, usize::try_from(page).unwrap_or(0));
-        self.part()
-    }
-
-    fn part(&self) -> EditorPart {
-        let part = self.draft.part();
-        EditorPart {
-            text: self.draft.text()[part.clone()].into(),
-            start: part.start as i32,
-            end: part.end as i32,
-            total: self.draft.text().len() as i32,
-            anchor: self.draft.anchor() as i32,
-            cursor: self.draft.cursor() as i32,
-        }
-    }
-
-    /// Looks through the text again. A text of 1 MB takes a few milliseconds.
-    fn look(&mut self, editor: &Editor) {
-        self.found = edit_view::find(
-            self.draft.text(),
-            &editor.get_wanted(),
-            editor.get_match_case(),
-        );
-        let nothing = editor.get_wanted().is_empty();
-        let status = if nothing {
-            String::new()
-        } else {
-            self.found.status(None, &self.lang)
-        };
-        editor.set_status(status.into());
-    }
-
-    /// Everything that is said about the text.
-    fn tell(&mut self, editor: &Editor) {
-        let text = self.draft.saved();
-        editor.set_counts(edit_view::counts_line(&text, &self.lang).into());
-        let save = edit_view::save(&self.original, &text, self.formatted, self.most);
-        editor.set_note(save.warning(&self.lang).unwrap_or_default().into());
-        if editor.get_finding() {
-            self.look(editor);
-        }
-    }
-
-    /// Another program has saved this.
-    fn reload(&mut self, text: &str) {
-        self.draft.reload(text);
-        self.original = text.into();
-    }
-}
-
-/// A place from the window, which is never below 0.
-fn place(at: i32) -> usize {
-    usize::try_from(at).unwrap_or(0)
-}
+include!("../src/screens/editor_desk.rs");
 
 struct Fixture {
     stage: Stage,
     edited: Rc<RefCell<Edited>>,
+    clipboard: Rc<Clipboard>,
     calls: Rc<RefCell<Vec<String>>>,
+}
+
+/// Stands for the clipboard of the system.
+#[derive(Default)]
+struct Clipboard {
+    /// `None` is a picture or nothing at all.
+    text: RefCell<Option<String>>,
+    /// Another program holds it open.
+    refuses: Cell<bool>,
 }
 
 impl Fixture {
@@ -267,50 +76,32 @@ impl Fixture {
 
     fn on_this_platform(text: &str, lang: &Lang) -> Fixture {
         let stage = Stage::new().unwrap();
-        let edited = Rc::new(RefCell::new(Edited::new(text, lang)));
+        let new = Edited::new(text, Arc::new(Lang::new(lang.code(), &[])));
+        let edited = Rc::new(RefCell::new(new));
         let calls = Rc::new(RefCell::new(Vec::new()));
         let editor = stage.global::<Editor>();
         editor.set_words(words(lang, "Visual Studio Code"));
         edited.borrow_mut().tell(&editor);
 
-        let with = |weak: Weak<Stage>, edited: &Rc<RefCell<Edited>>| {
-            let edited = edited.clone();
-            move |act: &mut dyn FnMut(&Editor, &mut Edited)| {
-                let stage = weak.unwrap();
-                act(&stage.global::<Editor>(), &mut edited.borrow_mut());
+        let clipboard = Rc::new(Clipboard::default());
+        let (has, weak, shared) = (clipboard.clone(), stage.as_weak(), Rc::downgrade(&edited));
+        connect(&stage, &edited, move |wish| {
+            let come = match wish {
+                Wish::Paste => has.text.borrow().clone().map(Answer::Paste),
+                _ if has.refuses.get() => None,
+                Wish::Copy(text) => {
+                    has.text.replace(Some(text));
+                    None
+                }
+                Wish::Cut(text) => {
+                    has.text.replace(Some(text.clone()));
+                    Some(Answer::Cut(text))
+                }
+            };
+            if let Some(come) = come {
+                answer(&weak.unwrap(), &shared.upgrade().unwrap(), come);
             }
-        };
-        let run = with(stage.as_weak(), &edited);
-        editor.on_act(move |what, page| {
-            let mut part = EditorPart::default();
-            run(&mut |editor, edited| part = edited.act(editor, what, page));
-            part
         });
-        let shared = edited.clone();
-        editor.on_go(move |to, extend, page| {
-            let mut edited = shared.borrow_mut();
-            edited.draft.go(place(to), extend);
-            let cursor = edited.draft.cursor();
-            edited.view(cursor, page)
-        });
-        let shared = edited.clone();
-        editor.on_view(move |at, page| shared.borrow_mut().view(place(at), page));
-        let shared = edited.clone();
-        editor.on_selected(move |anchor, cursor| {
-            let draft = &mut shared.borrow_mut().draft;
-            draft.select_in_part(place(anchor), place(cursor));
-            draft.is_far()
-        });
-        let shared = edited.clone();
-        editor.on_typed(move |text, cursor| {
-            let draft = &mut shared.borrow_mut().draft;
-            draft.typed(&text, place(cursor));
-            draft.text().len() as i32
-        });
-        let run = with(stage.as_weak(), &edited);
-        editor.on_rested(move || run(&mut |editor, edited| edited.tell(editor)));
-        let run = with(stage.as_weak(), &edited);
-        editor.on_searched(move || run(&mut |editor, edited| edited.look(editor)));
         let log = calls.clone();
         editor.on_finished(move || log.borrow_mut().push("finished".into()));
         let log = calls.clone();
@@ -329,6 +120,7 @@ impl Fixture {
         Fixture {
             stage,
             edited,
+            clipboard,
             calls,
         }
     }
@@ -345,7 +137,7 @@ impl Fixture {
     fn load(&self, text: &str) {
         let editor = self.editor();
         if editor.get_outside().is_empty() {
-            let edited = Edited::new(text, &self.edited.borrow().lang);
+            let edited = Edited::new(text, self.edited.borrow().lang.clone());
             *self.edited.borrow_mut() = edited;
         } else {
             self.edited.borrow_mut().reload(text);
@@ -360,7 +152,7 @@ impl Fixture {
     }
 
     fn clipboard(&self) -> Option<String> {
-        self.edited.borrow().clipboard.clone()
+        self.clipboard.text.borrow().clone()
     }
 
     fn field(&self) -> ElementHandle {
@@ -479,6 +271,7 @@ fn the_title_is_changed_beside_the_text() {
     fixture.tab_to("Set a title");
     stage.write("Build server");
     assert_eq!(fixture.editor().get_title(), "Build server");
+    assert_eq!(fixture.edited.borrow().title, "Build server");
     stage.press(Key::Return);
     assert_eq!(fixture.described(), TEXT);
     assert_eq!(fixture.text(), "ssh deploy@10.0.4.17");
@@ -665,7 +458,7 @@ fn a_selection_may_be_larger_than_the_field() {
     stage.with(&[Key::Control], "c");
     assert_eq!(fixture.clipboard().as_ref(), Some(&text));
     // Rolling must not lose it.
-    fixture.edited.borrow_mut().clipboard = None;
+    fixture.clipboard.text.replace(None);
     stage.roll(-3000.0);
     stage.with(&[Key::Control], "c");
     assert_eq!(fixture.clipboard().as_ref(), Some(&text));
@@ -714,7 +507,7 @@ fn only_what_is_there_can_be_pasted() {
         stage.with(&[Key::Control], Key::Return);
         assert_eq!(fixture.text(), text);
 
-        fixture.edited.borrow_mut().clipboard = Some("one\r\ntwo".into());
+        fixture.clipboard.text.replace(Some("one\r\ntwo".into()));
         stage.with(&[Key::Control], "v");
         assert_eq!(fixture.text(), "one\ntwo");
         assert_eq!(fixture.held(), "one\ntwo");
@@ -732,12 +525,12 @@ fn cut_takes_away_only_what_the_clipboard_has() {
         let fixture = Fixture::on_this_platform(&text, &Lang::new("en", &[]));
         let stage = &fixture.stage;
         stage.with(&[Key::Control], "a");
-        fixture.edited.borrow_mut().refuses = true;
+        fixture.clipboard.refuses.set(true);
         stage.with(&[Key::Control], "x");
         assert_eq!((fixture.text(), fixture.clipboard()), (text.clone(), None));
 
         // Another program has the text, so it is only copied.
-        fixture.edited.borrow_mut().refuses = false;
+        fixture.clipboard.refuses.set(false);
         fixture.editor().set_outside("Elsewhere".into());
         settle();
         stage.with(&[Key::Control], "a");
@@ -747,7 +540,7 @@ fn cut_takes_away_only_what_the_clipboard_has() {
             (text.clone(), Some(text.clone()))
         );
 
-        fixture.edited.borrow_mut().clipboard = None;
+        fixture.clipboard.text.replace(None);
         fixture.editor().set_outside("".into());
         settle();
         stage.with(&[Key::Control], "a");
@@ -1149,7 +942,7 @@ fn no_key_changes_or_searches_a_text_in_another_program() {
     let fixture = Fixture::new("one two");
     let stage = &fixture.stage;
     stage.write("x");
-    fixture.edited.borrow_mut().clipboard = Some("three".into());
+    fixture.clipboard.text.replace(Some("three".into()));
     fixture.editor().set_wanted("two".into());
     fixture.editor().set_outside("Elsewhere".into());
     settle();

@@ -41,8 +41,11 @@ export enum EditorAct {
     redo,
     all,
     copy,
+    // These two change nothing yet, because the clipboard answers later.
     cut,
     paste,
+    // What it has answered.
+    take,
     // The cursor goes to the start or the end of the selection, which ends there.
     before,
     after,
@@ -56,6 +59,8 @@ export global Editor {
     in property <EditorWords> words;
     // Goes up when the app has another text: at the opening, and after a save in the other program.
     in property <int> loads;
+    // Goes up when the clipboard has answered.
+    in property <int> answers;
     in-out property <string> title;
     in property <bool> code;
     // Text that starts from the right, which Slint would leave at the left edge.
@@ -65,6 +70,9 @@ export global Editor {
     in property <string> note;
 
     in-out property <bool> finding;
+    // The search is open and the focus is not in the text, so Esc closes the search and F3 or Enter in its
+    // fields goes on. The screen says it, for the footer.
+    in-out property <bool> searching;
     in-out property <string> wanted;
     in-out property <string> replacement;
     in-out property <bool> match-case;
@@ -95,6 +103,10 @@ export global Editor {
     callback typed(text: string, cursor: int) -> int;
     // Nothing was typed for a moment.
     callback rested();
+    // The title is another one now.
+    callback titled();
+    // The keys that work are others now.
+    callback footer-changed();
     // Other words to look for, or another case.
     callback searched();
     callback finished();
@@ -740,9 +752,7 @@ component Question inherits VerticalLayout {
 }
 
 export component EditorScreen inherits Rectangle {
-    // The search is open and the focus is not in the text, so Esc closes the search and F3 or Enter in its
-    // fields goes on. For the footer.
-    out property <bool> searching: root.finding && !root.in-text;
+    property <bool> searching: root.finding && !root.in-text;
 
     property <bool> away: !Editor.outside.is-empty;
     property <bool> finding: Editor.finding && !root.away;
@@ -766,6 +776,9 @@ export component EditorScreen inherits Rectangle {
             root.beside-text = false;
             Editor.finding = true;
             root.asked += 1;
+            // At the opening nothing has changed yet that `changed` could notice.
+            Editor.searching = true;
+            Editor.footer-changed();
         }
     }
 
@@ -799,9 +812,15 @@ export component EditorScreen inherits Rectangle {
     }
 
     property <int> loads: Editor.loads;
+    property <int> answers: Editor.answers;
     property <bool> asking: !Editor.question.is-empty;
 
     init => { paper.load(); }
+    changed searching => {
+        Editor.searching = root.searching;
+        Editor.footer-changed();
+    }
+    changed answers => { paper.run(EditorAct.take); }
     changed moves => { root.in-text = paper.focused; }
     changed loads => {
         if root.away {
@@ -859,6 +878,7 @@ export component EditorScreen inherits Rectangle {
                         if !(root.finding && root.narrow): Field {
                             help: Editor.words.title;
                             text <=> Editor.title;
+                            edited => { Editor.titled(); }
                             entered(back, again) => { root.to-text(); }
                         }
 
