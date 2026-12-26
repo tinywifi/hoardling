@@ -29,6 +29,9 @@ const TRY_AGAIN: Duration = Duration::from_millis(250);
 const MOST_UNSAVED: usize = 128 << 20;
 /// How often the worker looks whether the work on the closed history is done.
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
+/// The end of the session leaves 4 seconds for everything.
+const CLEAR_WITHIN: Duration = Duration::from_secs(2);
+const STEP_PAUSE: Duration = Duration::from_millis(5);
 const NOT_OPEN: &str = "the history is not open";
 /// For the log, since nobody can be told any more.
 pub(crate) const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
@@ -329,6 +332,9 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         self.end_work();
         self.save_the_rest();
+        if self.settings.clear_on_quit {
+            self.clear_the_history();
+        }
         drop(self.store);
         // Such as the next step of longer work, which did not know of the end.
         waiting.extend(queue.try_iter());
@@ -750,6 +756,39 @@ impl<F: Fn(Reply)> Worker<F> {
             if let Err(e) = saved {
                 let left = "the last copies were not saved before the end";
                 return log::note("history", &format!("{left}: {e}"));
+            }
+        }
+    }
+
+    /// The clips are out of the history after the first step. Whatever text of them there is no time
+    /// for goes from the file after the next start.
+    fn clear_the_history(&mut self) {
+        let Some(store) = &mut self.store else { return };
+        let until = Instant::now() + CLEAR_WITHIN;
+        match store.clear_for_good() {
+            Ok(_) => {}
+            Err(e @ Error::Io(_)) => {
+                let left =
+                    "the history was cleared at the end, but not its copy from before an update";
+                log::note("history", &format!("{left}: {e}"));
+            }
+            Err(e) => {
+                let left = "the history was not cleared at the end";
+                return log::note("history", &format!("{left}: {e}"));
+            }
+        }
+        let mut is_purged = false;
+        while Instant::now() < until {
+            let has_more = if is_purged {
+                let step = store.compact(PAGES_AT_ONCE);
+                step.map(|step| matches!(step, CleanUp::More | CleanUp::Locked))
+            } else {
+                store.purge_deleted(now_ms())
+            };
+            match has_more {
+                Ok(true) => thread::sleep(STEP_PAUSE),
+                Ok(false) if !is_purged => is_purged = true,
+                Ok(false) | Err(_) => break,
             }
         }
     }

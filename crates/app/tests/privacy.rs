@@ -5,7 +5,7 @@ mod desk;
 use desk::{App, HOTKEY, PATIENCE, capture, source};
 use hoardling::settings::Settings;
 use hoardling::worker::Job;
-use hoardling_core::{ClipId, Store};
+use hoardling_core::{ClipId, HotkeyTarget, Pin, Store};
 use hoardling_sys::{Blocked, Event};
 use slint::platform::Key;
 use std::fs;
@@ -391,4 +391,68 @@ fn a_pause_ends_a_skip_and_refuses_the_next() {
     app.resume();
     app.copy("two");
     app.until("the copy", |app| app.lines() == ["two", "one"]);
+}
+
+fn cleared_at_the_end() -> Settings {
+    Settings {
+        clear_on_quit: true,
+        ..Settings::default()
+    }
+}
+
+fn stored(path: &Path) -> Vec<String> {
+    let store = Store::open(path).unwrap().store;
+    let rows = store.recent(100, None).unwrap();
+    rows.into_iter().map(|row| row.preview).collect()
+}
+
+#[test]
+fn the_history_is_cleared_at_the_end() {
+    let texts = [
+        "plain",
+        "deleted",
+        "kept",
+        "pinned",
+        "grouped",
+        "with a key",
+    ];
+    let (app, dir, path) = app_on_file(&texts, cleared_at_the_end());
+    ask(&app, |store| {
+        let rows = store.recent(6, None).unwrap();
+        let ids: Vec<ClipId> = rows.iter().map(|row| row.id).collect();
+        let [key, grouped, pinned, kept, deleted, _] = ids[..] else {
+            panic!("not all of them are there");
+        };
+        store.set_keep(&[kept], true).unwrap();
+        store.set_pin(&[pinned], Some(Pin::Top)).unwrap();
+        let group = store.add_group(None, "Work").unwrap();
+        store.set_group(&[grouped], Some(group)).unwrap();
+        let key = HotkeyTarget::Clip(key);
+        store.set_hotkey(key, Some("Ctrl+Alt+K")).unwrap();
+        store.delete(&[deleted]).unwrap();
+    });
+    app.copy("copied last");
+    app.view.finish();
+    for gone in ["plain", "deleted", "copied last"] {
+        assert!(!is_in(dir.path(), gone), "{gone}");
+    }
+    let mut left = stored(&path);
+    left.sort();
+    assert_eq!(left, ["grouped", "kept", "pinned", "with a key"]);
+}
+
+#[test]
+fn a_history_that_is_not_open_at_the_end_is_left_alone() {
+    let (app, _dir, path) = app_on_file(&["one"], cleared_at_the_end());
+    app.view
+        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+    app.view.finish();
+    assert_eq!(stored(&path), ["one"]);
+}
+
+#[test]
+fn without_the_setting_the_history_stays() {
+    let (app, _dir, path) = app_on_file(&["one"], Settings::default());
+    app.view.finish();
+    assert_eq!(stored(&path), ["one"]);
 }
