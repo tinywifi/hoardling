@@ -265,6 +265,14 @@ fn a_hidden_window_lets_go_of_what_it_showed() {
     assert!(after < before + 50_000, "{before} bytes, then {after}");
 }
 
+/// Asks for every word, as a screen reader does.
+fn read_aloud(window: &MainWindow) {
+    for element in ElementQuery::from_root(window).find_all() {
+        element.accessible_label();
+        element.accessible_description();
+    }
+}
+
 #[test]
 fn a_hidden_window_keeps_no_word_of_a_clip() {
     let _alone = ALONE.lock();
@@ -312,11 +320,7 @@ fn a_hidden_window_keeps_no_word_of_a_clip() {
                 window.window().dispatch_event(event);
                 screen.draw();
             }
-            // As a screen reader does.
-            for element in ElementQuery::from_root(&window).find_all() {
-                element.accessible_label();
-                element.accessible_description();
-            }
+            read_aloud(&window);
             let shown = words_in_memory();
             for word in ["line-0", "source", "text", "name-0"] {
                 assert!(shown.contains(word), "{word} in {kind:?}");
@@ -403,6 +407,7 @@ fn a_hidden_app_keeps_no_word_of_a_screen_a_question_or_a_notice() {
         show(&view);
         turns();
         screen.draw();
+        read_aloud(&view.window().unwrap());
         assert!(words_in_memory().contains(word), "{what}");
         view.close();
         turns();
