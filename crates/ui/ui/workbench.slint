@@ -1,8 +1,7 @@
 import { Theme } from "theme.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 import { Label, QuietLabel, Press } from "parts.slint";
-import { ClipRow, Clips, Found, KeyHint, Preview, PreviewKind } from "clips.slint";
-import { Groups } from "groups.slint";
+import { ClipRow, Clips, Found, KeyHint, KeysGoTo, Preview, PreviewKind } from "clips.slint";
 import { Knot } from "marks.slint";
 import { TextTools } from "text.slint";
 
@@ -10,29 +9,6 @@ export struct BenchAction { id: string, hint: KeyHint }
 
 export global Workbench {
     out property <length> pitch: floor((Theme.row - 4px * Theme.scale) / 1px) * 1px;
-    in-out property <string> active: "all";
-    in-out property <string> pending;
-    in-out property <string> kept-count;
-    in-out property <string> all-count;
-    in-out property <[string]> orders;
-    in-out property <[ClipRow]> picked;
-    in-out property <[BenchAction]> actions: [
-        {id: "paste", hint: {label: @tr("Paste")}},
-    ];
-    in-out property <int> current;
-    in-out property <KeyHint> places: { label: @tr("Places") };
-    in-out property <KeyHint> commands: { label: @tr("Commands") };
-    in-out property <KeyHint> more: { label: @tr("Actions") };
-    in-out property <BenchAction> reply;
-    in-out property <bool> question;
-    in-out property <bool> preview-focus;
-    in-out property <[{id: string, title: string}]> filters: [
-        {id: "all", title: @tr("All")}, {id: "kept", title: @tr("Kept")},
-        {id: "text", title: @tr("Text")}, {id: "code", title: @tr("Code")},
-        {id: "link", title: @tr("Links")}, {id: "image", title: @tr("Pictures")},
-        {id: "files", title: @tr("Files")},
-    ];
-    callback visit(id: string);
 }
 
 // The bundle from the Workbench drawing, with the current accent and match colours.
@@ -178,7 +154,7 @@ component Entry inherits Rectangle {
             kind: root.data.pinned ? "kept" : root.code ? "code" :
                 root.data.kind == PreviewKind.files ? "files" :
                 root.data.kind == PreviewKind.image ? "image" :
-                root.data.line.starts-with("https://") || root.data.line.starts-with("http://") ? "link" : "text";
+                !root.data.host.is-empty ? "link" : "text";
             ink: root.quiet;
         }
     }
@@ -202,7 +178,7 @@ component Entry inherits Rectangle {
         text: root.data.line;
         font-family: root.code ? Theme.code-font : "";
         font-size: root.code ? Theme.code * Theme.scale : Theme.body;
-        font-weight: root.lit && root.data.matches.length == 0 ? 600 : 400;
+        font-weight: root.lit ? 600 : 400;
         color: root.ink;
     }
     if !root.data.more.is-empty: QuietLabel {
@@ -306,7 +282,7 @@ component BenchList inherits Rectangle {
                 number: Clips.control-held && Clips.numbered && index >= Clips.first-row && index <= Clips.last-row ? Clips.row-keys[index - Clips.first-row] : "";
                 joined-above: clip.marked && index > 0 && !clip.starts-section && Clips.rows[index - 1].marked;
                 joined-below: clip.marked && index + 1 < Clips.rows.length && Clips.rows[index + 1].marked && !Clips.rows[index + 1].starts-section;
-                order: clip.marked && index < Workbench.orders.length ? Workbench.orders[index] : "";
+                order: clip.order;
                 picked(modifiers) => {
                     if !Workbench.question { Clips.click(index, modifiers); }
                 }
@@ -545,7 +521,7 @@ component Action inherits Press {
 }
 
 export component WorkbenchPage inherits Rectangle {
-    property <bool> several: Workbench.picked.length > 1;
+    property <bool> several: Clips.picked.length > 1;
     property <int> scrolls: Clips.scrolls;
     changed scrolls => {
         if root.several {
@@ -654,7 +630,7 @@ export component WorkbenchPage inherits Rectangle {
             height: root.unit;
             font-weight: 600;
             font-size: Theme.body + 1px;
-            text: root.several ? @tr("{} clips", Workbench.picked.length) : Clips.preview.source;
+            text: root.several ? @tr("{} clips", Clips.picked.length) : Clips.preview.source;
             changed text => { }
             color: Theme.on-accent;
         }
@@ -663,7 +639,7 @@ export component WorkbenchPage inherits Rectangle {
             y: Theme.inset / 2;
             width: min(parent.width / 3, self.preferred-width);
             height: root.unit;
-            text: root.several ? "" : Clips.rows[Clips.selected].age + Clips.rows[Clips.selected].age-unit;
+            text: root.several ? "" : Clips.rows[Clips.selected].time;
             color: Theme.on-accent;
         }
         QuietLabel {
@@ -671,29 +647,30 @@ export component WorkbenchPage inherits Rectangle {
             y: Theme.inset / 2 + root.unit;
             width: parent.width - self.x - Theme.gap;
             height: root.unit;
-            text: root.several ? @tr("In the order you picked them") : Clips.preview.detail;
+            text: root.several ? @tr("In the order you picked them") :
+                Clips.preview.position.is-empty ? Clips.preview.detail : Clips.preview.position;
             changed text => { }
             color: Theme.on-accent;
         }
         body := Rectangle {
             visible: !root.empty && self.height > Theme.row;
             x: Theme.rail - Theme.gap;
-            y: 2.5 * root.unit + (Workbench.preview-focus ? 0px : self.x);
+            y: 2.5 * root.unit + (Clips.keys-go-to == KeysGoTo.preview ? 0px : self.x);
             width: parent.width - 2 * self.x;
             height: max(0px, parent.height - root.tools - self.y - self.x);
             border-radius: Theme.row-radius;
-            border-width: Workbench.preview-focus ? 2px : 0px;
+            border-width: Clips.keys-go-to == KeysGoTo.preview ? 2px : 0px;
             border-color: Theme.on-accent;
             order := ListView {
                 visible: root.several;
                 x: Theme.gap;
-                y: Workbench.preview-focus ? body.x : 0px;
+                y: Clips.keys-go-to == KeysGoTo.preview ? body.x : 0px;
                 width: parent.width - 2 * self.x;
                 height: parent.height - 2 * self.y;
                 accessible-role: list;
                 accessible-label: @tr("In the order you picked them");
-                accessible-item-count: Workbench.picked.length;
-                for item[i] in Workbench.picked: Rectangle {
+                accessible-item-count: Clips.picked.length;
+                for item[i] in Clips.picked: Rectangle {
                     width: order.width;
                     height: 2.5 * root.unit;
                     accessible-role: list-item;
@@ -720,7 +697,7 @@ export component WorkbenchPage inherits Rectangle {
             preview-pane := Preview {
                 visible: !root.several;
                 x: Theme.gap;
-                y: Workbench.preview-focus ? body.x : 0px;
+                y: Clips.keys-go-to == KeysGoTo.preview ? body.x : 0px;
                 width: parent.width - self.x - Theme.gap;
                 height: parent.height - 2 * self.y;
                 body-only: true;
