@@ -1011,8 +1011,8 @@ fn with_a_limit(task: &str, path: &Path, kilobytes: u32) -> String {
     said
 }
 
-// With the key file, the next `clean_up` deletes what is left. Without it, everything readable is
-// kept, because it can be the last copy.
+// With the key file, the next opening deletes what is left. Without it, everything readable is kept,
+// because it can be the last copy.
 #[cfg(unix)]
 #[test]
 fn an_unfinished_copy_gives_its_room_back_when_the_key_file_is_lost() {
@@ -1113,6 +1113,122 @@ fn an_old_readable_copy_does_not_replace_a_newer_history() {
         holds(dir.path(), &newer),
         "{said:?} {:?}",
         names(dir.path())
+    );
+}
+
+#[test]
+fn a_readable_copy_goes_once_the_key_has_opened_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let copies = ["clips.db.new", "clips.db.old"].map(|name| dir.path().join(name));
+    let leave = || {
+        for copy in &copies {
+            fs::write(copy, &sample().plain).unwrap();
+        }
+    };
+    leave();
+    let said = Store::open(&path).err();
+    assert!(
+        matches!(&said, Some(Error::NeedsPassword { plain_copy, .. }) if plain_copy.is_some()),
+        "{said:?}"
+    );
+    assert!(copies.iter().all(|copy| copy.exists()));
+    let mut store = open(&path);
+    assert!(!copies.iter().any(|copy| copy.exists()));
+
+    // The same if the history was closed for a change that was refused.
+    let lock_file = fs::File::open(dir.path().join("clips.db.lock")).unwrap();
+    let other = lock::hold_lock(lock_file).unwrap();
+    assert!(store.decrypt().closed.is_some());
+    leave();
+    drop(other);
+    store.open_again().unwrap();
+    assert!(!copies.iter().any(|copy| copy.exists()));
+}
+
+#[test]
+fn the_last_readable_copy_stays_beside_a_key_file_that_does_not_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
+    fs::write(dir.path().join("clips.db.key"), &other_key().0).unwrap();
+    let _ = Store::open(&path).err();
+    let key = lock::unlock_with_login(&path, &other_key().1).unwrap();
+    let refused = Store::open_with(&path, &key).err();
+    assert!(matches!(
+        refused,
+        Some(Error::Lock(LockError::KeyDoesNotFit))
+    ));
+    assert!(
+        holds(dir.path(), &sample().plain),
+        "{:?}",
+        names(dir.path())
+    );
+}
+
+// The key file is of another history, so the copy is all that anybody can still read.
+#[test]
+fn starting_anew_brings_the_last_readable_copy_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
+    fs::write(dir.path().join("clips.db.key"), &other_key().0).unwrap();
+    let key = lock::unlock_with_login(&path, &other_key().1).unwrap();
+    let said = Store::start_anew(&path, &key).err();
+    assert!(matches!(said, Some(Error::NotEncrypted)), "{said:?}");
+    assert!(holds(dir.path(), &sample().encrypted));
+    lock::stay_readable(&path).unwrap();
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.recent(1000, None).unwrap().len() as i64, CLIPS);
+}
+
+#[test]
+fn a_readable_copy_is_set_aside_with_a_damaged_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(20 * 4096).unwrap();
+    drop(file);
+    let damaged = fs::read(&path).unwrap();
+    fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
+    for _ in 0..2 {
+        let opened = Store::open_with(&path, &key(&path)).unwrap();
+        let kept = opened.recovered_from.unwrap();
+        assert!(fs::read(kept).unwrap() == damaged);
+        assert!(holds(dir.path(), &sample().plain));
+    }
+}
+
+// A change was cut short, and then somebody has put a backup in the place of the history.
+#[test]
+fn a_backup_never_costs_the_copies_that_a_change_has_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup = dir.path().join("backup.db");
+    let mut store = Store::open(&backup).unwrap().store;
+    store.add(&text("in the backup", 1)).unwrap();
+    drop(store);
+    let path = encrypted(dir.path());
+    fs::rename(&backup, &path).unwrap();
+    // As on a drive without hard links, just before the swap of `decrypt`.
+    fs::write(dir.path().join("clips.db.old"), &sample().encrypted).unwrap();
+    fs::write(dir.path().join("clips.db.new"), &sample().plain).unwrap();
+    for _ in 0..2 {
+        let said = Store::open(&path).err();
+        assert!(matches!(said, Some(Error::NotEncrypted)), "{said:?}");
+        assert!(holds(dir.path(), &sample().plain));
+        assert!(is_aside(dir.path(), &[("", &sample().encrypted)]));
+    }
+    lock::stay_readable(&path).unwrap();
+    assert_eq!(
+        previews(&Store::open(&path).unwrap().store, 10),
+        ["in the backup"]
+    );
+    let left = names(dir.path());
+    assert!(
+        !left
+            .iter()
+            .any(|name| name.ends_with("db.new") || name.ends_with("db.old")),
+        "{left:?}"
     );
 }
 

@@ -5,7 +5,7 @@
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
-use crate::store::{copy as copy_file, has_content, set_aside_with_key};
+use crate::store::{copy as copy_file, free_name, has_content, set_aside_with_key};
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -530,10 +530,11 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
     done
 }
 
-/// A readable copy beside the encrypted history that could not be deleted, for example because
-/// another program has it open, or that was left because the key file is missing or damaged. To be
-/// asked after `encrypt`, after a `decrypt` that failed, and after every `clean_up` that does not
-/// say `Plain`, which has tried again to delete it.
+/// A readable copy beside the encrypted history. A change that was cut short leaves one, and it stays
+/// until the history was opened with its key, because until then it can be the last one that anybody
+/// can read. After that it only stays if it cannot be deleted, for example because another program
+/// has it open. To be asked after `encrypt`, after a `decrypt` that failed, and after every
+/// `clean_up` that does not say `Plain`.
 pub fn plain_copy(db: &Path) -> Option<PathBuf> {
     [".old", ".new"]
         .map(|suffix| beside(db, suffix))
@@ -542,15 +543,20 @@ pub fn plain_copy(db: &Path) -> Option<PathBuf> {
 }
 
 fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockError> {
-    if let Err(e) = copy(db, from, to).and_then(|conn| swap(db, conn)) {
-        // The first error is the one that says what went wrong.
-        let _ = finish_or_undo(db);
-        return Err(e);
+    let conn = copy(db, from, to);
+    let was_opened = conn.is_ok();
+    let done = conn.and_then(|conn| swap(db, conn));
+    if done.is_ok() {
+        step(5);
     }
-    step(5);
-    // The new history is in place, so nothing from here on may count as a failure.
+    // The first error is the one that says what went wrong. Once the new history is in place,
+    // nothing may count as a failure.
     let _ = finish_or_undo(db);
-    Ok(())
+    let key = if done.is_ok() { to } else { from };
+    if let Some(key) = key.filter(|_| was_opened) {
+        delete_copies(db, key);
+    }
+    done
 }
 
 /// Finishes or undoes what an interrupted change left, and tells what there is to open. Has to
@@ -626,26 +632,134 @@ impl Drop for Lock {
 }
 
 fn finish_or_undo(db: &Path) -> Result<(), LockError> {
-    if !is_history(db)?
-        && let Some(copy) = copy_to_go_on_with(db)?
-    {
-        // The log is not that of the copy, and what is left of the history can be newer.
-        if has_content(db) || beside(db, "-wal").exists() || beside(db, "-journal").exists() {
-            set_aside_with_key(db, "damaged")?;
-        }
-        fs::rename(copy, db)?;
-    }
-    // Files that cannot be deleted now are tried again the next time.
-    let _ = delete_leftovers(db, &beside(db, ".old"));
+    use_copy(db)?;
+    // What cannot be deleted now is tried again the next time.
+    let _ = delete_leftovers(db);
     Ok(())
 }
 
-fn copy_to_go_on_with(db: &Path) -> Result<Option<PathBuf>, LockError> {
-    let (old, new) = (beside(db, ".old"), beside(db, ".new"));
-    if is_ordinary(&old) && is_history(&old)? {
-        return Ok(Some(old));
+// The first half of `finish_or_undo` gives a history its place back. Deletes nothing.
+//
+// | At the place of the history | Beside it                       | What happens                   |
+// | --------------------------- | ------------------------------- | ------------------------------ |
+// | a history                   | anything                        | nothing                        |
+// | nothing, or no history      | `.old`, which is a history      | it takes the place: the swap   |
+// |                             |                                 | was cut short, or it is all    |
+// |                             |                                 | that is left                   |
+// | nothing, or no history      | `.new`, readable and complete   | it takes the place: it is all  |
+// |                             |                                 | that is left                   |
+// | nothing, or no history      | anything else                   | nothing                        |
+//
+// Returns whether something took the place. What was there, and a log, are set aside before.
+pub(crate) fn use_copy(db: &Path) -> Result<bool, LockError> {
+    if is_history(db)? {
+        return Ok(false);
     }
-    Ok(is_complete(&new)?.then_some(new))
+    let (old, new) = (beside(db, ".old"), beside(db, ".new"));
+    let copy = if is_ordinary(&old) && is_history(&old)? {
+        old
+    } else if is_complete(&new)? {
+        new
+    } else {
+        return Ok(false);
+    };
+    // The log is not that of the copy, and what is left of the history can be newer.
+    if has_content(db) || beside(db, "-wal").exists() || beside(db, "-journal").exists() {
+        set_aside_with_key(db, "damaged")?;
+    }
+    fs::rename(copy, db)?;
+    Ok(true)
+}
+
+// The second half deletes what a change has left, but nothing that can be the last copy.
+//
+// | At the place of the history | Beside it                       | What happens                   |
+// | --------------------------- | ------------------------------- | ------------------------------ |
+// | nothing, or no history      | anything                        | nothing                        |
+// | a history                   | a link, or no history           | deleted                        |
+// | a history                   | `.old`, a second name of it     | deleted: the swap never came   |
+// | an encrypted one            | any other `.old` or `.new`      | nothing: `delete_copies` does  |
+// |                             |                                 | it once the key has opened the |
+// |                             |                                 | history                        |
+// | a readable one              | `.old`, encrypted, and no `.new`| deleted, and `.key` with it:   |
+// |                             |                                 | the encryption was turned off  |
+// | a readable one              | `.new`, encrypted or incomplete | deleted: the swap never came   |
+// | a readable one              | any other `.old` or `.new`      | set aside, see `keep_copies`:  |
+// |                             |                                 | the history was put here later |
+//
+// `.key` stays in every other case, because it can be the only one of a history that was moved away.
+fn delete_leftovers(db: &Path) -> Result<(), LockError> {
+    let _ = remove(&beside(db, ".key-new"));
+    let (old, new) = (beside(db, ".old"), beside(db, ".new"));
+    if !is_there(&old) && !is_there(&new) || !is_history(db)? {
+        return Ok(());
+    }
+    for copy in [&old, &new] {
+        if !is_ordinary(copy) || !is_history(copy)? || is_second_name(copy, db)? {
+            let _ = remove(copy);
+        }
+    }
+    if is_encrypted(db)? {
+        return Ok(());
+    }
+    if is_encrypted(&old)? && !is_ordinary(&new) {
+        settle(db)?;
+        remove(&beside(db, ".key"))?;
+        remove(&old)?;
+        settle_folder(db);
+    }
+    keep_copies(db)?;
+    Ok(remove(&new)?)
+}
+
+/// Deletes the copies of an encrypted history. Only for after this key has opened it: until then one
+/// of them can be the only one that anybody can read. For the same reason nothing happens if the key
+/// file is lost or belongs to another history, because then nobody can open this one the next time.
+pub(crate) fn delete_copies(db: &Path, key: &DbKey) {
+    let copies = [".old", ".new"].map(|suffix| beside(db, suffix));
+    let opens = |file: KeyFile| file.is_whole() && file.confirm(key).is_ok();
+    if !copies.iter().any(|copy| is_there(copy))
+        || !is_encrypted(db).unwrap_or(false)
+        || !KeyFile::read(db).is_ok_and(opens)
+    {
+        return;
+    }
+    // The history can have its name since a moment ago.
+    settle_folder(db);
+    for copy in copies {
+        let _ = discard(&copy, true);
+    }
+    settle_folder(db);
+}
+
+/// Gives the complete copies names of their own, as `Store::set_aside` does, so that nothing deletes
+/// them. For when the history at this place is not the one that they were made from.
+pub(crate) fn keep_copies(db: &Path) -> Result<(), LockError> {
+    let (old, new) = (beside(db, ".old"), beside(db, ".new"));
+    let old = Some(old).filter(|old| is_ordinary(old) && is_history(old).unwrap_or(true));
+    for copy in old.into_iter().chain(is_complete(&new)?.then_some(new)) {
+        let kept = free_name(db, "kept");
+        let key = beside(db, ".key");
+        if is_encrypted(&copy)? && key.exists() {
+            copy_file(&key, &beside(&kept, ".key"))?;
+        }
+        fs::rename(copy, kept)?;
+    }
+    Ok(())
+}
+
+// A folder counts as well, and a link that leads nowhere.
+fn is_there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+// Two names of one file agree in all of this. Two encrypted files never begin in the same way.
+fn is_second_name(copy: &Path, db: &Path) -> io::Result<bool> {
+    let seen = |path| {
+        let file = fs::symlink_metadata(path)?;
+        Ok::<_, io::Error>((file.len(), file.modified()?, header(path)?))
+    };
+    Ok(seen(copy)? == seen(db)?)
 }
 
 fn is_history(path: &Path) -> io::Result<bool> {
@@ -663,39 +777,6 @@ fn is_complete(new: &Path) -> Result<bool, LockError> {
         Err(LockError::Damaged) => Ok(false),
         version => Ok(version? > 0),
     }
-}
-
-fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
-    let _ = remove(&beside(db, ".key-new"));
-    let new = beside(db, ".new");
-    if [&new, old]
-        .map(fs::symlink_metadata)
-        .iter()
-        .all(Result::is_err)
-    {
-        return Ok(());
-    }
-    let (plain, encrypted) = (is_plain(db)?, is_encrypted(db)?);
-    // Nobody can open the history then, and what is readable here is all that is left. If the history
-    // is set aside, `finish_or_undo` puts the old one back.
-    if encrypted && !KeyFile::read(db).is_ok_and(|file| file.is_whole()) {
-        return Ok(());
-    }
-    // The new history never went live, whatever state it is in.
-    let new_is_gone = discard(&new, !plain);
-    if plain || encrypted {
-        settle(db)?;
-    }
-    // Only a `decrypt` leaves these two beside each other. Any other key file can be the only one of a
-    // history that was moved away.
-    if plain && is_encrypted(old)? {
-        remove(&beside(db, ".key"))?;
-    }
-    // Before the swap, `.old` is the live file under a second name. But then both are readable or
-    // both are encrypted, so this never overwrites a history that is in use.
-    discard(old, !plain)?;
-    settle_folder(db);
-    new_is_gone
 }
 
 fn discard(path: &Path, readable_is_secret: bool) -> io::Result<()> {
@@ -717,6 +798,9 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connectio
     // between would be lost. Nothing else here may open the history in that time: on Linux and
     // macOS the lock ends as soon as this program closes the file anywhere.
     let conn = open(db, from)?;
+    if let Some(key) = from {
+        delete_copies(db, key);
+    }
     let new = beside(db, ".new");
     // One that is here already can be all that is left of the history, and is not replaced.
     let is_free = fs::symlink_metadata(&new).is_err();
@@ -1274,6 +1358,9 @@ mod tests {
             };
             assert_eq!(clean_up(&db).unwrap(), found, "{case}");
             assert_whole(&db, now);
+            if let Some(key) = now {
+                delete_copies(&db, key);
+            }
             // Nobody can tell whether the key file is the new one or was there before.
             let wanted: &[&str] = if on || now.is_some() {
                 &["h.db", "h.db.key"]
@@ -1394,8 +1481,12 @@ mod tests {
             fs::hard_link(&new, &witness).unwrap();
             assert_eq!(plain_copy(&db), Some(new));
 
-            let found = with(Faults { full_disk, ..FINE }, || clean_up(&db).unwrap());
-            assert_eq!(found, Found::Encrypted);
+            // As long as nobody has opened the history, this can be the last copy.
+            assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+            delete_copies(&db, &DbKey::random().unwrap());
+            assert_eq!(plain_copy(&db), Some(beside(&db, ".new")));
+
+            with(Faults { full_disk, ..FINE }, || delete_copies(&db, &key));
             assert_eq!(plain_copy(&db), None);
             assert_eq!(files(dir.path()), ["h.db", "h.db.key", "witness"]);
             assert_eq!(holds_marker(&witness), full_disk);
@@ -1406,11 +1497,12 @@ mod tests {
     // Windows needs the old history closed before the last two renames.
     const LOCKED_UNTIL: u8 = if cfg!(windows) { 3 } else { 4 };
 
-    // The key file shows that the copy was not meant to be read by anybody.
+    // This copy is not complete, so it does not take the place.
     #[test]
-    fn a_readable_copy_is_overwritten_also_when_the_history_is_lost() {
+    fn a_readable_copy_stays_until_there_is_a_history_again() {
         let dir = tempfile::tempdir().unwrap();
-        let (db, _) = encrypted(dir.path());
+        let (db, key) = encrypted(dir.path());
+        let whole = fs::read(&db).unwrap();
         fs::remove_file(&db).unwrap();
         let other = tempfile::tempdir().unwrap();
         mark(&history(other.path()));
@@ -1420,7 +1512,11 @@ mod tests {
         assert!(holds_marker(&witness));
 
         assert_eq!(clean_up(&db).unwrap(), Found::KeyOnly);
-        assert_eq!(files(dir.path()), ["h.db.key", "witness"]);
+        delete_copies(&db, &key);
+        assert_eq!(files(dir.path()), ["h.db.key", "h.db.new", "witness"]);
+        fs::write(&db, whole).unwrap();
+        delete_copies(&db, &key);
+        assert_eq!(files(dir.path()), ["h.db", "h.db.key", "witness"]);
         assert!(!holds_marker(&witness));
     }
 
@@ -1576,6 +1672,17 @@ mod tests {
         assert_eq!(files(dir.path()), ["h.db", "h.db.key", "h.db.key-new"]);
     }
 
+    // As after a swap that failed half way, when the history did not get its name back either.
+    #[test]
+    fn a_history_that_has_only_its_other_name_is_not_deleted_as_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, key) = encrypted(dir.path());
+        fs::rename(&db, beside(&db, ".old")).unwrap();
+        delete_copies(&db, &key);
+        assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+        assert_whole(&db, Some(&key));
+    }
+
     #[test]
     fn full_disk_leaves_the_old_history() {
         let full = |e: LockError| assert!(matches!(e, LockError::DriveFull), "{e:?}");
@@ -1659,11 +1766,13 @@ mod tests {
             assert_eq!(clean_up(&db).unwrap(), Found::Plain, "{what}");
             assert_whole(&db, None);
 
-            // With the key file it goes, as always.
+            // With the key file it goes as soon as the key has opened the history.
             fs::rename(dir.path().join("away"), &db).unwrap();
             fs::write(&old, &before).unwrap();
             write_check(&db, &key);
             assert_eq!(clean_up(&db).unwrap(), Found::Encrypted, "{what}");
+            assert!(old.exists(), "{what}");
+            delete_copies(&db, &key);
             assert!(!old.exists() && plain_copy(&db).is_none(), "{what}");
         }
     }

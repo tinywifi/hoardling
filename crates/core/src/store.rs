@@ -187,8 +187,10 @@ pub enum Error {
         found: Found,
         /// With `KeyOnly`, where the damaged history is now, if there was one.
         recovered_from: Option<PathBuf>,
-        /// A readable copy of the history that could not be deleted. The person
-        /// has to be told.
+        /// A readable copy of the history. It goes once the history was opened with
+        /// its key, because until then it can be the last one that anybody can
+        /// read. The person has to be told, above all before they give up this
+        /// history.
         plain_copy: Option<PathBuf>,
     },
     /// Anybody can read this history, although there is a key file beside it: it is
@@ -458,6 +460,9 @@ impl Store {
     }
 
     fn opened(self, path: &Path) -> Result<Opened, Error> {
+        if let Some(key) = self.conn.key() {
+            lock::delete_copies(path, key);
+        }
         // Damage to the notes is for `is_damaged` to say.
         let noted = self.conn.run(|conn| Ok(recovered(conn)?));
         let recovered_from = past(|_| true, noted)?
@@ -491,7 +496,9 @@ impl Store {
     /// Sets a history aside whose key does not fit, and starts a new one that is
     /// encrypted with this key. Only for when the person has chosen that after
     /// [`LockError::KeyDoesNotFit`]. If the history can be opened after all, this
-    /// is the same as [`Store::open_with`], and nothing is set aside.
+    /// is the same as [`Store::open_with`], and nothing is set aside. If there is
+    /// a complete readable copy, that takes the place, and this is
+    /// [`Error::NotEncrypted`].
     ///
     /// Without a key, because the key file is missing or damaged or the password
     /// is forgotten, [`Store::set_aside`] and then [`Store::open`] start a new
@@ -524,7 +531,15 @@ impl Store {
             "damaged"
         };
         let key = again()?;
+        if why == "damaged" {
+            // A `Rescue` can get more out of the history itself than an older copy has.
+            lock::keep_copies(path)?;
+        }
         let kept = set_aside_with_key(path, why)?;
+        if lock::use_copy(path)? {
+            drop(alone);
+            return Self::open_readable(path);
+        }
         let damaged = || last_aside(path).filter(|last| last.damaged);
         let aside = kept.or_else(|| Some(damaged()?.path));
         Self::open_file(path, Some(key), true, aside)?.opened(path)
@@ -579,7 +594,11 @@ impl Store {
         };
         // Not with `open`: a history that was open a moment ago is not set aside.
         let _alone = clean_up(path)?;
-        self.conn.open_again().map_err(by_kind)
+        self.conn.open_again().map_err(by_kind)?;
+        if let Some(key) = self.conn.key() {
+            lock::delete_copies(path, key);
+        }
+        Ok(())
     }
 
     /// The key, if the history is encrypted: for `change_password`, and for
@@ -2051,7 +2070,7 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn free_name(path: &Path, why: &str) -> PathBuf {
+pub(crate) fn free_name(path: &Path, why: &str) -> PathBuf {
     let mut ms = now_ms();
     loop {
         let name = with_ending(path, &format!(".{why}-{ms}"));
@@ -2248,10 +2267,11 @@ mod tests {
 
     fn open_any(path: &Path) -> Store {
         match Store::open(path) {
-            Err(Error::NeedsPassword { plain_copy, .. }) => {
-                assert_eq!(plain_copy, None);
+            Err(Error::NeedsPassword { .. }) => {
                 let key = lock::unlock(path, PASSWORD).unwrap();
-                Store::open_with(path, &key).unwrap().store
+                let opened = Store::open_with(path, &key).unwrap();
+                assert_eq!(opened.plain_copy, None);
+                opened.store
             }
             Err(Error::NotEncrypted) => {
                 lock::stay_readable(path).unwrap();
