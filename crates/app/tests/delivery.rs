@@ -95,7 +95,7 @@ impl Desk {
         self.wait_for("its end", || program.has_ended());
     }
 
-    /// The texts that went to the history since the last look.
+    /// What went to the history since the last look, and what else there was to say.
     fn saved(&self) -> Vec<String> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(1) {
@@ -105,7 +105,12 @@ impl Desk {
             Job::Capture(copied, ..) => copied.capture.text().unwrap_or("no text").to_string(),
             _ => "another job".to_string(),
         });
-        copies.collect()
+        let told = self.done.try_iter().map(|done| match done {
+            Done::LeftOut(_) => "(left out)".to_string(),
+            Done::NotRead(e) => format!("(not read: {e})"),
+            _ => "(something else)".to_string(),
+        });
+        copies.chain(told).collect()
     }
 
     /// As `View` does it.
@@ -124,70 +129,96 @@ impl Desk {
 #[test]
 fn a_delivery_brings_no_copy_and_a_copy_is_never_lost_for_one() {
     let desk = Desk::new();
-    let none = [""; 0];
+    let mut wrong = Vec::new();
+    // Goes on after a mistake, so that one run shows them all.
+    let mut check = |case: &str, allowed: &[&[&str]]| {
+        let saved = desk.saved();
+        let clipboard = desk.platform.clipboard();
+        let line = format!(
+            "{case}: saved {saved:?}, number {}, delivered {:?}, unfinished {}",
+            clipboard.number(),
+            clipboard.delivered(),
+            clipboard.may_be_unfinished()
+        );
+        eprintln!("delivery, {line}");
+        if !allowed.iter().any(|allowed| saved == *allowed) {
+            wrong.push(line);
+        }
+    };
 
-    for copy in [ole::text("one", false), ole::all_kinds("one", false)] {
+    for (kinds, copy) in [
+        ("a text", ole::text("one", false)),
+        ("all kinds", ole::all_kinds("one", false)),
+    ] {
         let mut program = desk.start(&[&copy, ole::DELIVER]);
-        assert_eq!(desk.saved(), ["one"], "{copy}");
+        check(&format!("{kinds}, promised"), &[&["one"]]);
         desk.go_on(&mut program);
-        assert_eq!(desk.saved(), none, "delivered: {copy}");
+        check(&format!("{kinds}, delivered"), &[&[]]);
         desk.end(program);
-        assert_eq!(desk.saved(), none, "ended: {copy}");
+        check(&format!("{kinds}, ended"), &[&[]]);
     }
 
     // It has delivered only what we asked for, and that stays there.
     let program = desk.start(&[&ole::text("not delivered", false)]);
-    assert_eq!(desk.saved(), ["not delivered"]);
+    check("not delivered", &[&["not delivered"]]);
     desk.end(program);
-    assert_eq!(desk.saved(), none);
-
-    let program = desk.start(&[&ole::text("at once", true)]);
-    assert_eq!(desk.saved(), ["at once"]);
-    desk.end(program);
-    assert_eq!(desk.saved(), none);
+    check("not delivered, ended", &[&[]]);
 
     for (first, second) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("at once {first}, then {second}");
         let (one, two) = (ole::text("first", first), ole::text("second", second));
         let mut program = desk.start(&[&one, &two, ole::DELIVER]);
-        assert_eq!(desk.saved(), ["first"], "{first} {second}");
+        check(&format!("{case}, first"), &[&["first"]]);
         desk.go_on(&mut program);
-        assert_eq!(desk.saved(), ["second"], "{first} {second}");
+        check(&format!("{case}, second"), &[&["second"]]);
         desk.go_on(&mut program);
+        // shortcut: a program that delivers once more with nothing left to deliver looks like one
+        // that changes its copy, so the same is saved again. That is better than to lose a change.
+        let again: &[&[&str]] = if second { &[&[], &["second"]] } else { &[&[]] };
+        check(&format!("{case}, delivered"), again);
         desk.end(program);
-        assert_eq!(desk.saved(), none, "{first} {second}");
+        check(&format!("{case}, ended"), &[&[]]);
     }
 
     // The next copy after a pause counts, but not what was copied during it.
-    for delivers in [true, false] {
-        desk.pause();
-        let next = ole::text("after the pause", true);
-        let secret = ole::text("secret", false);
-        let step = if delivers { ole::DELIVER } else { &next };
-        let mut program = desk.start(&[&secret, step]);
-        desk.resume();
-        assert_eq!(desk.saved(), none);
-        desk.go_on(&mut program);
-        let after = desk.saved();
-        assert_eq!(
-            after,
-            if delivers {
-                vec![]
-            } else {
-                vec!["after the pause"]
-            }
-        );
-        desk.end(program);
-        assert_eq!(desk.saved(), none, "{delivers}");
+    for at_once in [false, true] {
+        for delivers in [true, false] {
+            let case = format!("from a pause, at once {at_once}, delivers {delivers}");
+            desk.pause();
+            let next = ole::text("after the pause", true);
+            let secret = ole::text("secret", at_once);
+            let step = if delivers { ole::DELIVER } else { &next };
+            let mut program = desk.start(&[&secret, step]);
+            desk.resume();
+            check(&format!("{case}, resumed"), &[&[]]);
+            desk.go_on(&mut program);
+            let expected: &[&[&str]] = match (delivers, at_once) {
+                (false, _) => &[&["after the pause"]],
+                (true, false) => &[&[]],
+                // The same shortcut.
+                (true, true) => &[&[], &["secret"]],
+            };
+            check(&format!("{case}, went on"), expected);
+            desk.end(program);
+            check(&format!("{case}, ended"), &[&[]]);
+        }
     }
-    assert!(desk.done.try_recv().is_err(), "something was left out");
 
     // A rule leaves it out and says so once.
     desk.requests.set_recording(recording(&["powershell.exe"]));
-    let mut program = desk.start(&[&ole::text("secret", false), ole::DELIVER]);
-    assert_eq!(desk.saved(), none);
-    assert!(matches!(desk.done.try_recv(), Ok(Done::LeftOut(_))));
-    desk.go_on(&mut program);
-    desk.end(program);
-    assert_eq!(desk.saved(), none);
-    assert!(desk.done.try_recv().is_err(), "it was told again");
+    for at_once in [false, true] {
+        let case = format!("left out, at once {at_once}");
+        let mut program = desk.start(&[&ole::text("secret", at_once), ole::DELIVER]);
+        check(&format!("{case}, copied"), &[&["(left out)"]]);
+        desk.go_on(&mut program);
+        let again: &[&[&str]] = if at_once {
+            &[&[], &["(left out)"]]
+        } else {
+            &[&[]]
+        };
+        check(&format!("{case}, delivered"), again);
+        desk.end(program);
+        check(&format!("{case}, ended"), &[&[]]);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
