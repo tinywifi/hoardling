@@ -670,7 +670,7 @@ fn put(
                 origin: Origin::default(),
             };
             known.id = match store.add(&clip)? {
-                Added::New(id) | Added::Moved(id) => id,
+                Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
                 Added::TooLarge => return Err(Error::TooLarge),
             };
             known.title.clear();
