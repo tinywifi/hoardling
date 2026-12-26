@@ -7,7 +7,6 @@ use crate::{Blocked, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
 use hoardling_core::{App, Format, Source, Wanted};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 struct Windows {
@@ -148,7 +147,7 @@ impl Clipboard for System {
         target: &Target,
         text: &str,
         delay: Duration,
-        stop: &AtomicBool,
+        stop: &mut dyn FnMut() -> bool,
     ) -> Result<Typed, Error> {
         type_text(target, text, delay, stop)
     }

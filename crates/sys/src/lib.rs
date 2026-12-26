@@ -1,7 +1,6 @@
 use hoardling_core::{App, Format, Source, Wanted};
 use keystroke::Keystroke;
 use std::fmt;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use type_text::Typed;
 
@@ -88,6 +87,8 @@ pub enum Error {
     Hotkey(String, HotkeyProblem),
     /// These keys cannot be sent to another program, and none of them was.
     Keys(String),
+    /// Nothing was typed.
+    Blocked(Blocked),
     Os(String),
 }
 
@@ -116,6 +117,16 @@ impl fmt::Display for Error {
             Error::Hotkey(keys, HotkeyProblem::NotAKey) => {
                 write!(f, "{keys} cannot be used as a hotkey")
             }
+            Error::Blocked(blocked) => f.write_str(match blocked {
+                Blocked::NeedsPermission => {
+                    "allow Accessibility access to type into other programs"
+                }
+                Blocked::ElevatedTarget => {
+                    "the other program runs with more rights, so nothing was typed"
+                }
+                Blocked::NoTarget => "there is no window to type into",
+                Blocked::NotInFront => "the window is not in front, so nothing was typed",
+            }),
             Error::Keys(message) | Error::Os(message) => write!(f, "{message}"),
         }
     }
@@ -210,13 +221,13 @@ pub trait Clipboard: Send {
     /// Sends these keys to the target if it is in front, and never brings it there.
     fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error>;
     /// Types into the target if it is in front, and never brings it there. Esc ends it, and so does
-    /// `stop`.
+    /// `stop`, which is asked before each character: it must be quick, or it slows the typing.
     fn type_text(
         &self,
         target: &Target,
         text: &str,
         delay: Duration,
-        stop: &AtomicBool,
+        stop: &mut dyn FnMut() -> bool,
     ) -> Result<Typed, Error>;
     /// Waits until no modifier key is held any more, and says whether that happened in time.
     fn wait_for_modifiers_up(&self, limit: Duration) -> bool;

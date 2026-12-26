@@ -1,7 +1,6 @@
 //! Types a clip as keystrokes, for programs that refuse a paste.
 
-use crate::{Blocked, Error};
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::Error;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -19,7 +18,7 @@ pub fn type_text(
     _target: &Target,
     _text: &str,
     _delay: Duration,
-    _stop: &AtomicBool,
+    _stop: &mut dyn FnMut() -> bool,
 ) -> Result<Typed, Error> {
     Err(Error::Os(
         "typing a clip works on Windows and macOS only".into(),
@@ -30,7 +29,7 @@ pub fn type_text(
 pub struct Typed {
     /// Characters of the text that were typed; CR LF counts as two.
     pub typed: usize,
-    /// False when the stop flag, Escape or a change of window ended it early.
+    /// False when `stop`, Escape or a change of window ended it early.
     pub finished: bool,
 }
 
@@ -89,15 +88,24 @@ const AFTER_A_JUMP: Duration = Duration::from_millis(100);
 // How long to wait for the keys of the shortcut to be let go of.
 const LET_GO: Duration = Duration::from_secs(2);
 
-/// Waits until `held` answers no or `stop` is set, for up to `limit`. False when
-/// the time ran out.
+/// About how long it takes to type this text.
+pub fn time_for(text: &str, delay: Duration) -> Duration {
+    let is_jump = |c: &char| matches!(c, '\n' | '\r' | '\t');
+    let jumps = text.chars().filter(is_jump).count() - text.matches("\r\n").count();
+    let others = text.chars().filter(|c| !is_jump(c)).count();
+    let times = |pause: Duration, count| pause * u32::try_from(count).unwrap_or(u32::MAX);
+    times(delay.max(AFTER_A_JUMP), jumps) + times(delay.max(SHORTEST_PAUSE), others)
+}
+
+/// Waits until `held` answers no or `stop` answers yes, for up to `limit`. False
+/// when the time ran out.
 pub(crate) fn wait_until_up(
     mut held: impl FnMut() -> bool,
     limit: Duration,
-    stop: &AtomicBool,
+    stop: &mut dyn FnMut() -> bool,
 ) -> bool {
     let from = Instant::now();
-    while held() && !stop.load(Ordering::Relaxed) {
+    while held() && !stop() {
         if from.elapsed() >= limit {
             return false;
         }
@@ -106,10 +114,12 @@ pub(crate) fn wait_until_up(
     true
 }
 
+// `stop` is asked before each character, and about every `POLL` in a longer pause.
+// It may take a moment, so the window is looked at after it.
 pub(crate) fn drive(
     text: &str,
     delay: Duration,
-    stop: &AtomicBool,
+    stop: &mut dyn FnMut() -> bool,
     keys: &mut dyn Keys,
 ) -> Result<Typed, Error> {
     let unprintable = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
@@ -144,7 +154,7 @@ pub(crate) fn drive(
         // A long pause is slept in slices, so that a tap on Escape is not missed.
         let from = Instant::now();
         loop {
-            if stop.load(Ordering::Relaxed) || !keys.may_go_on() {
+            if stop() || !keys.may_go_on() {
                 return Ok(Typed {
                     typed,
                     finished: false,
@@ -182,30 +192,17 @@ pub(crate) fn input_method_composes() -> Error {
     Error::Os("switch the input method to letters first, then type the clip again".into())
 }
 
-pub(crate) fn refused(blocked: Blocked) -> Error {
-    Error::Os(
-        match blocked {
-            Blocked::NeedsPermission => "allow Accessibility access to type into other programs",
-            Blocked::ElevatedTarget => {
-                "the other program runs with more rights, so nothing was typed"
-            }
-            Blocked::NoTarget => "there is no window to type into",
-            Blocked::NotInFront => "the window is not in front, so nothing was typed",
-        }
-        .into(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     struct Fake<'a> {
         pressed: Vec<Piece>,
         // Escape or another window, after this many pieces.
         leaves_after: usize,
         stop_after: usize,
-        stop: &'a AtomicBool,
+        stop: &'a Cell<bool>,
         // Looks at the keyboard until the shortcut's keys are up.
         held: usize,
         refuses_at: usize,
@@ -238,13 +235,13 @@ mod tests {
             }
             self.pressed.push(piece);
             if self.pressed.len() == self.stop_after {
-                self.stop.store(true, Ordering::Relaxed);
+                self.stop.set(true);
             }
             Ok(())
         }
     }
 
-    fn fake(stop: &AtomicBool) -> Fake<'_> {
+    fn fake(stop: &Cell<bool>) -> Fake<'_> {
         Fake {
             pressed: Vec::new(),
             leaves_after: usize::MAX,
@@ -267,60 +264,77 @@ mod tests {
     }
 
     #[test]
+    fn the_time_is_known_before() {
+        let ms = Duration::from_millis;
+        assert_eq!(time_for(&"é".repeat(500), Duration::ZERO), ms(500));
+        assert_eq!(time_for(&"a".repeat(500), ms(10)), ms(5000));
+        assert_eq!(time_for("a\tb\r\nc\r\n\rd", ms(10)), ms(440));
+        assert_eq!(time_for("a\n", ms(300)), ms(600));
+        let text = "ab\tcd\ne".repeat(2);
+        let from = Instant::now();
+        run(&text, usize::MAX, usize::MAX);
+        let (took, expected) = (from.elapsed(), time_for(&text, Duration::ZERO));
+        assert!(took >= expected * 9 / 10, "{took:?} and not {expected:?}");
+    }
+
+    #[test]
     fn typing_waits_for_held_keys_and_gives_up_if_they_stay() {
-        let stop = AtomicBool::new(false);
+        let stop = Cell::new(false);
         let mut soon = Fake {
             held: 3,
             ..fake(&stop)
         };
-        assert!(drive("a", Duration::ZERO, &stop, &mut soon).is_ok());
+        assert!(drive("a", Duration::ZERO, &mut || stop.get(), &mut soon).is_ok());
         assert_eq!(soon.held, 0);
         let mut never = Fake {
             held: usize::MAX,
             ..fake(&stop)
         };
-        assert!(drive("a", Duration::ZERO, &stop, &mut never).is_err());
+        assert!(drive("a", Duration::ZERO, &mut || stop.get(), &mut never).is_err());
         assert!(never.pressed.is_empty());
     }
 
     #[test]
     fn a_wait_ends_when_the_keys_are_up_or_the_time_is() {
-        let stop = AtomicBool::new(false);
         let mut looks = 3;
         let held = || {
             looks -= 1;
             looks > 0
         };
-        assert!(wait_until_up(held, LET_GO, &stop));
+        assert!(wait_until_up(held, LET_GO, &mut || false));
         assert_eq!(looks, 0);
         let from = Instant::now();
-        assert!(!wait_until_up(|| true, Duration::from_millis(30), &stop));
+        assert!(!wait_until_up(
+            || true,
+            Duration::from_millis(30),
+            &mut || false
+        ));
         assert!(from.elapsed() >= Duration::from_millis(30));
-        assert!(wait_until_up(|| false, Duration::ZERO, &stop));
+        assert!(wait_until_up(|| false, Duration::ZERO, &mut || false));
     }
 
     #[test]
     fn the_input_method_is_asked_after_the_held_keys_and_after_each_jump() {
-        let stop = AtomicBool::new(false);
+        let stop = Cell::new(false);
         let mut keys = Fake {
             held: 3,
             ..fake(&stop)
         };
-        drive("ab\tc\nd", Duration::ZERO, &stop, &mut keys).unwrap();
+        drive("ab\tc\nd", Duration::ZERO, &mut || stop.get(), &mut keys).unwrap();
         assert_eq!(keys.asked, [(0, 0), (0, 3), (0, 5)]);
         let mut composing = Fake {
             composes_at: 1,
             ..fake(&stop)
         };
-        let error = drive("a\tsecret", Duration::ZERO, &stop, &mut composing).unwrap_err();
+        let error = drive(
+            "a\tsecret",
+            Duration::ZERO,
+            &mut || stop.get(),
+            &mut composing,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("part of"), "{error}");
         assert_eq!(composing.pressed.len(), 2);
-    }
-
-    #[test]
-    fn a_refusal_gives_the_state_of_the_window() {
-        let error = refused(Blocked::NotInFront);
-        assert!(error.to_string().contains("not in front"), "{error}");
     }
 
     #[test]
@@ -333,12 +347,12 @@ mod tests {
 
     #[test]
     fn a_refusal_half_way_says_that_part_is_there() {
-        let stop = AtomicBool::new(false);
+        let stop = Cell::new(false);
         let mut fake = Fake {
             refuses_at: 1,
             ..fake(&stop)
         };
-        let error = drive("ab", Duration::ZERO, &stop, &mut fake).unwrap_err();
+        let error = drive("ab", Duration::ZERO, &mut || stop.get(), &mut fake).unwrap_err();
         assert_eq!(
             error.to_string(),
             "only part of the text was typed: refused"
@@ -346,13 +360,13 @@ mod tests {
     }
 
     fn run(text: &str, leaves_after: usize, stop_after: usize) -> (Typed, Vec<Piece>) {
-        let stop = AtomicBool::new(stop_after == 0);
+        let stop = Cell::new(stop_after == 0);
         let mut fake = Fake {
             leaves_after,
             stop_after,
             ..fake(&stop)
         };
-        let typed = drive(text, Duration::ZERO, &stop, &mut fake).unwrap();
+        let typed = drive(text, Duration::ZERO, &mut || stop.get(), &mut fake).unwrap();
         (typed, fake.pressed)
     }
 
@@ -398,10 +412,31 @@ mod tests {
     }
 
     #[test]
+    fn stop_is_asked_before_every_character_and_during_a_pause() {
+        let never = Cell::new(false);
+        for (pause, at_least) in [(0, 5), (60, 12)] {
+            let mut asked = 0;
+            let mut stop = || {
+                asked += 1;
+                false
+            };
+            let pause = Duration::from_millis(pause);
+            drive("abcde", pause, &mut stop, &mut fake(&never)).unwrap();
+            assert!(asked >= at_least, "{asked} times");
+        }
+    }
+
+    #[test]
     fn a_control_character_types_nothing_and_is_not_quoted() {
-        let stop = AtomicBool::new(false);
+        let stop = Cell::new(false);
         let mut fake = fake(&stop);
-        let error = drive("secret\u{1b}", Duration::ZERO, &stop, &mut fake).unwrap_err();
+        let error = drive(
+            "secret\u{1b}",
+            Duration::ZERO,
+            &mut || stop.get(),
+            &mut fake,
+        )
+        .unwrap_err();
         assert!(!error.to_string().contains("secret"), "{error}");
         assert!(fake.pressed.is_empty());
     }

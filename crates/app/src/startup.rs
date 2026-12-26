@@ -455,16 +455,7 @@ pub const NO_SCHEDULED_BACKUP: &str = "Scheduled backups do not run while Hoardl
 /// a paste into an administrator window.
 pub const NO_PASTE_SCRIPTS: &str = "Hoardling runs as administrator, so your scripts do not run on a paste into an administrator window. The clip goes there unchanged.";
 
-/// The window that was asked about is no longer the one to paste into.
-pub const TARGET_CHANGED: &str =
-    "Nothing was pasted, because another window was chosen meanwhile. Paste again.";
-
-pub const NO_PROGRAMS: &str = "Hoardling runs as administrator and does not start other programs. Quit it and start it without administrator rights to use them.";
-
 pub const NO_EDITOR: &str = "Hoardling runs as administrator and does not open an outside editor. Edit the clip here, or quit Hoardling and start it without administrator rights.";
-
-pub const ASK_ELEVATED_PASTE: &str =
-    "This window belongs to a program that runs as administrator. Paste into it?";
 
 /// The administrator windows the person said yes to, kept until Hoardling quits.
 /// `T` is what `paste::target()` gives: one window of one run of a program.

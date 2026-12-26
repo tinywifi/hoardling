@@ -4,14 +4,13 @@
 use crate::Target;
 use crate::clipboard::{Taken, assemble, reads_for_all};
 use crate::keystroke::Keystroke;
-use crate::type_text::Typed;
+use crate::type_text::{Keys, Piece, Typed, drive};
 use crate::{
     Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
 };
 use hoardling_core::{App, Capture, Format, Seen, Source, Wanted};
 use std::collections::BTreeMap;
 use std::mem;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -383,9 +382,10 @@ impl Clipboard for Fake {
 
     fn bring_forward(&self, target: &Target) -> Result<(), Blocked> {
         let mut state = self.state();
-        if state.blocked.is_none() {
-            state.front = Some(target.clone());
+        if let Some(why) = state.blocked {
+            return Err(why);
         }
+        state.front = Some(target.clone());
         Ok(())
     }
 
@@ -410,25 +410,41 @@ impl Clipboard for Fake {
         &self,
         target: &Target,
         text: &str,
-        _delay: Duration,
-        stop: &AtomicBool,
+        delay: Duration,
+        stop: &mut dyn FnMut() -> bool,
     ) -> Result<Typed, Error> {
         self.note("type");
-        let mut state = self.state();
-        if state.blocked.is_some() || state.front.as_ref() != Some(target) {
-            let why = "the window is not in front, so nothing was typed";
-            return Err(Error::Os(why.into()));
+        let mut keyboard = Keyboard { fake: self, target };
+        if !keyboard.may_go_on() {
+            let why = self.state().blocked.unwrap_or(Blocked::NotInFront);
+            return Err(Error::Blocked(why));
         }
-        let finished = !stop.load(Ordering::Relaxed);
-        if finished {
-            state.typed.push_str(text);
-        }
-        let typed = if finished { text.chars().count() } else { 0 };
-        Ok(Typed { typed, finished })
+        drive(text, delay, stop, &mut keyboard)
     }
 
     fn wait_for_modifiers_up(&self, _limit: Duration) -> bool {
         !self.state().keys_held
+    }
+}
+
+struct Keyboard<'a> {
+    fake: &'a Fake,
+    target: &'a Target,
+}
+
+impl Keys for Keyboard<'_> {
+    fn may_go_on(&mut self) -> bool {
+        let state = self.fake.state();
+        state.blocked.is_none() && state.front.as_ref() == Some(self.target)
+    }
+
+    fn press(&mut self, piece: Piece) -> Result<(), Error> {
+        self.fake.state().typed.push(match piece {
+            Piece::Enter => '\n',
+            Piece::Tab => '\t',
+            Piece::Char(c) => c,
+        });
+        Ok(())
     }
 }
 

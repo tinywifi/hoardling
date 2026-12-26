@@ -20,7 +20,6 @@ use objc2_core_graphics::{
 };
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -138,11 +137,7 @@ pub fn paste_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Result<Pa
 /// answers whether they are.
 pub fn wait_for_modifiers_up(limit: Duration) -> bool {
     let down = |code| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, code);
-    wait_until_up(
-        || MODIFIERS.into_iter().any(down),
-        limit,
-        &AtomicBool::new(false),
-    )
+    wait_until_up(|| MODIFIERS.into_iter().any(down), limit, &mut || false)
 }
 
 /// Brings the remembered app to the front and sends nothing: the first half of

@@ -5,8 +5,9 @@ use std::path::Path;
 /// file is gone, that happens to the nearest folder above it that is still there. The path has to
 /// be a full one. The system gets it as a path and never as a command, so nothing is started by it.
 ///
-/// Call it on the thread of the window. It can block on a drive that does not answer. A copy with
-/// administrator rights must not call it, because it would lend them to what it opens.
+/// Call it on the thread of the window. It can block on a drive that does not answer, unless
+/// `nearest` has just found the place on another thread. A copy with administrator rights must not
+/// call it, because it would lend them to what it opens.
 pub fn mark(path: &Path) -> Result<(), Error> {
     let path = nearest(path)?;
     #[cfg(target_os = "macos")]
@@ -19,7 +20,8 @@ pub fn mark(path: &Path) -> Result<(), Error> {
     mark(path)
 }
 
-fn nearest(path: &Path) -> Result<&Path, Error> {
+/// The place that `mark` would mark. It asks the disk, which can take long.
+pub fn nearest(path: &Path) -> Result<&Path, Error> {
     if !path.is_absolute() {
         return Err(cannot_open("the path is not a full one"));
     }

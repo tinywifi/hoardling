@@ -1,5 +1,5 @@
 use crate::cli::Command;
-use crate::clipboard::{self, Chosen, Done, Order, Requests, is_late};
+use crate::clipboard::{self, Aim, Chosen, Done, Order, Requests, is_late};
 use crate::commands::paste::{Pastes, copy_and_stay};
 use crate::commands::{self, Here};
 use crate::cues;
@@ -32,7 +32,6 @@ use hoardling_sys::{
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::Key;
-use slint::winit_030::WinitWindowAccessor;
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
     SharedString, Timer, TimerMode, VecModel,
@@ -44,7 +43,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{io, mem};
 
 /// The hotkeys that open and close the window.
@@ -67,9 +66,6 @@ const MOVES: [&str; 12] = [
     "scroll-page-down",
 ];
 const CUT_SHORT: &str = "Not everything was searched, so a clip may be missing.";
-const TOO_LATE: &str = "The last clip was ready too late, so it was not pasted.";
-const TOO_LATE_TO_PASTE: &str =
-    "The last clip was ready too late to be pasted, so it was only copied.";
 /// An import or a program that holds the clipboard does not keep Hoardling from ending.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
 /// Windows ends a program that keeps the end of the session waiting for 5 seconds, and `finish`
@@ -241,16 +237,18 @@ pub struct View {
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
-    /// The moves and the paste since the search began. They are meant for its rows, not for the
-    /// ones that happen to be there still.
-    waiting: RefCell<Vec<SharedString>>,
+    /// The moves and the paste since the search began, each with the time of its key. They are meant for
+    /// its rows, not for the ones that happen to be there still.
+    waiting: RefCell<Vec<(SharedString, Instant)>>,
     /// The key that is on its way through the window.
     pressed: RefCell<Option<Pressed>>,
     /// The person has clicked a row since the search began, so the keys are for the rows they see.
     clicked: Cell<bool>,
-    /// The command that the window itself is doing. It reports a move by key like a click, and Enter
-    /// and the number of a row like a double click.
-    in_window: RefCell<String>,
+    /// The command that the window itself is doing, with the time of its key. The window reports a move
+    /// by key like a click, and Enter and the number of a row like a double click.
+    in_window: RefCell<Option<(String, Instant)>>,
+    /// The window is open, and another app is in front of it.
+    behind: Cell<bool>,
     pub(crate) pastes: Pastes,
     saying: Timer,
     /// What to say when the window opens.
@@ -360,6 +358,7 @@ impl View {
             pressed: RefCell::default(),
             clicked: Cell::default(),
             in_window: RefCell::default(),
+            behind: Cell::default(),
             pastes: Pastes::default(),
             saying: Timer::default(),
             notice: RefCell::default(),
@@ -637,11 +636,26 @@ impl View {
         open.map(MainWindow::clone_strong)
     }
 
+    /// The window has got the focus or lost it.
+    pub fn on_focus(&self, has: bool) {
+        self.behind.set(!has);
+        if !has {
+            // The keys were meant for the app that was in front before.
+            self.waiting.take();
+        }
+    }
+
     pub fn open(self: &Rc<Self>) {
         if !self.is_open() {
             self.platform.remember_target();
         }
         self.show();
+    }
+
+    /// To ask something about clips that were chosen without our window.
+    pub(crate) fn open_for(self: &Rc<Self>, aim: &mut Aim) {
+        self.open();
+        self.clipboard.opened_for(aim);
     }
 
     /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
@@ -659,6 +673,7 @@ impl View {
             // The page of the last time may still have to be left.
             self.arrive();
             self.settling.stop();
+            self.behind.set(false);
             self.clipboard.opened();
             self.look_after_keys();
             // The search runs while the window is being built.
@@ -736,7 +751,7 @@ impl View {
         self.size.set(Some(window.window().size()));
         let _ = window.hide();
         // Also makes the list follow the selection again, if the person has scrolled it.
-        self.run_in_window(&window, "first");
+        self.run_in_window(&window, "first", Instant::now());
         window.set_rows(ModelRc::default());
         window.set_preview(PreviewData::default());
         window.set_keys(ModelRc::default());
@@ -1175,7 +1190,7 @@ impl View {
     }
 
     /// `tell` for what the person has to know now, also without our window.
-    fn tell_at_once(&self, text: &str) {
+    pub(crate) fn tell_at_once(&self, text: &str) {
         if !self.is_open() {
             // It is gone after two seconds, so the window says it once more.
             let _ = notice::show(text);
@@ -1237,24 +1252,17 @@ impl View {
 
     fn on_clipboard(self: &Rc<Self>, done: Done) {
         match done {
-            Done::Pasted(pasted, mut chosen) => {
+            Done::Pasted(Pasted::OnlyCopied(why), chosen) => {
+                let text = only_copied(&self.lang(), why);
+                self.on_blocked(why, &text, chosen);
+            }
+            Done::Pasted(pasted, _) => {
                 let event = health::Event::Pasted(pasted);
                 self.health.borrow_mut().handle(event);
-                let Pasted::OnlyCopied(why) = pasted else {
-                    return;
-                };
-                if why == Blocked::NeedsPermission {
-                    // Every paste would fail, and only our window leads to the permission.
-                    chosen.here = true;
-                    if self.permission.get() != Permission::Asked {
-                        self.permission.set(Permission::AskNext);
-                    }
-                }
-                self.explain(only_copied(why), chosen, why == Blocked::NotInFront);
             }
-            Done::TooLate => self.tell_at_once(TOO_LATE),
-            Done::TooLateToPaste => self.tell_at_once(TOO_LATE_TO_PASTE),
-            Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen, false),
+            Done::NotAllowed(text, chosen) => {
+                self.on_blocked(Blocked::NeedsPermission, &text, chosen);
+            }
             Done::Failed(text, chosen) => self.explain(&text, chosen, false),
             Done::Remark(text) => self.remark(&text),
             Done::NotRead(e) => self.tell(&not_read(&e)),
@@ -1269,6 +1277,19 @@ impl View {
                 }
             }
         }
+    }
+
+    fn on_blocked(self: &Rc<Self>, why: Blocked, text: &str, mut chosen: Chosen) {
+        let event = health::Event::Pasted(Pasted::OnlyCopied(why));
+        self.health.borrow_mut().handle(event);
+        if why == Blocked::NeedsPermission {
+            // Every paste would fail, and only our window leads to the permission.
+            chosen.here = true;
+            if self.permission.get() != Permission::Asked {
+                self.permission.set(Permission::AskNext);
+            }
+        }
+        self.explain(text, chosen, why == Blocked::NotInFront);
     }
 
     // A paste that did not work is told at once. The window was hidden for it, so it comes back,
@@ -1414,20 +1435,21 @@ impl View {
         let clicked = self.clicked.get();
         let waits = pastes || MOVES.contains(&id) && !id.starts_with("scroll");
         if waits && !clicked && self.search.get() == Search::UnderWay {
-            self.waiting.borrow_mut().push(id.into());
+            let key = (id.into(), Instant::now());
+            self.waiting.borrow_mut().push(key);
         }
         // What removes or changes clips is for the rows that the person sees, so it never waits.
         if (pastes || row) && !clicked && self.search.get() != Search::Done {
             return true;
         }
-        let known = self.run_in_window(window, id);
+        let known = self.run_in_window(window, id, Instant::now());
         // The window reports a move by key like a click.
         self.clicked.set(clicked);
         known
     }
 
-    fn run_in_window(&self, window: &MainWindow, id: &str) -> bool {
-        self.in_window.replace(id.into());
+    fn run_in_window(&self, window: &MainWindow, id: &str, at: Instant) -> bool {
+        self.in_window.replace(Some((id.into(), at)));
         let known = window.invoke_run(id.into());
         self.in_window.take();
         known
@@ -1437,7 +1459,7 @@ impl View {
         self.clicked.set(true);
         self.saying.stop();
         self.preview();
-        let is_click = self.in_window.borrow().is_empty() && *held == KeyboardModifiers::default();
+        let is_click = self.in_window.borrow().is_none() && *held == KeyboardModifiers::default();
         let does = self.loaded.borrow().settings.click_does;
         match does {
             ClickDoes::CopyOnly if is_click => copy_and_stay(self, &self.row_at(index)),
@@ -1560,8 +1582,8 @@ impl View {
         }
         self.show_keys(&window);
         self.preview();
-        for id in self.waiting.take() {
-            self.run_in_window(&window, &id);
+        for (id, at) in self.waiting.take() {
+            self.run_in_window(&window, &id, at);
         }
     }
 
@@ -1654,10 +1676,10 @@ impl View {
             (settings.enter_does, settings.double_click_does)
         };
         let command = self.in_window.borrow().clone();
-        match command.as_str() {
+        match command.as_ref().map(|(id, _)| id.as_str()) {
             _ if plain => self.run_on("paste-plain", &self.marked()),
-            "paste" => self.run_on(enter_does.name(), &self.marked()),
-            "" => self.run_on(double_click_does.name(), &self.row_at(index)),
+            Some("paste") => self.run_on(enter_does.name(), &self.marked()),
+            None => self.run_on(double_click_does.name(), &self.row_at(index)),
             _ => self.run_on("paste", &self.row_at(index)),
         };
     }
@@ -1680,30 +1702,51 @@ impl View {
 
     /// It can also be open behind another app.
     fn is_in_front(&self) -> bool {
-        let has_focus = |window: MainWindow| {
-            let window = window.window();
-            // The tests have a window without a system.
-            window.with_winit_window(|w| w.has_focus()).unwrap_or(true)
-        };
-        self.window().is_some_and(has_focus)
+        self.is_open() && !self.behind.get()
     }
 
-    /// What a command that is given now pastes into.
-    pub(crate) fn paste_target(&self) -> Option<Target> {
+    fn paste_target(&self) -> Option<Target> {
         if !self.is_in_front() {
             self.platform.remember_target();
         }
         self.platform.target()
     }
 
-    /// `target` is the answer of `paste_target`.
-    pub(crate) fn hand_over(&self, order: Order, target: Option<Target>, closes: bool) {
-        let here = self.is_in_front();
-        let aim = self.clipboard.aim(target, here);
-        if here && closes {
+    /// Where the clips of a command go that is given now, or was with the key that is under way.
+    pub(crate) fn aim(&self) -> Aim {
+        let target = self.paste_target();
+        let mut aim = self.clipboard.aim(target, self.is_in_front());
+        if let Some((_, at)) = &*self.in_window.borrow() {
+            aim.at = *at;
+        }
+        aim
+    }
+
+    /// The key of the reason if the clips are not wanted there any more. With `anywhere` it does not
+    /// matter which app is in front.
+    pub(crate) fn gone_on(&self, aim: &Aim, anywhere: bool) -> Option<&'static str> {
+        let is_closed = aim.here && !self.is_open();
+        let is_moved = is_closed || !anywhere && self.paste_target() != aim.target;
+        let since = self.clipboard.gone_on(aim);
+        since.or(is_moved.then_some("moved"))
+    }
+
+    pub(crate) fn hand_over(&self, order: Order, aim: Aim, closes: bool) {
+        if is_late(aim.at) {
+            // The window stays, so that the same key can be pressed again.
+            return self.tell_at_once(&order.not_done(&order.why("late")));
+        }
+        if closes && self.is_in_front() {
             self.close();
         }
         self.clipboard.paste(order, aim);
+    }
+
+    /// Comes when another history takes the place of this one or it is locked, before the worker hears
+    /// of it. The numbers of the clips mean other clips there.
+    pub fn forget_pastes(&self) {
+        self.pastes.forget();
+        self.clipboard.forget();
     }
 
     pub(crate) fn delete(&self, here: &Here) {
@@ -1809,19 +1852,14 @@ fn not_read(e: &Error) -> String {
     sentence(&(first.unwrap_or_default() + letters.as_str()))
 }
 
-fn only_copied(why: Blocked) -> &'static str {
-    match why {
-        Blocked::NeedsPermission => {
-            "Copied, but Hoardling may not press Cmd+V for you until it has the Accessibility permission"
-        }
-        Blocked::ElevatedTarget => {
-            "Copied, but that window runs as administrator, so press Ctrl+V there yourself"
-        }
-        Blocked::NoTarget => "Copied, but there is no window to paste into, so paste it yourself",
-        Blocked::NotInFront => {
-            "Copied, but not pasted, because that window was not in front. Paste it yourself"
-        }
-    }
+fn only_copied(lang: &Lang, why: Blocked) -> String {
+    let key = match why {
+        Blocked::NeedsPermission => "needs-permission",
+        Blocked::ElevatedTarget => "elevated-target",
+        Blocked::NoTarget => "no-target",
+        Blocked::NotInFront => "not-in-front",
+    };
+    lang.say(&format!("paste.blocked.{key}"), &[])
 }
 
 // Moves the text out of the row, so that it is there only once.
@@ -1942,7 +1980,6 @@ mod tests {
     use super::*;
     use crate::settings::Settings;
     use hoardling_sys::fake::Fake;
-    use std::time::Instant;
 
     #[test]
     fn a_late_paste_that_fails_leaves_the_window_closed() {
@@ -1952,7 +1989,7 @@ mod tests {
         let platform = Box::new(Fake::default());
         let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
         let answers: [fn(Chosen) -> Done; 3] = [
-            |chosen| Done::NotPasted(Error::Busy, chosen),
+            |chosen| Done::Pasted(Pasted::OnlyCopied(Blocked::NotInFront), chosen),
             |chosen| Done::Pasted(Pasted::OnlyCopied(Blocked::NoTarget), chosen),
             |chosen| Done::Failed("it is gone".into(), chosen),
         ];

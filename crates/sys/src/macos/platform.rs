@@ -9,7 +9,6 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 struct Mac {
@@ -168,7 +167,7 @@ impl Clipboard for System {
         target: &Target,
         text: &str,
         delay: Duration,
-        stop: &AtomicBool,
+        stop: &mut dyn FnMut() -> bool,
     ) -> Result<Typed, Error> {
         type_text(target, text, delay, stop)
     }

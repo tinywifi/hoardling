@@ -14,11 +14,14 @@ use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Fields, Pasted, Target, utc_offset_minutes};
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// How often a wait or the typing looks for a copy that the person has made meanwhile.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// What the person wants, as it was at the moment of the command.
 #[derive(Clone)]
@@ -54,6 +57,23 @@ pub enum What {
     },
 }
 
+impl Order {
+    /// Says that nothing came of it.
+    pub fn not_done(&self, why: &str) -> String {
+        let key = match self.what {
+            What::Copy => "not-copied",
+            What::Type { .. } => "not-typed",
+            _ => "not-pasted",
+        };
+        self.lang.say(&format!("paste.{key}"), &[("why", why)])
+    }
+
+    /// The part of a sentence after its colon.
+    pub fn why(&self, key: &str) -> String {
+        self.lang.say(&format!("paste.why.{key}"), &[])
+    }
+}
+
 /// Clips that are pasted one for each press of a key.
 pub struct Line {
     queue: Queue,
@@ -79,58 +99,51 @@ pub struct Stored {
     pub template: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Late {
-    /// The clipboard was left as it was.
-    No,
-    BeforeCopy,
-    BeforePaste,
-}
-
 /// Everything that one order reaches from this thread.
 struct Desk<'a, F> {
-    turn: RefCell<&'a mut Turn<F>>,
+    turn: &'a Turn<F>,
     aim: &'a Aim,
     order: &'a Order,
     /// Later than this the person has gone on to something else. `None` once a clip has arrived.
     until: Cell<Option<Instant>>,
-    late: Cell<Late>,
-    /// The text of the clipboard goes into what is written next.
-    takes_clipboard: Cell<bool>,
+    /// The key of the reason why nothing is done any more, as it was at the last write.
+    over: Cell<Option<&'static str>>,
+    /// A clip has arrived, so the person may be typing there by now.
+    has_arrived: Cell<bool>,
+    /// The text of the clipboard that goes into what is written next.
+    clipboard: RefCell<Option<String>>,
 }
 
 impl<F: Fn(Done)> Turn<F> {
-    pub(super) fn carry_out(&mut self, order: &Order, aim: &Aim) -> Done {
+    pub(super) fn carry_out(&self, order: &Order, aim: &Aim) -> Done {
         let from = match &order.what {
             What::Next(line) => aim.at.max(lock(line).last),
             _ => aim.at,
         };
         let desk = Desk {
-            turn: RefCell::new(self),
+            turn: self,
             aim,
             order,
             until: Cell::new(Some(from + LATEST)),
-            late: Cell::new(Late::No),
-            takes_clipboard: Cell::default(),
+            over: Cell::default(),
+            has_arrived: Cell::default(),
+            clipboard: RefCell::default(),
         };
         let (Ok(done) | Err(done)) = desk.run();
-        match done {
-            Done::TooLate if matches!(order.what, What::Copy) => desk.failed("too-late-to-copy"),
-            done => done,
-        }
+        done
     }
 }
 
 // An error is what there is to say when something did not go as it should.
 impl<F: Fn(Done)> Desk<'_, F> {
     fn run(&self) -> Result<Done, Done> {
-        if self.is_too_late() {
-            return Err(Done::TooLate);
+        if let Some(why) = self.is_over() {
+            return Err(self.given_up(why));
         }
         let window = self.aim.target.clone();
         let app = window
             .as_ref()
-            .and_then(|window| self.turn.borrow().clipboard.app_of(window));
+            .and_then(|window| self.turn.clipboard.app_of(window));
         let target = paste_run::Target::new(
             window,
             !self.aim.here,
@@ -148,7 +161,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
                     JoinError::Read(done) => done,
                     JoinError::TooLarge => {
                         let e: JoinError<Error> = JoinError::TooLarge;
-                        self.not_pasted(&e.to_string())
+                        self.not_done(&e.to_string())
                     }
                 })?;
                 self.paste_together(joined, &target)
@@ -175,7 +188,8 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let clips = &self.order.clips;
         let mut left_out = 0;
         let mut cursor_stays = false;
-        for (pasted, id) in clips.iter().enumerate() {
+        for (at, id) in clips.iter().enumerate() {
+            let mut pasted = at;
             let is_only = clips.len() == 1;
             let one = self.filled(*id, &self.order.answers).and_then(|filled| {
                 let filled = filled.map_err(|why| self.told(why))?;
@@ -184,16 +198,19 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 cursor_stays = is_only && !enter && filled.cursor_stays;
                 let then = Then {
                     left: if is_only { filled.left } else { 0 },
-                    enter: enter && pasted + 1 == clips.len(),
+                    enter: enter && at + 1 == clips.len(),
                 };
                 let outcome = paste_run::paste(&chosen.formats, then, &target, self);
+                if matches!(outcome, Outcome::Pasted | Outcome::Unfinished(_)) {
+                    pasted += 1;
+                    self.has_arrived.set(true);
+                }
                 self.judge(outcome, &[*id])
             });
             if let Err(done) = one {
-                if pasted > 0 {
-                    self.say_how_far(pasted, clips.len());
-                }
-                return Err(done);
+                let is_told = pasted > 0 && !is_only;
+                let how_far = is_told.then(|| self.how_far(pasted, clips.len()));
+                return Err(self.after(how_far.unwrap_or_default(), done));
             }
             self.until.set(None);
             target.is_in_front_now();
@@ -220,24 +237,35 @@ impl<F: Fn(Done)> Desk<'_, F> {
         target: &paste_run::Target<Target>,
     ) -> Result<Done, Done> {
         let clip = Cell::new(None);
+        let passed_over = Cell::new(0u64);
         // A clip that can never be pasted makes room for the next one.
         let read = |id| -> Result<_, Done> {
             clip.set(Some(id));
             let filled = self.filled(id, &line.answers)?;
-            Ok(filled.map(|filled| filled.formats).unwrap_or_default())
+            let formats = filled.map(|filled| filled.formats).unwrap_or_default();
+            if formats.is_empty() {
+                passed_over.set(passed_over.get() + 1);
+                self.clipboard.take();
+            }
+            Ok(formats)
         };
         let turn = line.queue.next(read, target, self);
         line.last = Instant::now();
-        let Some(turn) = turn? else {
-            return Err(self.failed("no-line"));
-        };
         let mut said = String::new();
-        let count = |n: usize| self.order.lang.number(n as u64);
-        if turn.skipped > 0 {
-            said += &self.say("passed-over", &[("count", &count(turn.skipped))]);
+        if passed_over.get() > 0 {
+            let count = self.order.lang.number(passed_over.get());
+            said += &self.say("passed-over", &[("count", &count)]);
             said += " ";
         }
+        let turn = match turn {
+            Ok(Some(turn)) => turn,
+            Ok(None) => return Err(self.failed("no-line")),
+            Err(done) => return Err(self.after(said, done)),
+        };
         let is_over = turn.progress.left == 0;
+        if is_over {
+            line.answers.clear();
+        }
         match turn.outcome {
             Outcome::Nothing => {
                 said += &self.say("line-over", &[]);
@@ -247,10 +275,13 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 said += &self.say("missed", &[("why", &e.to_string())]);
                 return Err(self.told(said));
             }
-            outcome => self.judge(outcome, clip.get().as_slice())?,
+            outcome => {
+                if let Err(done) = self.judge(outcome, clip.get().as_slice()) {
+                    return Err(self.after(said, done));
+                }
+            }
         }
-        let (done, all) = (count(turn.progress.pasted), count(turn.progress.total));
-        said += &self.say("how-far", &[("done", &done), ("all", &all)]);
+        said += &self.how_far(turn.progress.pasted, turn.progress.total);
         if is_over {
             said += " ";
             said += &self.say("line-over", &[]);
@@ -265,13 +296,12 @@ impl<F: Fn(Done)> Desk<'_, F> {
             formats = self.formats(*id)?;
         }
         if formats.is_empty() {
-            return Err(self.failed("nothing"));
+            return Err(self.not_done(&self.order.why("empty")));
         }
         match self.write_clipboard(&formats) {
             // It stays in its place in the list, where the second click of a double click may follow.
             Ok(()) => Ok(Done::Remark(self.say("copied", &[]))),
-            Err(_) if self.late.get() == Late::BeforeCopy => Err(Done::TooLate),
-            Err(e) => Err(self.told(format!("Not copied: {e}"))),
+            Err(e) => Err(self.not_written(&e)),
         }
     }
 
@@ -280,16 +310,14 @@ impl<F: Fn(Done)> Desk<'_, F> {
         for id in self.order.clips.iter().take(1) {
             formats = self.formats(*id)?;
         }
-        if self.is_too_late() {
-            return Err(Done::TooLate);
+        if let Some(why) = self.is_over() {
+            return Err(self.given_up(why));
         }
         self.until.set(None);
-        // Esc and another window end it without our help.
-        let stop = AtomicBool::new(false);
-        match paste_run::type_out(&formats, agreed, target, &stop, self) {
+        match paste_run::type_out(&formats, agreed, target, self) {
             Typing::Done => {
                 self.used(&self.order.clips);
-                Ok(Done::Pasted(Pasted::Sent, self.aim.chosen()))
+                Ok(Done::Pasted(Pasted::Sent, self.chosen()))
             }
             // Only the answers or the clipboard can have brought that into a template.
             Typing::Ask(_) => Err(self.failed("not-typed-unasked")),
@@ -298,7 +326,11 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 Err(self.told(self.say("typing-refused", &[("why", &e.to_string())])))
             }
             Typing::NotTyped(why) => {
-                Err(self.told(self.say("not-typed", &[("why", &self.reason(&why))])))
+                let said = self.order.not_done(&self.reason(&why));
+                Err(match why {
+                    Why::Blocked(Blocked::NeedsPermission) => Done::NotAllowed(said, self.chosen()),
+                    _ => self.told(said),
+                })
             }
             Typing::Nothing => Err(self.failed("nothing-to-type")),
         }
@@ -328,12 +360,13 @@ impl<F: Fn(Done)> Desk<'_, F> {
         };
         let answers: Option<Vec<String>> = questions(&clip.formats).iter().map(answer_to).collect();
         let Some(answers) = answers else {
-            return Ok(Err(self.say("template-changed", &[])));
+            let why = self.order.why("template-changed");
+            return Ok(Err(self.order.not_done(&why)));
         };
         let mut clipboard = String::new();
         if takes_clipboard(&clip.formats) {
             clipboard = self.clipboard_text()?;
-            self.takes_clipboard.set(true);
+            self.clipboard.replace(Some(clipboard.clone()));
         }
         let now = now_ms();
         let values = Values {
@@ -342,7 +375,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
             clipboard: &clipboard,
             answers: &answers,
         };
-        Ok(fill(clip.formats, &values).map_err(|e| format!("Not pasted: {e}")))
+        Ok(fill(clip.formats, &values).map_err(|e| self.order.not_done(&e.to_string())))
     }
 
     fn formats(&self, id: ClipId) -> Result<Vec<Format>, Done> {
@@ -352,21 +385,22 @@ impl<F: Fn(Done)> Desk<'_, F> {
 
     fn stored(&self, id: ClipId) -> Result<Stored, Done> {
         let (to, answer) = mpsc::channel();
-        let _ = self.turn.borrow().jobs.send(Job::Read { id, to });
+        let _ = self.turn.jobs.send(Job::Read { id, to });
         let now = Instant::now();
         let until = self.until.get().unwrap_or(now + LATEST);
         match answer.recv_timeout(until.saturating_duration_since(now)) {
             Ok(Ok(clip)) => Ok(clip),
-            Ok(Err(why)) => Err(self.not_pasted(&why)),
-            Err(_) => Err(Done::TooLate),
+            Ok(Err(why)) => Err(self.not_done(&why)),
+            Err(_) => Err(self.given_up("late")),
         }
     }
 
     /// What `{=clipboard}` stands for. Our own copy cannot be read back, and after a template it is
     /// the text from before it, or a second paste would hold the first one.
     fn clipboard_text(&self) -> Result<String, Done> {
-        let mut turn = self.turn.borrow_mut();
+        let turn = self.turn;
         turn.read_what_nobody_has(false);
+        let not_read = || self.not_done(&self.order.why("clipboard-not-read"));
         if !turn.clipboard.holds_own_copy() {
             let only_text = |_: &Source| Wanted::Chosen {
                 only: vec!["text/plain".into()],
@@ -378,26 +412,38 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 ..Fields::default()
             };
             let read = turn.clipboard.read(&only_text, with);
-            let copied = read.map_err(|_| self.failed("clipboard-not-read"))?;
+            let copied = read.map_err(|_| not_read())?;
             let text = copied.as_ref().and_then(|copied| copied.capture.text());
-            turn.text = Some(text.unwrap_or_default().to_string());
+            return Ok(text.unwrap_or_default().to_string());
         }
-        let text = turn.text.clone();
-        text.ok_or_else(|| self.failed("clipboard-not-read"))
+        turn.text.borrow().clone().ok_or_else(not_read)
     }
 
-    fn is_too_late(&self) -> bool {
-        let is_late = self.until.get().is_some_and(|until| Instant::now() > until);
+    /// The key of the reason if it took too long, or if the person has gone on to something else.
+    fn is_over(&self) -> Option<&'static str> {
+        if self.until.get().is_some_and(|until| Instant::now() > until) {
+            return Some("late");
+        }
         let copies = matches!(self.order.what, What::Copy);
-        is_late || !copies && (self.is_open_again() || self.window() != self.aim.target)
+        let is_moved = !copies && self.turn.clipboard.target() != self.aim.target;
+        self.gone_on().or(is_moved.then_some("moved"))
     }
 
-    fn is_open_again(&self) -> bool {
-        self.turn.borrow().shared.openings.load(Ordering::SeqCst) != self.aim.opening
+    fn gone_on(&self) -> Option<&'static str> {
+        let copies = matches!(self.order.what, What::Copy);
+        self.turn.shared.gone_on(self.aim, copies)
     }
 
-    fn window(&self) -> Option<Target> {
-        self.turn.borrow().clipboard.target()
+    /// Told without our window, which would take the keyboard from whatever the person does now.
+    fn given_up(&self, why: &str) -> Done {
+        self.aside(self.order.not_done(&self.order.why(why)))
+    }
+
+    fn not_written(&self, e: &Error) -> Done {
+        match self.over.get() {
+            Some(why) => self.given_up(why),
+            None => self.not_done(&e.to_string()),
+        }
     }
 
     /// Says what went wrong, if anything did.
@@ -418,9 +464,12 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 self.aside(self.say(key, &[("why", &self.reason(&why))]))
             }
             Outcome::OnlyCopied(Why::Blocked(why)) => {
-                Done::Pasted(Pasted::OnlyCopied(why), self.aim.chosen())
+                Done::Pasted(Pasted::OnlyCopied(why), self.chosen())
             }
-            Outcome::OnlyCopied(_) if self.late.get() == Late::BeforePaste => Done::TooLateToPaste,
+            Outcome::OnlyCopied(_) if self.over.get().is_some() => {
+                let why = self.order.why(self.over.get().unwrap_or_default());
+                self.aside(self.say("only-copied", &[("why", &why)]))
+            }
             Outcome::OnlyCopied(Why::KeysHeld) => self.failed("keys-held"),
             Outcome::OnlyCopied(why @ Why::Partly(_)) => {
                 self.told(self.say("perhaps-pasted", &[("why", &self.reason(&why))]))
@@ -429,15 +478,16 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 self.told(self.say("only-copied", &[("why", &self.reason(&why))]))
             }
             Outcome::Replaced => self.failed("replaced"),
-            Outcome::NotCopied(_) if self.late.get() == Late::BeforeCopy => Done::TooLate,
-            Outcome::NotCopied(e) => Done::NotPasted(e, self.aim.chosen()),
+            Outcome::NotCopied(e) => self.not_written(&e),
             Outcome::Nothing => self.failed("nothing"),
         })
     }
 
-    /// The part of a sentence after its colon.
     fn reason(&self, why: &Why) -> String {
         let key = match why {
+            Why::TargetChanged | Why::Ended if self.gone_on() == Some("other-history") => {
+                "other-history"
+            }
             Why::Blocked(Blocked::NeedsPermission) => "needs-permission",
             Why::Blocked(Blocked::ElevatedTarget) => "elevated-target",
             Why::Blocked(Blocked::NoTarget) => "no-target",
@@ -448,11 +498,11 @@ impl<F: Fn(Done)> Desk<'_, F> {
             Why::KeysHeld => "keys-held",
             Why::Keys(e) | Why::Partly(e) => return e.to_string(),
         };
-        self.say(&format!("why.{key}"), &[])
+        self.order.why(key)
     }
 
     fn used(&self, clips: &[ClipId]) {
-        let _ = self.turn.borrow().jobs.send(Job::Used(clips.to_vec()));
+        let _ = self.turn.jobs.send(Job::Used(clips.to_vec()));
     }
 
     fn pasted(&self, left_out: usize) -> Done {
@@ -460,17 +510,24 @@ impl<F: Fn(Done)> Desk<'_, F> {
             let count = self.order.lang.number(left_out as u64);
             self.remark(self.say("left-out", &[("count", &count)]));
         }
-        Done::Pasted(Pasted::Sent, self.aim.chosen())
+        Done::Pasted(Pasted::Sent, self.chosen())
     }
 
-    fn say_how_far(&self, done: usize, all: usize) {
+    fn how_far(&self, done: usize, all: usize) -> String {
         let count = |n: usize| self.order.lang.number(n as u64);
-        let said = self.say("how-far", &[("done", &count(done)), ("all", &count(all))]);
-        (self.turn.borrow().done)(self.aside(said));
+        self.say("how-far", &[("done", &count(done)), ("all", &count(all))])
+    }
+
+    /// Says something first, if there is anything.
+    fn after(&self, first: String, done: Done) -> Done {
+        if !first.is_empty() {
+            (self.turn.done)(self.aside(first.trim_end().to_string()));
+        }
+        done
     }
 
     fn remark(&self, text: String) {
-        (self.turn.borrow().done)(Done::Remark(text));
+        (self.turn.done)(Done::Remark(text));
     }
 
     fn say(&self, key: &str, values: &[(&str, &str)]) -> String {
@@ -481,24 +538,26 @@ impl<F: Fn(Done)> Desk<'_, F> {
         self.told(self.say(key, &[]))
     }
 
-    fn not_pasted(&self, why: &str) -> Done {
-        self.told(format!("Not pasted: {why}"))
+    fn not_done(&self, why: &str) -> Done {
+        self.told(self.order.not_done(why))
     }
 
     fn told(&self, text: String) -> Done {
-        Done::Failed(text, self.aim.chosen())
+        Done::Failed(text, self.chosen())
+    }
+
+    /// Our window comes back for what went wrong, but not once a clip has arrived.
+    fn chosen(&self) -> Chosen {
+        Chosen {
+            at: self.aim.at,
+            here: self.aim.here && !self.has_arrived.get(),
+        }
     }
 
     /// Told without our window.
     fn aside(&self, text: String) -> Done {
-        let here = false;
-        Done::Failed(
-            text,
-            Chosen {
-                here,
-                ..self.aim.chosen()
-            },
-        )
+        let (at, here) = (self.aim.at, false);
+        Done::Failed(text, Chosen { at, here })
     }
 }
 
@@ -506,63 +565,72 @@ impl<F: Fn(Done)> System for Desk<'_, F> {
     type Window = Target;
 
     fn target(&self) -> Option<Target> {
-        let is_over = self.late.get() != Late::No || self.is_open_again();
-        self.window().filter(|_| !is_over)
+        let is_over = self.over.get().or_else(|| self.gone_on()).is_some();
+        self.turn.clipboard.target().filter(|_| !is_over)
     }
 
     fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error> {
-        self.turn.borrow_mut().read_what_nobody_has(false);
+        self.turn.read_what_nobody_has(false);
         // The person may have copied something else since.
-        if self.is_too_late() {
-            self.late.set(Late::BeforeCopy);
+        self.over.set(self.is_over());
+        if self.over.get().is_some() {
             return Err(Error::Busy);
         }
-        let mut turn = self.turn.borrow_mut();
-        turn.write(formats)?;
-        let number = turn.clipboard.number();
-        if turn.clipboard.holds_own_copy() {
-            turn.looked_at = number;
+        self.turn.write(formats)?;
+        // Taken before the question, or a copy made in between would never be read.
+        let number = self.turn.clipboard.number();
+        if self.turn.clipboard.holds_own_copy() {
+            self.turn.looked_at.set(number);
         }
-        if !self.takes_clipboard.take() {
+        let text = self.clipboard.take().or_else(|| {
             let text = text_of(formats).unwrap_or_default();
-            turn.text = (text.len() <= MAX_FILLED).then(|| text.to_string());
-        }
-        drop(turn);
-        if self.is_too_late() {
-            self.late.set(Late::BeforePaste);
-        }
+            (text.len() <= MAX_FILLED).then(|| text.to_string())
+        });
+        self.turn.text.replace(text);
+        self.over.set(self.is_over());
         Ok(())
     }
 
     fn holds_own_copy(&self) -> bool {
-        self.turn.borrow().clipboard.holds_own_copy()
+        self.turn.clipboard.holds_own_copy()
     }
 
     fn bring_forward(&self, window: &Target) -> Result<(), Blocked> {
-        self.turn.borrow().clipboard.bring_forward(window)
+        self.turn.clipboard.bring_forward(window)
     }
 
     fn paste_if_in_front(&self, window: &Target, keys: &[Keystroke]) -> Result<Pasted, Error> {
-        self.turn.borrow().clipboard.paste_if_in_front(window, keys)
+        self.turn.clipboard.paste_if_in_front(window, keys)
     }
 
-    fn type_text(
-        &self,
-        window: &Target,
-        text: &str,
-        delay: Duration,
-        stop: &AtomicBool,
-    ) -> Result<Typed, Error> {
-        let turn = self.turn.borrow();
-        turn.clipboard.type_text(window, text, delay, stop)
+    fn type_text(&self, window: &Target, text: &str, delay: Duration) -> Result<Typed, Error> {
+        let mut looked = Instant::now();
+        // Esc and another window end it without our help.
+        let mut stop = || {
+            if looked.elapsed() >= LOOK {
+                self.turn.read_what_nobody_has(false);
+                looked = Instant::now();
+            }
+            self.gone_on().is_some()
+        };
+        let clipboard = &self.turn.clipboard;
+        clipboard.type_text(window, text, delay, &mut stop)
     }
 
     fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
-        self.turn.borrow().clipboard.wait_for_modifiers_up(limit)
+        self.turn.clipboard.wait_for_modifiers_up(limit)
     }
 
     fn pause(&self, time: Duration) {
-        thread::sleep(time);
+        let until = Instant::now() + time;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            thread::sleep(left.min(LOOK));
+            self.turn.read_what_nobody_has(false);
+        }
     }
 }
 
@@ -576,6 +644,7 @@ mod tests {
     use hoardling_sys::Platform;
     use hoardling_sys::fake::Fake;
     use std::path::Path;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc::{Receiver, Sender};
 
     const PASTE: What = What::Paste {
@@ -636,8 +705,11 @@ mod tests {
         }
     }
 
+    /// The clips that were used, and the text of the copies that were saved.
+    type Told = (Sender<ClipId>, Sender<String>);
+
     /// Answers with the clips, of which the first one has the id 1.
-    fn history(asked: Receiver<Job>, clips: Vec<Stored>, slow: Duration, used: Sender<ClipId>) {
+    fn history(asked: Receiver<Job>, clips: Vec<Stored>, slow: Duration, tell: Told) {
         for job in asked {
             match job {
                 Job::Read { id, to } => {
@@ -648,7 +720,11 @@ mod tests {
                         template: clip.template,
                     }));
                 }
-                Job::Used(ids) => ids.iter().for_each(|id| used.send(*id).unwrap()),
+                Job::Used(ids) => ids.iter().for_each(|id| tell.0.send(*id).unwrap()),
+                Job::Capture(copied, _) => {
+                    let text = copied.capture.text().unwrap_or_default();
+                    let _ = tell.1.send(text.to_string());
+                }
                 _ => {}
             }
         }
@@ -659,6 +735,7 @@ mod tests {
         requests: Requests,
         done: Receiver<Done>,
         used: Receiver<ClipId>,
+        saved: Receiver<String>,
     }
 
     impl Thread {
@@ -671,7 +748,8 @@ mod tests {
             fake.remember_target();
             let (jobs, asked) = mpsc::channel();
             let (tell_used, used) = mpsc::channel();
-            thread::spawn(move || history(asked, clips, slow, tell_used));
+            let (tell_saved, saved) = mpsc::channel();
+            thread::spawn(move || history(asked, clips, slow, (tell_used, tell_saved)));
             let (tell, done) = mpsc::channel();
             let loaded = Settings::load(Path::new("no such folder"));
             let lang = Arc::new(Lang::new("en", &[]));
@@ -685,6 +763,7 @@ mod tests {
                 requests,
                 done,
                 used,
+                saved,
             }
         }
 
@@ -702,13 +781,13 @@ mod tests {
             let mut said = Vec::new();
             loop {
                 let one = match self.done.recv_timeout(PATIENCE).expect("an answer") {
-                    Done::Failed(text, _) if text.contains("so it was not copied") => return said,
-                    Done::Failed(text, _) | Done::Remark(text) => text,
+                    Done::Failed(text, _) if text.starts_with("Not copied: it took too long") => {
+                        return said;
+                    }
+                    Done::Failed(text, _) | Done::NotAllowed(text, _) => text,
+                    Done::Remark(text) => text,
                     Done::Pasted(Pasted::Sent, _) => "pasted".into(),
                     Done::Pasted(Pasted::OnlyCopied(why), _) => format!("{why:?}"),
-                    Done::NotPasted(e, _) => e.to_string(),
-                    Done::TooLate => "too late".into(),
-                    Done::TooLateToPaste => "too late to paste".into(),
                     Done::NotRead(_) | Done::NoCopy { .. } => continue,
                 };
                 said.push(one);
@@ -742,8 +821,30 @@ mod tests {
             self.fake.copy(capture, vec![source]);
         }
 
-        fn used(&self) -> Vec<i64> {
-            self.used.try_iter().map(|id| id.0).collect()
+        /// Waits for each of them, since the history does its work a moment later.
+        fn used(&self, clips: &[i64]) {
+            for clip in clips {
+                let used = self.used.recv_timeout(PATIENCE).expect("a clip was used");
+                assert_eq!(used, ClipId(*clip));
+            }
+            assert!(self.used.try_recv().is_err());
+        }
+
+        /// The person copies one after another. The history has each before the next one comes.
+        fn copies_are_saved(&self) {
+            for text in ["a", "b", "c"] {
+                self.copy(text);
+                let saved = self.saved.recv_timeout(PATIENCE);
+                assert_eq!(saved.as_deref(), Ok(text));
+            }
+        }
+
+        fn until(&self, done: impl Fn(&Fake) -> bool) {
+            let end = Instant::now() + PATIENCE;
+            while !done(&self.fake) {
+                assert!(Instant::now() < end, "still waiting");
+                thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 
@@ -767,7 +868,7 @@ mod tests {
         let enter = (keys("Enter"), "two".to_string());
         let all = [pasted("three"), pasted("one"), pasted("two"), enter];
         assert_eq!(thread.sent(), all);
-        assert_eq!(thread.used(), [3, 1, 2]);
+        thread.used(&[3, 1, 2]);
     }
 
     #[test]
@@ -776,9 +877,7 @@ mod tests {
         let mut order = order(PASTE, &[1, 2, 3]);
         order.settings.paste_delay = 500;
         thread.begin(order);
-        while thread.fake.sent().is_empty() {
-            thread::sleep(Duration::from_millis(1));
-        }
+        thread.until(|fake| !fake.sent().is_empty());
         thread.fake.put_in_front(Some(2));
         assert_eq!(thread.said(), ["Pasted 1 of 3 clips.", "NotInFront"]);
         assert_eq!(thread.sent(), [pasted("one")]);
@@ -803,7 +902,7 @@ mod tests {
         let left_out = "Left out, because there was nothing in it to paste: 1.";
         assert_eq!(thread.carry_out(order), [left_out, "pasted"]);
         assert_eq!(thread.sent(), [pasted("two, one")]);
-        assert_eq!(thread.used(), [2, 3, 1]);
+        thread.used(&[2, 3, 1]);
     }
 
     #[test]
@@ -836,7 +935,7 @@ mod tests {
         assert_eq!(thread.said(), ["Copied."]);
         assert_eq!(thread.fake.written(), text("one").formats);
         assert!(thread.sent().is_empty());
-        assert_eq!(thread.used(), []);
+        thread.used(&[]);
         let gone = "That clip is no longer there.";
         assert_eq!(thread.carry_out(order(What::Copy, &[2])), [gone]);
         assert_eq!(thread.fake.written(), text("one").formats);
@@ -858,11 +957,11 @@ mod tests {
         let press = || thread.carry_out(order(next.clone(), &[]));
         assert_eq!(press(), ["Pasted 1 of 3 clips.", "pasted"]);
         assert_eq!(thread.sent(), [pasted("three")]);
-        let passed = "Clips that are gone or empty and were passed over: 1.";
+        let passed = "Clips that could not be pasted and were passed over: 1.";
         let last = format!("{passed} Pasted 2 of 3 clips. The line is finished.");
         assert_eq!(press(), [last.as_str(), "pasted"]);
         assert_eq!(thread.sent(), [pasted("three"), pasted("one")]);
-        assert_eq!(thread.used(), [3, 1]);
+        thread.used(&[3, 1]);
         let over = "No clip is in line. Choose some and use “Paste one after another” first.";
         assert_eq!(press(), [over]);
         assert_eq!(thread.sent().len(), 2);
@@ -872,7 +971,7 @@ mod tests {
     fn a_line_ends_with_its_last_clip_even_if_that_one_is_gone() {
         let thread = Thread::new(vec![gone()]);
         let (next, _) = line(&[1], &[]);
-        let passed = "Clips that are gone or empty and were passed over: 1.";
+        let passed = "Clips that could not be pasted and were passed over: 1.";
         let said = thread.carry_out(order(next, &[]));
         assert_eq!(said, [format!("{passed} The line is finished.")]);
     }
@@ -974,11 +1073,11 @@ mod tests {
         let thread = Thread::new(vec![template("<{=clipboard}>")]);
         thread.copy(&"a".repeat(MAX_FILLED + 1));
         let said = thread.carry_out(order(PASTE, &[1]));
-        assert!(said[0].starts_with("Not pasted, "), "{said:?}");
+        assert!(said[0].starts_with("Not pasted: "), "{said:?}");
         thread.fake.refuse("read");
         thread.copy("theirs");
         let said = thread.carry_out(order(PASTE, &[1]));
-        assert!(said[0].starts_with("Not pasted, "), "{said:?}");
+        assert!(said[0].starts_with("Not pasted: "), "{said:?}");
         assert_eq!(thread.fake.written(), []);
     }
 
@@ -1028,7 +1127,7 @@ mod tests {
         let thread = Thread::new(clips);
         let typed = |agreed, clip| thread.carry_out(order(What::Type { agreed }, &[clip]));
         assert_eq!(typed(false, 1), ["pasted"]);
-        assert_eq!(thread.used(), [1]);
+        thread.used(&[1]);
         let said = typed(false, 2);
         assert!(said[0].starts_with("Nothing was typed"), "{said:?}");
         assert_eq!(thread.fake.typed(), "one");
@@ -1042,12 +1141,17 @@ mod tests {
     #[test]
     fn a_history_that_answers_late_leaves_everything_alone() {
         let slow = LATEST + Duration::from_millis(500);
-        for what in [PASTE, What::Joined, What::Type { agreed: true }] {
+        for (what, nothing) in [
+            (PASTE, "Not pasted"),
+            (What::Joined, "Not pasted"),
+            (What::Type { agreed: true }, "Nothing was typed"),
+        ] {
             let thread = Thread::slow(vec![text("one")], slow);
-            assert_eq!(thread.carry_out(order(what, &[1])), ["too late"]);
+            let said = format!("{nothing}: it took too long. Try again.");
+            assert_eq!(thread.carry_out(order(what, &[1])), [said]);
             assert_eq!(thread.fake.written(), []);
             assert_eq!(thread.fake.typed(), "");
-            assert_eq!(thread.used(), []);
+            thread.used(&[]);
         }
     }
 
@@ -1058,5 +1162,141 @@ mod tests {
         order.settings.paste_delay = 2100;
         assert_eq!(thread.carry_out(order), ["pasted"]);
         assert_eq!(thread.sent(), [pasted("one")]);
+    }
+
+    #[test]
+    fn no_key_is_sent_once_the_window_was_opened_again() {
+        for (happens, why) in [
+            (Requests::opened as fn(&Requests), "window was chosen"),
+            (Requests::forget, "history was opened"),
+        ] {
+            let thread = Thread::new(vec![text("one")]);
+            let mut order = order(PASTE, &[1]);
+            order.settings.paste_delay = 500;
+            thread.begin(order);
+            thread.until(|fake| !fake.written().is_empty());
+            happens(&thread.requests);
+            let said = format!("Copied, but not pasted: another {why} meanwhile.");
+            assert_eq!(thread.said(), [said]);
+            assert!(thread.sent().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_clip_is_not_late_because_of_the_ones_before_it() {
+        let clips = vec![text("one"), text("two"), text("three")];
+        let thread = Thread::slow(clips, Duration::from_millis(1200));
+        assert_eq!(thread.carry_out(order(PASTE, &[1, 2, 3])), ["pasted"]);
+        assert_eq!(thread.sent(), ["one", "two", "three"].map(pasted));
+    }
+
+    #[test]
+    fn copies_are_saved_while_a_paste_waits() {
+        let thread = Thread::new(vec![text("one")]);
+        let mut order = order(PASTE, &[1]);
+        order.settings.paste_delay = 2000;
+        thread.begin(order);
+        thread.until(|fake| !fake.written().is_empty());
+        thread.copies_are_saved();
+        let replaced = "Not pasted, because another program changed the clipboard meanwhile.";
+        assert_eq!(thread.said(), [replaced]);
+        assert!(thread.sent().is_empty());
+    }
+
+    #[test]
+    fn copies_are_saved_while_a_clip_is_typed() {
+        let long = "ab".repeat(100);
+        let thread = Thread::new(vec![text(&long)]);
+        let type_out = || order(What::Type { agreed: true }, &[1]);
+        thread.begin(type_out());
+        thread.until(|fake| !fake.typed().is_empty());
+        thread.copies_are_saved();
+        assert_ne!(thread.fake.typed(), long);
+        assert_eq!(thread.said(), ["pasted"]);
+        assert_eq!(thread.fake.typed(), long);
+        assert_eq!(thread.fake.reads(), 3);
+        // Nothing takes the place of the last of them.
+        assert_eq!(thread.fake.written(), []);
+
+        thread.begin(type_out());
+        thread.until(|fake| fake.typed().len() > long.len());
+        thread.requests.opened();
+        let stopped = "Typing was stopped, so not all of the text is there.";
+        assert_eq!(thread.said(), [stopped]);
+    }
+
+    #[test]
+    fn a_clip_counts_as_pasted_when_only_enter_fails() {
+        let thread = Thread::new(vec![text("one"), text("two")]);
+        let what = What::Paste {
+            plain: false,
+            enter: true,
+        };
+        let mut order = order(what, &[1, 2]);
+        order.settings.paste_delay = 300;
+        thread.begin(order);
+        thread.until(|fake| fake.sent().len() == 2);
+        thread.fake.put_in_front(Some(2));
+        let no_enter = "Pasted, but Enter was not pressed: that window was not in front.";
+        assert_eq!(thread.said(), ["Pasted 2 of 2 clips.", no_enter]);
+    }
+
+    #[test]
+    fn the_clips_that_were_passed_over_are_told_when_the_next_one_fails() {
+        let passed = "Clips that could not be pasted and were passed over: 1.";
+        let thread = Thread::new(vec![gone(), text("two")]);
+        thread.fake.hold_modifiers(true);
+        let said = thread.carry_out(order(line(&[1, 2], &[]).0, &[]));
+        assert_eq!(said[0], passed);
+        assert!(said[1].contains("still held down"), "{said:?}");
+
+        let slow = Duration::from_millis(1200);
+        let thread = Thread::slow(vec![gone(), text("two")], slow);
+        let said = thread.carry_out(order(line(&[1, 2], &[]).0, &[]));
+        assert_eq!(said, [passed, "Not pasted: it took too long. Try again."]);
+    }
+
+    #[test]
+    fn a_template_that_was_passed_over_leaves_nothing_for_the_next_one() {
+        let clips = vec![
+            template("{=clipboard}"),
+            text("ours"),
+            template("<{=clipboard}>"),
+        ];
+        let thread = Thread::new(clips);
+        thread.carry_out(order(line(&[1, 2], &[]).0, &[]));
+        thread.carry_out(order(PASTE, &[3]));
+        assert_eq!(thread.sent(), ["ours", "<ours>"].map(pasted));
+    }
+
+    #[test]
+    fn a_copy_and_typing_have_their_own_words() {
+        let clips = vec![template("{=clipboard}"), template("{=ask:Name}")];
+        let thread = Thread::new(clips);
+        let nothing = "Not copied: there is nothing in it.";
+        assert_eq!(thread.carry_out(order(What::Copy, &[1])), [nothing]);
+        let changed = "the template asks for something else by now. Try again.";
+        let said = thread.carry_out(order(What::Copy, &[2]));
+        assert_eq!(said, [format!("Not copied: {changed}")]);
+        let what = What::Type { agreed: false };
+        let said = thread.carry_out(order(what, &[2]));
+        assert_eq!(said, [format!("Nothing was typed: {changed}")]);
+    }
+
+    #[test]
+    fn the_text_of_a_paste_is_not_kept_for_longer_than_it_is_needed() {
+        let clips = vec![text("ours"), template("<{=clipboard}>")];
+        let thread = Thread::new(clips);
+        thread.carry_out(order(PASTE, &[1]));
+        thread.requests.forget();
+        let said = thread.carry_out(order(PASTE, &[2]));
+        assert!(said[0].contains("could not be read"), "{said:?}");
+        // The answers go with the last clip.
+        let line = Line::new(vec![ClipId(1)], vec![("Name".into(), "Ada".into())], {
+            Arc::new(AtomicBool::new(false))
+        });
+        let line = Arc::new(Mutex::new(line));
+        thread.carry_out(order(What::Next(line.clone()), &[]));
+        assert!(lock(&line).answers.is_empty());
     }
 }

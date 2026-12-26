@@ -6,7 +6,7 @@ use hoardling_core::template::{self, MAX_FILLED, TooLarge, Values};
 use hoardling_core::transform::Transform;
 use hoardling_core::{App, AppList, Capture, ClipId, Format, Kind, Origin};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
-use hoardling_sys::type_text::Typed;
+use hoardling_sys::type_text::{Typed, time_for};
 use hoardling_sys::{Blocked, Error, Pasted};
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -32,7 +32,7 @@ const LINE_END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 const TAKING: Duration = Duration::from_millis(100);
 const MODIFIERS_HELD: Duration = Duration::from_secs(1);
 const MOST_LEFT: usize = 500;
-const TYPED_UNASKED: usize = 2000;
+const TYPED_UNASKED: Duration = Duration::from_secs(30);
 // Browsers stop nesting elements at some depth and put the rest side by side.
 const MOST_NESTED: usize = 100;
 
@@ -52,16 +52,13 @@ pub trait System {
     /// Sends keys to the window if it is in front, and never brings it there.
     fn paste_if_in_front(&self, window: &Self::Window, keys: &[Keystroke])
     -> Result<Pasted, Error>;
-    /// Types into the window if it is in front, and never brings it there.
-    fn type_text(
-        &self,
-        window: &Self::Window,
-        text: &str,
-        delay: Duration,
-        stop: &AtomicBool,
-    ) -> Result<Typed, Error>;
+    /// Types into the window if it is in front, and never brings it there. Copies that the person
+    /// makes meanwhile are saved.
+    fn type_text(&self, window: &Self::Window, text: &str, delay: Duration)
+    -> Result<Typed, Error>;
     /// Waits until no modifier key is held any more, and says whether that happened in time.
     fn wait_for_modifiers_up(&self, limit: Duration) -> bool;
+    /// Copies that the person makes meanwhile are saved.
     fn pause(&self, time: Duration);
 }
 
@@ -735,18 +732,18 @@ pub enum Typing {
 /// Why the person has to agree before a clip is typed. Both reasons can hold at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypingQuestion {
-    /// How many characters there are, if so many take a while.
-    pub long: Option<usize>,
+    /// About how long it takes, if that is a while.
+    pub long: Option<Duration>,
     /// How often Enter is pressed, once for every line break. It can send a message or start a
     /// command.
     pub enters: usize,
 }
 
-pub fn typing_question(clip: &[Format]) -> Option<TypingQuestion> {
+/// `delay` is the setting for the time between two characters.
+pub fn typing_question(clip: &[Format], delay: Duration) -> Option<TypingQuestion> {
     let text = text_of(clip)?;
-    let count = text.chars().count();
     let question = TypingQuestion {
-        long: (count > TYPED_UNASKED).then_some(count),
+        long: Some(time_for(text, delay)).filter(|time| *time > TYPED_UNASKED),
         enters: text.matches(['\r', '\n']).count() - text.matches("\r\n").count(),
     };
     (question.long.is_some() || question.enters > 0).then_some(question)
@@ -757,13 +754,12 @@ pub fn type_out<S: System>(
     clip: &[Format],
     agreed: bool,
     target: &Target<S::Window>,
-    stop: &AtomicBool,
     system: &S,
 ) -> Typing {
     let Some(text) = text_of(clip) else {
         return Typing::Nothing;
     };
-    if let Some(question) = typing_question(clip).filter(|_| !agreed) {
+    if let Some(question) = typing_question(clip, target.type_delay).filter(|_| !agreed) {
         return Typing::Ask(question);
     }
     let window = target
@@ -774,12 +770,13 @@ pub fn type_out<S: System>(
         Ok(window) => window,
         Err(why) => return Typing::NotTyped(why),
     };
-    match system.type_text(window, text, target.type_delay, stop) {
+    match system.type_text(window, text, target.type_delay) {
         Ok(Typed { finished: true, .. }) => Typing::Done,
         Ok(Typed { typed, .. }) => Typing::Stopped {
             typed,
             total: text.chars().count(),
         },
+        Err(Error::Blocked(why)) => Typing::NotTyped(Why::Blocked(why)),
         Err(error) => Typing::Refused(error),
     }
 }
@@ -1229,15 +1226,20 @@ mod tests {
 
     #[test]
     fn typing_asks_for_long_text_and_for_line_breaks() {
-        let question = |text: &str| typing_question(&clip(&[(TEXT, text)]));
+        let ms = Duration::from_millis;
+        let question = |text: &str| typing_question(&clip(&[(TEXT, text)]), ms(10));
         let asks = |long, enters| Some(TypingQuestion { long, enters });
-        assert_eq!(question(&"é".repeat(2000)), None);
+        assert_eq!(question(&"é".repeat(3000)), None);
         assert_eq!(question("a\tb"), None);
-        assert_eq!(question(&"é".repeat(2001)), asks(Some(2001), 0));
+        assert_eq!(question(&"é".repeat(3001)), asks(Some(ms(30_010)), 0));
         assert_eq!(question("secret\n"), asks(None, 1));
         assert_eq!(question("a\r\nb\rc\n\r\n"), asks(None, 4));
-        let both = "a".repeat(2000) + "\r\n";
-        assert_eq!(question(&both), asks(Some(2002), 1));
+        let both = "a".repeat(3000) + "\r\n";
+        assert_eq!(question(&both), asks(Some(ms(30_100)), 1));
+        // It goes by the time and not by the length.
+        let slowly = |text: &str| typing_question(&clip(&[(TEXT, text)]), ms(1000));
+        assert_eq!(slowly(&"a".repeat(30)), None);
+        assert_eq!(slowly(&"a".repeat(31)), asks(Some(ms(31_000)), 0));
     }
 }
 
@@ -1294,6 +1296,8 @@ mod desktop_tests {
         next_tap_is_a_letter: Cell<bool>,
         typed: RefCell<Vec<(String, Duration)>>,
         refuses_typing: Cell<bool>,
+        /// The typing has to end.
+        is_stopped: Cell<bool>,
     }
 
     impl System for World {
@@ -1343,20 +1347,12 @@ mod desktop_tests {
             Ok(Pasted::Sent)
         }
 
-        fn type_text(
-            &self,
-            window: &u32,
-            text: &str,
-            delay: Duration,
-            stop: &AtomicBool,
-        ) -> Result<Typed, Error> {
+        fn type_text(&self, window: &u32, text: &str, delay: Duration) -> Result<Typed, Error> {
             if self.refuses_typing.get() {
                 return Err(Error::Os("let go".into()));
             }
-            if self.find(Some(*window)).is_err() {
-                return Err(Error::Os("not in front".into()));
-            }
-            let goes_on = |_: &char| !stop.load(Ordering::Relaxed);
+            self.find(Some(*window)).map_err(Error::Blocked)?;
+            let goes_on = |_: &char| !self.is_stopped.get();
             let typed: String = text
                 .chars()
                 .take_while(goes_on)
@@ -2176,13 +2172,14 @@ mod desktop_tests {
 
     fn type_clip(world: &World, clip: &[Format], agreed: bool) -> Typing {
         let target = world.command(&slow());
-        type_out(clip, agreed, &target, &AtomicBool::new(false), world)
+        type_out(clip, agreed, &target, world)
     }
 
     #[test]
     fn typing_asks_before_it_touches_anything() {
+        let long = Duration::from_millis(30_010);
         for (text, question) in [
-            (text("é".repeat(2001)), (Some(2001), 0)),
+            (text("é".repeat(3001)), (Some(long), 0)),
             (text("secret\n"), (None, 1)),
         ] {
             let world = World::new();
@@ -2218,14 +2215,12 @@ mod desktop_tests {
     fn stopped_typing_says_how_far_it_got() {
         for (waits, expected) in [(0, 0), (3, 3)] {
             let world = World::new();
-            let stop = Arc::new(AtomicBool::new(false));
             let mut events: Vec<Event> = Vec::new();
             events.resize_with(waits, || Box::new(|_| ()));
-            let flag = stop.clone();
-            events.push(Box::new(move |_| flag.store(true, Ordering::Relaxed)));
+            events.push(Box::new(|world| world.is_stopped.set(true)));
             world.then_during_waits(events);
             let target = world.command(&slow());
-            let typing = type_out(&text("a\r\nbé"), true, &target, &stop, &world);
+            let typing = type_out(&text("a\r\nbé"), true, &target, &world);
             assert!(
                 matches!(typing, Typing::Stopped { typed, total: 5 } if typed == expected),
                 "{typing:?}"
@@ -2252,8 +2247,7 @@ mod desktop_tests {
         let before = World::new();
         let target = before.command(&slow());
         before.remember(SECOND);
-        let stop = AtomicBool::new(false);
-        let typing = type_out(&text("a"), true, &target, &stop, &before);
+        let typing = type_out(&text("a"), true, &target, &before);
         assert!(matches!(typing, Typing::NotTyped(Why::TargetChanged)));
         assert_eq!(before.fronts(), 0);
 
@@ -2268,7 +2262,7 @@ mod desktop_tests {
         lost.then_during_waits(vec![Box::new(|world| world.front.set(Some(SECOND)))]);
         assert!(matches!(
             type_clip(&lost, &text("a"), true),
-            Typing::Refused(_)
+            Typing::NotTyped(Why::Blocked(Blocked::NotInFront))
         ));
         assert_eq!(lost.front.get(), Some(SECOND));
 

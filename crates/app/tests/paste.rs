@@ -5,6 +5,7 @@ mod desk;
 use desk::*;
 use hoardling::commands::Here;
 use hoardling::settings::{ClickDoes, DoubleClickDoes, EnterDoes, Settings};
+use hoardling::worker::Job;
 use hoardling::{Frame, Screen};
 use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::keystroke::Keystroke;
@@ -12,6 +13,8 @@ use hoardling_sys::{Blocked, Event, Platform};
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Global};
+use std::sync::mpsc::{self, Sender};
+use std::thread;
 use std::time::Duration;
 
 const PASTE: &str = if cfg!(target_os = "macos") {
@@ -125,6 +128,22 @@ impl App {
         });
         self.press(Key::Shift);
         pause();
+    }
+
+    /// The history does nothing until the answer is dropped, as during an import.
+    fn hold_history(&self) -> Sender<()> {
+        let (held, wait) = mpsc::channel();
+        self.view.send(Job::With(Box::new(move |_| {
+            let _ = wait.recv();
+            Box::new(|_| {})
+        })));
+        held
+    }
+
+    /// The person clicks into another program, and our window stays open.
+    fn go_elsewhere(&self) {
+        self.view.on_focus(false);
+        self.fake.put_in_front(Some(2));
     }
 
     fn open_again(&self, lines: usize) {
@@ -276,9 +295,14 @@ fn a_paste_that_misses_its_window_is_said_and_the_text_stays() {
     app.run("paste", &["one", "two", "three"]);
     app.until("the first one", |app| app.pasted().len() == 1);
     app.fake.put_in_front(Some(2));
+    let tries = |app: &App| app.fake.calls().iter().filter(|c| **c == "paste").count();
+    app.until("the second one", |app| tries(app) == 2);
+    app.pastes(&["one"]);
+    // The person may be typing there by now.
+    assert!(!app.view.is_open());
+    app.view.on_event(HOTKEY);
     app.says("not pasted");
     app.says("Pasted 1 of 3 clips.");
-    app.pastes(&["one"]);
     assert_eq!(app.fake.written()[0], format("text/plain", "two"));
 }
 
@@ -480,4 +504,228 @@ fn files_are_pasted_as_paths_and_names() {
     for id in ["paste-paths", "paste-names", "open-folder"] {
         assert!(!app.view.run_on(id, &text), "{id}");
     }
+}
+
+const MOVED: &str = "Not pasted: another window was chosen meanwhile. Try again.";
+const TOO_LATE: &str = "Not pasted: it took too long. Try again.";
+
+#[test]
+fn a_template_that_was_ready_late_goes_into_no_other_app() {
+    for written in ["{=ask:Name}", "<{=clipboard}>"] {
+        for closes in [true, false] {
+            let app = open(Settings::default(), &[written]);
+            template(&app);
+            let held = app.hold_history();
+            app.press(Key::Return);
+            if closes {
+                app.view.close();
+                app.fake.put_in_front(Some(2));
+                app.view.on_event(HOTKEY);
+            } else {
+                app.go_elsewhere();
+            }
+            drop(held);
+            app.says(MOVED);
+            app.pastes_nothing();
+            assert_eq!(app.view.shown(), Screen::Clips);
+        }
+    }
+}
+
+#[test]
+fn an_answer_goes_into_no_other_app() {
+    let app = open(Settings::default(), &["{=ask:Name}"]);
+    template(&app);
+    app.press(Key::Return);
+    app.asks("Name?");
+    // The window learns which app comes to the front meanwhile.
+    app.go_elsewhere();
+    app.fake.remember_target();
+    app.view.on_focus(true);
+    app.type_text("Ada");
+    app.press(Key::Return);
+    app.says(MOVED);
+    app.pastes_nothing();
+    assert_eq!(app.view.shown(), Screen::Clips);
+
+    // Clips in line are for any window.
+    app.view.run_on("paste-in-turn", &app.view.marked());
+    app.asks("Name?");
+    app.go_elsewhere();
+    app.fake.remember_target();
+    app.view.on_focus(true);
+    app.press(Key::Return);
+    app.says("Clips in line: 1.");
+}
+
+#[test]
+fn the_time_counts_from_enter_and_after_a_question_from_the_answer() {
+    let late = Duration::from_millis(2100);
+    let app = open(Settings::default(), &["{=ask:Name}"]);
+    template(&app);
+    app.press(Key::Return);
+    app.asks("Name?");
+    thread::sleep(late);
+    app.type_text("Ada");
+    app.press(Key::Return);
+    app.pastes(&["Ada"]);
+
+    let app = open(Settings::default(), &["{=date}"]);
+    template(&app);
+    let held = app.hold_history();
+    app.press(Key::Return);
+    thread::sleep(late);
+    drop(held);
+    app.says(TOO_LATE);
+    app.pastes_nothing();
+    // The same key works again.
+    app.press(Key::Return);
+    app.until("the paste", |app| app.pasted().len() == 1);
+}
+
+#[test]
+fn a_question_for_a_command_without_our_window_opens_it() {
+    let app = open(Settings::default(), &["{=ask:Name}"]);
+    template(&app);
+    let here = app.view.marked();
+    app.view.close();
+    assert!(app.view.run_on("paste", &here));
+    app.asks("Name?");
+    app.type_text("Ada");
+    app.press(Key::Return);
+    app.pastes(&["Ada"]);
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_key_that_waits_for_the_rows_is_for_the_app_that_was_in_front_then() {
+    let app = open(Settings::default(), &["one"]);
+    let enter_too_soon = || {
+        app.view.close();
+        let held = app.hold_history();
+        app.view.on_event(HOTKEY);
+        app.press(Key::Return);
+        held
+    };
+    let held = enter_too_soon();
+    app.go_elsewhere();
+    drop(held);
+    app.until("the rows", |app| app.lines().len() == 1);
+    app.pastes_nothing();
+    assert!(app.view.is_open());
+
+    let held = enter_too_soon();
+    thread::sleep(Duration::from_millis(2100));
+    drop(held);
+    app.says(TOO_LATE);
+    app.pastes_nothing();
+    assert!(app.view.is_open());
+
+    drop(enter_too_soon());
+    app.pastes(&["one"]);
+}
+
+#[test]
+fn a_move_that_waits_for_the_rows_is_no_click() {
+    let app = open(with(|s| s.click_does = ClickDoes::Paste), &["one", "two"]);
+    app.view.close();
+    let held = app.hold_history();
+    app.view.on_event(HOTKEY);
+    app.press(Key::DownArrow);
+    drop(held);
+    app.until("the rows", |app| app.lines().len() == 2);
+    assert_eq!(app.selected_line(), "one");
+    app.pastes_nothing();
+    assert!(app.view.is_open());
+}
+
+#[test]
+fn a_click_with_a_key_held_only_selects() {
+    let app = open(with(|s| s.click_does = ClickDoes::Paste), &["one", "two"]);
+    for key in [Key::Shift, Key::Control] {
+        app.hold(key);
+        app.click(1);
+        let text = key.into();
+        let window = app.window();
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        app.pastes_nothing();
+        assert!(app.view.is_open());
+        pause();
+    }
+    app.click(1);
+    app.pastes(&["one"]);
+}
+
+#[test]
+fn without_the_permission_our_window_opens_and_the_system_asks() {
+    for (id, said) in [
+        ("paste", "Copied, but Hoardling may not press"),
+        ("type-out", "Nothing was typed: Hoardling does not have"),
+    ] {
+        let app = open(Settings::default(), &["one"]);
+        let here = app.view.marked();
+        app.view.close();
+        app.fake.block(Blocked::NeedsPermission);
+        assert!(app.view.run_on(id, &here));
+        app.says(said);
+        app.view.close();
+        assert!(app.fake.calls().contains(&"ask_to_paste"), "{id}");
+    }
+}
+
+#[test]
+fn a_line_ends_when_another_takes_its_place_also_for_a_press_that_waits() {
+    let settings = with(|s| s.paste_delay = 500);
+    let app = open(settings, &["one", "two", "three"]);
+    app.run("paste-in-turn", &["two", "one"]);
+    let next = app.here(&["three"]);
+    app.view.close();
+    assert!(app.view.run_on("paste-next", &Here::default()));
+    app.until("the first one", |app| !app.fake.written().is_empty());
+    assert!(app.view.run_on("paste-in-turn", &next));
+    app.wait();
+    app.wait();
+    assert_eq!(app.pasted(), [""; 0]);
+    assert!(app.view.run_on("paste-next", &Here::default()));
+    app.pastes(&["three"]);
+}
+
+#[test]
+fn another_history_gets_nothing_of_what_was_meant_for_this_one() {
+    let settings = with(|s| s.paste_delay = 500);
+    let app = open(settings, &["{=ask:Name}", "two", "three"]);
+    app.run("paste-in-turn", &["two", "three"]);
+    let here = app.view.marked();
+    let next = |app: &App| assert!(app.view.run_on("paste-next", &Here::default()));
+    next(&app);
+    app.until("the first one", |app| !app.fake.written().is_empty());
+    app.view.forget_pastes();
+    app.wait();
+    app.wait();
+    assert!(app.fake.sent().is_empty());
+    app.view.on_event(Event::TrayOpen);
+    app.says("another history was opened meanwhile");
+    app.view.run_on("paste-next", &Here::default());
+    app.says("No clip is in line.");
+    assert!(app.fake.sent().is_empty());
+
+    // A template that is being looked at for its questions.
+    app.view.run_on("make-template", &here);
+    app.until("the template", |app| {
+        let row = |at| {
+            app.window().set_selected(at);
+            app.view.marked().clips.into_iter().next()
+        };
+        (0..3).any(|at| row(at).is_some_and(|row| row.template))
+    });
+    let template = app.view.marked();
+    let held = app.hold_history();
+    assert!(app.view.run_on("paste", &template));
+    app.view.forget_pastes();
+    drop(held);
+    app.wait();
+    assert_eq!(app.view.shown(), Screen::Clips);
+    assert!(app.fake.sent().is_empty());
 }

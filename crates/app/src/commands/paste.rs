@@ -2,22 +2,24 @@
 
 use super::{Command, Here};
 use crate::Screen;
-use crate::clipboard::{Line, Order, What};
+use crate::clipboard::{Aim, Line, Order, What};
 use crate::help;
 use crate::palette::Applies;
 use crate::paste_run::{TypingQuestion, file_paths, questions, typing_question};
 use crate::screens::News;
 use crate::screens::commands::answer;
-use crate::startup::{ASK_ELEVATED_PASTE, ElevatedPastes, NO_PROGRAMS, TARGET_CHANGED};
-use crate::view::View;
+use crate::startup::ElevatedPastes;
+use crate::view::{View, post};
 use crate::worker::Job;
 use hoardling_core::{ClipId, Error, Kind, Store};
 use hoardling_sys::{Target, open};
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const PASTE: What = What::Paste {
     plain: false,
@@ -36,32 +38,32 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         id: "paste",
         applies: some_clip,
-        run: |view, here| begin(view, here, PASTE, send),
+        run: |view, here| begin(view, here, PASTE, Then::Send),
     },
     Command {
         id: "paste-plain",
         applies: some_clip,
-        run: |view, here| begin(view, here, PASTE_PLAIN, send),
+        run: |view, here| begin(view, here, PASTE_PLAIN, Then::Send),
     },
     Command {
         id: "paste-enter",
         applies: some_clip,
-        run: |view, here| begin(view, here, PASTE_ENTER, send),
+        run: |view, here| begin(view, here, PASTE_ENTER, Then::Send),
     },
     Command {
         id: "copy-only",
         applies: one_clip,
-        run: |view, here| begin(view, here, What::Copy, send),
+        run: |view, here| begin(view, here, What::Copy, Then::Send),
     },
     Command {
         id: "paste-joined",
         applies: some_clip,
-        run: |view, here| begin(view, here, What::Joined, send),
+        run: |view, here| begin(view, here, What::Joined, Then::Send),
     },
     Command {
         id: "paste-in-turn",
         applies: some_clip,
-        run: |view, here| begin(view, here, PASTE, line_up),
+        run: |view, here| begin(view, here, PASTE, Then::LineUp),
     },
     Command {
         id: "paste-next",
@@ -72,7 +74,7 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| {
             let line = view.pastes.line.borrow().clone();
             if let Some((line, _)) = line {
-                send(view, order(view, Vec::new(), What::Next(line)));
+                send_now(view, Vec::new(), What::Next(line));
             }
         },
     },
@@ -83,17 +85,17 @@ pub(super) const COMMANDS: &[Command] = &[
             [_] => Applies::Because("paste.nothing-to-type"),
             clips => only_one(clips.len()),
         },
-        run: |view, here| begin(view, here, What::Type { agreed: false }, send),
+        run: |view, here| begin(view, here, What::Type { agreed: false }, Then::Send),
     },
     Command {
         id: "paste-paths",
         applies: some_file,
-        run: |view, here| send(view, order(view, ids(here), What::Paths)),
+        run: |view, here| send_now(view, ids(here), What::Paths),
     },
     Command {
         id: "paste-names",
         applies: some_file,
-        run: |view, here| send(view, order(view, ids(here), What::Names)),
+        run: |view, here| send_now(view, ids(here), What::Names),
     },
     Command {
         id: "make-template",
@@ -127,6 +129,21 @@ pub struct Pastes {
     allowed: RefCell<ElevatedPastes<Target>>,
     /// Goes up with every command, so that an answer for an earlier one is dropped.
     begun: Cell<u64>,
+}
+
+impl Pastes {
+    /// What has begun is for nobody any more, and neither is the line.
+    pub(crate) fn forget(&self) {
+        self.begun.set(self.begun.get() + 1);
+        self.take_line(None);
+    }
+
+    /// Another line takes the place of the one before it, which ends also for a press that waits.
+    fn take_line(&self, line: Option<InLine>) {
+        if let Some((_, before)) = self.line.replace(line) {
+            before.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 fn some_clip(_: &View, here: &Here) -> Applies {
@@ -175,45 +192,108 @@ fn order(view: &View, clips: Vec<ClipId>, what: What) -> Order {
 /// `copy-only` for a click. The window stays, because a second click may follow.
 pub(crate) fn copy_and_stay(view: &Rc<View>, here: &Here) {
     if !here.clips.is_empty() {
-        begin(view, here, What::Copy, |view, order| {
-            view.hand_over(order, view.paste_target(), false);
-        });
+        begin(view, here, What::Copy, Then::Stay);
     }
 }
 
-/// Asks first what has to be asked, as long as the window is there, and then goes on with `then`.
-fn begin(view: &Rc<View>, here: &Here, what: What, then: fn(&Rc<View>, Order)) {
-    let begun = view.pastes.begun.get() + 1;
-    view.pastes.begun.set(begun);
+/// What becomes of the clips once everything has been asked.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// They go where they were meant to, and the window hides.
+    Send,
+    /// The same, but the window stays.
+    Stay,
+    LineUp,
+}
+
+/// A command while its questions are asked.
+#[derive(Clone)]
+struct Begun {
+    order: Order,
+    /// As it was at the command, with the time of the last answer.
+    aim: Aim,
+    then: Then,
+}
+
+impl Begun {
+    /// The key of the reason if the app has changed since the command or the window was closed.
+    fn gone_on(&self, view: &View) -> Option<&'static str> {
+        // A copy and a line are for whatever is in front later.
+        let anywhere = matches!(self.order.what, What::Copy) || self.then == Then::LineUp;
+        view.gone_on(&self.aim, anywhere)
+    }
+
+    /// Says why nothing comes of it, if there is a reason.
+    fn is_wanted(&self, view: &View, gone_on: Option<&str>) -> bool {
+        if let Some(why) = gone_on {
+            view.tell_at_once(&self.order.not_done(&self.order.why(why)));
+        }
+        gone_on.is_none()
+    }
+
+    /// `is_wanted` for an answer, which came from our window.
+    fn is_wanted_after(&mut self, view: &Rc<View>, is_last: bool) -> bool {
+        self.aim.at = Instant::now();
+        self.aim.here = true;
+        let gone_on = self.gone_on(view);
+        if is_last || gone_on.is_some() {
+            // First, since that takes away what stands in the footer.
+            view.go(Screen::Clips, "");
+        }
+        self.is_wanted(view, gone_on)
+    }
+
+    fn go_on(self, view: &Rc<View>) {
+        match self.then {
+            Then::Send => send(view, self.order, self.aim),
+            Then::Stay => view.hand_over(self.order, self.aim, false),
+            Then::LineUp => line_up(view, self.order),
+        }
+    }
+}
+
+/// Asks first what has to be asked, as long as the window is there. Where the clips go is settled
+/// now and not once the history has answered.
+fn begin(view: &Rc<View>, here: &Here, what: What, then: Then) {
+    let number = view.pastes.begun.get() + 1;
+    view.pastes.begun.set(number);
     let types = matches!(what, What::Type { .. });
     let has_questions = here.clips.iter().filter(|row| types || row.template);
     let clips: Vec<ClipId> = has_questions.map(|row| row.id).collect();
     let order = order(view, ids(here), what);
+    let aim = view.aim();
+    let mut begun = Begun { order, aim, then };
     if clips.is_empty() {
-        return then(view, order);
+        return begun.go_on(view);
     }
-    let was_open = view.is_open();
+    let delay = Duration::from_millis(begun.order.settings.type_delay.into());
     view.send(Job::With(Box::new(move |store| {
-        let found = look_for_questions(store, &clips, types);
+        let found = look_for_questions(store, &clips, types.then_some(delay));
         Box::new(move |view| {
-            // Whoever has closed the window or has asked for something else does not want it any more.
-            if view.pastes.begun.get() != begun || view.is_open() != was_open {
+            // The person has asked for something else since.
+            if view.pastes.begun.get() != number || !begun.is_wanted(view, begun.gone_on(view)) {
                 return;
             }
             match found {
-                Ok((names, typing)) if names.is_empty() && typing.is_none() => then(view, order),
-                Ok((names, typing)) => ask(view, order, &names, typing, then),
-                Err(e) => view.tell(&format!("Not pasted: {e}.")),
+                Ok((names, typing)) if names.is_empty() && typing.is_none() => begun.go_on(view),
+                Ok((names, typing)) => {
+                    if !view.is_open() {
+                        view.open_for(&mut begun.aim);
+                    }
+                    ask(view, begun, &names, typing);
+                }
+                Err(e) => view.tell(&begun.order.not_done(&e.to_string())),
             }
         })
     })));
 }
 
-/// The names that the templates among the clips ask for, and what to ask before typing.
+/// The names that the templates among the clips ask for, and what to ask before typing with this
+/// delay.
 fn look_for_questions(
     store: &Store,
     clips: &[ClipId],
-    types: bool,
+    types: Option<Duration>,
 ) -> Result<(Vec<String>, Option<TypingQuestion>), Error> {
     let mut names: Vec<String> = Vec::new();
     let mut typing = None;
@@ -225,19 +305,13 @@ fn look_for_questions(
                 names.push(name);
             }
         }
-        typing = typing_question(&formats).filter(|_| types);
+        typing = types.and_then(|delay| typing_question(&formats, delay));
     }
     Ok((names, typing))
 }
 
 /// One question after another.
-fn ask(
-    view: &Rc<View>,
-    order: Order,
-    names: &[String],
-    typing: Option<TypingQuestion>,
-    then: fn(&Rc<View>, Order),
-) {
+fn ask(view: &Rc<View>, begun: Begun, names: &[String], typing: Option<TypingQuestion>) {
     let lang = view.lang();
     if let [name, others @ ..] = names {
         let (name, others) = (name.clone(), others.to_vec());
@@ -252,22 +326,25 @@ fn ask(
             vec![answer("use", &label, "")]
         };
         return view.choose(&hint, rows, move |view, _, typed| {
-            let mut order = order.clone();
-            order.answers.push((name.clone(), typed.to_string()));
-            ask(view, order, &others, typing, then);
+            let mut begun = begun.clone();
+            begun.order.answers.push((name.clone(), typed.to_string()));
+            let is_last = others.is_empty() && typing.is_none();
+            if begun.is_wanted_after(view, is_last) {
+                ask(view, begun, &others, typing);
+            }
             Ok(())
         });
     }
     let Some(question) = typing else {
-        return answered(view, order, then);
+        return begun.go_on(view);
     };
     let mut why = Vec::new();
     if question.enters > 0 {
         why.push(lang.say("paste.type-enters", &[]));
     }
-    if let Some(count) = question.long {
-        let count = lang.number(count as u64);
-        why.push(lang.say("paste.type-long", &[("count", &count)]));
+    if let Some(time) = question.long {
+        let minutes = time.as_secs().div_ceil(60).max(1);
+        why.push(lang.count("paste.type-long", minutes, &[]));
     }
     let answers = [
         answer("yes", &lang.say("paste.type-yes", &[]), &why.join(" ")),
@@ -278,42 +355,34 @@ fn ask(
         &hint,
         move |_| answers.to_vec(),
         move |view, chosen, _| {
-            if chosen == "yes" {
-                let what = What::Type { agreed: true };
-                answered(
-                    view,
-                    Order {
-                        what,
-                        ..order.clone()
-                    },
-                    then,
-                );
+            let mut begun = begun.clone();
+            begun.order.what = What::Type { agreed: true };
+            if chosen == "yes" && begun.is_wanted_after(view, true) {
+                begun.go_on(view);
             }
             Ok(())
         },
     );
 }
 
-/// The question is left first, since that takes away what stands in the footer.
-fn answered(view: &Rc<View>, order: Order, then: fn(&Rc<View>, Order)) {
-    view.go(Screen::Clips, "");
-    then(view, order);
+/// For what never has a question.
+fn send_now(view: &Rc<View>, clips: Vec<ClipId>, what: What) {
+    send(view, order(view, clips, what), view.aim());
 }
 
-/// To the app that was in front.
-fn send(view: &Rc<View>, mut order: Order) {
-    let target = view.paste_target();
+fn send(view: &Rc<View>, mut order: Order, aim: Aim) {
+    let target = aim.target.as_ref();
     let elevated = crate::instance::elevated();
-    let administrator = is_administrator(target.as_ref());
+    let administrator = is_administrator(target);
     let must_ask = {
         let allowed = view.pastes.allowed.borrow();
-        allowed.must_ask(target.as_ref(), administrator, elevated)
+        allowed.must_ask(target, administrator, elevated)
     };
     if must_ask && !matches!(order.what, What::Copy) {
-        return ask_for_administrator(view, order, target);
+        return ask_for_administrator(view, order, aim);
     }
     order.own_keys = !(elevated && administrator);
-    view.hand_over(order, target, true);
+    view.hand_over(order, aim, true);
 }
 
 #[cfg(windows)]
@@ -326,45 +395,38 @@ fn is_administrator(_: Option<&Target>) -> bool {
     false
 }
 
-fn ask_for_administrator(view: &Rc<View>, order: Order, asked: Option<Target>) {
+fn ask_for_administrator(view: &Rc<View>, mut order: Order, aim: Aim) {
     let lang = view.lang();
     let answers = [
         answer("yes", &lang.say("paste.administrator-yes", &[]), ""),
         answer("no", &lang.say("paste.administrator-no", &[]), ""),
     ];
     let rows = move |_: &str| answers.to_vec();
-    view.choose(ASK_ELEVATED_PASTE, rows, move |view, chosen, _| {
-        let target = view.paste_target();
-        if chosen != "yes" {
-            return Ok(());
+    order.own_keys = false;
+    let then = Then::Send;
+    let mut begun = Begun { order, aim, then };
+    if !view.is_open() {
+        view.open_for(&mut begun.aim);
+    }
+    let hint = lang.say("paste.administrator-ask", &[]);
+    view.choose(&hint, rows, move |view, chosen, _| {
+        let mut begun = begun.clone();
+        if chosen == "yes" && begun.is_wanted_after(view, true) {
+            if let Some(target) = &begun.aim.target {
+                view.pastes.allowed.borrow_mut().allow(target.clone());
+            }
+            view.hand_over(begun.order, begun.aim, true);
         }
-        view.go(Screen::Clips, "");
-        if target != asked {
-            view.tell(TARGET_CHANGED);
-            return Ok(());
-        }
-        let own_keys = false;
-        let order = Order {
-            own_keys,
-            ..order.clone()
-        };
-        if let Some(target) = &target {
-            view.pastes.allowed.borrow_mut().allow(target.clone());
-        }
-        view.hand_over(order, target, true);
         Ok(())
     });
 }
 
-/// Another line takes the place of the one before it.
 fn line_up(view: &Rc<View>, order: Order) {
     let count = view.lang().number(order.clips.len() as u64);
     let ended = Arc::new(AtomicBool::new(false));
     let line = Line::new(order.clips, order.answers, ended.clone());
     let line = (Arc::new(Mutex::new(line)), ended);
-    if let Some((_, before)) = view.pastes.line.replace(Some(line)) {
-        before.store(true, Ordering::Relaxed);
-    }
+    view.pastes.take_line(Some(line));
     let lang = view.lang();
     let next = help::entry("paste-next").map_or("", |entry| lang.label(entry));
     view.remark(&lang.say("paste.lined-up", &[("count", &count), ("next", next)]));
@@ -379,7 +441,9 @@ fn make_template(view: &Rc<View>, here: &Here) {
             let key = if on { "template-on" } else { "template-off" };
             view.tell(&match done {
                 Ok(()) => view.lang().say(&format!("paste.{key}"), &[]),
-                Err(e) => format!("Not changed: {e}."),
+                Err(e) => view
+                    .lang()
+                    .say("paste.not-changed", &[("why", &e.to_string())]),
             });
             view.follow(News::Clips);
         })
@@ -388,7 +452,7 @@ fn make_template(view: &Rc<View>, here: &Here) {
 
 fn open_folder(view: &Rc<View>, here: &Here) {
     if crate::instance::elevated() {
-        return view.tell(NO_PROGRAMS);
+        return view.tell(&view.lang().say("paste.no-programs", &[]));
     }
     let Some(id) = here.clips.first().map(|row| row.id) else {
         return;
@@ -399,15 +463,30 @@ fn open_folder(view: &Rc<View>, here: &Here) {
             let text = String::from_utf8(text.unwrap_or_default()).unwrap_or_default();
             text.lines().next().unwrap_or_default().to_string()
         });
-        Box::new(move |view| {
-            let marked = match path {
-                Ok(path) if path.is_empty() => Err(view.lang().say("paste.no-path", &[])),
-                Ok(path) => open::mark(Path::new(&path)).map_err(|e| format!("Not opened: {e}.")),
-                Err(e) => Err(format!("Not opened: {e}.")),
-            };
-            if let Err(why) = marked {
-                view.tell(&why);
-            }
+        Box::new(move |view| match path {
+            Ok(path) if path.is_empty() => view.tell(&view.lang().say("paste.no-path", &[])),
+            Ok(path) => mark(view, path.into()),
+            Err(e) => not_opened(view, &e.to_string()),
         })
     })));
+}
+
+/// A drive that does not answer holds up neither the window nor the history, and no other clip.
+fn mark(view: &Rc<View>, path: PathBuf) {
+    let ask = move || {
+        let place = open::nearest(&path).map(Path::to_path_buf);
+        post(Box::new(move |view| {
+            if let Err(e) = place.and_then(|place| open::mark(&place)) {
+                not_opened(view, &e.to_string());
+            }
+        }));
+    };
+    let asks = thread::Builder::new().name("folder".into()).spawn(ask);
+    if let Err(e) = asks {
+        not_opened(view, &e.to_string());
+    }
+}
+
+fn not_opened(view: &View, why: &str) {
+    view.tell(&view.lang().say("paste.not-opened", &[("why", why)]));
 }

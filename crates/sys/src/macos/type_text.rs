@@ -2,7 +2,7 @@ use super::paste::{
     Desktop, Step, System, TYPING, Target, Typing, in_front, input_method_composes as composing,
     releases,
 };
-use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
+use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one};
 use crate::{Blocked, Error};
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
@@ -13,7 +13,6 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
 use std::ptr::NonNull;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -43,7 +42,7 @@ pub fn type_text(
     target: &Target,
     text: &str,
     delay: Duration,
-    stop: &AtomicBool,
+    stop: &mut dyn FnMut() -> bool,
 ) -> Result<Typed, Error> {
     let _alone = only_one()?;
     autoreleasepool(|_| {
@@ -67,8 +66,8 @@ pub(super) fn window_to_type_into(
     desktop: &dyn Desktop,
     target: &Target,
 ) -> Result<CFRetained<CFType>, Error> {
-    in_front(desktop, Some(target)).map_err(refused)?;
-    focused_window(target.pid).ok_or_else(|| refused(Blocked::NoTarget))
+    in_front(desktop, Some(target)).map_err(Error::Blocked)?;
+    focused_window(target.pid).ok_or_else(|| Error::Blocked(Blocked::NoTarget))
 }
 
 struct Keyboard {
