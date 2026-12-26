@@ -1,5 +1,8 @@
 # Scripts
 
+The test `examples_in_the_docs_run` in `scripts.rs` reads this text. Scripts are not part of the
+program that people get yet.
+
 A script runs on a clip when it is copied, when it is pasted, or when you ask for it.
 It is written in Rhai, a small
 embedded language whose syntax resembles Rust and JavaScript. Scripts may

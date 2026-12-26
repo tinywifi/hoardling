@@ -105,8 +105,7 @@ them.
 
 Without a Developer ID certificate the macOS app is signed ad hoc. macOS ties the
 Accessibility permission to the signature, so people have to grant it again after
-every unsigned update. If the login unlocks an encrypted history, macOS may also ask
-again whether Hoardling may read its entry in the keychain. That was not tried.
+every unsigned update.
 
 ## What people see
 
@@ -210,9 +209,7 @@ see what a program loads by name while it runs.
 
 The identifier must stay the same for good, because macOS files permissions under
 it. There is no uninstaller: quit Hoardling, move the app to the Bin, and delete
-the two paths above if they should go too. If the history was encrypted and the
-login unlocked it, also delete the entry "Hoardling history" in Keychain Access:
-with it, an old copy of the history can still be opened. Scheduled backups stay in
+the two paths above if they should go too. Scheduled backups stay in
 the folder that was chosen for them.
 
 ## Building the files locally
