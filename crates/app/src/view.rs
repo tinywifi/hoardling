@@ -1910,8 +1910,16 @@ impl View {
                 self.show_status();
             }
             Reply::Then(call) => call(self),
-            Reply::Problem(cause, text) => self.tell(cause, &sentence(&text)),
-            Reply::PrivateRemoved => self.end_notice(Cause::PrivateNotRemoved),
+            Reply::Problem(cause, text) => {
+                if cause == Cause::PrivateNotRemoved {
+                    self.held.borrow_mut().private_stuck = true;
+                }
+                self.tell(cause, &sentence(&text));
+            }
+            Reply::PrivateRemoved => {
+                self.held.borrow_mut().private_stuck = false;
+                self.end_notice(Cause::PrivateNotRemoved);
+            }
             Reply::NotSaved(why, text) => self.not_saved(why, &text),
             // A locked history says so in the window, for as long as it is locked.
             Reply::NoHistory if self.no_history.get() => {}

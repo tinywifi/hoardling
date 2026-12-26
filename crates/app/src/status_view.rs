@@ -314,6 +314,13 @@ fn of_health(lang: &Lang, problem: &Problem, known: &Known) -> Point {
     }
 }
 
+/// A copy from before an update is named when the history file itself was gone. It was not
+/// damaged, and Hoardling deletes it by itself some day.
+pub fn is_update_copy(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.contains(".before-")
+}
+
 /// The heaviest first: who can read the clips, what is not saved, what is saved and should not be,
 /// what does not work, what does not start, and after them what a person chose.
 pub fn points(lang: &Lang, known: &Known) -> Vec<Point> {
@@ -392,7 +399,11 @@ pub fn points(lang: &Lang, known: &Known) -> Vec<Point> {
     points.extend(health.listener.iter().map(of_health));
     points.extend(health.settings.iter().map(of_health));
     points.extend(known.old_history.iter().map(|path| {
-        let point = in_data("damaged-history", &name(path));
+        let id = match is_update_copy(path) {
+            true => "lost-history",
+            false => "damaged-history",
+        };
+        let point = in_data(id, &name(path));
         Point {
             other: point.act.clone(),
             ..point.act(Act::Rescue)
