@@ -5,7 +5,7 @@ use crate::commands::{self, Here};
 use crate::cues;
 use crate::data_folder::told;
 use crate::direction::is_rtl;
-use crate::groups_view::{self, Groups, Pick, Target};
+use crate::groups_view::{self, Groups, Pick};
 use crate::hands;
 use crate::health::{self, Action, Health, ListenerFault, NotSaved, OpenFolder, Problem};
 use crate::help;
@@ -3047,7 +3047,8 @@ fn places(groups: Vec<Group>, lang: &Lang) -> Vec<Place> {
     let groups = Groups::new(groups, &lang.say("group-no-name", &[]));
     let groups = groups.choices(&Pick::Open, "", &groups_view::Chosen::default());
     let groups = groups.into_iter().filter_map(|group| {
-        let (Target::Group(id), groups_view::Label::Group(name)) = (group.target, group.label)
+        let (groups_view::Target::Group(id), groups_view::Label::Group(name)) =
+            (group.target, group.label)
         else {
             return None;
         };

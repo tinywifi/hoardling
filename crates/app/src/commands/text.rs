@@ -12,6 +12,7 @@ use hoardling_core::clean::{Action, Cleaner, Rule};
 use hoardling_core::transform::{SplitError, guid, split_lines, split_pattern, timestamp};
 use hoardling_core::{App, ClipId, Kind, Row};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 /// A tool opens the text tools with itself picked, so that its result is seen before it is used.

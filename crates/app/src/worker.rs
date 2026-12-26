@@ -10,7 +10,7 @@ use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, GroupId, Kind, Limits, Source, Store,
+    Added, Capture, CleanUp, ClipId, Error, Format, GroupId, Kind, Limits, Source, Store,
 };
 use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
@@ -1218,7 +1218,7 @@ mod tests {
     use super::*;
     use crate::lang::Lang;
     use crate::settings::PatternRule;
-    use hoardling_core::{Format, Origin, Source};
+    use hoardling_core::{Origin, Source};
     use hoardling_sys::TooLarge;
     use std::path::{Path, PathBuf};
 
