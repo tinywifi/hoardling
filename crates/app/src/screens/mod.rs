@@ -73,6 +73,11 @@ pub trait Page: Any {
         false
     }
 
+    /// Hoardling ends. Comes for the pages that were kept, and at the end of the session also for the one
+    /// that is open, in place of `leave`. What has to be saved goes through `View::send`, and nobody can
+    /// be told any more. It can come in the middle of anything else, so borrow with `try_borrow` only.
+    fn end(&self, _: &View) {}
+
     fn typed(&self, _: &Rc<View>, _: &MainWindow, _: &str) {}
 
     /// A command of the key map. `false` when it has no place here.
@@ -101,9 +106,9 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
         Screen::Start | Screen::Look => Rc::new(crate::view::first::Setup::default()),
         Screen::Keys => Rc::new(keys::Keys),
         Screen::Scripts => Rc::new(scripts::Scripts),
-        Screen::Editor => Rc::new(editor::Editor),
-        Screen::Compare => Rc::new(compare::Compare),
-        Screen::Qr => Rc::new(qr::Qr),
+        Screen::Editor => Rc::new(editor::NoClip),
+        Screen::Compare => Rc::new(compare::ComparePage::default()),
+        Screen::Qr => Rc::new(qr::QrPage::default()),
         Screen::Status => Rc::new(status::Status::default()),
         Screen::Sync => Rc::new(sync::Sync),
         Screen::Transfer => Rc::new(transfer::Transfer),

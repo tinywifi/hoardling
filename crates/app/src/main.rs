@@ -6,6 +6,7 @@ use hoardling::data_folder::{HISTORY, told};
 use hoardling::health::OpenFolder;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
+use hoardling::screens::editor;
 use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, first_or_sent, open_history};
 use hoardling::view::{self, Gate, View};
@@ -165,6 +166,7 @@ fn start(
     let view = View::new(dir, opened.store, loaded, platform, view::post)
         .map_err(|e| format!("Hoardling cannot start: {e}"))?;
     view.on_start(open_folder, opened.recovered_from, began);
+    editor::sweep(&view);
     view.install();
     if first {
         view.first_start();

@@ -32,7 +32,9 @@ use windows::core::{PCWSTR, w};
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
 use super::wake::Callback;
-use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, tell_private, wait};
+use crate::clipboard::{
+    NoData, NotSaved, Raised, Taken, assemble, tell_private, too_much_text, wait,
+};
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
 
@@ -395,6 +397,30 @@ pub(super) fn find(
             number: sequence.into(),
         };
         return assemble(taken, with, source, Vec::new());
+    }
+    Ok(None)
+}
+
+/// See `Clipboard::text`.
+pub fn text(most: usize) -> Result<Option<String>, Error> {
+    // Two bytes for every letter, and most letters are one byte for us.
+    let limit = most.saturating_mul(2);
+    for _ in 0..NEWER_COPIES {
+        let sequence = sequence();
+        // SAFETY: plain query.
+        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_err() {
+            return Ok(None);
+        }
+        let read = move |_: &AtomicBool| bytes_of(CF_UNICODETEXT, limit);
+        return match with_copy(sequence, read, || None)? {
+            None => continue,
+            Some(Ok(data)) => match convert::utf16_text(&data) {
+                text if text.len() > most => Err(too_much_text()),
+                text => Ok(Some(text)),
+            },
+            Some(Err(NoData::Missing)) => Ok(None),
+            Some(Err(NoData::TooLarge(_))) => Err(too_much_text()),
+        };
     }
     Ok(None)
 }

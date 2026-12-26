@@ -569,6 +569,26 @@ fn formats_that_are_never_read_are_not_written_either() {
 }
 
 #[test]
+fn a_field_of_ours_gets_our_own_and_private_texts() {
+    let _turn = serial();
+    clipboard::write(&[text_format("line\r\nours")]).unwrap();
+    assert!(read().unwrap().is_none());
+    assert_eq!(
+        clipboard::text(10).unwrap().as_deref(),
+        Some("line\r\nours")
+    );
+    let marker = format_id("ExcludeClipboardContentFromMonitorProcessing");
+    raw_set(&[
+        (CF_UNICODETEXT, utf16z("secret")),
+        (marker, vec![1, 0, 0, 0]),
+    ]);
+    assert_eq!(clipboard::text(6).unwrap().as_deref(), Some("secret"));
+    assert!(clipboard::text(3).is_err());
+    raw_set(&[(marker, vec![1, 0, 0, 0])]);
+    assert_eq!(clipboard::text(10).unwrap(), None);
+}
+
+#[test]
 fn private_marker_is_skipped() {
     let _turn = serial();
     let secret = (CF_UNICODETEXT, utf16z("secret"));

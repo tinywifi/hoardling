@@ -1,6 +1,7 @@
 //! The commands that work, whoever asks for them: a key, the command list, a click, a hotkey or the
 //! command line.
 
+mod edit;
 mod status;
 pub(crate) mod text;
 mod window;
@@ -41,7 +42,12 @@ pub struct Command {
 }
 
 /// One line for each area.
-pub const LISTS: &[&[Command]] = &[window::COMMANDS, status::COMMANDS, text::COMMANDS];
+pub const LISTS: &[&[Command]] = &[
+    window::COMMANDS,
+    status::COMMANDS,
+    text::COMMANDS,
+    edit::COMMANDS,
+];
 
 pub fn find(id: &str) -> Option<&'static Command> {
     let (id, _) = split(id);

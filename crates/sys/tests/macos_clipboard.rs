@@ -383,6 +383,26 @@ fn own_write_is_ignored() {
 }
 
 #[test]
+fn a_field_of_ours_gets_our_own_and_private_texts() {
+    let _guard = lock();
+    clipboard::write(&[Format {
+        name: "text/plain".to_string(),
+        data: b"ours".to_vec(),
+    }])
+    .expect("write");
+    assert_eq!(read().expect("read"), None);
+    assert_eq!(clipboard::text(4).expect("text").as_deref(), Some("ours"));
+    copy_elsewhere(&[&[
+        ("public.utf8-plain-text", b"secret"),
+        ("org.nspasteboard.ConcealedType", b""),
+    ]]);
+    assert_eq!(clipboard::text(6).expect("text").as_deref(), Some("secret"));
+    assert!(clipboard::text(5).is_err());
+    copy_elsewhere(&[&[("public.png", b"no text")]]);
+    assert_eq!(clipboard::text(10).expect("text"), None);
+}
+
+#[test]
 fn own_copy_is_known_from_a_private_one() {
     let _guard = lock();
     let text = Format {

@@ -192,6 +192,10 @@ pub trait Clipboard: Send {
     ) -> Result<Option<Copied>, Error> {
         self.read(want, with)
     }
+    /// The plain text that is there, for a field of ours that somebody pastes into. Unlike `read` it
+    /// also gives what we wrote ourselves and what is marked private. `None` when there is no text. One
+    /// of more than `most` bytes is an error.
+    fn text(&self, most: usize) -> Result<Option<String>, Error>;
     /// Whether the program that copies may still be about to put more there, so that it is better
     /// to wait a moment before reading. In doubt it says yes.
     fn may_be_unfinished(&self) -> bool {

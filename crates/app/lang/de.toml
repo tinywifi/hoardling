@@ -1628,7 +1628,17 @@ keep = "Abbrechen"
 keep-text = "Öffnet nichts und schreibt keine Datei."
 open = "In {program} öffnen"
 open-text = "Schreibt den Text in eine Datei, die jeder mit Zugriff darauf lesen kann, bis Sie das Bearbeiten beenden."
+no-clip = "Hier ist kein Clip geöffnet. Wählen Sie einen in der Liste, um ihn zu bearbeiten."
+other-program = "einem anderen Programm"
+undo = "Rückgängig machen"
+undo-text = "Nimmt die letzte Änderung am Text zurück."
 not-saved = "Der geänderte Text ist noch nicht gespeichert, und Hoardling behält ihn nur bis zum Beenden. Bearbeiten Sie den Clip noch einmal, um ihn zu speichern."
+
+[say.editor.key]
+find = "suchen"
+undo = "rückgängig"
+next = "nächste Stelle"
+previous = "vorherige Stelle"
 
 [say.compare]
 lines = "Zeilen beider Clips"
@@ -1643,6 +1653,10 @@ removed = "Entfernt: {text}"
 added = "Hinzugefügt: {text}"
 changed = "Geändert: {old}. Jetzt: {new}"
 cut = "{text}, gekürzt"
+
+[say.compare.key]
+next = "nächste Änderung"
+previous = "vorherige Änderung"
 
 [say.qr]
 code = "QR-Code"
@@ -1714,6 +1728,8 @@ not-utf8 = "Was Sie gespeichert haben, ist kein Text in UTF-8, deshalb wurde der
 not-png = "Was Sie gespeichert haben, ist kein PNG-Bild, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als PNG. Ihre Datei liegt noch hier: {path}"
 too-large = "Was Sie gespeichert haben, ist größer als die maximale Clipgröße, deshalb wurde der Clip nicht geändert. Verkleinern Sie es und speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
 not-stored = "Was Sie gespeichert haben, konnte nicht übernommen werden, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
+given-up = "Im anderen Programm wurde einen Tag lang nichts gespeichert, deshalb übernimmt Hoardling nicht mehr, was Sie dort speichern. Öffnen Sie den Clip noch einmal darin, um weiterzumachen."
+elevated = "Hoardling läuft als Administrator und öffnet kein anderes Programm zum Bearbeiten. Bearbeiten Sie den Clip hier, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
 
 [say.external.left]
 one = "Eine Datei vom Bearbeiten in einem anderen Programm enthält Änderungen, die dem Clip fehlen, und wurde deshalb nicht gelöscht. Sie liegt hier: {files}"

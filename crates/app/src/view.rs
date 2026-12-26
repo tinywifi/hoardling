@@ -205,7 +205,7 @@ pub struct Gate {
     /// Whether the command line may do more than open the window.
     pub control_on: AtomicBool,
     /// Hoardling is about to end, whoever asked for it.
-    ending: AtomicBool,
+    pub(crate) ending: AtomicBool,
 }
 
 /// Connects the window, the worker and the system. It belongs to the UI thread, and nothing in
@@ -1600,9 +1600,11 @@ impl View {
             // run in their order.
             self.later(|view| {
                 view.arrive();
+                view.end_pages();
                 view.clipboard.stop(false);
             });
         } else {
+            self.end_pages();
             self.clipboard.stop(false);
         }
         Timer::single_shot(QUIT_WAIT, || {
@@ -1611,10 +1613,21 @@ impl View {
         });
     }
 
+    /// What they have not saved by now goes to the worker before it stops.
+    fn end_pages(&self) {
+        let (page, kept) = (self.page.try_borrow(), self.kept.try_borrow());
+        let page = page.iter().flat_map(|page| page.iter());
+        for open in page.chain(kept.iter().flat_map(|kept| kept.iter())) {
+            open.page.end(self);
+        }
+    }
+
     /// `quit` for the end of the session, when the event loop does not go on and the system waits
-    /// for this to return. It can come in the middle of anything else here, so it borrows nothing.
+    /// for this to return. It can come in the middle of anything else here, so it borrows nothing that
+    /// can be in use.
     pub fn finish(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
+        self.end_pages();
         self.clipboard.stop(true);
         let mut ended = self.ended.recv_timeout(FINISH_WAIT);
         if ended.is_err() {
@@ -1790,6 +1803,7 @@ impl View {
                 };
                 self.tell(&self.lang().say(said, &[]));
             }
+            Done::Then(call) => call(self),
             Done::NotRead(e) => {
                 self.heard(health::Event::ListenerFailed(match e {
                     Error::Busy => ListenerFault::ClipboardBusy,
@@ -2695,7 +2709,7 @@ fn selected(window: &MainWindow) -> usize {
     usize::try_from(window.get_selected()).unwrap_or(0)
 }
 
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     format!("{}.", text.trim_end_matches('.'))
 }
 

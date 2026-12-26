@@ -468,8 +468,6 @@ pub const TARGET_CHANGED: &str =
 
 pub const NO_PROGRAMS: &str = "Hoardling runs as administrator and does not start other programs. Quit it and start it without administrator rights to use them.";
 
-pub const NO_EDITOR: &str = "Hoardling runs as administrator and does not open an outside editor. Edit the clip here, or quit Hoardling and start it without administrator rights.";
-
 pub const ASK_ELEVATED_PASTE: &str =
     "This window belongs to a program that runs as administrator. Paste into it?";
 

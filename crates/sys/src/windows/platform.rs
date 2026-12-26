@@ -108,6 +108,10 @@ impl Clipboard for System {
         clipboard::read(want, with)
     }
 
+    fn text(&self, most: usize) -> Result<Option<String>, Error> {
+        clipboard::text(most)
+    }
+
     fn may_be_unfinished(&self) -> bool {
         clipboard::may_be_unfinished()
     }

@@ -7,6 +7,7 @@ pub mod commands;
 pub mod cues;
 pub mod data_folder;
 pub mod direction;
+pub mod draft;
 pub mod edit_view;
 pub mod external;
 pub mod features;

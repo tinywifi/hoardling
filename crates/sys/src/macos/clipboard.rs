@@ -3,7 +3,7 @@ use super::origin;
 use crate::clipboard::item_names::{self, MAX_ITEMS};
 use crate::clipboard::{
     NoData, NotSaved, Raised, Reads, Taken, assemble, read_within, reads_for_all, tell_private,
-    wait,
+    too_much_text, wait,
 };
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
@@ -170,6 +170,24 @@ pub(super) fn read_in_time(
         autoreleasepool(|_| read_pasteboard(want, with, unseen))
     };
     read_within(limit, want, read)
+}
+
+/// See `Clipboard::text`.
+pub fn text(most: usize) -> Result<Option<String>, Error> {
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::generalPasteboard();
+        let types = pb.types();
+        if !types.is_some_and(|types| types.iter().any(|ty| ty.to_string() == TEXT)) {
+            return Ok(None);
+        }
+        // Nothing comes back when macOS does not let us read.
+        let text = pb.stringForType(&NSString::from_str(TEXT));
+        let text = text.ok_or_else(access_denied)?.to_string();
+        if text.len() > most {
+            return Err(too_much_text());
+        }
+        Ok(Some(text))
+    })
 }
 
 /// Call from a worker thread for the same reasons as `read`. It gives `Error::Busy`

@@ -973,7 +973,17 @@ keep = "Cancel"
 keep-text = "Opens nothing and writes no file."
 open = "Open in {program}"
 open-text = "Writes the text to a file that anyone with access to it can read, until you finish editing."
+no-clip = "No clip is open here. Choose one in the list to edit it."
+other-program = "another program"
+undo = "Undo"
+undo-text = "Takes back the last change to the text."
 not-saved = "The text you changed is not saved yet, and Hoardling keeps it only until it quits. Edit the clip again to save it."
+
+[say.editor.key]
+find = "find"
+undo = "undo"
+next = "next place"
+previous = "previous place"
 
 [say.compare]
 lines = "Lines of both clips"
@@ -988,6 +998,10 @@ removed = "Removed: {text}"
 added = "Added: {text}"
 changed = "Changed: {old}. Now: {new}"
 cut = "{text}, shortened"
+
+[say.compare.key]
+next = "next change"
+previous = "previous change"
 
 [say.qr]
 code = "QR code"
@@ -1059,6 +1073,8 @@ not-utf8 = "What you saved is not UTF-8 text, so the clip was not changed. Save 
 not-png = "What you saved is not a PNG image, so the clip was not changed. Save it again as PNG. Your file is still here: {path}"
 too-large = "What you saved is larger than the maximum clip size, so the clip was not changed. Make it smaller and save it again. Your file is still here: {path}"
 not-stored = "What you saved could not be stored, so the clip was not changed. Save it again. Your file is still here: {path}"
+given-up = "Nothing was saved in the other program for a day, so Hoardling no longer takes over what you save there. Open the clip in it again to go on."
+elevated = "Hoardling runs as administrator and does not open an outside editor. Edit the clip here, or quit Hoardling and start it without administrator rights."
 
 [say.external.left]
 one = "A file from editing in another program holds changes that the clip does not have, so it was not deleted. It is here: {files}"

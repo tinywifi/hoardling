@@ -28,6 +28,7 @@ const MOST_UNSAVED: usize = 128 << 20;
 /// How often the worker looks whether the work on the closed history is done.
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 const NOT_OPEN: &str = "the history is not open";
+pub(crate) const GONE: &str = "That clip is no longer there.";
 /// For the log, since nobody can be told any more.
 pub const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
 
@@ -820,10 +821,7 @@ impl<F: Fn(Reply)> Worker<F> {
         let mut formats = match formats.and_then(|store| store.formats(id).map_err(text)) {
             Ok(formats) if !formats.is_empty() => formats,
             missing => {
-                let why = missing.map_or_else(
-                    |e| format!("Not pasted: {e}"),
-                    |_| "That clip is no longer there.".into(),
-                );
+                let why = missing.map_or_else(|e| format!("Not pasted: {e}"), |_| GONE.into());
                 (self.reply)(Reply::NotPasted(why, aim.at));
                 return Ok(());
             }
@@ -911,7 +909,7 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 }
 
-fn max_clip_bytes(settings: &Settings) -> u64 {
+pub(crate) fn max_clip_bytes(settings: &Settings) -> u64 {
     u64::from(settings.max_clip_mb) << 20
 }
 
