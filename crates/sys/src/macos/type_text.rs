@@ -67,7 +67,7 @@ pub(super) fn window_to_type_into(
     target: &Target,
 ) -> Result<CFRetained<CFType>, Error> {
     in_front(desktop, Some(target)).map_err(Error::Blocked)?;
-    focused_window(target.pid).ok_or_else(|| Error::Blocked(Blocked::NoTarget))
+    focused_window(target.pid).ok_or(Error::Blocked(Blocked::NoTarget))
 }
 
 struct Keyboard {
