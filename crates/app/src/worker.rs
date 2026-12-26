@@ -453,6 +453,7 @@ impl<F: Fn(Reply)> Worker<F> {
             || self.unsaved.is_empty()
                 && self.unwanted.is_empty()
                 && self.returned.is_empty()
+                && self.pasted.is_empty()
                 && self.fresh.iter().all(is_old);
         if self.at_work.is_none() && is_at_rest {
             return held.pop_front().map(|(job, _)| job);

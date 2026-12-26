@@ -216,6 +216,26 @@ fn a_wipe_waits_for_another_program_and_spares_a_newer_copy() {
 }
 
 #[test]
+fn a_backup_waits_until_a_pasted_clip_is_wiped() {
+    let (app, _dir, path) = app_on_file(&["one"], in_place());
+    run(&app, "wipe-after-paste");
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    paste(&app);
+    app.wait();
+    let (tell, told) = mpsc::channel();
+    let count = Job::Read(Box::new(move |store| {
+        tell.send(store.map(|store| store.clips().unwrap()))
+            .unwrap();
+        Box::new(|_| {})
+    }));
+    app.view.send(Job::Settled(Box::new(count)));
+    assert!(told.recv_timeout(Duration::from_millis(500)).is_err());
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(told.recv_timeout(PATIENCE), Ok(Some(0)));
+}
+
+#[test]
 fn a_clip_pasted_right_before_the_end_is_wiped() {
     let (app, _dir, path) = app_on_file(&["one"], in_place());
     run(&app, "wipe-after-paste");
