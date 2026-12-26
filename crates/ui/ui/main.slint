@@ -1,8 +1,8 @@
 import { Palette } from "std-widgets.slint";
 import { Theme, LookName } from "theme.slint";
-import { Clips, ClipRow, KeyHint, PreviewData, PreviewKind, Span, WrappedCode } from "clips.slint";
+import { Clips, ClipRow, KeyHint, KeysGoTo, PreviewData, PreviewKind, Span, WrappedCode } from "clips.slint";
 import { SheetPage } from "sheet.slint";
-import { MenuPage } from "menu.slint";
+import { Menu, MenuPage } from "menu.slint";
 import { WorkbenchPage } from "workbench.slint";
 import { GlidePage } from "glide.slint";
 import { StillPage } from "still.slint";
@@ -30,6 +30,7 @@ import { UnlockScreen } from "unlock.slint";
 export { Palette, Theme, LookName, Clips, ClipRow, KeyHint, PreviewData, PreviewKind, Span, WrappedCode }
 export { FileColours } from "theme.slint";
 export { KeysGoTo, Place, PreviewFile } from "clips.slint";
+export { Menu } from "menu.slint";
 export { SlipLine } from "marks.slint";
 export { Keys } from "parts.slint";
 export { Describe, Help } from "describe.slint";
@@ -133,10 +134,12 @@ component Gear inherits Rectangle {
 
 component KeyHelp inherits Described {
     in property <KeyHint> hint;
+    in property <bool> leads;
+    out property <length> words: both.preferred-width;
 
     help: { label: root.hint.label, description: root.hint.description };
 
-    HorizontalLayout {
+    both := HorizontalLayout {
         spacing: 5px;
 
         QuietLabel {
@@ -146,9 +149,22 @@ component KeyHelp inherits Described {
 
         QuietLabel {
             text: root.hint.action;
+            color: root.leads && root.pointed ? Theme.text : Theme.quiet;
             accessible-description: root.hint.description;
         }
     }
+}
+
+// The way back for a person who has only a mouse.
+component KeyButton inherits KeyHelp {
+    min-width: root.words;
+    leads: true;
+    clicked => { Clips.command(root.hint.id); }
+
+    accessible-role: button;
+    accessible-label: root.hint.action;
+    accessible-description: root.hint.description;
+    accessible-action-default => { Clips.command(root.hint.id); }
 }
 
 export component MainWindow inherits Window {
@@ -185,17 +201,7 @@ export component MainWindow inherits Window {
     // Every key press comes here first. True means that it is dealt with, false leaves it to the
     // search field. The window has no keys of its own.
     callback key(text: string, modifiers: KeyboardModifiers, repeated: bool) -> bool;
-    callback search(query: string);
-    callback chosen <=> Clips.chosen;
-    callback removed <=> Clips.removed;
-    // A person clicked a row or moved the selection, with Shift to stretch it and Control or Cmd to
-    // add to it. It also comes when the row stays the same, and never for a change by the app.
-    callback moved <=> Clips.moved;
-    // A button was pressed that stands for this command.
-    callback command <=> Clips.command;
     callback preview-resized();
-    // Breaks the lines of a preview of code. The app answers with cues::wrap_code.
-    pure callback wrap-code <=> Clips.wrap-code;
     callback dismissed();
 
     out property <bool> searching: input.has-focus;
@@ -204,15 +210,21 @@ export component MainWindow inherits Window {
     // Where a click elsewhere closes the window. On every other screen people look something up there.
     property <bool> brief: Frame.shown == Screen.clips || (Frame.shown == Screen.commands && !Frame.asked-by-screen);
     property <bool> searched: Frame.title.is-empty;
+    // The look has the whole window there, and only the search field is the window's. Every other page
+    // stands between the shared bar and footer.
+    property <bool> on-clips: Frame.shown == Screen.clips;
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
-    property <string> news: !root.status.is-empty ? root.status : root.has-selection ? Clips.label-of(root.rows[root.selected]) : Clips.nothing;
+    // The question is read with the sentence that asks it, and here the answer that has the focus.
+    property <string> news: Clips.question ? Clips.answers[max(0, Clips.answer)].action : !root.status.is-empty ? root.status : root.has-selection ? Clips.label-of(root.rows[root.selected]) : Clips.nothing;
 
     title: "Hoardling";
-    preferred-width: Theme.look == LookName.menu ? 380px : Theme.look == LookName.workbench ? 860px : Theme.look == LookName.glide ? 680px : Theme.look == LookName.still ? 492px : Theme.look == LookName.inset ? 380px : 720px;
-    preferred-height: Theme.look == LookName.menu ? 460px : Theme.look == LookName.workbench ? 528px : Theme.look == LookName.glide ? 580px : Theme.look == LookName.still ? 426px : Theme.look == LookName.inset ? 368px : 440px;
-    min-width: Theme.look == LookName.menu || Theme.look == LookName.inset ? 380px : Theme.look == LookName.workbench ? 640px : 480px;
-    min-height: 260px;
+    // These are also in opening.rs.
+    preferred-width: (Theme.look == LookName.sheet ? 832px : Theme.look == LookName.workbench ? 860px : Theme.look == LookName.glide ? 680px : Theme.look == LookName.still ? 492px : 380px) * Theme.scale;
+    preferred-height: (Theme.look == LookName.sheet ? 520px : Theme.look == LookName.menu ? 460px : Theme.look == LookName.workbench ? 528px : Theme.look == LookName.glide ? 580px : Theme.look == LookName.still ? 426px : 368px) * Theme.scale;
+    min-width: (Theme.look == LookName.menu || Theme.look == LookName.inset ? 380px : Theme.look == LookName.workbench ? 640px : 480px) * Theme.scale + (Theme.look == LookName.menu ? Menu.panel-width : 0px);
+    // The menu of an empty history is one sentence high.
+    min-height: (Theme.look == LookName.menu && root.rows.length == 0 ? 120px : Theme.look == LookName.still ? 346px : Theme.look == LookName.inset ? 275px : 260px) * Theme.scale;
     no-frame: true;
     resize-border-width: 5px;
     background: Theme.surface;
@@ -245,6 +257,8 @@ export component MainWindow inherits Window {
     // Like the texts of the preview, in a hidden window.
     changed news => { }
     changed selected => { root.show-selection(); }
+    property <bool> composing: !input.preedit-text.is-empty;
+    changed composing => { Clips.composing = root.composing; }
     property <bool> wants-preview: Clips.wants-preview;
     changed wants-preview => { root.preview-resized(); }
     changed preview-width => { root.preview-resized(); }
@@ -262,6 +276,16 @@ export component MainWindow inherits Window {
 
     // Does the commands that belong to the window, by their id. False leaves one to the app.
     public function run(command: string) -> bool {
+        if Clips.question || (root.held-down && command == "preview") {
+            return true;
+        }
+        if Clips.handle(command) {
+            return true;
+        }
+        if command == "places" || command == "actions" {
+            Clips.go-to(command == "places" ? KeysGoTo.places : KeysGoTo.actions);
+            return true;
+        }
         if command == "up" {
             return root.move(-1, false);
         }
@@ -308,7 +332,7 @@ export component MainWindow inherits Window {
         }
         if command == "paste" || command == "paste-plain" {
             if root.has-selection {
-                root.chosen(root.selected, command == "paste-plain");
+                Clips.chosen(root.selected, command == "paste-plain");
             }
             return true;
         }
@@ -317,28 +341,27 @@ export component MainWindow inherits Window {
             let index = Clips.first-row + number - 1;
             if index <= Clips.last-row && index < root.rows.length {
                 Clips.pick(index, { shift: false });
-                root.chosen(index, false);
+                Clips.chosen(index, false);
             }
             return true;
         }
         if command == "delete" {
             if root.has-selection {
                 Clips.follow = true;
-                root.removed(root.selected);
+                Clips.removed(root.selected);
                 // Often neither the rows nor the number of the selected one have changed.
                 root.show-selection();
             }
             return true;
         }
         if command == "clear" {
-            if root.query.is-empty {
+            if Clips.picked.length > 1 {
+                Clips.pick(root.selected, { shift: false });
+            } else if root.query.is-empty {
                 root.dismissed();
             } else {
-                root.query = "";
                 input.focus();
-                Clips.follow = true;
-                Clips.drop-status();
-                root.search("");
+                Clips.empty-search();
             }
             return true;
         }
@@ -376,7 +399,7 @@ export component MainWindow inherits Window {
             Clips.kept-news = root.news;
             Clips.typing = true;
         }
-        root.search(root.query);
+        Clips.search(root.query);
     }
 
     pure function number-in(command: string) -> int {
@@ -392,10 +415,14 @@ export component MainWindow inherits Window {
     function move(by: int, extend: bool) -> bool {
         Clips.drop-status();
         if root.rows.length > 0 {
-            root.selected = (root.selected + (Clips.newest-at-bottom ? -by : by)).clamp(0, root.rows.length - 1);
+            let to = (root.selected + (Clips.newest-at-bottom ? -by : by)).clamp(0, root.rows.length - 1);
             Clips.follow = true;
-            root.show-selection();
-            root.moved(root.selected, { shift: extend });
+            // A new selection shows itself.
+            if to == root.selected {
+                root.show-selection();
+            }
+            root.selected = to;
+            Clips.moved(root.selected, { shift: extend });
         }
         return true;
     }
@@ -409,6 +436,11 @@ export component MainWindow inherits Window {
     }
 
     function handle(event: KeyEvent) -> EventResult {
+        // Until a question is answered, the app looks at every key and nothing else gets one.
+        if Clips.question && root.on-clips {
+            root.take(event);
+            return accept;
+        }
         // An input method still needs the keys while it composes a word.
         if !input.preedit-text.is-empty {
             return reject;
@@ -461,57 +493,63 @@ export component MainWindow inherits Window {
         key-pressed(event) => { return !root.focused && root.take(event) ? accept : reject; }
 
         Rectangle {
-            property <bool> below: Frame.shown == Screen.clips && Clips.search-bottom;
-            search-bar := Rectangle {
-                height: Frame.shown == Screen.clips ? Clips.search-height : 48px;
-                y: parent.below ? parent.height - self.height : 0px;
+            // Behind the look, so that any place in it that does nothing else moves the window.
+            WindowMoveArea { enabled: root.on-clips; }
 
-                WindowMoveArea { }
+            if !Clips.away: Rectangle {
+                visible: root.on-clips;
+
+                if Theme.look == LookName.sheet: SheetPage { }
+                if Theme.look == LookName.menu: MenuPage { }
+                if Theme.look == LookName.workbench: WorkbenchPage { }
+                if Theme.look == LookName.glide: GlidePage { }
+                if Theme.look == LookName.still: StillPage { }
+                if Theme.look == LookName.inset: InsetPage { }
+            }
+
+            search-bar := Rectangle {
+                height: root.on-clips ? Clips.search-height : 48px;
+                y: root.on-clips && Clips.search-bottom ? parent.height - self.height : 0px;
+
+                property <length> left: root.on-clips ? Clips.search-left : Theme.edge;
+                property <length> right: root.on-clips ? self.width - Clips.search-right : corner.x - 4px - Theme.gap;
+                property <length> letters: !root.on-clips ? 15px : Theme.look == LookName.glide ? 21px * Theme.scale : Theme.look == LookName.still ? 15px * Theme.scale : Theme.look == LookName.workbench ? Theme.body + 1px : Theme.body;
+
+                WindowMoveArea { enabled: !root.on-clips; }
 
                 Magnifier {
-                    x: Clips.search-left - 10px - self.width;
-                    visible: root.searched;
-                }
-
-                count := Described {
-                    x: corner.x - 4px - self.width;
-                    width: number.preferred-width;
-                    visible: !root.count.is-empty && Frame.shown == Screen.clips;
-                    names-itself: true;
-                    help: {
-                        label: root.count,
-                        description: root.query.is-empty ? @tr("How many clips there are") : @tr("How many clips match, and how many there are"),
-                    };
-
-                    number := QuietLabel {
-                        text: root.count;
-                        accessible-description: count.help.description;
-                    }
+                    x: parent.left - 10px - self.width;
+                    visible: root.searched && !root.on-clips;
                 }
 
                 hint := QuietLabel {
-                    x: Clips.search-left;
-                    text: Frame.hint.is-empty ? @tr("Search") : Frame.hint;
-                    font-size: 15px;
-                    visible: root.searched && root.query.is-empty && input.preedit-text.is-empty;
+                    // Keeps the cursor off its first letter.
+                    x: parent.left + (root.on-clips ? 5px : 0px);
+                    width: max(0px, parent.right - self.x);
+                    text: !Frame.hint.is-empty ? Frame.hint : Theme.look != LookName.still || !root.on-clips ? @tr("Search")
+                        : Clips.place == "kept" ? @tr("Search kept clips") : Clips.total.is-empty || Clips.total == "0" ? @tr("Search") : @tr("Search {} clips", Clips.total);
+                    font-size: parent.letters;
+                    // Inset has a shorter one for a narrow strip.
+                    visible: root.searched && root.query.is-empty && input.preedit-text.is-empty && !(root.on-clips && Theme.look == LookName.inset);
                     accessible-role: none;
                 }
 
                 // It stays where a screen has a title, since it has to hold the focus during a change.
                 // Without this around it no field would hear that the focus is gone.
                 Described {
-                    // Keeps the cursor off the first letter of the hint.
-                    x: Clips.search-left - (hint.visible ? 4px : 0px);
-                    width: count.x - Clips.search-right - self.x;
+                    x: search-bar.left - (!root.on-clips && hint.visible ? 4px : 0px);
+                    width: max(0px, search-bar.right - self.x);
                     describes-itself: true;
                     focused: input.has-focus;
 
                     input := TextInput {
                         text <=> root.query;
                         color: Theme.text;
-                        font-size: 15px;
-                        read-only: !root.searched;
-                        text-cursor-width: root.searched ? 2px : 0px;
+                        font-size: search-bar.letters;
+                        property <bool> asked: root.on-clips && Clips.question;
+                        read-only: !root.searched || self.asked;
+                        // Also gone while the arrow keys move somewhere else.
+                        text-cursor-width: !root.searched || self.asked || (root.on-clips && Clips.keys-go-to != KeysGoTo.clips) ? 0px : 2px;
                         selection-background-color: Theme.accent;
                         selection-foreground-color: Theme.on-accent;
                         vertical-alignment: center;
@@ -524,7 +562,7 @@ export component MainWindow inherits Window {
 
                 if Frame.shown == Screen.groups && Groups.step != GroupStep.pick: TouchArea {
                     x: Theme.edge;
-                    width: count.x - Clips.search-right - self.x;
+                    width: search-bar.right - self.x;
                     mouse-cursor: text;
                     clicked => { Groups.left(); }
                 }
@@ -533,13 +571,14 @@ export component MainWindow inherits Window {
 
                 if !root.searched: title := Label {
                     x: Theme.edge;
-                    width: count.x - Clips.search-right - self.x;
+                    width: search-bar.right - self.x;
                     text: Frame.title;
                     font-size: 15px;
                     accessible-live-region: polite;
                 }
 
                 corner := Described {
+                    visible: !root.on-clips;
                     x: parent.width - 2 * Theme.gap - teeth.width - teeth.x;
                     width: 32px;
                     height: 32px;
@@ -548,20 +587,20 @@ export component MainWindow inherits Window {
                         description: root.settings.description + (root.settings.key.is-empty ? "" : " " + root.settings.key),
                     };
                     focused: gear.has-focus;
-                    clicked => { root.command("settings"); }
+                    clicked => { Clips.command("settings"); }
 
                     gear := FocusScope {
                         focus-on-click: false;
                         accessible-role: button;
                         accessible-label: root.settings.label;
                         accessible-description: corner.help.description;
-                        accessible-action-default => { root.command("settings"); }
+                        accessible-action-default => { Clips.command("settings"); }
                         key-pressed(event) => {
                             let held = event.modifiers;
                             let alone = !held.control && !held.alt && !held.shift && !held.meta;
                             if alone && (event.text == Key.Return || event.text == Key.Space) {
                                 if !event.repeat {
-                                    root.command("settings");
+                                    Clips.command("settings");
                                 }
                                 return accept;
                             }
@@ -584,8 +623,8 @@ export component MainWindow inherits Window {
                 }
             }
 
-            VerticalLayout {
-                y: parent.below ? 0px : search-bar.height;
+            if !root.on-clips: VerticalLayout {
+                y: search-bar.height;
                 height: parent.height - search-bar.height;
                 width: parent.width;
                 Rectangle {
@@ -595,25 +634,6 @@ export component MainWindow inherits Window {
 
                 Rectangle {
                     vertical-stretch: 1;
-
-                    if Theme.look == LookName.sheet: SheetPage {
-                        visible: Frame.shown == Screen.clips;
-                    }
-                    if Theme.look == LookName.menu: MenuPage {
-                        visible: Frame.shown == Screen.clips;
-                    }
-                    if Theme.look == LookName.workbench: WorkbenchPage {
-                        visible: Frame.shown == Screen.clips;
-                    }
-                    if Theme.look == LookName.glide: GlidePage {
-                        visible: Frame.shown == Screen.clips;
-                    }
-                    if Theme.look == LookName.still: StillPage {
-                        visible: Frame.shown == Screen.clips;
-                    }
-                    if Theme.look == LookName.inset: InsetPage {
-                        visible: Frame.shown == Screen.clips;
-                    }
 
                     if Frame.shown != Screen.clips: Calm {
                         page: Frame.turn;
@@ -715,9 +735,12 @@ export component MainWindow inherits Window {
                     background: Theme.line;
                 }
 
-                Rectangle {
+                footer := Rectangle {
                     min-height: 32px;
                     vertical-stretch: 0;
+
+                    // Without room for all of them this one stays, and it stays beside a notice.
+                    property <KeyHint> back: root.keys[root.keys.length - 1];
 
                     WindowMoveArea { }
 
@@ -725,25 +748,43 @@ export component MainWindow inherits Window {
                         padding-left: Theme.edge;
                         padding-right: 2 * Theme.gap;
 
-                        if !root.notice.is-empty: Label {
-                            text: root.notice;
-                            font-size: Theme.small;
-                            wrap: word-wrap;
-                            accessible-live-region: polite;
+                        if !root.notice.is-empty: HorizontalLayout {
+                            padding-right: 2 * Theme.gap;
+                            horizontal-stretch: 1;
+
+                            Label {
+                                text: root.notice;
+                                font-size: Theme.small;
+                                wrap: word-wrap;
+                                accessible-live-region: polite;
+                            }
                         }
 
                         if root.notice.is-empty: room := Rectangle {
-                            HorizontalLayout {
+                            horizontal-stretch: 0;
+                            min-width: 0px;
+                            preferred-width: hints.preferred-width;
+
+                            hints := HorizontalLayout {
                                 x: 0;
                                 width: self.preferred-width;
                                 spacing: 2 * Theme.gap;
 
-                                for shown in root.keys: KeyHelp {
-                                    hint: shown;
-                                    visible: self.x + self.width <= room.width;
+                                for shown in root.keys: HorizontalLayout {
+                                    visible: self.x + self.width + (footer.back.id == "clear" ? 2 * Theme.gap : 0px) <= room.width;
+
+                                    if shown.id != "clear": KeyHelp {
+                                        hint: shown;
+                                    }
                                 }
                             }
                         }
+
+                        if footer.back.id == "clear": KeyButton {
+                            hint: footer.back;
+                        }
+
+                        if root.notice.is-empty: Rectangle { }
                     }
                 }
             }
@@ -760,7 +801,7 @@ export component MainWindow inherits Window {
         accessible-role: text;
         // A hidden window has no focus. It would report every row that the app clears. The screens speak
         // for themselves.
-        accessible-label: !root.focused || Frame.shown != Screen.clips ? "" : Clips.typing && root.rows.length > 0 ? Clips.kept-news : root.news;
+        accessible-label: !root.focused || !root.on-clips ? "" : Clips.typing && root.rows.length > 0 ? Clips.kept-news : root.news;
         accessible-live-region: polite;
     }
 

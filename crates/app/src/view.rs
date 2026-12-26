@@ -4,6 +4,7 @@ use crate::commands::{self, Here};
 use crate::cues;
 use crate::direction::is_rtl;
 use crate::groups_view::{self, Groups, Pick, Target};
+use crate::hands;
 use crate::health::{self, Health, HotkeyFault, NotSaved, Unlogged};
 use crate::help;
 use crate::hotkeys::Press;
@@ -22,6 +23,7 @@ use crate::screens::commands::Choice;
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
+use crate::shape;
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
@@ -35,7 +37,7 @@ use hoardling_sys::{
     utc_offset_minutes, wake,
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
-use slint::platform::Key;
+use slint::platform::{Key, WindowEvent};
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelRc, PhysicalSize,
     PlatformError, SharedString, Timer, TimerMode, VecModel,
@@ -258,6 +260,8 @@ pub struct View {
     /// The moves and the paste since the search began. They are meant for its rows, not for the
     /// ones that happen to be there still.
     waiting: RefCell<Vec<SharedString>>,
+    /// What would move the rows while a hand is on them, such as a new clip.
+    held_back: RefCell<Vec<Call>>,
     /// The key that is on its way through the window.
     pressed: RefCell<Option<Pressed>>,
     /// The person has clicked a row since the search began, so the keys are for the rows they see.
@@ -375,6 +379,7 @@ impl View {
             ticket: Cell::default(),
             search: Cell::default(),
             waiting: RefCell::default(),
+            held_back: RefCell::default(),
             pressed: RefCell::default(),
             clicked: Cell::default(),
             saying: Timer::default(),
@@ -469,7 +474,15 @@ impl View {
             }));
         }
         if let Some(window) = &*self.window.borrow() {
+            let look = window.global::<Theme>().get_look();
+            if settings.look != old.look {
+                shape::fold(window);
+                window.global::<Clips>().invoke_forget();
+            }
             dress(window, &settings);
+            if settings.look != old.look {
+                shape::change_look(window, look);
+            }
         }
         if let Some(window) = self.window() {
             self.show_keys(&window);
@@ -753,6 +766,7 @@ impl View {
         let window = self.window.borrow().as_ref().map(MainWindow::clone_strong);
         if let Some(window) = window {
             if !window.window().is_visible() {
+                window.global::<Clips>().set_away(false);
                 window.set_loading(true);
                 window.set_notice(self.notice.take().into());
             }
@@ -766,7 +780,8 @@ impl View {
         let window = MainWindow::new()?;
         dress(&window, &self.loaded.borrow().settings);
         // Without an answer a preview of code stays empty.
-        window.on_wrap_code(cues::wrap_code);
+        window.global::<Clips>().on_wrap_code(cues::wrap_code);
+        window.global::<Clips>().on_backwards(shape::backwards);
         if let Some(size) = self.size.get() {
             window.window().set_size(size);
         }
@@ -782,24 +797,38 @@ impl View {
             view.is_some_and(|view| view.on_key(&text, &held, repeated))
         });
         let view = with.clone();
-        window.on_search(move |_| view(&|view| view.on_search()));
+        window
+            .global::<Clips>()
+            .on_search(move |_| view(&|view| view.on_search()));
         let view = with.clone();
-        window.on_moved(move |index, held| view(&|view| view.on_moved(index, &held)));
+        window
+            .global::<Clips>()
+            .on_moved(move |index, held| view(&|view| view.on_moved(index, &held)));
         let view = with.clone();
-        let clips = window.global::<Clips>();
-        clips.on_visit(move |id| view(&|view| view.visit(&id)));
+        window
+            .global::<Clips>()
+            .on_visit(move |id| view(&|view| view.visit(&id)));
         let view = with.clone();
         window.on_preview_resized(move || view(&|view| view.on_resized()));
         let view = with.clone();
-        window.on_chosen(move |index, plain| view(&|view| view.on_chosen(index, plain)));
+        window
+            .global::<Clips>()
+            .on_chosen(move |index, plain| view(&|view| view.on_chosen(index, plain)));
         let view = with.clone();
-        window.on_removed(move |index| view(&|view| view.on_removed(index)));
+        window
+            .global::<Clips>()
+            .on_removed(move |index| view(&|view| view.on_removed(index)));
         let view = with.clone();
-        window.on_command(move |id| {
-            view(&|view| {
-                view.run(&id, false);
+        window.global::<Clips>().on_command(move |id| {
+            view(&|view| match view.page() {
+                Some(_) if id == "clear" => view.press_escape(),
+                _ => drop(view.run(&id, false)),
             });
         });
+        let view = with.clone();
+        window
+            .global::<Clips>()
+            .on_released(move || view(&|view| view.let_rows_move()));
         let view = with.clone();
         window.on_dismissed(move || view(&|view| view.close()));
         keys::listen(self, window.window());
@@ -816,8 +845,9 @@ impl View {
         let Some(window) = self.window() else {
             return;
         };
-        self.size.set(Some(window.window().size()));
+        self.size.set(Some(shape::fold(&window)));
         let _ = window.hide();
+        window.global::<Clips>().invoke_forget();
         self.forget_press();
         if let Some(page) = self.page() {
             page.hide(self, &window);
@@ -844,6 +874,10 @@ impl View {
         self.anchor.take();
         self.previewed.take();
         self.waiting.take();
+        // A sentence among it is told when the window opens again.
+        if !self.held_back.borrow().is_empty() {
+            self.later(|view| view.let_rows_move());
+        }
         self.searched.take();
         self.way_back.take();
         window.global::<Describe>().invoke_forget();
@@ -854,6 +888,12 @@ impl View {
             self.going.replace(Some(Going::to(Screen::Clips, "")));
             self.later(|view| view.arrive());
         }
+        self.later(|view| {
+            let window = view.window.borrow().as_ref().map(MainWindow::clone_strong);
+            if let Some(window) = window.filter(|_| !view.is_open()) {
+                shape::let_go(&window);
+            }
+        });
         self.platform.give_way();
         if self.permission.get() == Permission::AskNext {
             self.permission.set(Permission::Asked);
@@ -1297,6 +1337,10 @@ impl View {
     /// Says one sentence in the footer, now or when the window opens the next time.
     pub fn tell(&self, text: &str) {
         match self.window() {
+            Some(window) if self.is_held(&window) => {
+                let text = text.to_string();
+                self.hold_back(Box::new(move |view| view.tell(&text)));
+            }
             Some(window) => window.set_notice(text.into()),
             None => {
                 let mut notice = self.notice.borrow_mut();
@@ -1318,15 +1362,46 @@ impl View {
             left.split_whitespace().collect::<Vec<_>>().join(" ")
         };
         if let Some(window) = self.window() {
+            if self.is_held(&window) {
+                let text = text.to_string();
+                return self.hold_back(Box::new(move |view| view.take_back(&text)));
+            }
             window.set_notice(without(&window.get_notice()).into());
         }
         let left = without(&self.notice.borrow());
         self.notice.replace(left);
     }
 
+    /// The digits at the rows, or the button of the mouse on one of them, are for the clips that the
+    /// person sees there.
+    fn is_held(&self, window: &MainWindow) -> bool {
+        self.page().is_none() && window.global::<Clips>().get_held()
+    }
+
+    fn hold_back(&self, call: Call) {
+        self.held_back.borrow_mut().push(call);
+    }
+
+    fn let_rows_move(self: &Rc<Self>) {
+        for call in self.held_back.take() {
+            call(self);
+        }
+    }
+
     fn on_reply(self: &Rc<Self>, reply: Reply) {
+        // The rows of a new search are what the person waits for.
+        let moves_rows = matches!(reply, Reply::Rows { .. } | Reply::Heads { .. })
+            && self.search.get() == Search::Done;
+        if moves_rows && self.window().is_some_and(|window| self.is_held(&window)) {
+            return self.hold_back(Box::new(move |view| view.on_reply(reply)));
+        }
         match reply {
-            Reply::Rows { ticket, listing } => self.on_rows(ticket, listing),
+            Reply::Rows { ticket, listing } => {
+                self.on_rows(ticket, listing);
+                if let Some(window) = self.window() {
+                    shape::follow_history(&window);
+                }
+            }
             Reply::Heads { ticket, .. } if ticket != self.ticket.get() => {}
             Reply::Heads { from, heads, .. } => {
                 if let Some(rows) = self.rows() {
@@ -1436,6 +1511,10 @@ impl View {
     fn on_key(self: &Rc<Self>, text: &str, held: &KeyboardModifiers, repeated: bool) -> bool {
         let is_escape = text == SharedString::from(Key::Escape).as_str();
         let pressed = self.pressed.take();
+        let on_clips = self.window().filter(|_| self.page().is_none());
+        if on_clips.is_some_and(|window| hands::take(&window, text, held, repeated)) {
+            return true;
+        }
         let command = if is_escape && self.shown() != Screen::Clips {
             Some("clear".to_string())
         } else {
@@ -1452,6 +1531,36 @@ impl View {
         repeated && !MOVES.contains(&id.as_str())
             || self.run(&id, repeated)
             || self.type_in_search(text, held)
+    }
+
+    /// The same as Esc, for a person who clicks on it in the footer of a screen: whatever has the focus gets
+    /// the key first.
+    fn press_escape(self: &Rc<Self>) {
+        let turn = self.turns.get();
+        // The click is still on its way through the window.
+        self.later(move |view| {
+            let Some(window) = view.window().filter(|_| turn == view.turns.get()) else {
+                return;
+            };
+            let code = "Escape";
+            let press = Press {
+                code,
+                ..Press::default()
+            };
+            let text = SharedString::from(Key::Escape);
+            if !view.on_press(press, false) {
+                let text = text.clone();
+                let _ = window
+                    .window()
+                    .dispatch_event_with_result(WindowEvent::KeyPressed { text });
+                view.forget_press();
+            }
+            if !view.on_release(code) {
+                let _ = window
+                    .window()
+                    .dispatch_event_with_result(WindowEvent::KeyReleased { text });
+            }
+        });
     }
 
     /// A letter that nothing on the screen had a use for goes into its search field.
@@ -1559,7 +1668,7 @@ impl View {
         if (pastes || row) && !clicked && self.search.get() != Search::Done {
             return true;
         }
-        let known = window.invoke_run(id.into());
+        let known = shape::run(window, id);
         // The window reports a move by key like a click.
         self.clicked.set(clicked);
         known
@@ -2071,6 +2180,8 @@ impl View {
             forget_places(&window);
             window.set_loading(true);
         }
+        // Rows of the old history among it are dropped by their number.
+        self.later(|view| view.let_rows_move());
     }
 
     /// To the thread of the history. A change that failed has to be told by the job itself. With a

@@ -176,7 +176,7 @@ export component PickList inherits Rectangle {
     // too, and what they push out of it would never come into view.
     in property <bool> headed;
     // One row stays in view as a landmark.
-    out property <int> page: max(1, root.headed ? floor(scroll.height / Theme.row * 2 / 3) : floor(scroll.height / Theme.row) - 1);
+    out property <int> page: max(1, root.headed ? floor(min(scroll.height / Theme.row * 2 / 3, scroll.height / Theme.row - 2)) : floor(scroll.height / Theme.row) - 1);
     // What stands in for the list while it is empty.
     in property <string> nothing;
     // Neither the mouse nor the keys move the mark.

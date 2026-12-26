@@ -14,7 +14,8 @@ use hoardling::settings::Settings;
 use hoardling::view::View;
 use hoardling::worker::Job;
 use hoardling::{
-    Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine, SettingRow,
+    Clips, Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine,
+    SettingRow,
 };
 use hoardling::{SettingsSection, help::Control};
 use hoardling_core::{ClipId, Store};
@@ -220,6 +221,8 @@ fn the_first_enter_after_the_hotkey_pastes_also_after_a_screen() {
 #[test]
 fn a_hotkey_pastes_nothing_because_of_an_older_enter() {
     let settings_button = |app: &App| {
+        app.go(Screen::Commands);
+        pause();
         app.press(Key::Tab);
         app.strike("Enter", Key::Return);
         app.view.close();
@@ -331,7 +334,9 @@ fn a_command_from_a_key_the_list_a_click_and_a_hotkey_does_the_same() {
             app.press(Key::Return);
             app.arrived(Screen::Clips);
         }),
-        ("click", |app| app.window().invoke_removed(1)),
+        ("click", |app| {
+            app.window().global::<Clips>().invoke_removed(1)
+        }),
         ("hotkey", |app| {
             let here = app.view.marked();
             assert!(app.view.run_on("delete", &here));
@@ -1252,4 +1257,41 @@ fn on_a_screen_escape_always_goes_back() {
     app.go(Screen::Rules);
     app.press(Key::Escape);
     app.arrived(Screen::Clips);
+}
+
+#[test]
+fn a_click_on_the_way_back_does_what_escape_does() {
+    let app = App::open_with(&["one"]);
+    let way_back = || {
+        let window = app.window();
+        let mut found = ElementHandle::find_by_element_type_name(&window, "KeyButton");
+        found.next().expect("the way back")
+    };
+    let click = |found: ElementHandle| {
+        pause();
+        let (at, size) = (found.absolute_position(), found.size());
+        app.click(at.x + size.width / 2.0, at.y + size.height / 2.0);
+    };
+    for screen in SCREENS {
+        app.go(screen);
+        // There is room for it beside a sentence too, and in the smallest window.
+        app.view.tell("Something happened.");
+        app.resize(480, 260);
+        click(way_back());
+        app.arrived(Screen::Clips);
+        assert!(app.window().get_searching(), "{screen:?}");
+    }
+
+    // A search goes first, as it does for the key.
+    app.go(Screen::Commands);
+    app.type_text("x");
+    app.wait();
+    app.press(Key::Escape);
+    let after_the_key = (app.view.shown(), app.window().get_query());
+    app.go(Screen::Commands);
+    app.type_text("x");
+    app.wait();
+    click(way_back());
+    app.wait();
+    assert_eq!((app.view.shown(), app.window().get_query()), after_the_key);
 }

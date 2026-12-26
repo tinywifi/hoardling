@@ -8,7 +8,7 @@ use hoardling::keymap::Keymap;
 use hoardling::lang::Lang;
 use hoardling::palette::{Applies, Palette};
 use hoardling::screens::commands::pick_rows;
-use hoardling::{Commands, Frame, Hit, KeyHint, MainWindow, PickRow, Theme};
+use hoardling::{Clips, Commands, Frame, Hit, KeyHint, MainWindow, PickRow, Theme};
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
 };
@@ -153,7 +153,7 @@ impl Fixture {
         }
 
         let (weak, state) = (frame.as_weak(), list.clone());
-        frame.on_search(move |query| {
+        frame.global::<Clips>().on_search(move |query| {
             let frame = weak.unwrap();
             let Some(typed) = query.strip_prefix('>') else {
                 state.borrow_mut().open = false;
@@ -191,6 +191,7 @@ impl Fixture {
         frame.show().unwrap();
         let fixture = Self { frame, list, calls };
         fixture.send(WindowEvent::WindowActiveChanged(true));
+        fixture.resize(720.0, 440.0);
         fixture
     }
 
@@ -351,7 +352,7 @@ fn every_command_is_reached_by_key() {
     assert_eq!(fixture.marked(), ids[0]);
     fixture.press(Key::PageDown);
     let page = ids.iter().position(|id| *id == fixture.marked()).unwrap();
-    assert!((8..13).contains(&page), "{page}");
+    assert!((5..9).contains(&page), "{page}");
     fixture.press(Key::PageUp);
     assert_eq!(fixture.marked(), ids[0]);
     fixture.press(Key::UpArrow);
@@ -443,6 +444,8 @@ fn what_matches_by_its_label_comes_first() {
 #[test]
 fn the_letters_that_were_typed_are_marked() {
     let fixture = Fixture::new();
+    // The first size of the sheet has room for the whole label.
+    fixture.resize(832.0, 520.0);
     fixture.type_text(">text plain");
     let row = fixture.row("paste-plain");
     let hits: Vec<_> = row.hits.iter().map(|hit| (hit.upto, hit.text)).collect();
@@ -589,7 +592,7 @@ fn every_command_comes_into_view_page_by_page() {
                 .collect();
             assert!(missed.is_empty(), "{height}: {missed:?}");
             // And it is still much quicker than row by row.
-            assert!(pages < rows.row_count() / 2, "{height}: {pages}");
+            assert!(pages <= rows.row_count() / 2, "{height}: {pages}");
         }
     }
 }
@@ -765,7 +768,7 @@ fn everything_finds_room_in_the_smallest_window() {
     // One step, or less where the end comes first.
     let after = bottom();
     assert!(
-        after == before - 56.0 || (after < before && after <= end),
+        after == before - 72.0 || (after < before && after <= end),
         "{before} {after}"
     );
     fixture.press(Key::F7);

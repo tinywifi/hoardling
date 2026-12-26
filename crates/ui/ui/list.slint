@@ -28,6 +28,7 @@ export component ScrollMark inherits Rectangle {
     // From the right edge.
     in property <length> inset;
     callback dragged();
+    callback gripped(down: bool);
     property <length> hidden: root.content - root.view;
 
     if root.hidden > root.spare: touch := TouchArea {
@@ -39,6 +40,9 @@ export component ScrollMark inherits Rectangle {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
                 self.grip = self.mouse-y - mark.y;
+                root.gripped(true);
+            } else if event.kind != PointerEventKind.move {
+                root.gripped(false);
             }
         }
         moved => {

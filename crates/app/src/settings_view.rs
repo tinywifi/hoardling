@@ -513,10 +513,6 @@ fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -
             let number = number(entry.id, lang.label(entry), value, range, lang);
             Widget::Number(asked(number, state, entry.id, "", lang))
         }
-        Control::Choice(_) if entry.id == "look" => Widget::Choice {
-            choices: named(entry.id, settings::Look::AVAILABLE, lang),
-            chosen: position(settings::Look::AVAILABLE, &text()),
-        },
         Control::Choice(names) => Widget::Choice {
             choices: named(entry.id, names, lang),
             chosen: position(names, &text()),
@@ -1374,7 +1370,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_offer_only_the_arrangements_that_exist() {
+    fn the_settings_offer_every_look() {
         use settings::Look;
         for look in Look::ALL {
             let list = all(&Settings {
@@ -1384,15 +1380,8 @@ mod tests {
             let Widget::Choice { choices, chosen } = &item(&list, "look").unwrap().widget else {
                 panic!("look must be a choice");
             };
-            assert_eq!(names(choices), Look::AVAILABLE);
-            assert_eq!(
-                choices[*chosen].name,
-                if Look::AVAILABLE.contains(&look.name()) {
-                    look.name()
-                } else {
-                    Look::AVAILABLE[0]
-                }
-            );
+            assert_eq!(names(choices), Look::NAMES);
+            assert_eq!(choices[*chosen].name, look.name());
         }
     }
 

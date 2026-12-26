@@ -1,145 +1,11 @@
 import { Slip, Symbol } from "marks.slint";
 import { TextTools } from "text.slint";
 import { Theme } from "theme.slint";
-import { Fade, ListView, ScrollMark } from "list.slint";
+import { Fade, ListView } from "list.slint";
+import { Choices } from "choices.slint";
+import { ClipPreview, ListMark, ListView as ClipRows, Slot } from "clip-list.slint";
 import { Label, QuietLabel } from "parts.slint";
-import { Clip, Clips, Preview, ClipRow, PreviewKind, Found, KeyHint, Span, WrappedCode } from "clips.slint";
-
-export component ClipList inherits Rectangle {
-    in property <length> extra;
-    // How many rows the list has built so far, and the same once they have their place.
-    property <int> built;
-    property <int> placed;
-    changed built => {
-        root.placed = root.built;
-        Clips.asked += 1;
-    }
-
-    property <int> reveals: Clips.reveals;
-    property <int> page: max(1, floor((clips.height - root.extra) / Theme.row) - 1);
-    changed page => { Clips.page = root.page; }
-    changed reveals => { root.show-selection(); }
-    init => {
-        Clips.page = root.page;
-        root.show-selection();
-    }
-
-    function show-selection() {
-        // The rows beside it stay in view too, so that the selection keeps clear of both edges.
-        clips.ensure-row-visible(max(Clips.selected - 1, 0), ScrollBehavior.instant);
-        clips.ensure-row-visible(min(Clips.selected + 1, Clips.rows.length - 1), ScrollBehavior.instant);
-        // An expanded row can leave too little room for its neighbours.
-        if root.extra > 0px {
-            clips.ensure-row-visible(Clips.selected, ScrollBehavior.instant);
-        }
-        Clips.asked += 1;
-    }
-
-    function note-edges(first: int, last: int) {
-        if first >= 0 {
-            Clips.first-row = first;
-        }
-        if last >= 0 {
-            Clips.last-row = last;
-        }
-    }
-
-    clips := ListView {
-        accessible-role: list;
-        accessible-label: @tr("Clips");
-        accessible-item-count: Clips.rows.length;
-        flicked => { Clips.follow = false; }
-
-        for clip[index] in Clips.rows: row := VerticalLayout {
-            // Counted from the upper edge of the list, where a new row is until the list has placed it.
-            property <length> top: self.y + clips.content-y;
-            property <length> end: self.top + self.height;
-            property <int> serial;
-            property <bool> placed: root.placed >= self.serial;
-            // The rows at both edges know whether they are cut there. A pixel does not count.
-            property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
-            property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == Clips.rows.length - 1) ? (self.top + entry.y + entry.height < clips.height + 1px ? index : index - 1) : -1;
-            width: clips.width;
-            init => {
-                root.built += 1;
-                self.serial = root.built;
-            }
-            changed first => { root.note-edges(self.first, self.last); }
-            changed last => { root.note-edges(self.first, self.last); }
-            // One that gives its place up later than the next one takes it leaves the old number.
-            property <int> asked: Clips.asked;
-            changed asked => { root.note-edges(self.first, self.last); }
-
-            // Inside the list, so that rows scroll out under the lines above and below it.
-            padding-top: index == 0 ? Theme.gap : 0;
-            padding-bottom: index == Clips.rows.length - 1 ? Theme.gap : 0;
-
-            if clip.starts-section && clip.pinned: Rectangle {
-                height: Theme.row;
-                QuietLabel {
-                    x: Theme.edge;
-                    text: @tr("kept");
-                }
-            }
-
-            if clip.starts-section && !clip.pinned: Rectangle {
-                height: 2 * Theme.gap;
-                Rectangle {
-                    x: Theme.edge;
-                    width: parent.width - Theme.edge - Theme.gap - Theme.rail;
-                    height: 1px;
-                    background: Theme.line;
-                }
-            }
-
-            entry := Clip {
-                data: clip;
-                height: Theme.row + (self.selected ? root.extra : 0px);
-                selected: index == Clips.selected;
-                number: Clips.control-held && Clips.numbered && index >= Clips.first-row && index <= Clips.last-row ? Clips.row-keys[index - Clips.first-row] : "";
-                joined-above: clip.marked && index > 0 && !clip.starts-section && Clips.rows[index - 1].marked;
-                joined-below: clip.marked && Clips.rows[index + 1].marked && !Clips.rows[index + 1].starts-section;
-                picked(modifiers) => { Clips.click(index, modifiers); }
-
-                accessible-role: list-item;
-                accessible-label: Clips.label-of(clip);
-                accessible-item-index: index;
-                accessible-item-selectable: true;
-                accessible-item-selected: self.selected || clip.marked;
-                accessible-action-default => {
-                    // Without the marks of other clips, like a double click.
-                    Clips.pick(index, { shift: false });
-                    Clips.chosen(index, false);
-                }
-            }
-        }
-    }
-
-    if !Clips.nothing.is-empty: Label {
-        x: Theme.edge;
-        y: Theme.gap;
-        width: parent.width - self.x - Theme.gap;
-        height: Theme.row;
-        text: Clips.nothing;
-        color: Theme.quiet;
-    }
-
-    Fade {
-        spare: Theme.gap;
-        content: clips.content-height;
-        offset: clips.content-y;
-    }
-
-    ScrollMark {
-        height: parent.height - 2 * Theme.gap;
-        inset: 6px;
-        spare: Theme.gap;
-        view: clips.height;
-        content: clips.content-height;
-        offset <=> clips.content-y;
-        dragged => { Clips.follow = false; }
-    }
-}
+import { Clips, ClipRow, PreviewKind, Found, KeyHint, KeysGoTo } from "clips.slint";
 
 export global Sheet {
     in property <bool> slips;
@@ -189,11 +55,10 @@ component SheetBow inherits Rectangle {
 }
 
 component SheetRow inherits Rectangle {
-    in property <length> gutter;
     in property <ClipRow> data;
     in property <bool> selected;
+    in property <bool> pointed;
     in property <string> number;
-    callback picked(KeyboardModifiers);
     property <bool> code: data.kind == PreviewKind.code;
     property <bool> link: !data.host.is-empty;
     property <bool> painted: selected && Sheet.paint;
@@ -218,10 +83,10 @@ component SheetRow inherits Rectangle {
         border-top-left-radius: root.data.starts-section ? 12px : 0px;
         border-top-right-radius: root.data.starts-section ? 12px : 0px;
     }
-    if selected || touch.has-hover || data.marked: Rectangle {
+    if selected || pointed || data.marked: Rectangle {
         x: Theme.gap;
         width: parent.width - self.x - (root.selected || root.data.marked ? 0px : Theme.gap);
-        background: root.selected ? (Sheet.paint ? Sheet.paper : Theme.selected) : touch.has-hover ? Theme.hover : Theme.sheet;
+        background: root.selected ? (Sheet.paint ? Sheet.paper : Theme.selected) : root.pointed ? Theme.hover : Theme.sheet;
         border-top-left-radius: Theme.row-radius;
         border-bottom-left-radius: Theme.row-radius;
         border-width: Theme.hc && !root.selected ? Theme.stroke : 0px;
@@ -331,101 +196,39 @@ component SheetRow inherits Rectangle {
         color: root.quiet;
         accessible-role: none;
     }
-    touch := TouchArea {
-        x: 0;
-        width: parent.width - root.gutter;
-        enabled: !Clips.question;
-        property <KeyboardModifiers> held;
-        pointer-event(event) => { self.held = event.modifiers; }
-        clicked => { root.picked(self.held); }
-    }
 }
 
 component SheetList inherits Rectangle {
-    in property <length> extra;
-    // How many rows the list has built so far, and the same once they have their place.
-    property <int> built;
-    property <int> placed;
-    changed built => {
-        root.placed = root.built;
-        Clips.asked += 1;
-    }
-
-    property <int> reveals: Clips.reveals;
-    property <int> page: max(1, floor((clips.height - root.extra) / Theme.row) - 1);
-    changed page => { Clips.page = root.page; }
-    changed reveals => { root.show-selection(); }
-    init => {
-        Clips.page = root.page;
-        root.show-selection();
-    }
-
-    function show-selection() {
-        // The rows beside it stay in view too, so that the selection keeps clear of both edges.
-        clips.ensure-row-visible(max(Clips.selected - 1, 0), ScrollBehavior.instant);
-        clips.ensure-row-visible(min(Clips.selected + 1, Clips.rows.length - 1), ScrollBehavior.instant);
-        // An expanded row can leave too little room for its neighbours.
-        if root.extra > 0px {
-            clips.ensure-row-visible(Clips.selected, ScrollBehavior.instant);
-        }
-        Clips.asked += 1;
-    }
-
-    function note-edges(first: int, last: int) {
-        if first >= 0 {
-            Clips.first-row = first;
-        }
-        if last >= 0 {
-            Clips.last-row = last;
-        }
-    }
-
     // The tab and its curved ends paint over the thumb. Leave its drag strip free on other rows.
     property <length> gutter: clips.content-height > clips.height + Theme.gap ? Theme.rail : 0px;
-    ScrollMark {
+    ListMark {
         height: parent.height - 2 * Theme.gap;
         inset: 3px;
         spare: Theme.gap;
         view: clips.height;
         content: clips.content-height;
         offset <=> clips.content-y;
-        dragged => { Clips.follow = false; }
     }
 
-    clips := ListView {
-        accessible-role: list;
-        accessible-label: @tr("Clips");
-        accessible-item-count: Clips.rows.length;
-        flicked => { Clips.follow = false; }
+    clips := ClipRows {
+        extra: 16px * Theme.scale;
 
-        for clip[index] in Clips.rows: row := VerticalLayout {
-            // Counted from the upper edge of the list, where a new row is until the list has placed it.
-            property <length> top: self.y + clips.content-y;
-            property <length> end: self.top + self.height;
-            property <int> serial;
-            property <bool> placed: root.placed >= self.serial;
-            // The rows at both edges know whether they are cut there. A pixel does not count.
-            property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
-            property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == Clips.rows.length - 1) ? (self.top + entry.y + entry.height < clips.height + 1px ? index : index - 1) : -1;
-            width: clips.width;
-            init => {
-                root.built += 1;
-                self.serial = root.built;
-            }
-            changed first => { root.note-edges(self.first, self.last); }
-            changed last => { root.note-edges(self.first, self.last); }
-            // One that gives its place up later than the next one takes it leaves the old number.
-            property <int> asked: Clips.asked;
-            changed asked => { root.note-edges(self.first, self.last); }
-
+        for clip[index] in Clips.rows: slot := Slot {
+            property <length> heading: !clip.starts-section ? 0px : clip.pinned ? 28px * Theme.scale + 2px : Theme.double-gap - 2px;
+            place: index;
+            data: clip;
+            list: clips.room;
+            offset: clips.content-y;
+            gutter: self.selected ? 0px : root.gutter;
             // Inside the list, so that rows scroll out under the lines above and below it.
-            padding-top: index == 0 ? Theme.gap : 0;
-            padding-bottom: index == Clips.rows.length - 1 ? Theme.gap : 0;
+            above: self.heading + (index == 0 ? Theme.gap : 0px);
+            below: index == Clips.rows.length - 1 ? Theme.gap : 0px;
 
             if clip.starts-section && clip.pinned: TouchArea {
-                width: clips.width - root.gutter;
+                y: -self.height;
+                width: parent.width - root.gutter;
                 enabled: !Clips.question;
-                height: 28px * Theme.scale + 2px;
+                height: slot.heading;
                 accessible-role: button;
                 accessible-label: heading.text;
                 accessible-action-default => { Clips.command("show-kept"); }
@@ -449,35 +252,18 @@ component SheetList inherits Rectangle {
                 }
             }
             if clip.starts-section && !clip.pinned: Rectangle {
-                height: Theme.double-gap - 2px;
-                Rectangle {
-                    x: 12px; y: 0;
-                    width: parent.width - 2 * self.x;
-                    height: 4px;
-                    background: Theme.marked;
-                    border-bottom-left-radius: 12px;
-                    border-bottom-right-radius: 12px;
-                }
+                x: 12px; y: -slot.heading;
+                width: parent.width - 2 * self.x;
+                height: 4px;
+                background: Theme.marked;
+                border-bottom-left-radius: 12px;
+                border-bottom-right-radius: 12px;
             }
-
-            entry := SheetRow {
-                gutter: self.selected ? 0px : root.gutter;
+            SheetRow {
                 data: clip;
-                height: Theme.row + (self.selected ? root.extra : 0px);
-                selected: index == Clips.selected;
-                number: Clips.control-held && Clips.numbered && index >= Clips.first-row && index <= Clips.last-row ? Clips.row-keys[index - Clips.first-row] : "";
-                picked(modifiers) => { Clips.click(index, modifiers); }
-
-                accessible-role: list-item;
-                accessible-label: Clips.label-of(clip);
-                accessible-item-index: index;
-                accessible-item-selectable: true;
-                accessible-item-selected: self.selected || clip.marked;
-                accessible-action-default => {
-                    // Without the marks of other clips, like a double click.
-                    Clips.pick(index, { shift: false });
-                    Clips.chosen(index, false);
-                }
+                selected: slot.selected;
+                pointed: slot.pointed;
+                number: slot.number;
             }
         }
     }
@@ -585,6 +371,7 @@ component SheetFooter inherits Rectangle {
         limit: root.width;
         main: true;
         hint: Clips.primary;
+        focused: Clips.at-primary;
     }
     plain := SheetAction {
         visible: root.second;
@@ -594,8 +381,13 @@ component SheetFooter inherits Rectangle {
         hint: Clips.keys[0];
         focused: Clips.action == 0;
     }
-    HorizontalLayout {
-        x: (root.second && !root.stack ? plain.x + plain.width : first.width) + 12px;
+    row := HorizontalLayout {
+        property <length> start: (root.second && !root.stack ? plain.x + plain.width : first.width) + 12px;
+        // An action that the arrow keys reach comes into sight.
+        property <length> reach;
+        property <bool> left: Clips.action < 0;
+        changed left => { self.reach = 0px; }
+        x: self.start - max(0px, self.start + self.reach - root.width);
         y: 0;
         height: first.height;
         width: self.preferred-width;
@@ -604,8 +396,11 @@ component SheetFooter inherits Rectangle {
             property <int> index: n + (root.second ? 1 : 0);
             hint: Clips.keys[self.index];
             focused: Clips.action == self.index;
+            changed focused => {
+                if self.focused { row.reach = self.x + self.natural; }
+            }
             limit: root.width;
-            visible: parent.x + self.x + self.natural <= root.width;
+            visible: self.focused || (row.x + self.x > row.start - 1px && row.x + self.x + self.natural <= root.width);
         }
     }
 }
@@ -669,7 +464,7 @@ component SearchButton inherits TouchArea {
     accessible-label: label;
     mouse-cursor: pointer;
     clicked => { Clips.command(command); }
-    accessible-action-default => { if self.enabled { Clips.command(command); } }
+    accessible-action-default => { if self.enabled { self.clicked(); } }
 }
 
 component SheetSearch inherits Rectangle {
@@ -709,7 +504,7 @@ component SheetSearch inherits Rectangle {
             if root.searching: SearchButton {
                 x: words.width;
                 width: 36px;
-                command: "clear";
+                clicked => { Clips.empty-search(); }
                 label: @tr("Clear search");
                 Path {
                     width: 20px; height: 20px;
@@ -738,25 +533,7 @@ component SheetSearch inherits Rectangle {
 }
 
 export component SheetPage inherits Rectangle {
-    pure callback wrap-code(string, [Span], int) -> WrappedCode;
-    wrap-code(text, matches, columns) => { return Clips.wrap-code(text, matches, columns); }
-    property <int> scrolls: Clips.scrolls;
-    changed scrolls => {
-        preview-pane.scroll-by(Clips.scroll-pages, Clips.scroll-lines);
-        Clips.scroll-pages = 0;
-        Clips.scroll-lines = 0;
-    }
-
-    property <physical-length> room-width: max(0px, preview-pane.image-width);
-    property <physical-length> room-height: max(0px, preview-pane.image-height);
-    changed room-width => { Clips.preview-width = root.room-width; }
-    changed room-height => { Clips.preview-height = root.room-height; }
     init => {
-        Clips.scroll-pages = 0;
-        Clips.scroll-lines = 0;
-        Clips.preview-width = root.room-width;
-        Clips.preview-height = root.room-height;
-        Clips.wants-preview = true;
         Clips.search-left = 52px;
         Clips.search-right = root.search-right;
     }
@@ -769,7 +546,13 @@ export component SheetPage inherits Rectangle {
         x: 0; y: search.height - 4px;
         height: parent.height - self.y;
         width: Sheet.split(parent.width);
-        extra: 16px * Theme.scale;
+    }
+    if Clips.keys-go-to == KeysGoTo.places: Choices {
+        x: 0;
+        y: search.height;
+        width: list-pane.width;
+        height: parent.height - self.y;
+        background: Theme.list;
     }
 
     Rectangle {
@@ -878,14 +661,13 @@ export component SheetPage inherits Rectangle {
                     y: header.height + (self.prose ? Theme.small : Theme.double-gap) + (page.host.is-empty ? 0px : Theme.row);
                     height: max(0px, parent.height - self.y);
                     clip: true;
-                    preview-pane := Preview {
+                    ClipPreview {
                         x: 0;
                         width: parent.prose ? min(parent.width, 24 * self.reading-size + 12px) : parent.width;
                         body-only: true;
                         reading-size: 16px * Theme.scale;
                         leading: 26px * Theme.scale;
                         data: parent.visible ? Clips.preview : {};
-                        wrap-code(text, matches, columns) => { return root.wrap-code(text, matches, columns); }
                     }
                 }
             }

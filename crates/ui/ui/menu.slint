@@ -1,7 +1,8 @@
 import { Theme } from "theme.slint";
-import { ListView, ScrollMark } from "list.slint";
+import { Choices } from "choices.slint";
+import { ClipPreview, ListMark, ListView, Slot } from "clip-list.slint";
 import { Keys, Label, QuietLabel } from "parts.slint";
-import { Clips, ClipRow, KeyHint, Found, Preview, PreviewKind, Span } from "clips.slint";
+import { Clips, ClipRow, KeyHint, KeysGoTo, Found, PreviewKind, Span } from "clips.slint";
 import { TextTools } from "text.slint";
 import { Knot } from "marks.slint";
 
@@ -9,7 +10,6 @@ export global Menu {
     in property <bool> panel-left;
     out property <length> edge: 16px * Theme.scale;
     out property <length> column: 3 * edge;
-    out property <length> head: 40px * Theme.scale;
     out property <length> band: 132px * Theme.scale;
     out property <length> panel-width: Clips.previewing && Clips.preview-beside ? 400px * Theme.scale : 0px;
     out property <length> left: panel-left ? panel-width : 0px;
@@ -95,7 +95,7 @@ component Shortcut inherits HorizontalLayout {
 
 component MenuHeader inherits Rectangle {
     in property <string> commands-label: @tr("> Commands");
-    height: Menu.head;
+    height: Clips.search-height;
     background: Theme.sheet;
     if Menu.panel-width > 0px: Rectangle {
         x: Menu.panel-left ? -Menu.panel-width : root.width;
@@ -142,7 +142,7 @@ component MenuHeader inherits Rectangle {
     range := QuietLabel {
         x: parent.width - Menu.edge - self.width;
         width: self.text.is-empty ? 0px : self.preferred-width;
-        text: root.slots <= 0 || root.available.is-empty ? "" : root.modifier + root.available;
+        text: root.slots <= 0 || root.available.is-empty || Clips.large || Clips.question ? "" : root.modifier + root.available;
         color: Clips.control-held ? Theme.digit : Theme.quiet;
     }
 }
@@ -150,10 +150,8 @@ component MenuHeader inherits Rectangle {
 component Entry inherits Rectangle {
     in property <ClipRow> data;
     in property <bool> selected;
+    in property <bool> pointed;
     in property <string> number;
-    callback picked(modifiers: KeyboardModifiers);
-    property <string> clicked-id;
-    property <duration> clicked-at;
     property <bool> joined: root.selected && Clips.picked.length > 1;
     property <bool> picture: !root.joined && (data.kind == PreviewKind.image || data.kind == PreviewKind.colour);
     property <bool> code: !root.joined && data.kind == PreviewKind.code;
@@ -165,7 +163,7 @@ component Entry inherits Rectangle {
         : !selected && data.kind == PreviewKind.files ? 24px * Theme.scale : 0px);
     property <bool> stacked;
     property <length> meta: selected ? self.height - (stacked ? 56px : 46px) * Theme.scale : self.height / 2;
-    background: selected ? Theme.selected : touch.has-hover ? Theme.hover : data.pinned || data.marked ? Theme.marked : Theme.sheet;
+    background: selected ? Theme.selected : root.pointed ? Theme.hover : data.pinned || data.marked ? Theme.marked : Theme.sheet;
 
     if selected && Theme.outline: Rectangle {
         x: 0;
@@ -312,21 +310,9 @@ component Entry inherits Rectangle {
             color: root.quiet;
         }
     }
-    touch := TouchArea {
-        property <KeyboardModifiers> held;
-        pointer-event(event) => { self.held = event.modifiers; }
-        clicked => {
-            root.clicked-id = self.held.control || self.held.shift ? "" : root.data.id;
-            root.clicked-at = animation-tick();
-            root.picked(self.held);
-        }
-    }
     // A band that opened upwards can put its buttons under the second click.
     function click-action(id: string) {
-        if root.clicked-id == root.data.id && animation-tick() - root.clicked-at < Clips.interval {
-            root.clicked-id = "";
-            root.picked({ shift: false });
-        } else {
+        if !root.selected || !Clips.second-click() {
             Clips.command(id);
         }
     }
@@ -405,108 +391,28 @@ component Notice inherits Rectangle {
 
 component MenuList inherits Rectangle {
     background: Theme.sheet;
-    property <length> extra: Menu.band - Theme.row;
-    property <bool> reserved;
-    property <bool> locked: Clips.held;
-    property <bool> notice: !Clips.notice.is-empty;
-    function resize-list() {
-        if !root.locked && root.reserved != root.notice {
-            root.reserved = root.notice;
-            if root.reserved && Clips.rows.length > 0 && Clips.selected > Clips.last-row - 2 {
-                root.show-selection();
-            }
-        }
-    }
-    changed locked => { root.resize-list(); }
-    changed notice => { root.resize-list(); }
-
-    // How many rows the list has built so far, and the same once they have their place.
-    property <int> built;
-    property <int> placed;
-    changed built => {
-        root.placed = root.built;
-        Clips.asked += 1;
-    }
-
-    property <int> reveals: Clips.reveals;
-    property <int> page: max(1, floor((clips.height - root.extra) / Theme.row));
-    changed page => { Clips.page = root.page; }
-    changed reveals => { root.show-selection(); }
-    init => {
-        root.resize-list();
-        Clips.wants-preview = Menu.panel-width > 0px;
-        Clips.page = root.page;
-        root.show-selection();
-    }
-
-    function show-selection() {
-        // The rows beside it stay in view too, so that the selection keeps clear of both edges.
-        clips.ensure-row-visible(max(Clips.selected - 1, 0), ScrollBehavior.instant);
-        clips.ensure-row-visible(min(Clips.selected + 1, Clips.rows.length - 1), ScrollBehavior.instant);
-        // An expanded row can leave too little room for its neighbours.
-        if root.extra > 0px {
-            clips.ensure-row-visible(Clips.selected, ScrollBehavior.instant);
-        }
-        Clips.asked += 1;
-    }
-
-    function note-edges(first: int, last: int) {
-        if first >= 0 {
-            Clips.first-row = first;
-        }
-        if last >= 0 {
-            Clips.last-row = last;
-        }
-    }
+    property <bool> reserved: !Clips.notice.is-empty;
 
     clips := ListView {
+        visible: !Clips.large;
         x: Menu.left;
         y: 0;
         width: parent.width - Menu.panel-width;
         height: parent.height - (root.reserved ? 2 * Theme.row : 0px);
-        interactive: !Clips.question && !Clips.control-held;
-        accessible-role: list;
-        accessible-label: @tr("Clips");
-        accessible-item-count: Clips.rows.length;
-        flicked => { Clips.follow = false; }
+        extra: Menu.band - Theme.row;
+        overlap: 0;
 
-        for clip[index] in Clips.rows: row := VerticalLayout {
-            // Counted from the upper edge of the list, where a new row is until the list has placed it.
-            property <length> top: self.y + clips.content-y;
-            property <length> end: self.top + self.height;
-            property <int> serial;
-            property <bool> placed: root.placed >= self.serial;
-            // The rows at both edges know whether they are cut there. A pixel does not count.
-            property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
-            property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == Clips.rows.length - 1) ? (self.top + entry.y + entry.height < clips.height + 1px ? index : index - 1) : -1;
-            width: clips.width;
-            init => {
-                root.built += 1;
-                self.serial = root.built;
-            }
-            changed first => { root.note-edges(self.first, self.last); }
-            changed last => { root.note-edges(self.first, self.last); }
-            // One that gives its place up later than the next one takes it leaves the old number.
-            property <int> asked: Clips.asked;
-            changed asked => { root.note-edges(self.first, self.last); }
+        for clip[index] in Clips.rows: slot := Slot {
+            place: index;
+            data: clip;
+            list: clips.room;
+            offset: clips.content-y;
 
-            entry := Entry {
+            Entry {
                 data: clip;
-                height: Theme.row + (self.selected ? root.extra : 0px);
-                selected: index == Clips.selected;
-                number: index >= Clips.first-row && index <= Clips.last-row && index - Clips.first-row < Clips.row-keys.length ? Clips.row-keys[index - Clips.first-row] : "";
-                picked(modifiers) => { Clips.click(index, modifiers); }
-
-                accessible-role: list-item;
-                accessible-label: Clips.label-of(clip);
-                accessible-item-index: index;
-                accessible-item-selectable: true;
-                accessible-item-selected: self.selected || clip.marked;
-                accessible-action-default => {
-                    // Without the marks of other clips, like a double click.
-                    Clips.pick(index, { shift: false });
-                    Clips.chosen(index, false);
-                }
+                selected: slot.selected;
+                pointed: slot.pointed;
+                number: slot.number;
             }
         }
     }
@@ -536,8 +442,8 @@ component MenuList inherits Rectangle {
             strong: Theme.focus;
         }
     }
-    ScrollMark {
-        visible: !Clips.control-held && !Clips.question;
+    ListMark {
+        visible: !Clips.control-held && !Clips.question && !Clips.large;
         x: clips.x; y: 0;
         width: clips.width;
         height: clips.height;
@@ -545,7 +451,12 @@ component MenuList inherits Rectangle {
         view: clips.height;
         content: clips.content-height;
         offset <=> clips.content-y;
-        dragged => { Clips.follow = false; }
+    }
+    if !Clips.large && (Clips.keys-go-to == KeysGoTo.places || Clips.keys-go-to == KeysGoTo.actions): Choices {
+        x: clips.x;
+        y: 0;
+        width: clips.width;
+        height: clips.height;
     }
     if Clips.question: TouchArea { height: clips.height; }
     if root.reserved: Notice {
@@ -554,34 +465,25 @@ component MenuList inherits Rectangle {
         width: clips.width;
         height: 2 * Theme.row;
     }
-    property <bool> panel: Menu.panel-width > 0px;
-    changed panel => { Clips.wants-preview = root.panel; }
-    if Menu.panel-width > 0px: Rectangle {
-        x: Menu.panel-left ? 0px : clips.width;
-        width: Menu.panel-width;
+    if Menu.panel-width > 0px || Clips.large: Rectangle {
+        x: Clips.large ? clips.x : Menu.panel-left ? 0px : clips.width;
+        y: 0;
+        width: Clips.large ? clips.width : Menu.panel-width;
+        height: Clips.large ? clips.height : parent.height;
         background: Theme.list;
-        property <int> scrolls: Clips.scrolls;
-        changed scrolls => {
-            pane.scroll-by(Clips.scroll-pages, Clips.scroll-lines);
-            Clips.scroll-pages = 0;
-            Clips.scroll-lines = 0;
-        }
-        property <physical-length> room-width: max(0px, pane.image-width);
-        property <physical-length> room-height: max(0px, pane.image-height);
-        changed room-width => { Clips.preview-width = self.room-width; }
-        changed room-height => { Clips.preview-height = self.room-height; }
-        init => {
-            Clips.preview-width = self.room-width;
-            Clips.preview-height = self.room-height;
-        }
-        pane := Preview {
+        ClipPreview {
             x: Menu.edge;
+            y: 0;
             width: parent.width - self.x - Theme.gap;
-            data: Clips.preview;
-            wrap-code(text, matches, columns) => {
-                let wrapped = Clips.wrap-code(text, matches, columns);
-                return wrapped.text.is-empty ? { text: text, matches: matches } : wrapped;
-            }
+            height: parent.height - (Clips.large ? Theme.row : 0px);
+        }
+        // Beside the menu it stands in the header.
+        if Clips.large: Shortcut {
+            x: parent.width - self.width - Menu.edge;
+            y: parent.height - self.height;
+            width: self.preferred-width;
+            height: Theme.row;
+            command: "preview";
         }
     }
 }
@@ -603,7 +505,7 @@ export component MenuPage inherits Rectangle {
         @children
     }
     MenuList {
-        y: Menu.head;
+        y: Clips.search-height;
         height: parent.height - self.y;
     }
 }
