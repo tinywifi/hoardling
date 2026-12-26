@@ -186,6 +186,11 @@ pub trait Clipboard: Send {
     fn may_be_unfinished(&self) -> bool {
         true
     }
+    /// The number before and after, if nothing has happened to the copy but that its program has
+    /// delivered what it had only promised, or has ended. The system tells that like a new copy.
+    fn delivered(&self) -> Option<(i64, i64)> {
+        None
+    }
     /// Without any formats it empties the clipboard.
     fn write(&self, formats: &[Format]) -> Result<(), Error>;
     /// The system's count of clipboard changes, or 0 if it cannot be asked. It

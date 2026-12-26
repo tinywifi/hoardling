@@ -112,6 +112,10 @@ impl Clipboard for System {
         clipboard::may_be_unfinished()
     }
 
+    fn delivered(&self) -> Option<(i64, i64)> {
+        clipboard::delivered()
+    }
+
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         clipboard::write(formats)
     }

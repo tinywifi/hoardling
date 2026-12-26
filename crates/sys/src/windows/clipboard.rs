@@ -170,6 +170,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(super) fn remember_source() {
+    delivered();
     let look = look(TITLES.load(Ordering::Relaxed));
     *lock(&LAST) = Some(look);
 }
@@ -189,14 +190,55 @@ pub(super) fn look_at_copy(title: bool) -> Look {
 /// OLE keeps the promised data in a property of the owner's window, which Microsoft does not
 /// document. Without it `read` still waits until the owner answers.
 pub fn may_be_unfinished() -> bool {
-    // SAFETY: plain queries, and a stale window is allowed.
-    let is_promised = unsafe {
-        GetClipboardOwner()
-            .is_ok_and(|owner| !GetPropW(owner, w!("ClipboardDataObjectInterface")).is_invalid())
-    };
+    // SAFETY: plain query.
+    let owner = unsafe { GetClipboardOwner() };
     // SAFETY: plain query.
     let has = |id: &u32| unsafe { IsClipboardFormatAvailable(*id) }.is_ok();
-    is_promised || ![CF_UNICODETEXT, CF_DIB, CF_HDROP].iter().any(has)
+    owner.is_ok_and(has_promised) || ![CF_UNICODETEXT, CF_DIB, CF_HDROP].iter().any(has)
+}
+
+/// Whether the owner of the clipboard has still to deliver with OLE what is there.
+fn has_promised(owner: HWND) -> bool {
+    // SAFETY: plain query, and a stale window is allowed.
+    !unsafe { GetPropW(owner, w!("ClipboardDataObjectInterface")) }.is_invalid()
+}
+
+/// The last copy that was only promised when somebody looked: its number and the window of its
+/// owner, which only counts as a number between threads.
+static PROMISE: Mutex<Option<(u32, usize)>> = Mutex::new(None);
+
+/// The number of a copy before and after its program has delivered what it had only promised with
+/// OLE, or has ended without that. Programs deliver when they end, and to the system it is a change
+/// like any other.
+///
+/// Whoever wants to know this later has to look while the copy is still promised. The listener does,
+/// and so does `change_number`.
+pub fn delivered() -> Option<(i64, i64)> {
+    let mut promise = lock(&PROMISE);
+    let now = sequence();
+    // SAFETY: plain query.
+    let owner = unsafe { GetClipboardOwner() }.ok();
+    let is_promised = owner.is_some_and(has_promised);
+    // SAFETY: plain query.
+    let is_from_ole = unsafe { IsClipboardFormatAvailable(register("DataObject")) }.is_ok();
+    if now != sequence() {
+        // This was about two copies, and the event of the second is on its way.
+        return None;
+    }
+    let owner = owner.map(|owner| owner.0 as usize);
+    if let Some(owner) = owner.filter(|_| is_promised) {
+        *promise = Some((now, owner));
+        return None;
+    }
+    let (before, promised_by) = (*promise)?;
+    // A new copy of the same program raises the number further. Measured on Windows builds 20348 and
+    // 26100, see `a_delivery_can_be_told_from_a_new_copy`.
+    let is_same = match now.wrapping_sub(before) {
+        1 => owner.is_none(),
+        2 => owner.is_none_or(|owner| owner == promised_by),
+        _ => false,
+    };
+    (is_same && is_from_ole).then(|| (before.into(), now.into()))
 }
 
 /// Meant for the worker thread: blocks for up to a few seconds (more if it
@@ -730,14 +772,14 @@ fn ansi_to_string(bytes: &[u8]) -> String {
 /// Rises with every change of the clipboard, and is 0 when the system does not let
 /// us ask. Data that a program has only promised raises it once more when somebody
 /// asks for it, according to Microsoft, but not in our tests on the builds 20348 and
-/// 26100. There it rises, with an event, when a program ends that has promised with
-/// OLE. So the same copy can have several numbers: hand it back to
-/// `clear_if_unchanged` instead of comparing it.
+/// 26100. What does raise it there is in `delivered`. So the same copy can have several
+/// numbers: hand it back to `clear_if_unchanged` instead of comparing it.
 ///
 /// It belongs to whatever is there at this moment. For a copy that was read use
 /// `Copied::number`. After a write, take it first, and use it only if
 /// `holds_own_copy` still says yes afterwards.
 pub fn change_number() -> i64 {
+    delivered();
     sequence().into()
 }
 

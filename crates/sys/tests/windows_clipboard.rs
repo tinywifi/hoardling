@@ -2,8 +2,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::env;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::io::Write;
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
@@ -32,6 +32,8 @@ use windows::core::{PCSTR, PCWSTR, w};
 
 #[path = "windows_clipboard/keep.rs"]
 mod keep;
+#[path = "windows_clipboard/ole.rs"]
+mod ole;
 
 const CF_TEXT: u32 = 1;
 const CF_DIB: u32 = 8;
@@ -1588,83 +1590,133 @@ fn describe(program: u32) -> String {
     )
 }
 
-/// Only prints, for what only a real system can tell: whether the delivery at the end of a program
-/// can be told from a new copy.
+/// `clipboard::delivered` goes by how far the number rises.
 #[test]
-fn an_ole_copy_until_its_program_has_ended() {
+fn a_delivery_can_be_told_from_a_new_copy() {
     let _turn = serial();
     let count = Rc::new(Cell::new(0u32));
     let seen = Rc::clone(&count);
     let _listener = Listener::new(Box::new(move || seen.set(seen.get() + 1))).unwrap();
-    // With the events since the last look.
-    let look = || {
+    let pump_for = |time: Duration| {
         let start = Instant::now();
-        pump_until(|| start.elapsed() > Duration::from_millis(500));
-        (clipboard::change_number(), count.take())
+        pump_until(|| start.elapsed() > time);
     };
-    for (case, at_once, at_the_end) in [
-        ("delivered at the end", false, true),
-        ("delivered at once", true, false),
-        ("never delivered", false, false),
-    ] {
-        raw_set(&[]);
-        look();
-        // It goes on when one of these is deleted.
-        let (copied, delivered) = (
-            tempfile::NamedTempFile::new().unwrap(),
-            tempfile::NamedTempFile::new().unwrap(),
-        );
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
-             Add-Type -Namespace Test -Name Ole -MemberDefinition \
-             '[DllImport(\"ole32.dll\")] public static extern int OleFlushClipboard();'; \
-             function Wait-While($file) {{ while (Test-Path $file) {{ \
-             [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }} }}; \
-             [Windows.Forms.Clipboard]::SetDataObject('promised', ${at_once}); \
-             [Console]::Out.WriteLine('copied'); \
-             Wait-While '{}'; \
-             if (${at_the_end}) {{ [void][Test.Ole]::OleFlushClipboard() }}; \
-             [Console]::Out.WriteLine('delivered'); \
-             Wait-While '{}'",
-            copied.path().display(),
-            delivered.path().display(),
-        );
-        let mut program = Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &script])
-            .stdout(Stdio::piped())
-            .spawn()
+    let wait_for = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "still waiting: {what}"
+            );
+            pump_for(Duration::from_millis(20));
+        }
+        // For the events, and for the number of a program that has just ended.
+        pump_for(Duration::from_millis(500));
+    };
+    let look = |case: &str, stage: &str, id: u32| {
+        let number = clipboard::change_number();
+        let delivered = clipboard::delivered();
+        report(&format!(
+            "OLE copy, {case}, {stage}: number {number}, delivered {delivered:?}, {} events, {}",
+            count.take(),
+            describe(id)
+        ));
+        (number, delivered)
+    };
+    let take = || {
+        // A program that wants the text, and we ourselves, who want everything.
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "taker"])
+            .env(TAKE, "1")
+            .output()
             .unwrap();
-        let id = program.id();
-        let lines = BufReader::new(program.stdout.take().unwrap()).lines();
-        let (send, words) = mpsc::channel();
-        thread::spawn(move || {
-            lines
-                .map_while(Result::ok)
-                .try_for_each(|line| send.send(line))
-        });
-        let wait_for = |word: &str| {
-            let said = words.recv_timeout(Duration::from_secs(60));
-            assert_eq!(said.as_deref(), Ok(word), "{case}");
-        };
-        let print = |stage: &str| {
-            let (number, events) = look();
-            let state = describe(id);
-            // Looking must not have changed anything.
-            let after = clipboard::change_number();
-            report(&format!(
-                "OLE copy, {case}, {stage}: number {number}, then {after}, {events} events, {state}"
-            ));
-        };
+        assert!(output.status.success(), "{output:?}");
+        read().unwrap().unwrap();
+    };
+    let mut wrong = Vec::new();
 
-        wait_for("copied");
-        print("copied");
-        copied.close().unwrap();
-        wait_for("delivered");
-        print("before the end");
-        delivered.close().unwrap();
-        program.wait().unwrap();
-        print("ended");
+    let copies = [
+        ("a text", ole::text("promised", false)),
+        ("all kinds", ole::all_kinds("promised", false)),
+    ];
+    for (kinds, copy) in &copies {
+        for is_taken in [false, true] {
+            for delivers in [true, false] {
+                let case = format!("{kinds}, taken {is_taken}, delivers {delivers}");
+                raw_set(&[]);
+                let steps: &[&str] = if delivers {
+                    &[copy, ole::DELIVER]
+                } else {
+                    &[copy]
+                };
+                let mut program = ole::Program::start(steps);
+                let id = program.child.id();
+                wait_for(&case, &mut || program.has_done_it());
+                let (promised, _) = look(&case, "promised", id);
+                if is_taken {
+                    take();
+                }
+                let mut check = |stage: &str| {
+                    let (number, delivered) = look(&case, stage, id);
+                    if number != promised && delivered != Some((promised, number)) {
+                        wrong.push(format!("{case}, {stage}"));
+                    }
+                };
+                check("taken");
+                if delivers {
+                    program.go_on();
+                    wait_for(&case, &mut || program.has_done_it());
+                    check("delivered");
+                }
+                program.go_on();
+                wait_for(&case, &mut || program.has_ended());
+                check("ended");
+            }
+        }
     }
+
+    // The same program copies once more.
+    for (kinds, copy) in &copies {
+        for is_first_delivered in [false, true] {
+            for is_second_delivered in [false, true] {
+                let case = format!(
+                    "{kinds}, then one format, {is_first_delivered}, {is_second_delivered}"
+                );
+                raw_set(&[]);
+                let second = ole::one_format(is_second_delivered);
+                let first: &[&str] = if is_first_delivered {
+                    &[copy, ole::DELIVER]
+                } else {
+                    &[copy]
+                };
+                let mut program = ole::Program::start(&[first, &[&*second]].concat());
+                let id = program.child.id();
+                wait_for(&case, &mut || program.has_done_it());
+                let (promised, _) = look(&case, "first", id);
+                if is_first_delivered {
+                    program.go_on();
+                    wait_for(&case, &mut || program.has_done_it());
+                }
+                program.go_on();
+                wait_for(&case, &mut || program.has_done_it());
+                let (_, delivered) = look(&case, "second", id);
+                if delivered.is_some_and(|(before, _)| before == promised) {
+                    wrong.push(case);
+                }
+            }
+        }
+    }
+
+    // And another one without OLE, which has no window any more.
+    raw_set(&[]);
+    let program = ole::Program::start(&[&copies[0].1]);
+    let id = program.child.id();
+    wait_for("the last one", &mut || program.has_done_it());
+    raw_set(&[(CF_UNICODETEXT, utf16z("other"))]);
+    if look("then another program", "copied", id).1.is_some() {
+        wrong.push("another program".into());
+    }
+    assert_eq!(wrong, [""; 0]);
 }
 
 // The previous owner gets a message when we empty the clipboard. Here it owns

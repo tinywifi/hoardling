@@ -55,6 +55,9 @@ struct State {
     target: Option<Target>,
     reads: u32,
     unfinished: bool,
+    delivered: Option<(i64, i64)>,
+    /// The names of formats that do not come.
+    lost: Vec<String>,
     blocked: Option<Blocked>,
     busy: u32,
     refused: Option<&'static str>,
@@ -105,6 +108,19 @@ impl Fake {
     /// Stands in for a program that has not put its whole copy there yet.
     pub fn set_unfinished(&self, on: bool) {
         self.state().unfinished = on;
+    }
+
+    /// Stands in for a program that delivers what it had only promised of its copy.
+    pub fn deliver(&self) {
+        let mut state = self.state();
+        let before = state.number;
+        state.number += 2;
+        state.delivered = Some((before, state.number));
+    }
+
+    /// Stands in for a program that is too slow with this format from now on.
+    pub fn lose(&self, format: &str) {
+        self.state().lost.push(format.into());
     }
 
     /// Makes every paste end like this.
@@ -243,6 +259,7 @@ impl Clipboard for Fake {
             return Err(Error::Os("refused for a test".into()));
         }
         let (copied, number) = (state.copied.clone(), state.number);
+        let lost = state.lost.clone();
         // `want` may ask us something.
         drop(state);
         let Some((capture, mut sources)) = copied else {
@@ -273,6 +290,7 @@ impl Clipboard for Fake {
             }
         }
         let mut formats = capture.formats;
+        formats.retain(|format| !lost.contains(&format.name));
         let mut left = with.max_bytes;
         let mut too_large = Vec::new();
         formats.retain(|format| {
@@ -315,6 +333,11 @@ impl Clipboard for Fake {
 
     fn may_be_unfinished(&self) -> bool {
         self.state().unfinished
+    }
+
+    fn delivered(&self) -> Option<(i64, i64)> {
+        let state = self.state();
+        state.delivered.filter(|(_, after)| *after == state.number)
     }
 
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
