@@ -131,7 +131,8 @@ impl Fixture {
 
     /// Until the pause after a new page or a new question is over.
     fn settle(&self) {
-        for millis in [1, 2, 2] {
+        // A question without its number comes after 100 ms, and its pause begins only then.
+        for millis in [1, 2, 100, 2] {
             wait(millis);
             self.sync();
         }
