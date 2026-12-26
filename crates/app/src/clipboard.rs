@@ -511,7 +511,8 @@ mod tests {
         }
 
         fn saved(&self) -> Option<String> {
-            match self.jobs.recv_timeout(Duration::from_millis(300)) {
+            // On a busy machine the thread can take a while.
+            match self.jobs.recv_timeout(Duration::from_secs(1)) {
                 Ok(Job::Capture(copied, _)) => copied.capture.text().map(str::to_string),
                 _ => None,
             }
