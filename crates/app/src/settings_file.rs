@@ -19,7 +19,7 @@ const ORDERED: [&str; 2] = ["app_formats", "file_rules"];
 
 // Every setting stands in exactly one of these five lists. One that stands in none is neither
 // exported nor imported.
-const TAKEN: [&str; 44] = [
+const TAKEN: [&str; 45] = [
     "paste_separator",
     "type_delay",
     "plain_by_default",
@@ -54,6 +54,7 @@ const TAKEN: [&str; 44] = [
     "row_height",
     "preview_width",
     "look",
+    "paper_slips",
     "accent",
     "theme",
     "language",
