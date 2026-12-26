@@ -153,7 +153,9 @@ component Entry inherits Rectangle {
         font-size: line.font-size;
         wrap: line.wrap;
         cut: line.preferred-width > line.width;
-        ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : Theme.found;
+        ink: Theme.match;
+        hit-ink: Theme.on-match;
+        z: 1;
     }
     property <length> line-end: (selected ? self.width - 14px * s : min(app.x - 8px * s, self.width - 132px * s))
         - (data.pinned ? (selected ? 26px : 45px) * s : 0px);
@@ -167,8 +169,8 @@ component Entry inherits Rectangle {
         color: root.selected ? Theme.on-selected : Theme.text;
         font-family: root.code ? Theme.code-font : "";
         font-size: root.code ? Theme.small : root.selected ? 15px * root.s : Theme.body;
-        font-weight: root.selected && !root.code ? 600 : 400;
-        vertical-alignment: self.wrap == TextWrap.word-wrap ? top : center;
+        font-weight: root.selected && !root.code && root.data.matches.length == 0 ? 600 : 400;
+        vertical-alignment: self.wrap == TextWrap.word-wrap && root.data.matches.length == 0 ? top : center;
         wrap: root.selected && self.height > 20px * root.s ? word-wrap : no-wrap;
     }
     more := QuietLabel {
@@ -236,7 +238,9 @@ component Entry inherits Rectangle {
                 spans: root.data.source-matches;
                 text: root.source;
                 font-size: Theme.small;
-                ink: Theme.bookmark ? Theme.found : Theme.found-on-accent;
+                ink: Theme.match;
+                hit-ink: Theme.on-match;
+                z: 1;
             }
             QuietLabel {
                 width: parent.width;
@@ -471,7 +475,9 @@ component LargePreview inherits Rectangle {
             spans: Clips.rows[Clips.selected].source-matches;
             text: detail.text;
             font-size: Theme.small;
-            ink: Theme.bookmark ? Theme.found : Theme.found-on-accent;
+            ink: Theme.match;
+            hit-ink: Theme.on-match;
+            z: 1;
         }
         detail := QuietLabel {
             x: 14px * Theme.scale;
@@ -507,17 +513,17 @@ component Message inherits Rectangle {
         font-weight: 600;
     }
     actions := HorizontalLayout {
-        x: 16px * Theme.scale;
-        y: parent.height - self.height - 3px * Theme.scale;
+        x: (Clips.question ? 26px : 16px) * Theme.scale;
+        y: parent.height - self.height - (Clips.question ? 5px : 3px) * Theme.scale;
         height: Clips.answers.length > 0 ? 31px * Theme.scale : 0px;
-        spacing: Theme.gap;
+        spacing: Clips.question ? 26px * Theme.scale : Theme.gap;
         alignment: start;
         for hint[i] in Clips.answers: Action {
             hint: hint;
             ink: Clips.question ? (i == 0 ? Theme.text : Theme.danger) : Theme.focus;
             run => { Clips.answered(i); }
             if Clips.question && Clips.answer == i: Rectangle {
-                width: parent.width + 12px * Theme.scale;
+                width: parent.width + 20px * Theme.scale;
                 border-width: 2px;
                 border-color: Theme.focus;
                 border-radius: Theme.radius;
