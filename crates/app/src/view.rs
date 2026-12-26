@@ -753,6 +753,7 @@ impl View {
         dress(&window, &self.loaded.borrow().settings);
         // Without an answer a preview of code stays empty.
         window.global::<Clips>().on_wrap_code(cues::wrap_code);
+        window.global::<Clips>().on_backwards(shape::backwards);
         if let Some(size) = self.size.get() {
             window.window().set_size(size);
         }

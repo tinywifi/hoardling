@@ -415,9 +415,13 @@ export component MainWindow inherits Window {
     function move(by: int, extend: bool) -> bool {
         Clips.drop-status();
         if root.rows.length > 0 {
-            root.selected = (root.selected + (Clips.newest-at-bottom ? -by : by)).clamp(0, root.rows.length - 1);
+            let to = (root.selected + (Clips.newest-at-bottom ? -by : by)).clamp(0, root.rows.length - 1);
             Clips.follow = true;
-            root.show-selection();
+            // A new selection shows itself.
+            if to == root.selected {
+                root.show-selection();
+            }
+            root.selected = to;
             Clips.moved(root.selected, { shift: extend });
         }
         return true;

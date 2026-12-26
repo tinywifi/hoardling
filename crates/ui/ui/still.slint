@@ -260,8 +260,9 @@ component Entry inherits Rectangle {
 
 component History inherits Rectangle {
     property <length> extra: Still.open - Still.step;
-    // Only the visual slots run backwards. Every index that crosses Clips is newest-first.
-    property <int> last-index: Clips.rows.length - 1;
+    // Only the visual slots run backwards. Every index that crosses Clips is newest-first. With a number
+    // to count to instead of a model, Slint shows the oldest clips first whenever there are more rows.
+    property <[ClipRow]> rows: Clips.backwards(Clips.rows);
     property <int> capacity: max(1, floor((root.height - root.extra) / Still.step));
     property <bool> grouped: !Clips.kept.is-empty && Clips.place != "kept" && TextTools.typed.is-empty;
     property <int> slots: min(Clips.rows.length, root.capacity);
@@ -282,9 +283,9 @@ component History inherits Rectangle {
         extra: root.extra;
         overlap: 0;
 
-        for number[index] in Clips.rows.length: slot := Slot {
+        for row[index] in root.rows: slot := Slot {
             place: index;
-            data: Clips.rows[root.last-index - index];
+            data: row;
             list: clips.room;
             offset: clips.content-y;
             side: 8px * Theme.scale;

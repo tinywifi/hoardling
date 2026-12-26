@@ -1,9 +1,11 @@
 //! The size that a look gives the window while it is open.
 
 use crate::opening::{after_change, normal};
-use crate::{Clips, LookName, MainWindow, Menu, Theme};
+use crate::{ClipRow, Clips, LookName, MainWindow, Menu, Theme};
 use hoardling_sys::place::{LastPlace, Logical, Monitor, Rect, Size, Unit};
-use slint::{ComponentHandle, LogicalSize, Model, PhysicalPosition, PhysicalSize};
+use slint::{
+    ComponentHandle, LogicalSize, Model, ModelExt, ModelRc, PhysicalPosition, PhysicalSize,
+};
 
 /// The preview beside the menu, as wide as menu.slint draws it.
 const PANEL: f32 = 400.0;
@@ -26,6 +28,11 @@ pub fn free_side<U: Unit>(monitors: &[Monitor<U>], menu: Rect<U>, width: f64) ->
     } else {
         (menu.x - width >= monitor.work.x).then_some(Side::Left)
     }
+}
+
+/// The rows for a look that has the newest clip at the bottom.
+pub fn backwards(rows: ModelRc<ClipRow>) -> ModelRc<ClipRow> {
+    ModelRc::new(rows.reverse())
 }
 
 /// Does what the window does with a command. A preview that opens or closes with it goes beside the menu.

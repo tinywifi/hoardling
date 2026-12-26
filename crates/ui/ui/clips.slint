@@ -191,6 +191,8 @@ export global Clips {
     callback command(id: string);
     // Breaks the lines of a preview of code. The app answers with cues::wrap_code.
     pure callback wrap-code(text: string, matches: [Span], columns: int) -> WrappedCode;
+    // The same rows from the last one to the first. The app answers with shape::backwards.
+    pure callback backwards(rows: [ClipRow]) -> [ClipRow];
     // False once a person used the mouse in the list, so that nothing pulls it away.
     in-out property <bool> follow: true;
     // Control went down (Cmd on macOS), and nothing else since.

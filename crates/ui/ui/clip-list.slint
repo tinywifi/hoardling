@@ -41,6 +41,8 @@ export component ListView inherits Flickable {
     changed built => {
         Built.placed = Built.rows;
         Clips.asked += 1;
+        // Until now nobody knew how high the new ones are.
+        self.follow();
     }
 
     property <int> page: max(1, floor((self.height - self.extra) / self.step) - self.overlap);
