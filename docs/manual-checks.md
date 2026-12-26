@@ -119,8 +119,13 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Pause recording, copy a few cells with a secret word in Excel, end the pause, paste them into
   Notepad, and then paste any clip from Hoardling. **Expected:** the secret word is not in the list.
 - [ ] Pause recording, copy a few cells with a secret word in Excel, end the pause and close Excel.
-  Do the same with Firefox and a page whose window title is left out, without a pause. **Expected:**
-  the secret word is not in the list.
+  Do the same with a text and a picture in Word. Then do it in Firefox without a pause, with a page
+  whose window title is left out. **Expected:** the secret word is not in the list, and Hoardling
+  does not say a second time that a copy was left out.
+- [ ] Copy a few cells in Excel, delete the clip in Hoardling and close Excel. Do the same in Word.
+  **Expected:** the clip does not come back.
+- [ ] Copy five different cells one after the other in Excel and close it right after the last one.
+  Do the same with five words in Word. **Expected:** every copy is in the list once.
 - [ ] Press the paste key with an administrator window in front, with elevated
   mode off. **Expected:** the clip is on the clipboard and Hoardling says to press
   Ctrl+V.
