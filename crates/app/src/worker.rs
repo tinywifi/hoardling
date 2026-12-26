@@ -1631,7 +1631,7 @@ mod tests {
         let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
         jobs.send(copy("one")).unwrap();
         let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(matches!(next(), Reply::Changed));
+        assert!(matches!(next(), Reply::Saved));
         let work = Job::Reopen(Box::new(|| panic!("the copy is too new")));
         let work = Job::OrElse(Box::new(work), Box::new(|_| {}));
         jobs.send(Job::Settled(Box::new(work))).unwrap();

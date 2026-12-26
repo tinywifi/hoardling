@@ -1159,9 +1159,10 @@ fn a_mark_takes_nothing_out_of_another_history() {
 fn settled_work_waits_until_no_copy_can_be_marked_any_more() {
     let worker = Worker::new(&Settings::default());
     let start = Instant::now();
-    worker.store(&[("text/plain", b"kept")]);
-    worker.send(copy_by(&["Vault"], &[("text/plain", b"secret")], start));
-    assert!(matches!(worker.next(), Reply::Changed));
+    for (program, text) in [("notepad.exe", b"kept" as &[u8]), ("Vault", b"secret")] {
+        worker.send(copy_by(&[program], &[("text/plain", text)], start));
+        assert!(matches!(worker.next(), Reply::Saved));
+    }
     let (tell, told) = mpsc::channel();
     let count = Job::Read(Box::new(move |store| {
         let _ = tell.send(store.map(|store| store.clips().unwrap()));
