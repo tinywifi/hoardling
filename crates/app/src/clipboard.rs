@@ -4,7 +4,7 @@ use hoardling_core::{Format, Source, Wanted};
 use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target};
 use std::cell::RefCell;
 use std::mem;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -12,9 +12,9 @@ use std::{io, thread};
 
 const TRIES: u32 = 5;
 const PAUSE: Duration = Duration::from_millis(10);
-// Many programs put one copy on the clipboard twice, and the copy fails for them if somebody reads
-// it in between. Of 40 copies made one right after the other on Windows, 28 failed without a wait,
-// 23 with 20 ms and none with 50.
+// The longest wait for a copy that may be unfinished: .NET on Windows promises it first and delivers
+// it 1 to 15 ms later, or after about 90 ms if it is a large picture or the first one. A read after
+// that still waits until the program answers before it opens the clipboard.
 const SETTLE: Duration = Duration::from_millis(50);
 // A call that took this long has waited for the other program itself.
 const LONG: Duration = Duration::from_secs(1);
@@ -75,9 +75,8 @@ struct Shared {
     /// The number of the last copy that is done with. Two reads can find the same one, and only the
     /// first of them counts.
     handled: Mutex<i64>,
-    /// No event has come since the pause. What is on the clipboard can then be from the pause, even if
-    /// its number is a new one: on Windows it may rise when a program delivers what it has promised.
-    quiet_since_pause: AtomicBool,
+    /// The number of the last copy that a rule or a pause has left out.
+    left_out: AtomicI64,
 }
 
 impl Requests {
@@ -88,7 +87,6 @@ impl Requests {
         if !pauses.is_multiple_of(2) {
             return;
         }
-        self.shared.quiet_since_pause.store(false, Ordering::SeqCst);
         if !self.shared.read_waits.swap(true, Ordering::SeqCst) {
             let _ = self.queue.send(Request::Read(pauses));
         }
@@ -110,13 +108,14 @@ impl Requests {
         // Only the UI thread changes it.
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
         if pauses % 2 == 1 {
-            *handled = number;
-            self.shared.quiet_since_pause.store(true, Ordering::SeqCst);
+            if mem::replace(&mut *handled, number) != number {
+                self.shared.left_out.store(number, Ordering::SeqCst);
+            }
             self.shared.pauses.store(pauses + 1, Ordering::SeqCst);
         }
     }
 
-    /// For the reads that begin from now on.
+    /// Also for a read that is under way.
     pub fn set_recording(&self, recording: Arc<Recording>) {
         *lock(&self.shared.recording) = recording;
     }
@@ -161,7 +160,7 @@ pub fn spawn(
         openings: AtomicU64::default(),
         recording: Mutex::new(recording),
         handled: Mutex::default(),
-        quiet_since_pause: AtomicBool::default(),
+        left_out: AtomicI64::default(),
     });
     let turn = Turn {
         clipboard,
@@ -169,6 +168,7 @@ pub fn spawn(
         jobs,
         done,
         looked_at: 0,
+        incomplete: 0,
     };
     thread::Builder::new()
         .name("clipboard".into())
@@ -188,6 +188,9 @@ struct Turn<F> {
     /// The number of a change that has been looked at without getting a copy out of it, or that we
     /// made ourselves. An event can still come for it.
     looked_at: i64,
+    /// The number of a copy that could not be read, or not as a whole. If its program delivers it
+    /// later, that is a second chance.
+    incomplete: i64,
 }
 
 impl<F: Fn(Done)> Turn<F> {
@@ -197,7 +200,7 @@ impl<F: Fn(Done)> Turn<F> {
         for request in queue {
             match request {
                 Request::Read(pauses) => {
-                    thread::sleep(SETTLE);
+                    self.settle();
                     self.shared.read_waits.store(false, Ordering::SeqCst);
                     self.read(pauses, false);
                 }
@@ -214,17 +217,40 @@ impl<F: Fn(Done)> Turn<F> {
         let _ = self.jobs.send(Job::Stop);
     }
 
+    fn settle(&self) {
+        let start = Instant::now();
+        while self.clipboard.may_be_unfinished() && start.elapsed() < SETTLE {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// `pauses` is `Shared::pauses` when the read was asked for.
     fn read(&mut self, pauses: u64, main_waits: bool) {
+        let change = self.clipboard.number();
+        if self.stays_left_out() || self.is_only_delivered() {
+            return self.no_copy(change, None);
+        }
         let paused_since = || self.shared.pauses.load(Ordering::SeqCst) != pauses;
         if paused_since() {
             return;
         }
+        // The program may take its time to answer, and the mark was there before that.
+        let began = Instant::now();
         let recording = lock(&self.shared.recording).clone();
         let refused = RefCell::new(None);
         // A read goes on to a newer copy if there is one, so this can be about another copy than at
         // first, and one that was made during a pause.
         let want = |source: &Source| {
+            if source.private {
+                refused.take();
+                // On macOS a mark does not raise the number, so it belongs to what we have seen already.
+                let seen = self.looked_at.max(*lock(&self.shared.handled));
+                let number = (seen != 0 && self.clipboard.number() == seen).then_some(seen);
+                let marked = Job::MarkedPrivate(Box::new(source.clone()), began, number);
+                let _ = self.jobs.send(marked);
+                let rule = String::new();
+                return Wanted::Nothing { rule };
+            }
             let is_paused = paused_since() || recording.is_paused();
             let wanted = if is_paused {
                 let rule = String::new();
@@ -249,41 +275,81 @@ impl<F: Fn(Done)> Turn<F> {
         if paused_since() {
             return;
         }
+        // The copy can be one that was made after the rules had changed.
+        if !Arc::ptr_eq(&recording, &lock(&self.shared.recording)) {
+            drop(handled);
+            return self.read(pauses, main_waits);
+        }
         match read {
             Ok(Some(copied)) => {
                 let number = copied.number;
                 if number != 0 && mem::replace(&mut *handled, number) == number {
                     return;
                 }
-                let _ = self.jobs.send(Job::Capture(Box::new(copied), recording));
+                // Its number can come again if the system starts over.
+                self.shared.left_out.store(0, Ordering::SeqCst);
+                // What is only for programs of the same maker often never comes.
+                if copied.missing.iter().any(|name| !name.starts_with("win:")) {
+                    self.incomplete = number;
+                }
+                let copy = Job::Capture(Box::new(copied), recording, Instant::now());
+                let _ = self.jobs.send(copy);
             }
             Ok(None) => {
                 self.looked_at = number;
-                (self.done)(Done::NoCopy {
-                    change: number,
-                    own: self.clipboard.holds_own_copy(),
-                    rule: refused.take(),
-                });
+                let rule = refused.take();
+                if rule.is_some() {
+                    self.shared.left_out.store(number, Ordering::SeqCst);
+                    self.incomplete = 0;
+                }
+                self.no_copy(number, rule);
             }
             Err(e) => {
                 self.looked_at = number;
+                self.incomplete = number;
                 (self.done)(Done::NotRead(e));
             }
         }
     }
 
-    /// Saves a copy whose event has not come yet, before it is gone.
+    fn no_copy(&self, change: i64, rule: Option<String>) {
+        (self.done)(Done::NoCopy {
+            change,
+            own: self.clipboard.holds_own_copy(),
+            rule,
+        });
+    }
+
+    /// Whether what a rule or a pause has left out last is still there. In doubt it is, for whoever
+    /// wants to keep something out is hurt more by a copy too many than by one too few.
+    fn stays_left_out(&self) -> bool {
+        let same = self.clipboard.same_since()..=self.clipboard.number();
+        let is_there = |number: i64| number != 0 && same.contains(&number);
+        is_there(self.shared.left_out.load(Ordering::SeqCst)) && !is_there(self.incomplete)
+    }
+
+    /// Whether the last change only was the delivery of a copy that is done with. Many programs on
+    /// Windows deliver when they are closed, and what a rule or a pause has kept out would be read
+    /// then, without the program and the title that it came from.
+    fn is_only_delivered(&self) -> bool {
+        let Some((before, now)) = self.clipboard.delivered() else {
+            return false;
+        };
+        let numbers = [before, now];
+        let handled = *lock(&self.shared.handled);
+        let is_done_with = |number| [handled, self.looked_at].contains(&number);
+        !numbers.contains(&self.incomplete) && numbers.into_iter().any(is_done_with)
+    }
+
+    /// Saves a copy whose event has not come yet, before it is gone. Another program that takes the
+    /// copy does not raise the number, even if it was only promised until then.
     fn read_what_nobody_has(&mut self, main_waits: bool) {
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
         let is_new = |number| {
             number != 0 && number != self.looked_at && number != *lock(&self.shared.handled)
         };
-        // A copy made right after the pause waits for its event, and is lost if a paste is faster.
-        if self.shared.quiet_since_pause.load(Ordering::SeqCst) {
-            return;
-        }
         if pauses.is_multiple_of(2) && is_new(self.clipboard.number()) {
-            thread::sleep(SETTLE);
+            self.settle();
             self.read(pauses, main_waits);
         }
     }
@@ -348,6 +414,8 @@ mod tests {
     use hoardling_sys::{Copied, Fields, Platform};
     use std::path::Path;
 
+    const PATIENCE: Duration = Duration::from_secs(20);
+
     fn clip(text: &str) -> [Format; 1] {
         [Format {
             name: "text/plain".into(),
@@ -355,18 +423,21 @@ mod tests {
         }]
     }
 
-    fn copy(fake: &Fake, text: &str, program: &str) {
-        let capture = Capture {
+    fn capture(text: &str) -> Capture {
+        Capture {
             formats: clip(text).to_vec(),
             source_app: None,
             at: 0,
             origin: Origin::default(),
-        };
+        }
+    }
+
+    fn copy(fake: &Fake, text: &str, program: &str) {
         let source = Source {
             program: Some(program.into()),
             ..Source::default()
         };
-        fake.copy(capture, vec![source]);
+        fake.copy(capture(text), vec![source]);
     }
 
     /// Leaves out what the program Vault copies.
@@ -411,8 +482,14 @@ mod tests {
         }
 
         fn next(&self) -> Done {
-            let done = self.done.recv_timeout(Duration::from_secs(20));
+            let done = self.done.recv_timeout(PATIENCE);
             done.expect("an answer")
+        }
+
+        /// Nothing that a person hears of.
+        fn is_silent(&self) -> bool {
+            let quiet = |done| matches!(done, Done::NoCopy { rule: None, .. });
+            self.done.try_iter().all(quiet)
         }
 
         /// What an event leads to, if it is a copy.
@@ -423,9 +500,17 @@ mod tests {
 
         fn saved(&self) -> Option<String> {
             match self.jobs.recv_timeout(Duration::from_millis(300)) {
-                Ok(Job::Capture(copied, _)) => copied.capture.text().map(str::to_string),
+                Ok(Job::Capture(copied, ..)) => copied.capture.text().map(str::to_string),
                 _ => None,
             }
+        }
+    }
+
+    fn wait_for_a_read(fake: &Fake) {
+        let start = Instant::now();
+        while fake.reads() == 0 {
+            assert!(start.elapsed() < PATIENCE, "nothing has been read");
+            thread::yield_now();
         }
     }
 
@@ -455,8 +540,44 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_has_a_moment_to_settle() {
+    fn a_finished_copy_is_read_at_once() {
         let desk = desk();
+        // The machine can be busy with something else now and then.
+        let mut tries = 0..10;
+        assert!(tries.any(|_| {
+            copy(&desk.fake, "one", "Mail");
+            let start = Instant::now();
+            assert_eq!(desk.read().as_deref(), Some("one"));
+            start.elapsed() < SETTLE
+        }));
+        assert!(tries.any(|_| {
+            copy(&desk.fake, "two", "Mail");
+            let start = Instant::now();
+            assert!(matches!(desk.paste_from(0), Done::Pasted(..)));
+            assert_eq!(desk.saved().as_deref(), Some("two"));
+            start.elapsed() < SETTLE
+        }));
+    }
+
+    #[test]
+    fn a_copy_that_gets_finished_is_read_at_once_and_as_a_whole() {
+        let desk = desk();
+        assert!((0..10).any(|_| {
+            desk.fake.set_unfinished(true);
+            copy(&desk.fake, "half", "Mail");
+            let start = Instant::now();
+            desk.requests.read();
+            thread::sleep(Duration::from_millis(5));
+            copy(&desk.fake, "whole", "Mail");
+            desk.fake.set_unfinished(false);
+            desk.saved().as_deref() == Some("whole") && start.elapsed() < SETTLE
+        }));
+    }
+
+    #[test]
+    fn an_unfinished_copy_has_a_moment_to_settle() {
+        let desk = desk();
+        desk.fake.set_unfinished(true);
         let start = Instant::now();
         for text in ["one", "two"] {
             copy(&desk.fake, text, "Mail");
@@ -465,6 +586,11 @@ mod tests {
         assert_eq!(desk.saved().as_deref(), Some("two"));
         assert!(start.elapsed() >= SETTLE);
         assert_eq!(desk.saved(), None);
+        copy(&desk.fake, "three", "Mail");
+        let start = Instant::now();
+        assert!(matches!(desk.paste_from(0), Done::Pasted(..)));
+        assert!(start.elapsed() >= SETTLE);
+        assert_eq!(desk.saved().as_deref(), Some("three"));
     }
 
     #[test]
@@ -511,6 +637,32 @@ mod tests {
     }
 
     #[test]
+    fn of_a_private_copy_only_its_program_is_passed_on() {
+        let desk = desk();
+        let vault = Source {
+            program: Some("Vault".into()),
+            ..Source::default()
+        };
+        let is_passed_on = || {
+            let job = desk.jobs.recv_timeout(Duration::from_secs(20));
+            matches!(job, Ok(Job::MarkedPrivate(source, ..)) if source.program == vault.program)
+        };
+        desk.fake.mark_private(vec![vault.clone()]);
+        desk.requests.read();
+        assert!(is_passed_on());
+        // The rule about this program has nothing to say to it.
+        assert!(matches!(desk.next(), Done::NoCopy { rule: None, .. }));
+        // Its event has not come yet.
+        desk.fake.mark_private(vec![vault.clone()]);
+        let first = desk.paste_from(0);
+        assert!(matches!(first, Done::NoCopy { rule: None, .. }));
+        assert!(matches!(desk.next(), Done::Pasted(Pasted::Sent, _)));
+        assert!(is_passed_on());
+        assert!(desk.done.try_recv().is_err());
+        assert!(desk.jobs.try_recv().is_err());
+    }
+
+    #[test]
     fn a_copy_without_its_event_is_saved_before_a_paste_takes_its_place() {
         let desk = desk();
         copy(&desk.fake, "one", "Mail");
@@ -534,22 +686,145 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_from_a_pause_stays_out_when_its_number_rises_after_it() {
+    fn a_copy_right_after_a_pause_is_saved_before_a_paste_and_one_from_it_is_not() {
         let desk = desk();
+        let pause = || {
+            desk.requests.pause();
+            copy(&desk.fake, "secret", "Mail");
+            desk.requests.resume(desk.fake.number(), recording());
+        };
+        pause();
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!((desk.saved(), desk.fake.reads()), (None, 0));
+        pause();
+        copy(&desk.fake, "one", "Mail");
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved().as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn a_delivery_is_no_new_copy() {
+        let desk = desk();
+        let deliver = || {
+            let reads = desk.fake.reads();
+            desk.fake.deliver();
+            for _ in 0..2 {
+                assert_eq!(desk.read(), None);
+            }
+            assert_eq!(desk.fake.reads(), reads);
+            assert!(desk.is_silent());
+        };
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        deliver();
+        copy(&desk.fake, "secret", "Vault");
+        assert_eq!(desk.read(), None);
+        assert!(matches!(desk.next(), Done::NoCopy { rule: Some(_), .. }));
+        deliver();
         desk.requests.pause();
         copy(&desk.fake, "secret", "Mail");
-        let number = desk.fake.number();
-        desk.requests.resume(number, recording());
-        // Its program delivers it to another one.
-        desk.fake.set_clipboard_number(number + 1);
-        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        desk.requests.resume(desk.fake.number(), recording());
+        deliver();
+
+        copy(&desk.fake, "two", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("two"));
+        // The event of the delivery is still on its way.
+        desk.fake.deliver();
+        let first = desk.paste_from(0);
+        assert!(matches!(first, Done::NoCopy { rule: None, .. }));
+        assert!(matches!(desk.next(), Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.saved(), None);
+    }
+
+    #[test]
+    fn a_copy_that_was_left_out_stays_out() {
+        let desk = desk();
+        let deliver = || {
+            let reads = desk.fake.reads();
+            // At once, or when the program ends, and then with nothing left to deliver.
+            for deliver in [Fake::deliver, Fake::deliver_again, Fake::deliver_again] {
+                deliver(&desk.fake);
+                assert_eq!(desk.read(), None);
+            }
+            assert_eq!(desk.fake.reads(), reads);
+            assert!(desk.is_silent(), "it was told again");
+        };
+        copy(&desk.fake, "secret", "Vault");
+        assert_eq!(desk.read(), None);
+        assert!(matches!(desk.next(), Done::NoCopy { rule: Some(_), .. }));
+        deliver();
+        desk.requests.pause();
+        copy(&desk.fake, "secret", "Mail");
+        desk.requests.resume(desk.fake.number(), recording());
+        deliver();
+        // The system layer does not take a mark as private for the same copy, so it is heard. And
+        // the number is 0 when the system does not tell it. Then it starts over here.
+        for number in [desk.fake.number() + 1, 0] {
+            let reads = desk.fake.reads();
+            desk.fake.set_clipboard_number(number);
+            desk.read();
+            assert_eq!(desk.fake.reads(), reads + 1);
+        }
 
         copy(&desk.fake, "one", "Mail");
         assert_eq!(desk.read().as_deref(), Some("one"));
+        desk.fake.deliver_again();
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        // Nothing new was copied during this pause.
+        desk.requests.pause();
+        desk.requests.resume(desk.fake.number(), recording());
+        desk.fake.deliver_again();
+        assert_eq!(desk.read().as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn a_delivery_before_the_first_read_is_saved_once() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Mail");
+        desk.fake.deliver();
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        assert_eq!(desk.read(), None);
+        assert!(desk.is_silent());
         copy(&desk.fake, "two", "Mail");
+        desk.fake.deliver();
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.saved().as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn a_delivery_is_the_second_chance_for_a_copy_that_could_not_be_read() {
+        let desk = desk();
+        for has_pause in [false, true] {
+            desk.fake.refuse("read");
+            copy(&desk.fake, "one", "Mail");
+            assert_eq!(desk.read(), None);
+            assert!(matches!(desk.next(), Done::NotRead(_)));
+            desk.fake.refuse_nothing();
+            if has_pause {
+                desk.requests.pause();
+                desk.requests.resume(desk.fake.number(), recording());
+            }
+            desk.fake.deliver();
+            assert_eq!(desk.read().as_deref(), Some("one"));
+        }
+
+        let html = |name: &str| Format {
+            name: name.into(),
+            data: b"<b>two</b>".to_vec(),
+        };
+        for (name, is_read_again) in [("text/html", true), ("win:Other", false)] {
+            let mut capture = capture("two");
+            capture.formats.push(html(name));
+            let source = Source {
+                program: Some("Mail".into()),
+                ..Source::default()
+            };
+            desk.fake.copy(capture, vec![source]);
+            desk.fake.lose(name);
+            assert_eq!(desk.read().as_deref(), Some("two"));
+            desk.fake.deliver();
+            assert_eq!(desk.read().is_some(), is_read_again, "{name}");
+        }
     }
 
     #[test]
@@ -559,7 +834,7 @@ mod tests {
             copy(&desk.fake, "one", "Mail");
             desk.requests.stop(main_waits);
             assert_eq!(desk.saved().as_deref(), Some("one"));
-            assert!(matches!(desk.jobs.recv(), Ok(Job::Stop)));
+            assert!(matches!(desk.jobs.recv_timeout(PATIENCE), Ok(Job::Stop)));
             assert_eq!(desk.fake.calls().contains(&"read_last"), main_waits);
         }
     }
@@ -588,9 +863,7 @@ mod tests {
         let held = desk.fake.hold_reads();
         let aim = desk.requests.aim(Platform::target(&desk.fake));
         desk.requests.paste(clip("ours").to_vec(), aim);
-        while desk.fake.reads() == 0 {
-            thread::yield_now();
-        }
+        wait_for_a_read(&desk.fake);
         desk.fake.put_in_front(Some(2));
         desk.fake.remember_target();
         drop(held);
@@ -660,15 +933,148 @@ mod tests {
         let held = fake.hold_reads();
         copy(&fake, "one", "Mail");
         desk.requests.read();
-        while fake.reads() == 0 {
-            thread::yield_now();
-        }
+        wait_for_a_read(&fake);
         desk.requests.pause();
         copy(&fake, "secret", "Mail");
         drop(held);
-        let wanted = asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        let wanted = asked.recv_timeout(PATIENCE).unwrap();
         assert!(matches!(wanted, Wanted::Nothing { rule } if rule.is_empty()));
         assert_eq!(desk.saved(), None);
         assert!(desk.done.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_mark_without_a_new_number_names_the_copy_it_was_added_to() {
+        let desk = desk();
+        let marked = || match desk.jobs.recv_timeout(Duration::from_secs(20)) {
+            Ok(Job::MarkedPrivate(_, _, number)) => number,
+            _ => panic!("no mark"),
+        };
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        desk.fake.add_mark(safe());
+        desk.requests.read();
+        assert_eq!(marked(), Some(desk.fake.number()));
+        // It must not take another clip because this copy never became one.
+        copy(&desk.fake, "left out", "Vault");
+        assert_eq!(desk.read(), None);
+        desk.fake.add_mark(safe());
+        desk.requests.read();
+        let wait = Duration::from_millis(300);
+        assert!(desk.jobs.recv_timeout(wait).is_err());
+        // Emptied and put there again.
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        desk.fake.mark_private(safe());
+        desk.requests.read();
+        assert_eq!(marked(), None);
+    }
+
+    fn safe() -> Vec<Source> {
+        vec![Source {
+            program: Some("Safe".into()),
+            ..Source::default()
+        }]
+    }
+
+    /// Its program does not answer for a moment.
+    #[test]
+    fn a_mark_counts_from_when_its_read_began() {
+        let desk = desk();
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        let held = desk.fake.hold_reads();
+        desk.fake.mark_private(safe());
+        let asked = Instant::now();
+        desk.requests.read();
+        thread::sleep(Duration::from_millis(700));
+        drop(held);
+        let Ok(Job::MarkedPrivate(_, at, _)) = desk.jobs.recv() else {
+            panic!("no mark");
+        };
+        assert!(at.saturating_duration_since(asked) < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn the_time_for_a_mark_begins_when_the_copy_has_been_read() {
+        let desk = desk();
+        let held = desk.fake.hold_reads();
+        copy(&desk.fake, "secret", "Safe");
+        desk.requests.read();
+        while desk.fake.reads() == 0 {
+            thread::yield_now();
+        }
+        let answered = Instant::now();
+        drop(held);
+        let Ok(Job::Capture(_, _, at)) = desk.jobs.recv() else {
+            panic!("no copy");
+        };
+        assert!(at >= answered);
+    }
+
+    #[test]
+    fn a_pause_during_its_read_does_not_hide_a_mark() {
+        let desk = desk();
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        let reads = desk.fake.reads();
+        let held = desk.fake.hold_reads();
+        desk.fake.mark_private(safe());
+        desk.requests.read();
+        while desk.fake.reads() == reads {
+            thread::yield_now();
+        }
+        desk.requests.pause();
+        drop(held);
+        let told = desk.jobs.recv_timeout(Duration::from_secs(20));
+        assert!(matches!(told, Ok(Job::MarkedPrivate(..))));
+    }
+
+    #[test]
+    fn an_unfinished_copy_is_not_waited_for_much_longer() {
+        let desk = desk();
+        desk.fake.set_unfinished(true);
+        // The machine can be busy with something else now and then.
+        assert!((0..10).any(|_| {
+            copy(&desk.fake, "one", "Mail");
+            let start = Instant::now();
+            assert_eq!(desk.read().as_deref(), Some("one"));
+            start.elapsed() < 2 * SETTLE
+        }));
+    }
+
+    #[test]
+    fn a_number_that_comes_again_is_a_new_copy() {
+        let desk = desk();
+        copy(&desk.fake, "secret", "Vault");
+        assert_eq!(desk.read(), None);
+        let left_out = desk.fake.number();
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        desk.fake.set_clipboard_number(left_out - 1);
+        copy(&desk.fake, "two", "Mail");
+        assert_eq!(desk.fake.number(), left_out);
+        assert_eq!(desk.read().as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn what_a_new_rule_leaves_out_on_the_second_chance_is_told_once() {
+        let desk = desk();
+        desk.fake.refuse("read");
+        copy(&desk.fake, "secret", "Mail");
+        assert_eq!(desk.read(), None);
+        assert!(matches!(desk.next(), Done::NotRead(_)));
+        desk.fake.refuse_nothing();
+        let mut loaded = Settings::load(Path::new("no such folder"));
+        loaded.settings.skip_apps = vec!["Mail".into()];
+        let strict = Recording::new(&loaded, Arc::new(Lang::new("en", &[])));
+        desk.requests.set_recording(Arc::new(strict));
+        desk.fake.deliver();
+        assert_eq!(desk.read(), None);
+        assert!(matches!(desk.next(), Done::NoCopy { rule: Some(_), .. }));
+        let reads = desk.fake.reads();
+        desk.fake.deliver_again();
+        assert_eq!(desk.read(), None);
+        assert_eq!(desk.fake.reads(), reads);
     }
 }

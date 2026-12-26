@@ -51,6 +51,74 @@ fn copy_shows_up_in_the_list() {
     app.until("the first one again", |app| app.lines() == ["one", "two"]);
 }
 
+// Well below the time that a program has for its mark. The machine can be busy with something else for
+// longer now and then, so the tests that depend on it try again.
+const SOON: Duration = Duration::from_millis(250);
+
+#[test]
+fn a_clip_that_is_marked_private_right_after_it_leaves_the_window() {
+    let app = App::open_on_old(&["one"]);
+    assert!((0..10).any(|number| {
+        let start = Instant::now();
+        let secret = app.copy_secret(number);
+        app.until("its preview", |app| {
+            app.window().get_preview().text == secret.as_str()
+        });
+        app.mark("notepad.exe");
+        let in_time = start.elapsed() < SOON;
+        if in_time {
+            app.until("it is gone", |app| !app.lines().contains(&secret));
+            app.until("another preview", |app| {
+                let text = app.window().get_preview().text;
+                !text.is_empty() && text != secret.as_str()
+            });
+        }
+        in_time
+    }));
+    assert_eq!(app.window().get_notice(), "");
+}
+
+#[test]
+fn a_clip_that_is_marked_private_is_still_pasted_if_that_has_begun() {
+    let app = App::open_on_old(&["one"]);
+    assert!((0..10).any(|number| {
+        let start = Instant::now();
+        let secret = app.copy_secret(number);
+        // Its event has not come yet.
+        app.fake.mark_private(vec![source("notepad.exe")]);
+        app.press(Key::Return);
+        app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+        let in_time = start.elapsed() < SOON;
+        assert_eq!(app.fake.written()[0], format("text/plain", &secret));
+        app.view.on_event(HOTKEY);
+        app.until("the rows", |app| !app.lines().is_empty());
+        if in_time {
+            app.until("it is gone", |app| !app.lines().contains(&secret));
+        }
+        in_time
+    }));
+}
+
+#[test]
+fn a_mark_counts_only_for_a_new_clip_of_its_program_and_not_for_long() {
+    let app = App::open_on_old(&["old", "other"]);
+    app.copy("old");
+    app.until("it moves up", |app| app.lines() == ["old", "other"]);
+    app.mark("notepad.exe");
+
+    app.copy("one");
+    app.until("the copy", |app| app.lines().len() == 3);
+    app.mark("vault.exe");
+
+    app.copy("two");
+    app.until("the next copy", |app| app.lines().len() == 4);
+    thread::sleep(Duration::from_millis(501));
+    app.mark("notepad.exe");
+    app.copy("three");
+    app.until("the last copy", |app| app.lines()[0] == "three");
+    assert_eq!(app.lines(), ["three", "two", "one", "old", "other"]);
+}
+
 #[test]
 fn hotkey_opens_and_closes() {
     let app = App::new();
@@ -511,6 +579,25 @@ fn keys_after_a_click_during_a_search_are_for_the_rows_that_are_there() {
 }
 
 #[test]
+fn a_click_during_a_search_keeps_its_clip_when_the_rows_come() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.type_text("apple");
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    app.select(2);
+    assert_eq!(app.selected_line(), "apple");
+    app.until("the rows", |app| app.lines().len() == 2);
+    app.wait();
+    assert_eq!(
+        (app.selected_line().as_str(), app.fake.written()),
+        ("apple", vec![])
+    );
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
 fn a_move_after_a_click_during_a_search_is_not_made_again_in_its_rows() {
     let app = App::open_with(&["apple", "apple pie", "pear"]);
     app.type_text("apple");
@@ -519,6 +606,25 @@ fn a_move_after_a_click_during_a_search_is_not_made_again_in_its_rows() {
     app.until("the rows", |app| app.lines().len() == 2);
     app.wait();
     assert_eq!(app.window().get_selected(), 0);
+}
+
+#[test]
+fn enter_right_after_escape_waits_for_all_clips() {
+    let paste = |click| {
+        let app = App::open_with(&["apple", "apple pie", "pear"]);
+        app.type_text("apple");
+        app.until("the rows", |app| app.lines().len() == 2);
+        if click {
+            app.select(1);
+        }
+        app.press(Key::Escape);
+        app.press(Key::Return);
+        app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+        assert_eq!(app.fake.written()[0], format("text/plain", "pear"));
+    };
+    // A thread has one app at most.
+    thread::spawn(move || paste(false)).join().unwrap();
+    paste(true);
 }
 
 #[test]
@@ -954,7 +1060,7 @@ fn a_pause_holds_once_it_is_answered_and_so_does_its_end() {
 
     let answer = app.obey(Command::Resume);
     assert!(waits(&answer));
-    app.calls.recv().unwrap()(&app.view);
+    app.calls.recv_timeout(PATIENCE).unwrap()(&app.view);
     // The pause ends a turn later.
     assert!(app.view.is_paused() && waits(&answer));
     app.until("its end", |_| answer.is_finished());
@@ -1116,6 +1222,23 @@ fn changed_settings_count_at_once() {
     assert!(!gate.control_on.load(Ordering::SeqCst));
     let saved = Settings::load(app.dir.path());
     assert!(saved.settings == Settings::default());
+}
+
+#[test]
+fn a_new_rule_counts_for_a_copy_that_a_slow_read_finds_after_it() {
+    let app = App::open_with(&["one"]);
+    let held = app.fake.hold_reads();
+    app.copy("slow");
+    app.until("the slow read", |app| app.fake.reads() == 2);
+    app.view.change_settings(Settings {
+        skip_apps: vec!["Vault".into()],
+        ..Settings::default()
+    });
+    app.fake.copy(capture("secret"), vec![source("Vault")]);
+    app.view.on_event(Event::ClipboardChanged);
+    drop(held);
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
 }
 
 #[test]
@@ -1546,6 +1669,7 @@ fn a_copy_that_a_closed_history_does_not_get_is_told() {
 #[test]
 fn a_pause_reaches_a_read_that_is_still_to_come() {
     let app = App::open_with(&["one"]);
+    app.fake.set_unfinished(true);
     app.copy("two");
     app.view.pause(true);
     app.copy("secret");
@@ -1703,18 +1827,39 @@ fn the_preview_shows_when_the_clip_was_copied_again() {
 
 #[test]
 fn quitting_keeps_the_last_copy() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("hoardling.db");
-    let store = Store::open(&path).unwrap().store;
-    let app = App::with(store, Settings::default());
-    app.copy("last");
-    app.view.on_event(Event::TrayQuit);
-    // Both threads have ended when nobody can send any more.
-    while let Ok(call) = app.calls.recv_timeout(PATIENCE) {
-        call(&app.view);
+    let quit = |late, after_a_pause| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hoardling.db");
+        let store = Store::open(&path).unwrap().store;
+        let app = App::with(store, Settings::default());
+        app.copy("first");
+        app.until("the read", |app| app.fake.reads() == 1);
+        app.wait();
+        if after_a_pause {
+            for command in [Command::Pause, Command::Resume] {
+                assert_eq!(app.answer(command), Ok(Vec::new()));
+            }
+        }
+        app.fake.copy(capture("last"), vec![source("Mail")]);
+        let post = app.post.clone();
+        thread::spawn(move || {
+            thread::sleep(late);
+            let _ = post.send(Box::new(|view| view.on_event(Event::ClipboardChanged)));
+        });
+        app.view.on_event(Event::TrayQuit);
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        app.until("the last copy", |_| {
+            let last = "SELECT count(*) FROM clips WHERE preview = 'last'";
+            reader.query_row(last, [], |row| row.get(0)) == Ok(1)
+        });
+    };
+    // On a Mac the event can come that late. A thread has one app at most.
+    let late = Duration::from_millis(250);
+    for (late, after_a_pause) in [(Duration::ZERO, false), (late, false), (late, true)] {
+        thread::spawn(move || quit(late, after_a_pause))
+            .join()
+            .unwrap();
     }
-    let store = Store::open(&path).unwrap().store;
-    assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
 }
 
 #[test]
@@ -1829,4 +1974,16 @@ fn what_had_to_leave_during_sleep_leaves_when_the_computer_wakes() {
     assert_eq!(count(), 1);
     app.view.on_woke();
     app.until("it to leave the file", |_| count() == 0);
+}
+
+#[test]
+fn a_private_mark_leaves_no_copy_missed() {
+    let app = App::open_with(&["one"]);
+    app.fake.mark_private(vec![source("notepad.exe")]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.wait();
+    let change = hoardling_sys::Clipboard::number(&app.fake);
+    let shown = health::Event::Shown { change };
+    assert_eq!(app.view.health.borrow_mut().handle(shown), Action::Nothing);
+    assert_eq!(app.window().get_notice(), "");
 }

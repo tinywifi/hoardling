@@ -23,16 +23,16 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_MESSAGE,
-    IsHungAppWindow, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW,
-    WM_CLIPBOARDUPDATE, WM_NULL, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetPropW, GetWindowLongPtrW,
+    HWND_MESSAGE, IsHungAppWindow, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetWindowLongPtrW, WM_CLIPBOARDUPDATE, WM_NULL, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
 use super::wake::Callback;
-use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, wait};
+use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, tell_private, wait};
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
 
@@ -171,6 +171,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(super) fn remember_source() {
+    look_at_number();
     let look = look(TITLES.load(Ordering::Relaxed));
     *lock(&LAST) = Some(look);
 }
@@ -184,12 +185,124 @@ pub(super) fn look_at_copy(title: bool) -> Look {
     same.unwrap_or_else(|| look(title))
 }
 
+/// Whether the copy is only promised so far, or has no text, picture or file yet. Some programs put
+/// the formats there one after the other, and what has only HTML then would be a clip of its own.
+///
+/// OLE keeps the promised data in a property of the owner's window, which Microsoft does not
+/// document. Without it `read` still waits until the owner answers.
+pub fn may_be_unfinished() -> bool {
+    // SAFETY: plain query.
+    let owner = unsafe { GetClipboardOwner() };
+    // SAFETY: plain query.
+    let has = |id: &u32| unsafe { IsClipboardFormatAvailable(*id) }.is_ok();
+    owner.is_ok_and(has_promised) || ![CF_UNICODETEXT, CF_DIB, CF_HDROP].iter().any(has)
+}
+
+/// Whether the owner of the clipboard has still to deliver with OLE what is there.
+fn has_promised(owner: HWND) -> bool {
+    // SAFETY: plain query, and a stale window is allowed.
+    !unsafe { GetPropW(owner, w!("ClipboardDataObjectInterface")) }.is_invalid()
+}
+
+/// What was known when somebody last looked at the number. The windows of owners only count as
+/// numbers here, since they pass between threads.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    number: u32,
+    owner: Option<usize>,
+    /// The number and the owner of the last copy that was only promised.
+    promise: Option<(u32, usize)>,
+    /// The number of that promise, if nothing but its delivery has happened since.
+    delivered: Option<u32>,
+    /// The first number that is known to be about what is there now.
+    since: u32,
+}
+
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+
+/// The numbers are measured on Windows builds 20348 and 26100, see
+/// `a_delivery_can_be_told_from_a_new_copy`: a delivery raises it by 2, the end of a program that
+/// has not delivered by 1, a delivery with nothing left to deliver by 1, and a new copy with OLE by
+/// 4 or more.
+fn look_at_number() -> Option<Known> {
+    let mut known = lock(&KNOWN);
+    let now = sequence();
+    // SAFETY: plain query.
+    let owner = unsafe { GetClipboardOwner() }.ok();
+    let is_promised = owner.is_some_and(has_promised);
+    // SAFETY: plain query.
+    let has = |id: u32| unsafe { IsClipboardFormatAvailable(id) }.is_ok();
+    let is_from_ole = has(register("DataObject"));
+    let marks = ids().map(|ids| [ids.exclude, ids.viewer_ignore, ids.history]);
+    let may_be_marked = marks.map_or(true, |marks| marks.into_iter().any(has));
+    // SAFETY: plain query.
+    let is_empty = unsafe { CountClipboardFormats() } == 0;
+    if now != sequence() {
+        // This was about two copies, and the event of the second is on its way.
+        return None;
+    }
+    let owner = owner.map(|owner| owner.0 as usize);
+    let last = known.unwrap_or_default();
+    let promise = owner.filter(|_| is_promised).map(|owner| (now, owner));
+    let delivered = last.promise.filter(|(before, by)| {
+        let is_same = match now.wrapping_sub(*before) {
+            1 => owner.is_none(),
+            2 => owner.is_none_or(|owner| owner == *by),
+            _ => false,
+        };
+        promise.is_none() && is_same && is_from_ole
+    });
+    let delivered = delivered.map(|(before, _)| before);
+    let is_same = match now.wrapping_sub(last.number) {
+        0 => true,
+        // Emptying and filling it raises the number by 2 at least. A mark that a program adds to
+        // its copy has to be heard.
+        1 => (owner.is_none() || owner == last.owner) && !may_be_marked && !is_empty,
+        // Two deliveries before anybody could look. A new copy with OLE makes 4 at least.
+        3 => {
+            let was_promised = last
+                .promise
+                .is_some_and(|(before, _)| before == last.number);
+            let is_delivered = was_promised && promise.is_none() && is_from_ole;
+            is_delivered && (owner.is_none() || owner == last.owner) && !may_be_marked
+        }
+        _ => delivered == Some(last.number),
+    };
+    *known = Some(Known {
+        number: now,
+        owner,
+        promise: promise.or(last.promise),
+        delivered,
+        since: if is_same { last.since } else { now },
+    });
+    *known
+}
+
+/// The number of a copy before and after its program has delivered what it had only promised with
+/// OLE, or has ended without that. Programs deliver when they end, and to the system it is a change
+/// like any other.
+///
+/// Whoever wants to know this later has to look while the copy is still promised. The listener does,
+/// and so does `change_number`.
+pub fn delivered() -> Option<(i64, i64)> {
+    let known = look_at_number()?;
+    Some((known.delivered?.into(), known.number.into()))
+}
+
+/// The first number that is known to be about what is there now. Unlike `delivered` this can miss
+/// that a program has overwritten a format of its copy in place.
+pub fn same_since() -> i64 {
+    look_at_number()
+        .map_or_else(sequence, |known| known.since)
+        .into()
+}
+
 /// Meant for the worker thread: blocks for up to a few seconds (more if it
 /// has to wait out a stuck owner and retry) when another program holds the
 /// clipboard or renders slowly.
 ///
-/// `want` is asked before any data is, and only about copies that are not marked
-/// private. It does not know the address of a page yet, and it can be asked again.
+/// `want` is asked before any data is. It does not know the address of a page yet,
+/// and it can be asked again. Of a copy that is marked private it only hears.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
     find(want, with).map_err(Error::from)
 }
@@ -207,8 +320,17 @@ pub(super) fn find(
         let Some(private) = is_private(ids, sequence)? else {
             continue;
         };
+        if private {
+            // SAFETY: plain query.
+            let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+            // A newer copy has an event of its own, and perhaps another program.
+            if !is_ours && is_same_copy(sequence) {
+                tell_private(want, look.source(false));
+            }
+            return Ok(None);
+        }
         // SAFETY: plain query.
-        if private || unsafe { CountClipboardFormats() } == 0 {
+        if unsafe { CountClipboardFormats() } == 0 {
             return Ok(None);
         }
         let mut source = look.source(with.title);
@@ -306,6 +428,10 @@ pub(super) fn with_copy<T: Send + 'static>(
     let attempt = || {
         if !owner_answers(sequence) {
             return Err(Stuck);
+        }
+        // Opening it for a copy that is gone could only make the next one fail.
+        if !is_same_copy(sequence) {
+            return Ok(Ok(None));
         }
         let work = work.clone();
         run_with_deadline("clipboard-read", move |cancelled| {
@@ -738,13 +864,15 @@ fn ansi_to_string(bytes: &[u8]) -> String {
 
 /// Rises with every change of the clipboard, and is 0 when the system does not let
 /// us ask. Data that a program has only promised raises it once more when somebody
-/// asks for it, according to Microsoft. So the same copy can have several numbers:
-/// hand it back to `clear_if_unchanged` instead of comparing it.
+/// asks for it, according to Microsoft, but not in our tests on the builds 20348 and
+/// 26100. What does raise it there is in `look_at_number`. So the same copy can have several
+/// numbers: hand it back to `clear_if_unchanged` instead of comparing it.
 ///
 /// It belongs to whatever is there at this moment. For a copy that was read use
 /// `Copied::number`. After a write, take it first, and use it only if
 /// `holds_own_copy` still says yes afterwards.
 pub fn change_number() -> i64 {
+    look_at_number();
     sequence().into()
 }
 

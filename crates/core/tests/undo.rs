@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Expiry, Format, GroupId, Origin, Pin, Query, Store, UNDO_MS,
+    Added, Capture, ClipId, Format, GroupId, Limits, Origin, Pin, Query, Store, UNDO_MS,
 };
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -195,9 +195,10 @@ fn purging_a_group_leaves_its_waiting_clips_protected() {
     assert_eq!(bench.number("SELECT COUNT(*) FROM clip_groups"), 1);
     assert_eq!(bench.store.undo_delete().unwrap(), Some(1));
     assert_eq!(bench.store.undo_delete().unwrap(), Some(1));
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(0),
         max_age_days: None,
+        ..Limits::default()
     };
     while bench.store.expire(&rule, now()).unwrap() {}
     assert_eq!(bench.list(), ["b", "a"]);
@@ -208,9 +209,10 @@ fn purging_a_group_leaves_its_waiting_clips_protected() {
 fn a_limit_neither_counts_nor_removes_a_clip_that_waits_for_an_undo() {
     let (mut bench, [a, _, _, _, e]) = Bench::with(["a", "b", "c", "d", "e"]);
     bench.store.delete(&[a, e]).unwrap();
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(2),
         max_age_days: None,
+        ..Limits::default()
     };
     while bench.store.expire(&rule, now()).unwrap() {}
     assert_eq!(bench.list(), ["d", "c"]);
@@ -346,7 +348,7 @@ fn a_clip_copied_again_during_a_purge_stays() {
     let last = ids[ids.len() - 1];
     assert_eq!(
         bench.store.add(&text("clip 2 149")).unwrap(),
-        Added::Moved(last)
+        Added::Restored(last)
     );
     bench.purge();
     assert_eq!(bench.list(), ["clip 2 149", "stays"]);

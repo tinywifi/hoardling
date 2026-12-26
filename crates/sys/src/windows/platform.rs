@@ -108,6 +108,18 @@ impl Clipboard for System {
         clipboard::read(want, with)
     }
 
+    fn may_be_unfinished(&self) -> bool {
+        clipboard::may_be_unfinished()
+    }
+
+    fn delivered(&self) -> Option<(i64, i64)> {
+        clipboard::delivered()
+    }
+
+    fn same_since(&self) -> i64 {
+        clipboard::same_since()
+    }
+
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         clipboard::write(formats)
     }

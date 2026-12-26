@@ -2,7 +2,7 @@
 
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
-use crate::clipboard::{Taken, assemble, reads_for_all};
+use crate::clipboard::{Taken, assemble, reads_for_all, tell_private};
 use crate::{
     Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
 };
@@ -47,6 +47,8 @@ impl Default for Fake {
 struct State {
     /// With the apps that can have made the copy.
     copied: Option<(Capture, Vec<Source>)>,
+    /// The apps that can have made a copy that is marked private.
+    private: Vec<Source>,
     written: Vec<Format>,
     number: i64,
     /// The number after our own last write.
@@ -54,11 +56,28 @@ struct State {
     front: Option<u32>,
     target: Option<Target>,
     reads: u32,
+    unfinished: bool,
+    delivered: Option<(i64, i64)>,
+    /// The first number of the copy that is there, and the last.
+    same: (i64, i64),
+    /// The names of formats that do not come.
+    lost: Vec<String>,
     blocked: Option<Blocked>,
     busy: u32,
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
     calls: Vec<&'static str>,
+}
+
+impl State {
+    fn same_since(&self) -> i64 {
+        let (first, last) = self.same;
+        if last == self.number {
+            first
+        } else {
+            self.number
+        }
+    }
 }
 
 /// Nothing ever happens on this one, but the window can be tried.
@@ -73,7 +92,23 @@ impl Fake {
     pub fn copy(&self, capture: Capture, sources: Vec<Source>) {
         let mut state = self.state();
         state.copied = Some((capture, sources));
+        state.private.clear();
         state.number += 1;
+    }
+
+    /// Stands in for one of these apps marking what is there as private, or copying something that
+    /// is marked from the start.
+    pub fn mark_private(&self, sources: Vec<Source>) {
+        let mut state = self.state();
+        state.copied = None;
+        state.private = sources;
+        state.number += 1;
+    }
+
+    /// The same for a mark that is only added, on macOS, where the number stays.
+    pub fn add_mark(&self, sources: Vec<Source>) {
+        self.mark_private(sources);
+        self.state().number -= 1;
     }
 
     /// Stands in for changes that nobody has told us about.
@@ -99,6 +134,32 @@ impl Fake {
     /// How many reads have begun.
     pub fn reads(&self) -> u32 {
         self.state().reads
+    }
+
+    /// Stands in for a program that has not put its whole copy there yet.
+    pub fn set_unfinished(&self, on: bool) {
+        self.state().unfinished = on;
+    }
+
+    /// Stands in for a program that delivers what it had only promised of its copy.
+    pub fn deliver(&self) {
+        let mut state = self.state();
+        let before = state.number;
+        state.same = (state.same_since(), before + 2);
+        state.number += 2;
+        state.delivered = Some((before, state.number));
+    }
+
+    /// Stands in for a program that does so once more, with nothing left to deliver.
+    pub fn deliver_again(&self) {
+        let mut state = self.state();
+        state.same = (state.same_since(), state.number + 1);
+        state.number += 1;
+    }
+
+    /// Stands in for a program that is too slow with this format from now on.
+    pub fn lose(&self, format: &str) {
+        self.state().lost.push(format.into());
     }
 
     /// Makes every paste end like this.
@@ -237,8 +298,13 @@ impl Clipboard for Fake {
             return Err(Error::Os("refused for a test".into()));
         }
         let (copied, number) = (state.copied.clone(), state.number);
+        let private = state.private.clone();
+        let lost = state.lost.clone();
         // `want` may ask us something.
         drop(state);
+        for source in private {
+            tell_private(want, source);
+        }
         let Some((capture, mut sources)) = copied else {
             return Ok(None);
         };
@@ -267,6 +333,7 @@ impl Clipboard for Fake {
             }
         }
         let mut formats = capture.formats;
+        formats.retain(|format| !lost.contains(&format.name));
         let mut left = with.max_bytes;
         let mut too_large = Vec::new();
         formats.retain(|format| {
@@ -307,6 +374,19 @@ impl Clipboard for Fake {
         self.read(want, with)
     }
 
+    fn may_be_unfinished(&self) -> bool {
+        self.state().unfinished
+    }
+
+    fn delivered(&self) -> Option<(i64, i64)> {
+        let state = self.state();
+        state.delivered.filter(|(_, after)| *after == state.number)
+    }
+
+    fn same_since(&self) -> i64 {
+        self.state().same_since()
+    }
+
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         self.note("write");
         let mut state = self.state();
@@ -316,6 +396,7 @@ impl Clipboard for Fake {
         }
         state.written = formats.to_vec();
         state.copied = None;
+        state.private.clear();
         state.number += 1;
         state.own = (!formats.is_empty()).then_some(state.number);
         Ok(())
@@ -371,6 +452,7 @@ mod tests {
             page_address: Seen::Text("https://example.com/".into()),
             guessed: false,
             remote: false,
+            private: false,
         }
     }
 
@@ -428,6 +510,26 @@ mod tests {
         assert!(!fake.holds_own_copy());
         fake.write(&[]).unwrap();
         assert!(!fake.holds_own_copy());
+    }
+
+    #[test]
+    fn of_a_private_copy_only_the_program_is_told() {
+        let fake = Fake::default();
+        fake.copy(capture(), vec![source("Vault")]);
+        fake.mark_private(vec![source("Vault"), source("Mail")]);
+        let heard = RefCell::new(Vec::new());
+        let want = |source: &Source| {
+            heard.borrow_mut().push(source.clone());
+            Wanted::All
+        };
+        assert_eq!(fake.read(&want, Fields::default()).unwrap(), None);
+        let expected = ["Vault", "Mail"].map(|program| Source {
+            window_title: Seen::Missing,
+            page_address: Seen::Missing,
+            private: true,
+            ..source(program)
+        });
+        assert!(heard.into_inner() == expected);
     }
 
     #[test]
