@@ -4,7 +4,7 @@ use crate::help;
 use crate::lang::Lang;
 use crate::rules_view::{Compiled, Outcome, combine, compile};
 use crate::settings::Loaded;
-use hoardling_core::{Capture, Source};
+use hoardling_core::{App, Capture, Source};
 use hoardling_sys::{Copied, Fields, TooLarge};
 use std::sync::Arc;
 
@@ -112,6 +112,20 @@ impl Recording {
         }
     }
 
+    /// For text that was not copied: a tool made it, a picture was read, or it came from another
+    /// computer. Only the patterns for text count. With the reason if it must not be saved.
+    pub fn judge_text(&self, text: &str) -> Result<(), Option<String>> {
+        let why = |key, rule: &str| Some(self.lang.say(key, &[("rule", rule)]));
+        match self.rules.judge_text(text, &App::default()) {
+            Outcome::Save { .. } => Ok(()),
+            Outcome::LeftOut { rule } => Err(why("copy.left-out", &rule)),
+            Outcome::Stopped { rule } => Err(why("copy.slow", &rule)),
+            Outcome::Unreadable { rule } => Err(why("copy.unreadable", &rule)),
+            Outcome::Paused => Err(self.problem()),
+            Outcome::Empty | Outcome::TooLong => Err(None),
+        }
+    }
+
     /// Only of what the person knows. Programs add much under names of their own.
     fn without(&self, too_large: &[TooLarge]) -> Vec<String> {
         let max = self.fields.max_bytes;
@@ -153,7 +167,7 @@ impl Recording {
 mod tests {
     use super::*;
     use crate::settings::{PatternRule, Settings};
-    use hoardling_core::{App, Format, Origin};
+    use hoardling_core::{Format, Origin};
     use std::path::Path;
 
     fn recording(settings: Settings) -> Recording {
@@ -265,6 +279,24 @@ mod tests {
             problem.ends_with("settings.toml, start Hoardling again."),
             "{problem}"
         );
+    }
+
+    #[test]
+    fn a_pattern_for_text_keeps_a_made_text_out() {
+        let skip = |app: Option<&str>| {
+            recording(Settings {
+                skip_patterns: vec![PatternRule {
+                    pattern: "secret".into(),
+                    app: app.map(Into::into),
+                }],
+                ..Settings::default()
+            })
+        };
+        let why = "A copy was left out by the rule \"secret\".";
+        assert_eq!(skip(None).judge_text("a secret"), Err(Some(why.into())));
+        assert_eq!(skip(None).judge_text("open"), Ok(()));
+        // It came from no app, so a rule for one app is not for it.
+        assert_eq!(skip(Some("Vault")).judge_text("a secret"), Ok(()));
     }
 
     #[test]
