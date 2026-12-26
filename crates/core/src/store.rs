@@ -472,8 +472,12 @@ impl Store {
 
     /// Ends what [`Store::open`] says in `recovered_from`, for when the person
     /// does not want the rest of that history, or [`Rescue`](crate::Rescue)
-    /// cannot open it. Its files stay. If it was itself waiting for the rest of an
-    /// older one, the next start names that one, unless this one cannot be read.
+    /// cannot open it. If it was itself waiting for the rest of an older one, the
+    /// next start names that one, unless this one cannot be read.
+    ///
+    /// The files of a history that was set aside stay. A copy from before an update
+    /// goes from then on like any other, see [`Opened::saved_before_update`]. So ask
+    /// [`Store::copies_before_update`] first, and tell the person that a copy exists.
     pub fn forget_recovered(&self) -> Result<(), Error> {
         let next = || {
             let kept = Path::new(self.conn.path()?).with_file_name(recovered(&self.conn).ok()??);
@@ -505,6 +509,10 @@ impl Store {
     /// with [`Error::NotSetAside`] are any other name, a link, because the history
     /// itself would stay, and a file that neither starts like a plain SQLite file
     /// nor has a key file. No [`Rescue`](crate::Rescue) may be open on it.
+    ///
+    /// As long as this one is there, no earlier copy from before an update goes. From
+    /// then on it goes like any other, see [`Opened::saved_before_update`]. So ask
+    /// [`Store::copies_before_update`] first, and tell the person that a copy exists.
     ///
     /// After an error some of the files can be gone, and this can be called again.
     pub fn delete_set_aside(kept: &Path) -> Result<(), Error> {
@@ -1882,7 +1890,9 @@ pub(crate) fn aside_name(kept: &Path) -> Option<(&str, &str, u128)> {
     let (rest, ms) = kept.file_name()?.to_str()?.rsplit_once('-')?;
     let (history, why) = rest.rsplit_once('.')?;
     let known = match why {
-        "damaged" | "kept" => true,
+        // `free_name` goes on from the last time, so a number that is too long for one
+        // must not count.
+        "damaged" | "kept" => ms.len() <= TIME_DIGITS,
         // A person can have named a file of their own `before-update-20261226`.
         why => before_update::is_copy(why) && ms.len() == TIME_DIGITS,
     };
@@ -1907,8 +1917,7 @@ struct Aside {
 }
 
 // Of the histories that were at `path`, the one that was set aside or copied last, if
-// `counts` says yes to the reason. One with a time that is still to come is from a
-// clock that was wrong, and it counts only if there is no other.
+// `counts` says yes to the reason.
 fn last_aside(path: &Path, counts: fn(&str) -> bool) -> Option<Aside> {
     let history = path.file_name()?.to_str()?;
     let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
@@ -1921,8 +1930,7 @@ fn last_aside(path: &Path, counts: fn(&str) -> bool) -> Option<Aside> {
             path: path.clone(),
         })
     });
-    let now = now_ms() as u128;
-    aside.max_by_key(|aside| (aside.ms <= now, aside.ms, !aside.on_request))
+    aside.max_by_key(|aside| (aside.ms, !aside.on_request))
 }
 
 // What belongs to a history has to stay when the history itself is missing or
@@ -1962,8 +1970,12 @@ fn belongs_to(last: &Aside, path: &Path, ending: &str) -> bool {
     written.is_ok_and(before) && !with_ending(&last.path, ending).exists()
 }
 
+// The times tell in which order histories were set aside and copied, so none is before
+// one that lies there already. The clock can have been set back.
 pub(crate) fn free_name(path: &Path, why: &str) -> PathBuf {
-    let mut ms = now_ms();
+    let there = before_update::asides(path).unwrap_or_default();
+    let last = there.iter().filter_map(|aside| aside.made).max();
+    let mut ms = now_ms().max(last.map_or(0, |last| last as i64 + 1));
     loop {
         let name = with_ending(path, &format!(".{why}-{ms:0TIME_DIGITS$}"));
         if ENDINGS.iter().all(|e| !with_ending(&name, e).exists()) {
@@ -2007,8 +2019,6 @@ mod tests {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::thread;
 
-    const EARLIER: &str = ".before-unfinished-update-0000000000005";
-
     #[test]
     fn the_copy_gets_its_name_when_the_layout_is_changed() {
         let dir = tempfile::tempdir().unwrap();
@@ -2027,8 +2037,6 @@ mod tests {
             "INSERT INTO seen SELECT look()",
         ];
         migrate(&conn, &changes[..1], None).unwrap();
-        // From a try that a crash has ended. There may be no room for both.
-        std::fs::write(with_ending(&path, EARLIER), "").unwrap();
         let (_, copy) = migrate(&conn, &changes, None).unwrap();
         assert!(copy.unwrap().exists());
         let seen: String = conn
@@ -2037,7 +2045,6 @@ mod tests {
         // The other is the journal, which this history has in place of a log.
         assert_eq!(seen.matches("before-").count(), 1, "{seen}");
         assert!(seen.contains("before-unfinished-update-"), "{seen}");
-        assert!(!seen.contains(EARLIER), "{seen}");
     }
 
     #[test]
@@ -2047,11 +2054,14 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         let changes = ["CREATE TABLE meta (key, value)", "CREATE TABLE more (x)"];
         migrate(&conn, &changes[..1], None).unwrap();
-        let only_good_one = with_ending(&path, EARLIER);
-        std::fs::write(&only_good_one, "").unwrap();
+        let [only_good_one, of_this_one] = [5, 7].map(|made| {
+            let copy = with_ending(&path, &format!(".before-unfinished-update-{made:013}"));
+            std::fs::write(&copy, "").unwrap();
+            copy
+        });
         std::fs::write(with_ending(&path, ".damaged-6"), "").unwrap();
         migrate(&conn, &changes, None).unwrap();
-        assert!(only_good_one.exists());
+        assert!(only_good_one.exists() && of_this_one.exists());
     }
 
     // As a virus scanner does.

@@ -176,12 +176,42 @@ fn an_unfinished_copy_is_replaced() {
             .join(format!("clips.db.before-update-new{ending}"));
         fs::write(left, "half of it").unwrap();
     }
-    // It is complete, but from an update that has not ended.
-    let earlier = format!("clips.db.before-unfinished-update-{}", now());
-    fs::write(dir.path().join(earlier), "all of it").unwrap();
     let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
     assert_eq!(version(&copy), 1);
     assert_eq!(beside(&path).len(), 1);
+}
+
+// The first of them can have damaged the history, and that is in the later copies too.
+#[test]
+fn of_several_updates_that_were_cut_short_the_first_copy_stays() {
+    let (dir, path) = old_history();
+    let place = |made: u128, ending: &str| {
+        let name = format!("clips.db.before-unfinished-update-{made}{ending}");
+        fs::write(dir.path().join(&name), "clips").unwrap();
+        name
+    };
+    // The history itself never got this name.
+    place(now() - 3 * DAY, ".key");
+    let first = place(now() - 2 * DAY, "");
+    place(now() - DAY, "");
+    let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
+    let copy = copy.file_name().unwrap().to_str().unwrap();
+    assert_eq!(names(&path), [first.as_str(), copy]);
+
+    // The history is not damaged.
+    start_and_check(&path);
+    assert_eq!(names(&path), [copy]);
+}
+
+// As when the drive cannot read the history any more.
+#[test]
+fn a_waiting_copy_goes_for_nothing_but_room() {
+    let (dir, path) = old_history();
+    let waiting = format!("clips.db.before-unfinished-update-{}", now());
+    fs::write(dir.path().join(&waiting), "clips").unwrap();
+    fs::create_dir(dir.path().join("clips.db.before-update-new")).unwrap();
+    assert!(matches!(Store::open(&path), Err(Error::NotCopied(_))));
+    assert_eq!(names(&path), [waiting]);
 }
 
 #[test]
@@ -462,16 +492,72 @@ fn a_copy_is_not_told_when_the_person_has_set_the_history_aside() {
     assert!(kept.exists());
 }
 
-// The last start ended before it had made a new history.
 #[test]
 fn a_copy_from_a_clock_that_was_ahead_does_not_hide_a_damaged_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("clips.db");
-    let damaged = dir.path().join(format!("clips.db.damaged-{}", now()));
+    let (dir, path) = old_history();
     let copy = format!("clips.db.before-update-{}", now() + DAY);
-    fs::write(&damaged, "damaged").unwrap();
     fs::write(dir.path().join(copy), "a copy").unwrap();
+    damage(&path);
+    let damaged = Store::open(&path).unwrap().recovered_from.unwrap();
+    assert!(damaged.to_str().unwrap().contains("damaged"));
+    // As if that start had ended before it had made a new history.
+    fs::remove_file(&path).unwrap();
     assert_eq!(Store::open(&path).unwrap().recovered_from, Some(damaged));
+}
+
+// The clock was ahead in the update, or it was set back before the history was damaged.
+#[test]
+fn a_copy_stays_beside_a_history_that_was_set_aside_with_the_clock_behind() {
+    let (dir, path) = old_history();
+    let copy = dir
+        .path()
+        .join(format!("clips.db.before-update-{}", now() + 8 * DAY));
+    fs::copy(&path, &copy).unwrap();
+    damage(&path);
+    let damaged = Store::open(&path).unwrap().recovered_from.unwrap();
+    start_and_check(&path);
+    assert!(damaged.exists());
+    assert_eq!(rows(&copy).len(), 3);
+}
+
+// By then the clock is right, and the time of the copy is over.
+#[test]
+fn a_copy_stays_when_the_clock_was_some_hours_behind() {
+    let (dir, path) = old_history();
+    let copy = format!("clips.db.before-update-{}", now() + DAY / 4);
+    let copy = dir.path().join(copy);
+    fs::copy(&path, &copy).unwrap();
+    damage(&path);
+    let damaged = Store::open(&path).unwrap().recovered_from.unwrap();
+    // As if all of that was 8 days ago.
+    let earlier = |file: &Path| {
+        let (name, ms) = file.to_str().unwrap().rsplit_once('-').unwrap();
+        let ms = ms.parse::<u128>().unwrap() - 8 * DAY;
+        let to = PathBuf::from(format!("{name}-{ms}"));
+        fs::rename(file, &to).unwrap();
+        to
+    };
+    let (copy, damaged) = (earlier(&copy), earlier(&damaged));
+    start_and_check(&path);
+    assert!(damaged.exists());
+    assert_eq!(rows(&copy).len(), 3);
+}
+
+// A history that was set aside long ago lies there too.
+#[test]
+fn a_copy_from_a_clock_that_was_ahead_is_told_when_the_history_is_gone() {
+    let (dir, path) = old_history();
+    let long_ago = format!("clips.db.damaged-{}", now() - 100 * DAY);
+    fs::write(dir.path().join(long_ago), "").unwrap();
+    let copy = format!("clips.db.before-update-{}", now() + 8 * DAY);
+    let copy = dir.path().join(copy);
+    fs::rename(&path, &copy).unwrap();
+    assert_eq!(
+        Store::open(&path).unwrap().recovered_from.as_ref(),
+        Some(&copy)
+    );
+    start_and_check(&path);
+    assert_eq!(rows(&copy).len(), 3);
 }
 
 #[test]
@@ -498,6 +584,37 @@ fn a_copy_stays_until_its_clips_are_all_copied_back() {
     assert_eq!(Store::open(&path).unwrap().recovered_from, None);
     start_and_check(&path);
     assert!(!old.exists());
+}
+
+// The history was gone. The person first takes the clips of an older one that lies there too.
+#[test]
+fn the_named_copy_stays_after_a_rescue_from_another_history() {
+    let (dir, path) = old_history();
+    let older = format!("clips.db.kept-{}", now() - 100 * DAY);
+    let older = dir.path().join(older);
+    fs::copy(&path, &older).unwrap();
+    let copy = format!("clips.db.before-update-{}", now() - 8 * DAY);
+    let copy = dir.path().join(copy);
+    fs::rename(&path, &copy).unwrap();
+
+    let mut store = Store::open(&path).unwrap().store;
+    let mut rescue = Rescue::open(&older, &store).unwrap();
+    while rescue.step(&mut store).unwrap() {}
+    drop((rescue, store));
+    start_and_check(&path);
+    assert_eq!(
+        Store::open(&path).unwrap().recovered_from.as_ref(),
+        Some(&copy)
+    );
+
+    // The next one takes its place for good if its files are gone by the end.
+    let mut store = Store::open(&path).unwrap().store;
+    let mut rescue = Rescue::open(&older, &store).unwrap();
+    Store::delete_set_aside(&copy).unwrap();
+    while rescue.step(&mut store).unwrap() {}
+    drop((rescue, store));
+    fs::write(&copy, "of another history").unwrap();
+    assert_eq!(Store::open(&path).unwrap().recovered_from, None);
 }
 
 #[test]

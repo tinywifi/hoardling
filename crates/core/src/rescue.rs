@@ -2,8 +2,8 @@ use crate::expire::UNPROTECTED;
 use crate::organise::hotkey_owner;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
-    BRING_BACK, add_in, format_from, index_clip, is_damage, is_plain, now_ms, recovered, row_from,
-    schema_version, set_meta, set_recovered, total_size, unindex,
+    BRING_BACK, add_in, format_from, index_clip, is_damage, is_plain, now_ms, path_of, recovered,
+    row_from, schema_version, set_meta, set_recovered, total_size, unindex,
 };
 use crate::{Capture, ClipId, Format, HotkeyTarget, Origin};
 use rusqlite::types::Value;
@@ -81,6 +81,8 @@ pub struct Rescue {
     reached: Option<(i64, i64, u64, u64)>,
     // The file name of the old history.
     name: String,
+    // The one that `recovered_from` named before, if that was another.
+    earlier: Option<String>,
     columns: Vec<Column>,
     has_groups: bool,
     // See `Store::set_app_name`.
@@ -109,6 +111,11 @@ struct Rest {
 impl Rescue {
     /// `kept` is what [`Store::set_aside`] returned, or `recovered_from`. No
     /// store may be open on it.
+    ///
+    /// If `recovered_from` names another history, begin with that one.
+    /// [`Store::open`] names it again only once the last step of this one was
+    /// done, and not at all if this is dropped before. Until then
+    /// [`Store::check`] can delete it if it is a copy from before an update.
     pub fn open(kept: &Path, into: &Store) -> Result<Rescue, Error> {
         if !is_plain(kept, false)? {
             return Err(Error::NotPlain);
@@ -129,8 +136,9 @@ impl Rescue {
             "0"
         };
         let next_seq = "SELECT COALESCE(MIN(seq), 1) - 1 FROM clips";
-        into.write(|tx| Ok(set_recovered(tx, Some(kept))?))?;
         let name = kept.file_name().unwrap_or_default().to_string_lossy();
+        let earlier = recovered(&into.conn)?.filter(|earlier| *earlier != name);
+        into.write(|tx| Ok(set_recovered(tx, Some(kept))?))?;
         Ok(Rescue {
             copied: 0,
             unreadable: 0,
@@ -150,6 +158,7 @@ impl Rescue {
             next_seq: into.conn.query_row(next_seq, [], |r| r.get(0))?,
             reached: reached(&into.conn, &name)?,
             name: name.into(),
+            earlier,
             columns,
             has_groups: both("group_id"),
             // An older history has no table of them. The clips count for more.
@@ -183,9 +192,13 @@ impl Rescue {
     fn end(&self, store: &Store) -> Result<(), Error> {
         // The old history can itself have been waiting for the rest of another.
         let next = readable(recovered(&self.old))?.flatten();
+        let is_there = |name: &&String| {
+            path_of(&store.conn).is_some_and(|history| history.with_file_name(name).exists())
+        };
+        let next = self.earlier.as_ref().filter(is_there).or(next.as_ref());
         store.write(|tx| {
             tx.execute("DELETE FROM meta WHERE key = ?1", [REACHED_KEY])?;
-            Ok(set_recovered(tx, next.as_deref().map(Path::new))?)
+            Ok(set_recovered(tx, next.map(Path::new))?)
         })
     }
 

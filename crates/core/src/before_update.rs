@@ -17,8 +17,7 @@ use std::path::{Path, PathBuf};
 const KEPT_MS: u128 = 7 * 86_400_000;
 const WHY: &str = "before-update";
 // The name of a complete copy until the layout is changed. After a crash it counts like
-// any other, because the history can have been damaged in the update. The next try
-// makes a new one in its place and needs no room for both.
+// any other, because the history can have been damaged in the update.
 const WHY_WAITING: &str = "before-unfinished-update";
 // The name of one that is not complete.
 const UNFINISHED: &str = ".before-update-new";
@@ -41,12 +40,25 @@ pub(crate) fn copy(conn: &Connection, history: &Path) -> io::Result<Copied> {
         files: 0,
     };
     let _ = remove(&copy.path);
-    for earlier in deletable(conn).unwrap_or_default() {
-        if aside_name(&earlier.path).is_some_and(|(_, why, _)| why == WHY_WAITING) {
-            let _ = remove(&earlier.path);
-        }
+    // From updates that were cut short. The first of those can have damaged the
+    // history, and nobody knows it yet. Then only the first copy is whole.
+    let mut waiting = deletable(conn).unwrap_or_default();
+    waiting.retain(|copy| aside_name(&copy.path).is_some_and(|(_, why, _)| why == WHY_WAITING));
+    waiting.sort_by_key(|copy| copy.made.unwrap_or(u128::MAX));
+    let mut waiting = waiting.into_iter();
+    let first = waiting.next();
+    for later in waiting {
+        let _ = remove(&later.path);
     }
-    let copied = copy_files(history, &copy.path).and_then(|files| {
+    let mut files = copy_files(history, &copy.path);
+    if let Some(first) = first
+        && files.as_ref().is_err_and(is_full)
+    {
+        let _ = remove(&copy.path);
+        let _ = remove(&first.path);
+        files = copy_files(history, &copy.path);
+    }
+    let copied = files.and_then(|files| {
         copy.files = files;
         copy.rename(free_name(history, WHY_WAITING))
     });
@@ -75,6 +87,11 @@ impl Copied {
         }
         Ok(())
     }
+}
+
+fn is_full(e: &io::Error) -> bool {
+    use io::ErrorKind::{QuotaExceeded, StorageFull};
+    matches!(e.kind(), StorageFull | QuotaExceeded)
 }
 
 fn copy_files(history: &Path, copy: &Path) -> io::Result<usize> {
@@ -191,7 +208,8 @@ pub(crate) fn deletable(conn: &Connection) -> Result<Vec<Aside>, Error> {
 pub struct CopyBeforeUpdate {
     /// [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
     pub path: PathBuf,
-    /// In milliseconds since 1970, by the clock of that time.
+    /// In milliseconds since 1970, by the clock of that time. If that was behind, it
+    /// is right after the time of the one before.
     pub made: i64,
     /// Without a key. Also true if nobody can tell now.
     pub is_readable: bool,
@@ -234,6 +252,11 @@ pub(crate) fn delete_leftovers(conn: &Connection) {
 /// history in which `check` has found nothing: with any damage a copy can be all that
 /// is left.
 pub(crate) fn delete_old(conn: &Connection, now: i64) {
+    // Something else has deleted the file of this history, and what is still open here
+    // is gone once it is closed.
+    if path_of(conn).is_none_or(|history| !history.exists()) {
+        return;
+    }
     let mut copies = deletable(conn).unwrap_or_default();
     // One from the future has the time of a clock that was wrong.
     let is_old = |copy: &Aside| {

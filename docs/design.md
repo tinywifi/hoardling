@@ -137,9 +137,12 @@ deleted at once when the history is cleared without an undo or the deleted clips
 forgotten. It stays in any case while a history that was set aside later lies beside
 it, because what that one has lost may only be in the copy, and while clips are being
 copied back from it. Until the layout is changed it is called
-`<history>.before-unfinished-update-<time>`. If the history itself is gone, the new
-one names the last copy as if it were a damaged history. Settings show where the
-database is, how large it is, and a button that compacts it.
+`<history>.before-unfinished-update-<time>`. If an update was cut short, that one
+stays beside the copy of the next try as long as there is room for both, because the
+history can have been damaged in between. No name gets an earlier time than one that is
+there already, so the order is right also after the clock was set back. If the history
+itself is gone, the new one names the last copy as if it were a damaged history.
+Settings show where the database is, how large it is, and a button that compacts it.
 
 ## Features
 
