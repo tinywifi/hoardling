@@ -5,7 +5,7 @@ use crate::windows::paste::remember_target;
 use crate::{Error, Event, HotkeyProblem};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -40,6 +40,7 @@ const DRAWINGS: [(u32, &[u8]); 4] = [
 const DRAWING: &[u8] = include_bytes!("../../../packaging/icon/hoardlingTemplate@2x.png");
 // Windows has room for 128 units, and the last one has to be zero.
 const LONGEST_TOOLTIP: usize = 127;
+const NAME: &str = "Hoardling";
 const ERROR_HOTKEY_NOT_REGISTERED: i32 = 1419;
 
 // Both crates take a global `Send + Sync` handler, but the OS calls it from the
@@ -90,6 +91,7 @@ pub struct Shell {
     hotkeys: Rc<RefCell<BTreeMap<u32, Key>>>,
     tray: TrayIcon,
     pause_item: CheckMenuItem,
+    skipping: Cell<bool>,
     open_item: MenuItem,
     quit_item: MenuItem,
     _claim: Claim,
@@ -133,6 +135,7 @@ impl Shell {
             hotkeys,
             tray,
             pause_item,
+            skipping: Cell::default(),
             open_item: open,
             quit_item: quit,
             _claim: claim,
@@ -146,6 +149,13 @@ impl Shell {
         self.draw_icon(on)
     }
 
+    /// The next copy is left out, or that is over. The mark in the menu is only for a pause.
+    pub fn set_skipping(&self, text: Option<&str>) -> Result<(), Error> {
+        self.skipping.set(text.is_some());
+        self.set_tooltip(text.unwrap_or(NAME))?;
+        self.draw_icon(self.pause_item.is_checked())
+    }
+
     /// The three entries of the menu in the tray, which are in English until this is called.
     pub fn set_words(&self, [open, pause, quit]: [&str; 3]) {
         self.open_item.set_text(open);
@@ -154,7 +164,8 @@ impl Shell {
     }
 
     fn draw_icon(&self, paused: bool) -> Result<(), Error> {
-        set_tray_icon(&self.tray, make_icon(paused)?).map_err(os_error)
+        let icon = make_icon(paused || self.skipping.get())?;
+        set_tray_icon(&self.tray, icon).map_err(os_error)
     }
 
     /// The hotkeys go on working without the icon. It stays hidden when the
@@ -338,7 +349,7 @@ fn build_tray(menu: Menu) -> Result<TrayIcon, Error> {
     let builder = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_tooltip("Hoardling");
+        .with_tooltip(NAME);
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(icon);
     #[cfg(not(target_os = "macos"))]
@@ -697,6 +708,19 @@ pub(crate) mod tests {
             assert!(shell.pause_item.is_checked());
             shell.set_paused(false).unwrap();
             assert!(!shell.pause_item.is_checked());
+        }
+
+        #[test]
+        fn skipping_a_copy_does_not_check_the_pause() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            shell
+                .set_skipping(Some("The next copy is left out"))
+                .unwrap();
+            assert!(!shell.pause_item.is_checked());
+            shell.set_paused(true).unwrap();
+            shell.set_skipping(None).unwrap();
+            assert!(shell.pause_item.is_checked());
         }
 
         pub(crate) fn new_taskbar(shell: &Shell) {

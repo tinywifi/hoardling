@@ -5,7 +5,7 @@
     "license": "MIT",
     "notes": [
         "Hoardling records only while it runs. Open it from the Start menu, or with: hoardling",
-        "Scoop does not update a program that is running. Quit it first with: hoardling quit",
+        "Scoop does not update a program that is running. Close it first with: hoardling quit-for-update",
         "Your clips and settings are in $persist_dir\\data and stay there when you update or uninstall."
     ],
     "architecture": {
@@ -20,7 +20,7 @@
     },
     "extract_dir": "Hoardling",
     "pre_uninstall": [
-        "Start-Process \"$dir\\hoardling.exe\" 'quit' -Wait",
+        "Start-Process \"$dir\\hoardling.exe\" 'quit-for-update' -Wait",
         "Get-Process hoardling -ErrorAction Ignore | Where-Object Path -Like \"$(Split-Path $dir)\\*\" | Wait-Process -Timeout 10 -ErrorAction Ignore",
         "# Scoop runs this for an update too, and that keeps Win+V and the start at login.",
         "if ($cmd -eq 'uninstall') {",

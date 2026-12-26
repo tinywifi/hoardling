@@ -727,8 +727,11 @@ mod macos {
         let count = Rc::new(Cell::new(0));
         let counter = count.clone();
         let wake = wake::watch(Box::new(|| {})).unwrap();
-        let watch = session_end::watch(&wake, Box::new(move || counter.set(counter.get() + 1)));
-        let watch = watch.unwrap();
+        let on_end = move |end| {
+            assert_eq!(end, session_end::End::ForGood);
+            counter.set(counter.get() + 1);
+        };
+        let watch = session_end::watch(&wake, Box::new(on_end)).unwrap();
         // SAFETY: a notification of AppKit, posted without an object.
         let post = || unsafe {
             NSNotificationCenter::defaultCenter()

@@ -93,13 +93,19 @@ fn edit(view: &Rc<View>, here: &Here, way: Way) {
         return;
     };
     // It has a text that could not be saved, or the clip is open in another program.
-    if let Some(page) = view.find_page::<EditorPage>(|page| page.is_about(clip)) {
+    let kept = view.find_page::<EditorPage>(|page| page.is_about(clip));
+    if let Some(page) = kept.filter(|page| !page.is_unsaved()) {
         return page.open(view, way);
     }
     look_up(
         view,
         move |store| Found::read(store, clip),
-        move |view, found| Rc::new(EditorPage::new(found, view.lang())).open(view, way),
+        move |view, found| {
+            let kept =
+                view.find_page(|page: &EditorPage| page.is_about(clip) && page.holds(&found));
+            let page = kept.unwrap_or_else(|| Rc::new(EditorPage::new(found, view.lang())));
+            page.open(view, way);
+        },
     );
 }
 

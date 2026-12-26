@@ -8,7 +8,7 @@ use crate::paste_run::{
 };
 use crate::settings::Settings;
 use crate::view::only_copied;
-use crate::worker::{Job, now_ms};
+use crate::worker::{Job, Wipe, now_ms};
 use hoardling_core::template::{MAX_FILLED, Values};
 use hoardling_core::{ClipId, Format, Source, Wanted};
 use hoardling_sys::keystroke::Keystroke;
@@ -100,6 +100,8 @@ impl Line {
 pub struct Stored {
     pub formats: Vec<Format>,
     pub template: bool,
+    /// For a clip that goes after one paste.
+    pub wipe: Option<Wipe>,
 }
 
 /// Everything that one order reaches from this thread.
@@ -115,6 +117,8 @@ struct Desk<'a, F> {
     has_arrived: Cell<bool>,
     /// The text of the clipboard that goes into what is written next.
     clipboard: RefCell<Option<String>>,
+    /// Those that go once they were pasted, and were not yet.
+    marked: RefCell<Vec<Wipe>>,
 }
 
 impl<F: Fn(Done)> Turn<F> {
@@ -131,6 +135,7 @@ impl<F: Fn(Done)> Turn<F> {
             over: Cell::default(),
             has_arrived: Cell::default(),
             clipboard: RefCell::default(),
+            marked: RefCell::default(),
         };
         let (Ok(done) | Err(done)) = desk.run();
         done
@@ -157,6 +162,7 @@ impl<F: Fn(Done)> Turn<F> {
                 own: true,
                 rule: None,
             });
+            (self.done)(Done::Filled(change));
         }
         let text = clipboard.or_else(|| {
             let text = text_of(formats).unwrap_or_default();
@@ -167,7 +173,7 @@ impl<F: Fn(Done)> Turn<F> {
     }
 
     /// Waits until the program has had its time to take the clip before, if that is still there.
-    fn let_take(&self) {
+    pub(super) fn let_take(&self) {
         if let Some(taken) = self.taken.take()
             && self.clipboard.holds_own_copy()
         {
@@ -270,7 +276,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
                     pasted += 1;
                     self.has_arrived.set(true);
                 }
-                self.judge(outcome, &[*id])
+                self.judge(outcome, &[*id], chosen.left_out == 0)
             });
             if let Err(done) = one {
                 let is_told = pasted > 0 && !is_only;
@@ -292,7 +298,8 @@ impl<F: Fn(Done)> Desk<'_, F> {
         target: &paste_run::Target<Target>,
     ) -> Result<Done, Done> {
         let outcome = paste_run::paste(&all.formats, Then::default(), target, self);
-        self.judge(outcome, &self.order.clips)?;
+        // Nobody knows which of them were left out.
+        self.judge(outcome, &self.order.clips, all.left_out == 0)?;
         Ok(self.pasted(all.left_out))
     }
 
@@ -343,7 +350,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 return Err(self.told(said));
             }
             outcome => {
-                if let Err(done) = self.judge(outcome, clip.get().as_slice()) {
+                if let Err(done) = self.judge(outcome, clip.get().as_slice(), true) {
                     return Err(self.after(&said, done));
                 }
             }
@@ -367,7 +374,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
         }
         match self.write_clipboard(&formats) {
             // It stays in its place in the list, where the second click of a double click may follow.
-            Ok(()) => Ok(Done::Remark(self.say("copied", &[]))),
+            Ok(()) => Ok(Done::Remark(self.or_stays(self.say("copied", &[])))),
             Err(e) => Err(self.not_written(&e)),
         }
     }
@@ -384,6 +391,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
         match paste_run::type_out(&formats, agreed, target, self) {
             Typing::Done => {
                 self.used(&self.order.clips);
+                self.wipe(&self.order.clips);
                 Ok(Done::Pasted(Pasted::Sent, self.chosen()))
             }
             // Only the answers or the clipboard can have brought that into a template.
@@ -458,7 +466,10 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let now = Instant::now();
         let until = self.until.get().unwrap_or(now + LATEST);
         match answer.recv_timeout(until.saturating_duration_since(now)) {
-            Ok(Ok(clip)) => Ok(clip),
+            Ok(Ok(mut clip)) => {
+                self.marked.borrow_mut().extend(clip.wipe.take());
+                Ok(clip)
+            }
             Ok(Err(why)) => Err(self.not_done(&why)),
             Err(_) => Err(self.given_up("late")),
         }
@@ -527,14 +538,17 @@ impl<F: Fn(Done)> Desk<'_, F> {
         }
     }
 
-    /// Says what went wrong, if anything did.
-    fn judge(&self, outcome: Outcome, clips: &[ClipId]) -> Result<(), Done> {
+    /// Says what went wrong, if anything did. `all` of the clips were in what was written.
+    fn judge(&self, outcome: Outcome, clips: &[ClipId], all: bool) -> Result<(), Done> {
         let on_clipboard = |outcome: &Outcome| {
             use Outcome::{OnlyCopied, Pasted, Unfinished};
             matches!(outcome, Pasted | Unfinished(_) | OnlyCopied(_))
         };
         if on_clipboard(&outcome) {
             self.used(clips);
+        }
+        if all && matches!(outcome, Outcome::Pasted | Outcome::Unfinished(_)) {
+            self.wipe(clips);
         }
         Err(match outcome {
             Outcome::Pasted => return Ok(()),
@@ -590,10 +604,32 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let _ = self.turn.jobs.send(Job::Used(clips.to_vec()));
     }
 
+    /// After `used`, which needs the clip.
+    fn wipe(&self, clips: &[ClipId]) {
+        let mut marked = self.marked.borrow_mut();
+        for wipe in marked.extract_if(.., |wipe| clips.contains(&wipe.id)) {
+            if self.gone_on() != Some("other-history") {
+                let _ = self.turn.jobs.send(Job::Pasted(wipe));
+            }
+        }
+    }
+
+    fn stays(&self) -> bool {
+        !self.marked.borrow().is_empty()
+    }
+
+    /// Nobody knows whether the person pastes it by hand now, so it does not go after that.
+    fn or_stays(&self, text: String) -> String {
+        if !self.stays() {
+            return text;
+        }
+        format!("{text} {}", self.order.lang.say("privacy.stays", &[]))
+    }
+
     fn pasted(&self, left_out: usize) -> Done {
         if left_out > 0 {
             let count = self.order.lang.number(left_out as u64);
-            self.remark(self.say("left-out", &[("count", &count)]));
+            self.remark(self.or_stays(self.say("left-out", &[("count", &count)])));
         }
         Done::Pasted(Pasted::Sent, self.chosen())
     }
@@ -644,13 +680,20 @@ impl<F: Fn(Done)> Desk<'_, F> {
         Chosen {
             at: self.aim.at,
             here: self.aim.here && !self.has_arrived.get(),
+            stays: self.stays(),
         }
     }
 
     /// Told without our window.
     fn aside(&self, text: String) -> Done {
-        let (at, here) = (self.aim.at, false);
-        Done::Failed(text, Chosen { at, here })
+        let here = false;
+        Done::Failed(
+            text,
+            Chosen {
+                here,
+                ..self.chosen()
+            },
+        )
     }
 }
 
@@ -749,6 +792,7 @@ mod tests {
         Stored {
             formats: vec![format("text/plain", text)],
             template: false,
+            wipe: None,
         }
     }
 
@@ -763,6 +807,7 @@ mod tests {
         Stored {
             formats: vec![format("text/uri-list", addresses)],
             template: false,
+            wipe: None,
         }
     }
 
@@ -770,6 +815,7 @@ mod tests {
         Stored {
             formats: Vec::new(),
             template: false,
+            wipe: None,
         }
     }
 
@@ -784,8 +830,8 @@ mod tests {
         }
     }
 
-    /// The clips that were used, and the text of the copies that were saved.
-    type Told = (Sender<ClipId>, Sender<String>);
+    /// The clips that were used, the text of the copies that were saved, and the clips that go.
+    type Told = (Sender<ClipId>, Sender<String>, Sender<ClipId>);
 
     /// Answers with the clips, of which the first one has the id 1.
     fn history(asked: Receiver<Job>, clips: Vec<Stored>, slow: Duration, tell: Told) {
@@ -794,9 +840,11 @@ mod tests {
                 Job::Fetch { id, to } => {
                     thread::sleep(slow);
                     let clip = &clips[id.0 as usize - 1];
+                    let wipe = clip.wipe.as_ref();
                     let _ = to.send(Ok(Stored {
                         formats: clip.formats.clone(),
                         template: clip.template,
+                        wipe: wipe.map(|wipe| Wipe { id, ..*wipe }),
                     }));
                 }
                 Job::Used(ids) => ids.iter().for_each(|id| tell.0.send(*id).unwrap()),
@@ -804,6 +852,7 @@ mod tests {
                     let text = copied.capture.text().unwrap_or_default();
                     let _ = tell.1.send(text.to_string());
                 }
+                Job::Pasted(wipe) => tell.2.send(wipe.id).unwrap(),
                 _ => {}
             }
         }
@@ -815,6 +864,7 @@ mod tests {
         done: Receiver<Done>,
         used: Receiver<ClipId>,
         saved: Receiver<String>,
+        wiped: Receiver<ClipId>,
     }
 
     impl Thread {
@@ -828,7 +878,9 @@ mod tests {
             let (jobs, asked) = mpsc::channel();
             let (tell_used, used) = mpsc::channel();
             let (tell_saved, saved) = mpsc::channel();
-            thread::spawn(move || history(asked, clips, slow, (tell_used, tell_saved)));
+            let (tell_wiped, wiped) = mpsc::channel();
+            let told = (tell_used, tell_saved, tell_wiped);
+            thread::spawn(move || history(asked, clips, slow, told));
             let (tell, done) = mpsc::channel();
             let mut loaded = Settings::load(Path::new("no such folder"));
             loaded.settings.skip_apps = vec!["Vault".into()];
@@ -845,6 +897,7 @@ mod tests {
                 done,
                 used,
                 saved,
+                wiped,
             }
         }
 
@@ -1562,5 +1615,56 @@ mod tests {
         let line = Arc::new(Mutex::new(line));
         thread.carry_out(order(What::Next(line.clone()), &[]));
         assert!(lock(&line).answers.is_empty());
+    }
+
+    /// One that goes after a paste.
+    fn marked(clip: Stored) -> Stored {
+        let (id, hash) = (ClipId(0), [0; 32]);
+        let wipe = Some(Wipe { id, hash });
+        Stored { wipe, ..clip }
+    }
+
+    const STAYS: &str = "The clip stays in the history until Hoardling has pasted it.";
+
+    #[test]
+    fn a_marked_clip_goes_once_it_was_pasted_or_typed() {
+        let clips = vec![marked(text("one")), text("two"), marked(text("three"))];
+        let thread = Thread::new(clips);
+        let ways = [
+            (PASTE, vec![1, 2, 3], vec![1, 3]),
+            (What::Joined, vec![3, 1], vec![3, 1]),
+            (line(&[2, 1], &[]).0, vec![], vec![]),
+            (What::Type { agreed: true }, vec![1], vec![1]),
+        ];
+        for (what, clips, gone) in ways {
+            thread.carry_out(order(what, &clips));
+            for id in gone {
+                assert_eq!(thread.wiped.recv_timeout(PATIENCE), Ok(ClipId(id)));
+            }
+        }
+        thread.requests.stop(false);
+        assert!(thread.wiped.recv_timeout(PATIENCE).is_err());
+    }
+
+    #[test]
+    fn a_marked_clip_that_was_not_pasted_stays_and_that_is_said() {
+        let clips = vec![marked(text("one")), marked(files("file:///home/a.txt"))];
+        let thread = Thread::new(clips);
+        let copied = format!("Copied. {STAYS}");
+        assert_eq!(thread.carry_out(order(What::Copy, &[1])), [copied]);
+        // Nobody knows which of them was left out.
+        let said = thread.carry_out(order(What::Joined, &[1, 2]));
+        assert!(said[0].ends_with(STAYS), "{said:?}");
+        thread.fake.block(Blocked::NoTarget);
+        thread.begin(order(PASTE, &[1]));
+        let stays = loop {
+            let done = thread.done.recv_timeout(PATIENCE).expect("an answer");
+            if let Done::Pasted(Pasted::OnlyCopied(_), chosen) = done {
+                break chosen.stays;
+            }
+        };
+        assert!(stays);
+        thread.requests.stop(false);
+        assert!(thread.wiped.recv_timeout(PATIENCE).is_err());
     }
 }

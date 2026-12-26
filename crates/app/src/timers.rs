@@ -5,19 +5,18 @@
 //! sleeps. A clock set forward makes things due early. After a clock set back,
 //! nothing waits longer than its own delay again.
 
-use hoardling_core::ClipId;
-use hoardling_sys::Pasted;
 use std::time::{Duration, SystemTime};
 
-const SKIP_FOR: Duration = Duration::from_secs(60);
+/// `skip-next` waits this long for a copy.
+pub const SKIP_FOR: Duration = Duration::from_secs(60);
 const IDLE_FOR: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Due {
-    ClearClipboard,
+    /// With the number of the copy that is to go.
+    ClearClipboard(i64),
     /// `skip-next` gave up waiting for a copy.
     SkipEnded,
-    Wipe(ClipId),
     /// The feature with this id was idle long enough to be released.
     Release(&'static str),
 }
@@ -27,11 +26,13 @@ struct Item {
     what: Due,
     at: SystemTime,
     after: Duration,
-    /// For `ClearClipboard`: the change number of the copy that is to go.
-    change: i64,
 }
 
 impl Item {
+    fn clears(&self) -> bool {
+        matches!(self.what, Due::ClearClipboard(_))
+    }
+
     fn wait(&self, now: SystemTime) -> Duration {
         let left = self.at.duration_since(now).unwrap_or_default();
         left.min(self.after)
@@ -50,54 +51,42 @@ impl Item {
 #[derive(Debug, Default)]
 pub struct Timers {
     items: Vec<Item>,
+    keeps_clipboard: bool,
 }
 
 impl Timers {
-    /// Replaces a clearing that was still waiting.
-    pub fn clear_clipboard(&mut self, change: i64, after: Duration, now: SystemTime) {
-        self.add(Due::ClearClipboard, change, after, now);
+    /// Replaces a clearing that was still waiting. 0 is a number that could not be read, and nobody
+    /// could tell that copy from a newer one.
+    pub fn clear_clipboard(&mut self, number: i64, after: Duration, now: SystemTime) {
+        self.drop_clearing();
+        if number != 0 {
+            self.add(Due::ClearClipboard(number), after, now);
+        }
     }
 
-    /// For a change of the clipboard that does not ask for its own clearing.
     pub fn drop_clearing(&mut self) {
-        self.items.retain(|item| item.what != Due::ClearClipboard);
+        self.items.retain(|item| !item.clears());
+    }
+
+    /// While this is on, a clearing waits, however late it gets.
+    pub fn keep_clipboard(&mut self, on: bool) {
+        self.keeps_clipboard = on;
     }
 
     pub fn skip_next(&mut self, now: SystemTime) {
-        self.add(Due::SkipEnded, 0, SKIP_FOR, now);
+        self.add(Due::SkipEnded, SKIP_FOR, now);
     }
 
-    /// Call it for each copy before it is recorded. True when this one is to be
-    /// left out.
-    pub fn skips_copy(&mut self, now: SystemTime) -> bool {
-        let Some(place) = self.items.iter().position(|i| i.what == Due::SkipEnded) else {
-            return false;
-        };
-        // The timer may not have run yet, after sleep for one.
-        !self.items.remove(place).wait(now).is_zero()
-    }
-
-    /// For clips marked to be wiped after one paste. Until the keystroke was
-    /// sent they stay.
-    pub fn pasted(
-        &mut self,
-        clips: impl IntoIterator<Item = ClipId>,
-        how: Pasted,
-        now: SystemTime,
-    ) {
-        if how == Pasted::Sent {
-            for clip in clips {
-                self.add(Due::Wipe(clip), 0, Duration::ZERO, now);
-            }
-        }
+    pub fn drop_skip(&mut self) {
+        self.items.retain(|item| item.what != Due::SkipEnded);
     }
 
     /// Call it when a feature has finished some work.
     pub fn used(&mut self, feature: &'static str, now: SystemTime) {
-        self.add(Due::Release(feature), 0, IDLE_FOR, now);
+        self.add(Due::Release(feature), IDLE_FOR, now);
     }
 
-    fn add(&mut self, what: Due, change: i64, after: Duration, now: SystemTime) {
+    fn add(&mut self, what: Due, after: Duration, now: SystemTime) {
         self.items.retain(|item| item.what != what);
         self.items.push(Item {
             what,
@@ -105,31 +94,27 @@ impl Timers {
             // clearing.
             at: now.checked_add(after).unwrap_or(now),
             after,
-            change,
         });
     }
 
     /// How long until something is due. `None` when the app needs no timer.
     pub fn next(&mut self, now: SystemTime) -> Option<Duration> {
-        self.items.iter_mut().map(|item| item.settle(now)).min()
+        let keeps = self.keeps_clipboard;
+        let running = self
+            .items
+            .iter_mut()
+            .filter(|item| !(keeps && item.clears()));
+        running.map(|item| item.settle(now)).min()
     }
 
-    /// Takes off the list what is due. `change` is the clipboard's change number
-    /// now: a clipboard that was written since is left alone.
-    pub fn take(&mut self, now: SystemTime, change: i64) -> Vec<Due> {
-        let mut due = Vec::new();
-        self.items.retain_mut(|item| {
-            if !item.settle(now).is_zero() {
-                return true;
-            }
-            // 0 is a number that could not be read, so it matches nothing.
-            let same = change != 0 && item.change == change;
-            if item.what != Due::ClearClipboard || same {
-                due.push(item.what);
-            }
-            false
-        });
-        due
+    /// Takes off the list what is due.
+    pub fn take(&mut self, now: SystemTime) -> Vec<Due> {
+        let keeps = self.keeps_clipboard;
+        let is_due = |item: &mut Item| !(keeps && item.clears()) && item.settle(now).is_zero();
+        self.items
+            .extract_if(.., is_due)
+            .map(|item| item.what)
+            .collect()
     }
 }
 
@@ -155,18 +140,10 @@ mod tests {
         timers.used("ocr", at(0));
         timers.clear_clipboard(5, secs(30), at(0));
         assert_eq!(timers.next(at(10)), Some(secs(20)));
-        assert_eq!(timers.take(at(30), 5), [Due::ClearClipboard]);
+        assert_eq!(timers.take(at(30)), [Due::ClearClipboard(5)]);
         assert_eq!(timers.next(at(30)), Some(secs(90)));
-        assert_eq!(timers.take(at(120), 5), [Due::Release("ocr")]);
+        assert_eq!(timers.take(at(120)), [Due::Release("ocr")]);
         assert_eq!(timers.next(at(120)), None);
-    }
-
-    #[test]
-    fn newer_clipboard_is_left_alone() {
-        let mut timers = Timers::default();
-        timers.clear_clipboard(5, secs(30), at(0));
-        assert_eq!(timers.take(at(30), 6), []);
-        assert_eq!(timers.next(at(30)), None);
     }
 
     #[test]
@@ -175,15 +152,16 @@ mod tests {
         timers.used("ocr", at(0));
         timers.clear_clipboard(5, secs(30), at(0));
         timers.drop_clearing();
-        assert_eq!(timers.take(at(30), 5), []);
+        assert_eq!(timers.take(at(30)), []);
         assert_eq!(timers.next(at(30)), Some(secs(90)));
     }
 
     #[test]
     fn an_unknown_number_clears_nothing() {
         let mut timers = Timers::default();
+        timers.clear_clipboard(5, secs(30), at(0));
         timers.clear_clipboard(0, secs(30), at(0));
-        assert_eq!(timers.take(at(30), 0), []);
+        assert_eq!(timers.next(at(0)), None);
     }
 
     #[test]
@@ -193,10 +171,9 @@ mod tests {
         timers.clear_clipboard(6, secs(30), at(20));
         timers.used("ocr", at(0));
         timers.used("ocr", at(100));
-        // Were the first clearing still there, this would run it.
-        assert_eq!(timers.take(at(30), 5), []);
-        assert_eq!(timers.take(at(120), 6), [Due::ClearClipboard]);
-        assert_eq!(timers.take(at(220), 6), [Due::Release("ocr")]);
+        assert_eq!(timers.take(at(30)), []);
+        assert_eq!(timers.take(at(120)), [Due::ClearClipboard(6)]);
+        assert_eq!(timers.take(at(220)), [Due::Release("ocr")]);
     }
 
     #[test]
@@ -205,7 +182,7 @@ mod tests {
         timers.clear_clipboard(5, secs(30), at(0));
         let woke = at(0) + HOUR;
         assert_eq!(timers.next(woke), Some(Duration::ZERO));
-        assert_eq!(timers.take(woke, 5), [Due::ClearClipboard]);
+        assert_eq!(timers.take(woke), [Due::ClearClipboard(5)]);
     }
 
     #[test]
@@ -213,8 +190,22 @@ mod tests {
         let mut timers = Timers::default();
         timers.clear_clipboard(5, secs(30), at(0) + HOUR);
         assert_eq!(timers.next(at(0)), Some(secs(30)));
-        assert_eq!(timers.take(at(0), 5), []);
-        assert_eq!(timers.take(at(30), 5), [Due::ClearClipboard]);
+        assert_eq!(timers.take(at(0)), []);
+        assert_eq!(timers.take(at(30)), [Due::ClearClipboard(5)]);
+    }
+
+    #[test]
+    fn a_clearing_waits_for_the_end_of_a_pause() {
+        let mut timers = Timers::default();
+        timers.clear_clipboard(5, secs(30), at(0));
+        timers.used("ocr", at(0));
+        timers.keep_clipboard(true);
+        assert_eq!(timers.next(at(10)), Some(secs(110)));
+        assert_eq!(timers.take(at(200)), [Due::Release("ocr")]);
+        assert_eq!(timers.next(at(200)), None);
+        timers.keep_clipboard(false);
+        assert_eq!(timers.next(at(200)), Some(Duration::ZERO));
+        assert_eq!(timers.take(at(200)), [Due::ClearClipboard(5)]);
     }
 
     #[test]
@@ -226,37 +217,14 @@ mod tests {
     }
 
     #[test]
-    fn only_copied_clip_is_not_wiped_yet() {
+    fn a_skip_ends_after_a_minute() {
         let mut timers = Timers::default();
-        let clips = [ClipId(1), ClipId(2)];
-        timers.pasted(
-            clips,
-            Pasted::OnlyCopied(hoardling_sys::Blocked::NoTarget),
-            at(0),
-        );
-        assert_eq!(timers.next(at(0)), None);
-        timers.pasted(clips, Pasted::Sent, at(0));
-        timers.pasted(clips, Pasted::Sent, at(0));
-        assert_eq!(timers.next(at(0)), Some(Duration::ZERO));
-        // Also when the clock went back in between.
-        let due = timers.take(at(0) - HOUR, 9);
-        assert_eq!(due, clips.map(Due::Wipe));
-    }
-
-    #[test]
-    fn skip_next_skips_one() {
-        let mut timers = Timers::default();
-        assert!(!timers.skips_copy(at(0)));
         timers.skip_next(at(0));
-        assert!(timers.skips_copy(at(59)));
-        assert!(!timers.skips_copy(at(59)));
-        assert_eq!(timers.next(at(59)), None);
-
+        timers.skip_next(at(30));
+        assert_eq!(timers.take(at(89)), []);
+        assert_eq!(timers.take(at(90)), [Due::SkipEnded]);
         timers.skip_next(at(100));
-        assert_eq!(timers.take(at(160), 0), [Due::SkipEnded]);
-        assert!(!timers.skips_copy(at(160)));
-
-        timers.skip_next(at(200));
-        assert!(!timers.skips_copy(at(260)));
+        timers.drop_skip();
+        assert_eq!(timers.next(at(100)), None);
     }
 }

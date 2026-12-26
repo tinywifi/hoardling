@@ -78,7 +78,8 @@ begin
   end;
 end;
 
-{ Closes Hoardling through its own quit command. Never ends it by force. }
+{ Closes Hoardling through its own command for this, which keeps the history even if it is to be }
+{ cleared when quitting. Never ends it by force. }
 function CloseHoardling(Silent: Boolean): Boolean;
 begin
   while IsRunning do
@@ -86,7 +87,7 @@ begin
     if not Silent and (MsgBox('Hoardling is running. Click OK to close it and continue.',
       mbConfirmation, MB_OKCANCEL) <> IDOK) then
       Break;
-    Tell('quit');
+    Tell('quit-for-update');
     if Silent then
       Break;
   end;

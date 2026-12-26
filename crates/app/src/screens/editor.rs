@@ -216,6 +216,17 @@ impl EditorPage {
         self.clip.get() == clip
     }
 
+    pub(crate) fn is_unsaved(&self) -> bool {
+        self.unsaved.get()
+    }
+
+    /// Whether it was made from what the history has. Another history can have another clip under the
+    /// same number. Only for a page without a save under way, or this waits for the disk.
+    pub(crate) fn holds(&self, found: &Found) -> bool {
+        let known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        known.content == blake3::hash(&found.data)
+    }
+
     /// Whether the person can change the text now.
     pub(crate) fn is_editable(&self) -> bool {
         let is_outside = self.session.borrow().is_some() || self.is_opening.get();
@@ -314,6 +325,9 @@ impl EditorPage {
         match stored {
             Some((clip, _)) => {
                 self.clip.set(clip);
+                if is_last {
+                    view.end_notice(Cause::EditNotSaved);
+                }
                 view.follow(News::Clips);
             }
             None if is_last => {
@@ -325,7 +339,10 @@ impl EditorPage {
     }
 
     fn tell_unsaved(&self, view: &View) {
-        view.tell(Cause::NotDone, &view.lang().say("editor.not-saved", &[]));
+        view.tell(
+            Cause::EditNotSaved,
+            &view.lang().say("editor.not-saved", &[]),
+        );
     }
 
     fn on_wish(&self, view: &Rc<View>, wish: Wish) {
@@ -483,7 +500,7 @@ impl EditorPage {
     fn note(&self, view: &View, text: &str) {
         match self.window(view) {
             Some(window) => window.global::<Editor>().set_note(text.into()),
-            None => view.tell(Cause::NotDone, text),
+            None => view.tell(Cause::EditedFile, text),
         }
     }
 
@@ -525,7 +542,7 @@ impl EditorPage {
         let left = left_sentence(files, &view.lang());
         let said: Vec<String> = self.ended.take().into_iter().chain(left).collect();
         if !said.is_empty() {
-            view.tell(Cause::NotDone, &said.join(" "));
+            view.tell(Cause::EditedFile, &said.join(" "));
         }
         view.let_go();
     }
@@ -710,7 +727,7 @@ pub fn sweep(view: &View) {
     match external::sweep(&external::folder(&view.dir), most) {
         Ok(files) => {
             if let Some(left) = left_sentence(&files, &view.lang()) {
-                view.tell(Cause::NotDone, &left);
+                view.tell(Cause::EditedFile, &left);
             }
         }
         Err(e) => log::note("editor", &format!("old files were not removed: {e}")),
