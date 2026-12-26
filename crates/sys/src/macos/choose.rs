@@ -14,14 +14,33 @@ pub(super) fn file(new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err(Error::Os("a file is asked for on the main thread".into()));
     };
-    let panel = match new_name {
-        Some(name) => {
-            let panel = NSSavePanel::savePanel(mtm);
-            panel.setNameFieldStringValue(&NSString::from_str(name));
-            panel
-        }
-        None => Retained::into_super(NSOpenPanel::openPanel(mtm)),
+    ask(
+        match new_name {
+            Some(name) => {
+                let panel = NSSavePanel::savePanel(mtm);
+                panel.setNameFieldStringValue(&NSString::from_str(name));
+                panel
+            }
+            None => Retained::into_super(NSOpenPanel::openPanel(mtm)),
+        },
+        then,
+    );
+    Ok(())
+}
+
+pub(super) fn folder(then: Chosen) -> Result<(), Error> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Err(Error::Os("a folder is asked for on the main thread".into()));
     };
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(false);
+    panel.setCanChooseDirectories(true);
+    panel.setCanCreateDirectories(true);
+    ask(Retained::into_super(panel), then);
+    Ok(())
+}
+
+fn ask(panel: Retained<NSSavePanel>, then: Chosen) {
     // Our own window can be on this level, and would cover it.
     panel.setLevel(NSPopUpMenuWindowLevel);
     let (asked, then) = (panel.clone(), Cell::new(Some(then)));
@@ -34,5 +53,4 @@ pub(super) fn file(new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
         contained(|| then(Ok(path.map(|path| PathBuf::from(path.to_string())))));
     });
     panel.beginWithCompletionHandler(&block);
-    Ok(())
 }

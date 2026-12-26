@@ -12,14 +12,22 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FileOpenDialog, FileSaveDialog, IFileDialog, SIGDN_FILESYSPATH,
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog,
+    SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::{HSTRING, Result as WinResult};
 
-// The dialog waits for the person, so it gets a thread of its own.
 pub(super) fn file(new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
-    let new_name = new_name.map(str::to_string);
+    on_a_thread(new_name.map(str::to_string), false, then)
+}
+
+pub(super) fn folder(then: Chosen) -> Result<(), Error> {
+    on_a_thread(None, true, then)
+}
+
+// The dialog waits for the person, so it gets a thread of its own.
+fn on_a_thread(new_name: Option<String>, folder: bool, then: Chosen) -> Result<(), Error> {
     let owner = our_window().map(|window| window.0 as isize);
     let spawned = thread::Builder::new()
         .name("choose a file".into())
@@ -28,7 +36,7 @@ pub(super) fn file(new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
             // SAFETY: COM is only released if it was set up here, after everything of it is gone.
             let chosen = unsafe {
                 let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-                let chosen = ask(owner, new_name.as_deref());
+                let chosen = ask(owner, new_name.as_deref(), folder);
                 if com.is_ok() {
                     CoUninitialize();
                 }
@@ -54,7 +62,7 @@ fn our_window() -> Option<HWND> {
 
 /// # Safety
 /// COM has to be set up on this thread.
-unsafe fn ask(owner: Option<HWND>, new_name: Option<&str>) -> WinResult<PathBuf> {
+unsafe fn ask(owner: Option<HWND>, new_name: Option<&str>, folder: bool) -> WinResult<PathBuf> {
     let kind = if new_name.is_some() {
         &FileSaveDialog
     } else {
@@ -63,7 +71,11 @@ unsafe fn ask(owner: Option<HWND>, new_name: Option<&str>) -> WinResult<PathBuf>
     // SAFETY: the strings outlive the calls, and the path is freed once, after it was copied.
     unsafe {
         let dialog: IFileDialog = CoCreateInstance(kind, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM)?;
+        let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
+        if folder {
+            options |= FOS_PICKFOLDERS;
+        }
+        dialog.SetOptions(options)?;
         if let Some(name) = new_name {
             dialog.SetFileName(&HSTRING::from(name))?;
             if let Some(ending) = Path::new(name).extension() {
@@ -83,7 +95,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    // Look at the screen: the first window saves a file with this name, the second one opens a file.
+    // Look at the screen: the first window saves a file with this name, the second one opens a file, the third one a folder.
     #[test]
     #[ignore = "opens a window of the system"]
     fn a_file_is_chosen() {
@@ -92,5 +104,8 @@ mod tests {
             file(new_name, Box::new(move |chosen| tx.send(chosen).unwrap())).unwrap();
             println!("{:?}", rx.recv().unwrap().unwrap());
         }
+        let (tx, rx) = mpsc::channel();
+        folder(Box::new(move |chosen| tx.send(chosen).unwrap())).unwrap();
+        println!("{:?}", rx.recv().unwrap().unwrap());
     }
 }
