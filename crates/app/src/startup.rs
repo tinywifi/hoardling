@@ -479,9 +479,9 @@ impl<T> Default for ElevatedPastes<T> {
 
 impl<T: PartialEq> ElevatedPastes<T> {
     /// A copy that is not elevated cannot paste there, and the paste says so.
-    /// With no target to tell by, it asks every time.
+    /// Without a target nothing is pasted, so there is nothing to ask.
     pub fn must_ask(&self, target: Option<&T>, administrator: bool, elevated: bool) -> bool {
-        elevated && administrator && !target.is_some_and(|target| self.0.contains(target))
+        elevated && administrator && target.is_some_and(|target| !self.0.contains(target))
     }
 
     pub fn allow(&mut self, target: T) {
@@ -860,7 +860,7 @@ mod tests {
         pastes.allow(1);
         assert!(!pastes.must_ask(Some(&1), true, true));
         assert!(pastes.must_ask(Some(&2), true, true));
-        assert!(pastes.must_ask(None, true, true));
+        assert!(!pastes.must_ask(None, true, true));
     }
 
     // Answers like the download server, with a signed manifest.
