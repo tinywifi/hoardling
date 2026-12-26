@@ -335,8 +335,9 @@ fn settings_that_are_not_saved_can_be_saved_again() {
     // Nothing can be read or written there.
     let file = app.dir.path().join("settings.toml");
     fs::create_dir(&file).unwrap();
+    // Not a limit: a stricter one that cannot be saved is taken back.
     let changed = Settings {
-        max_clips: Some(7),
+        sound_on_copy: true,
         ..Settings::default()
     };
     app.view.change_settings(changed);
@@ -347,7 +348,11 @@ fn settings_that_are_not_saved_can_be_saved_again() {
     fs::remove_dir(&file).unwrap();
     app.click("Try again");
     app.until("the end of it", |app| app.headline() == WELL);
-    assert!(fs::read_to_string(&file).unwrap().contains("max_clips = 7"));
+    assert!(
+        fs::read_to_string(&file)
+            .unwrap()
+            .contains("sound_on_copy = true")
+    );
 }
 
 #[test]
@@ -906,8 +911,17 @@ fn a_new_history_after_one_that_was_gone_records_again() {
     app.see();
     app.until("the news", |app| app.points() == ["damaged-in-use"]);
     // As after work on the history that could not open it again.
-    app.view
-        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+    let (done, closed) = mpsc::channel();
+    app.view.send(Job::Reopen(Box::new(move || {
+        (
+            None,
+            Box::new(move |_| {
+                let _ = done.send(());
+            }),
+        )
+    })));
+    // A copy from before this would wait for the work to end.
+    app.until("the work", |_| closed.try_recv().is_ok());
     app.copy("lost");
     app.until("the history is gone", |app| app.view.is_paused());
     app.click("Begin a new history");
@@ -943,7 +957,8 @@ fn a_private_clip_that_stayed_is_named_when_the_clips_come_back() {
     );
     let vault = Box::new(source("notepad.exe"));
     app.view.send(Job::MarkedPrivate(vault, at, None));
-    app.until("the news", |app| app.notice().contains("marked as private"));
+    // Its notice waits behind the one of the damage.
+    app.history(|_| ());
     app.click("Begin a new history");
     app.question();
     assert!(
