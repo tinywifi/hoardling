@@ -907,7 +907,9 @@ fn a_click_does_not_move_the_page() {
         let switches = fixture.by_role(AccessibleRole::Switch);
         let free = switches
             .iter()
-            .filter(|s| s.accessible_enabled() != Some(false));
+            .filter(|s| s.accessible_enabled() != Some(false))
+            // Asks for the rights first.
+            .filter(|s| !s.accessible_label().unwrap().contains("administrator"));
         let mut switches = free.map(area);
         switches.find(|s| s.y + 18.0 < bottom && s.y + 23.0 > bottom)
     };
