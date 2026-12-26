@@ -1329,6 +1329,7 @@ empty = "Kein Befehl, Clip oder keine Gruppe passt."
 how = "Zum Übernehmen loslassen. Esc lässt alles, wie es ist."
 both-sides = "Ein Tastenkürzel wirkt mit der linken und der rechten Strg-, Alt-, Umschalt- und Windows-Taste, außer AltGr."
 both-sides-mac = "Ein Tastenkürzel wirkt mit der linken und der rechten Control-, Wahl-, Umschalt- und Befehlstaste."
+nothing-to-do = "Für „{command}“ gibt es gerade nichts zu tun."
 
 [say.keys.name]
 ctrl = "Strg"

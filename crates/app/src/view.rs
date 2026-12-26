@@ -401,6 +401,7 @@ impl View {
         }
         drop(loaded);
         self.fill_keys();
+        self.look_up_owners();
     }
 
     /// A copy. Whoever changes something in it hands it to `change_settings` right away, or it takes
@@ -564,7 +565,7 @@ impl View {
                 self.close();
             }
             Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
-            Event::Hotkey(_) => {}
+            Event::Hotkey(id) => self.on_hotkey(id),
             Event::TrayPause => self.switch_pause(),
             Event::TrayQuit => self.quit(),
         }
@@ -1018,6 +1019,9 @@ impl View {
 
     /// Tells the open screen what has changed.
     pub fn follow(self: &Rc<Self>, news: News) {
+        if matches!(news, News::Clips | News::Hotkeys) {
+            self.look_up_owners();
+        }
         let Some(page) = self.page() else {
             if news == News::Clips {
                 self.refresh();
@@ -1703,6 +1707,7 @@ impl View {
 
     /// Another history can follow, in which the numbers of these clips belong to others.
     fn forget_clips(&self) {
+        self.forget_titles();
         let going = self.going.borrow().as_ref().map(|going| going.to);
         if going.unwrap_or(self.shown()) == Screen::Commands {
             // The command list or the question can be about such a clip. Nothing is chosen on the way.

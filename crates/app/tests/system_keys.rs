@@ -2,11 +2,12 @@
 
 mod desk;
 
-use desk::{App, HOTKEY};
+use desk::{App, HOTKEY, capture};
 use hoardling::settings::{CommandHotkey, Settings};
-use hoardling_core::Store;
+use hoardling::view::Call;
+use hoardling::worker::Job;
+use hoardling_core::{Added, ClipId, GroupId, HotkeyTarget, Store};
 use hoardling_sys::Event;
-use hoardling_sys::fake::Fake;
 use std::collections::BTreeMap;
 
 fn command(id: &str, keys: &str) -> CommandHotkey {
@@ -116,4 +117,124 @@ fn two_hotkeys_on_the_same_keys_are_told_at_the_start() {
     assert!(said(&app).contains("Skip the next copy"));
     // It has been said.
     assert_eq!(said(&app), "");
+}
+
+fn add(store: &mut Store, text: &str) -> ClipId {
+    match store.add(&capture(text)).unwrap() {
+        Added::New(id) | Added::Moved(id) => id,
+        Added::TooLarge => panic!("too large"),
+    }
+}
+
+/// A clip with a hotkey below another clip, and a group with one that has a clip in it.
+fn history() -> Store {
+    let mut store = Store::in_memory().unwrap();
+    let clip = add(&mut store, "kind regards");
+    let filed = add(&mut store, "an invoice");
+    add(&mut store, "the newest");
+    let group = store.add_group(None, "Bills and more").unwrap();
+    store.set_group(&[filed], Some(group)).unwrap();
+    let keys = [
+        (HotkeyTarget::Clip(clip), "Ctrl+Alt+F1"),
+        (HotkeyTarget::Group(group), "Ctrl+Alt+F2"),
+    ];
+    for (target, keys) in keys {
+        store.set_hotkey(target, Some(keys)).unwrap();
+    }
+    store
+}
+
+fn ready(settings: Settings) -> App {
+    let app = App::with(history(), settings);
+    app.until("the hotkeys of the history", |app| held(app).len() > 2);
+    app
+}
+
+/// Presses these keys in another app.
+fn press(app: &App, keys: &str) {
+    let hotkeys = app.fake.hotkeys().into_iter();
+    let id = hotkeys.filter(|(_, held)| held == keys).map(|(id, _)| id);
+    app.view.on_event(Event::Hotkey(id.last().unwrap()));
+}
+
+fn written(app: &App) -> Vec<u8> {
+    let formats = app.fake.written().into_iter();
+    let mut text = formats.filter(|format| format.name == "text/plain");
+    text.next().map(|format| format.data).unwrap_or_default()
+}
+
+fn change(app: &App, change: impl FnOnce(&mut Store) + Send + 'static) {
+    app.view.send(Job::With(Box::new(move |store| {
+        change(store);
+        let call: Call = Box::new(|view| view.follow(hoardling::screens::News::Clips));
+        call
+    })));
+}
+
+#[test]
+fn the_hotkey_of_a_clip_pastes_it_without_the_window() {
+    let app = ready(Settings::default());
+    press(&app, "Ctrl+Alt+F1");
+    app.until("the paste", |app| app.fake.calls().contains(&"paste"));
+    assert_eq!(written(&app), b"kind regards");
+    assert!(!app.fake.calls().contains(&"come_forward"));
+}
+
+#[test]
+fn the_hotkey_of_a_group_opens_the_window_on_it() {
+    let app = ready(Settings::default());
+    press(&app, "Ctrl+Alt+F2");
+    app.until("its clips", |app| app.lines() == ["an invoice"]);
+
+    // Also when the list is open already.
+    app.window().invoke_write_query("".into());
+    app.window().invoke_search("".into());
+    app.until("all clips", |app| app.lines().len() == 3);
+    press(&app, "Ctrl+Alt+F2");
+    app.until("its clips again", |app| app.lines() == ["an invoice"]);
+}
+
+#[test]
+fn the_hotkey_of_a_command_runs_it_on_the_last_clip() {
+    let app = ready(with_commands(&[
+        ("paste", "Ctrl+Alt+F3"),
+        ("pause", "Ctrl+Alt+F4"),
+    ]));
+    press(&app, "Ctrl+Alt+F4");
+    assert!(app.view.is_paused());
+    press(&app, "Ctrl+Alt+F3");
+    app.until("the paste", |app| app.fake.calls().contains(&"paste"));
+    assert_eq!(written(&app), b"the newest");
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_command_that_has_nothing_to_do_says_so() {
+    let settings = with_commands(&[("paste", "Ctrl+Alt+F3")]);
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    press(&app, "Ctrl+Alt+F3");
+    app.wait();
+    assert_eq!(said(&app), "There is nothing for “Paste” to do right now.");
+}
+
+#[test]
+fn a_hotkey_goes_with_its_clip() {
+    let app = ready(Settings::default());
+    change(&app, |store| {
+        let owner = store.hotkeys().unwrap()[0].1;
+        let HotkeyTarget::Clip(clip) = owner else {
+            panic!("no clip")
+        };
+        store.delete(&[clip]).unwrap();
+    });
+    app.until("one hotkey less", |app| held(app).len() == 2);
+    assert!(!held(&app).contains(&"Ctrl+Alt+F1".to_string()));
+    change(&app, |store| {
+        let group = GroupId(1);
+        let target = HotkeyTarget::Group(group);
+        store.set_hotkey(target, Some("Ctrl+Alt+F9")).unwrap();
+    });
+    app.until("the other keys", |app| {
+        held(app).contains(&"Ctrl+Alt+F9".to_string())
+    });
 }

@@ -1,19 +1,34 @@
-//! The hotkeys that work in every app: what they should be, and what does not work.
+//! The hotkeys that work in every app: what they should be, what does not work, and what they do.
 
-use super::{View, WIN_V};
+use super::{View, WIN_V, sentence};
+use crate::Screen;
+use crate::commands::Here;
 use crate::health::{self, HotkeyFault, Unlogged, WhyNoHotkey};
 use crate::hotkeys::{self, Hotkeys, Problem, Refusal, System, Target};
 use crate::lang::Lang;
 use crate::screens::News;
 use crate::settings::Settings;
 use crate::startup::{WIN_V_GIVEN_BACK, win_v_failed};
+use crate::worker::Job;
+use hoardling_core::{HotkeyTarget, Row, Store};
 use hoardling_sys::{Error, Platform};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// A clip or a group that has a hotkey.
+#[derive(Clone, PartialEq)]
+pub struct Owner {
+    pub target: Target,
+    /// Empty when a person has nothing to call it by.
+    pub title: String,
+    pub keys: String,
+}
+
 #[derive(Default)]
 pub(super) struct SystemKeys {
     table: RefCell<Hotkeys>,
+    /// As the history had them last. They stay while it is closed.
+    owners: RefCell<Vec<Owner>>,
     /// It has no place in the table, since Windows has to give it up first.
     win_v: RefCell<WinV>,
     /// What the person knows about those that do not work.
@@ -91,7 +106,121 @@ impl View {
     }
 
     fn wanted_keys(&self) -> Vec<(Target, String)> {
-        hotkeys::wanted(&self.loaded.borrow().settings, [])
+        let owners = self.system_keys.owners.borrow();
+        let stored = owners.iter().map(|o| (o.target.clone(), o.keys.clone()));
+        hotkeys::wanted(&self.loaded.borrow().settings, stored)
+    }
+
+    /// After anything that can have changed the hotkeys of clips and groups.
+    pub(super) fn look_up_owners(&self) {
+        // The job would only say once more that the history is not open.
+        if self.no_history.get() {
+            return;
+        }
+        self.send(Job::Read(Box::new(move |store| {
+            let found = store.map(owners);
+            Box::new(move |view| {
+                // A history that cannot be read is told of by the list.
+                if let Some(Ok(found)) = found {
+                    view.take_owners(found);
+                }
+            })
+        })));
+    }
+
+    fn take_owners(self: &Rc<Self>, found: Vec<Owner>) {
+        if *self.system_keys.owners.borrow() != found {
+            self.system_keys.owners.replace(found);
+            self.look_after_keys();
+            self.follow(News::Hotkeys);
+        }
+    }
+
+    /// Another history can follow, or none for as long as it is locked.
+    pub(super) fn forget_titles(&self) {
+        for owner in self.system_keys.owners.borrow_mut().iter_mut() {
+            owner.title.clear();
+        }
+    }
+
+    /// A hotkey of the table was pressed, in whatever app.
+    pub(super) fn on_hotkey(self: &Rc<Self>, id: u32) {
+        // What runs now can change the table.
+        let target = self.system_keys.table.borrow().target(id).cloned();
+        match target {
+            Some(Target::Command(id)) => self.run_from_anywhere(&id),
+            Some(Target::Clip(id)) => self.run_for("paste", move |store| store.row(id)),
+            Some(group @ Target::Group(_)) => self.show_group(&self.title_of(&group)),
+            // The number of the window has been dealt with.
+            Some(Target::Window) | None => {}
+        }
+    }
+
+    fn title_of(&self, target: &Target) -> String {
+        let owners = self.system_keys.owners.borrow();
+        let owner = owners.iter().find(|owner| owner.target == *target);
+        owner.map_or_else(String::new, |owner| owner.title.clone())
+    }
+
+    fn run_from_anywhere(self: &Rc<Self>, id: &str) {
+        if self.run(id, false) {
+            return;
+        }
+        if self.is_open() && !self.behind.get() {
+            return self.tell_nothing_to_do(id);
+        }
+        // Nobody can have marked a clip, so it is for the last one, such as a text tool.
+        self.run_for(id, |store| Ok(store.recent(1, None)?.pop()));
+    }
+
+    /// Runs a command for a clip that has to be looked up first.
+    fn run_for(
+        &self,
+        id: &str,
+        find: impl FnOnce(&Store) -> Result<Option<Row>, hoardling_core::Error> + Send + 'static,
+    ) {
+        let id = id.to_string();
+        self.send(Job::Read(Box::new(move |store| {
+            let found = store.map(find);
+            Box::new(move |view| {
+                let row = match found {
+                    // That the history is not open has been told.
+                    None => return,
+                    Some(Ok(row)) => row,
+                    Some(Err(e)) => return view.tell(&sentence(&e.to_string())),
+                };
+                let here = Here {
+                    clips: row.into_iter().collect(),
+                    ..Here::default()
+                };
+                if !view.run_on(&id, &here) {
+                    view.tell_nothing_to_do(&id);
+                }
+            })
+        })));
+    }
+
+    fn tell_nothing_to_do(&self, id: &str) {
+        let lang = self.lang();
+        let command = hotkeys::command_name(id, &lang).unwrap_or_else(|| id.into());
+        self.tell(&lang.say("keys.nothing-to-do", &[("command", &command)]));
+    }
+
+    // shortcut: groups with the same name are shown together, until the list can open on one group.
+    fn show_group(self: &Rc<Self>, name: &str) {
+        self.open();
+        // Its name is not known while the history is closed.
+        if name.is_empty() {
+            return;
+        }
+        let search = format!("in:\"{name}\"");
+        match self.window().filter(|_| self.shown() == Screen::Clips) {
+            Some(window) => {
+                window.invoke_write_query(search.into());
+                self.on_search();
+            }
+            None => self.search_clips(&search),
+        }
     }
 
     fn look_after_win_v(&self) {
@@ -137,6 +266,43 @@ impl View {
             self.tell(problem);
         }
     }
+}
+
+fn owners(store: &Store) -> Result<Vec<Owner>, hoardling_core::Error> {
+    let hotkeys = store.hotkeys()?;
+    if hotkeys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let groups = store.groups()?;
+    let mut owners = Vec::new();
+    for (keys, owner) in hotkeys {
+        let (target, title) = match owner {
+            HotkeyTarget::Clip(id) => (Target::Clip(id), store.row(id)?.map(|row| title(&row))),
+            HotkeyTarget::Group(id) => {
+                let group = groups.iter().find(|group| group.id == id);
+                (Target::Group(id.0), group.map(|group| group.name.clone()))
+            }
+        };
+        owners.push(Owner {
+            target,
+            title: title.unwrap_or_default(),
+            keys,
+        });
+    }
+    Ok(owners)
+}
+
+/// What a sentence calls a clip.
+fn title(row: &Row) -> String {
+    const MOST: usize = 40;
+    if let Some(title) = &row.title {
+        return title.clone();
+    }
+    let mut start: String = row.preview.chars().take(MOST).collect();
+    if row.preview.chars().nth(MOST).is_some() {
+        start.push('…');
+    }
+    start
 }
 
 fn fault(problem: &Problem, wanted: &[(Target, String)], lang: &Lang) -> HotkeyFault {
