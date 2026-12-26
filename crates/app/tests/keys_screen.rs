@@ -1362,7 +1362,11 @@ fn only_the_rows_in_view_are_built_and_long_words_keep_their_height() {
     wait(1);
     let shown = fixture.rows_in_view();
     assert!(shown.len() < 30, "{}", shown.len());
-    assert!(shown.iter().all(|row| row.size().height == 28.0));
+    assert!(
+        shown
+            .iter()
+            .all(|row| row.size().height == fixture.frame.global::<Theme>().get_row())
+    );
     fixture.press(Key::End);
     assert_eq!(fixture.list().get_current(), 9999);
     assert!(fixture.rows_in_view().len() < 30);

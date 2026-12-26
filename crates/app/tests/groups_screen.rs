@@ -2895,7 +2895,7 @@ fn the_mark_is_in_view_wherever_it_goes_by_itself() {
         let name = label.split(", ").next().unwrap().to_string();
         name.trim_start_matches("Project ").parse::<i64>().unwrap()
     };
-    let last = rows[3..13].iter().find(|row| id(row) % 10 == 0).unwrap();
+    let last = rows.iter().rfind(|row| id(row) % 10 == 0).unwrap();
     let last = id(last);
     fixture.click(rows.iter().find(|row| id(row) == last).unwrap());
     scroll(-900.0);
@@ -2912,9 +2912,12 @@ fn a_click_leaves_the_list_where_it_is() {
     // The one below it is cut, and would be brought into view by a key.
     let place = |row: &ElementHandle| area_of(row).y;
     let rows = fixture.built();
-    let last = rows.iter().rfind(|row| place(row) + 28.0 <= 408.0).unwrap();
+    let last = rows
+        .iter()
+        .rfind(|row| place(row) + row.size().height <= 408.0)
+        .unwrap();
     let (label, before) = (last.accessible_label(), place(last));
-    assert!(before > 408.0 - 56.0, "{before}");
+    assert!(before > 408.0 - 2.0 * last.size().height, "{before}");
     fixture.click(last);
     let marked = fixture.selected();
     assert_eq!((marked.accessible_label(), place(&marked)), (label, before));

@@ -350,7 +350,8 @@ fn every_command_is_reached_by_key() {
     assert_eq!(fixture.marked(), ids[0]);
     fixture.press(Key::PageDown);
     let page = ids.iter().position(|id| *id == fixture.marked()).unwrap();
-    assert!((8..13).contains(&page), "{page}");
+    let rows = (440.0 - 49.0 - 33.0) / fixture.frame.global::<Theme>().get_row();
+    assert_eq!(page, (rows * 2.0 / 3.0) as usize);
     fixture.press(Key::PageUp);
     assert_eq!(fixture.marked(), ids[0]);
     fixture.press(Key::UpArrow);
@@ -442,6 +443,8 @@ fn what_matches_by_its_label_comes_first() {
 #[test]
 fn the_letters_that_were_typed_are_marked() {
     let fixture = Fixture::new();
+    // Leave room for both hits beside the shortcut, clear of the ellipsis.
+    fixture.resize(960.0, 440.0);
     fixture.type_text(">text plain");
     let row = fixture.row("paste-plain");
     let hits: Vec<_> = row.hits.iter().map(|hit| (hit.upto, hit.text)).collect();
@@ -760,7 +763,8 @@ fn everything_finds_room_in_the_smallest_window() {
     // One step, or less where the end comes first.
     let after = bottom();
     assert!(
-        after == before - 56.0 || (after < before && after <= end),
+        after == before - 2.0 * fixture.frame.global::<Theme>().get_row()
+            || (after < before && after <= end),
         "{before} {after}"
     );
     fixture.press(Key::F7);

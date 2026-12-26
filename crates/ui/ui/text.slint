@@ -421,7 +421,7 @@ component Side inherits Rectangle {
     // It belongs to something that was picked before.
     in property <bool> old;
 
-    min-height: 2 * Theme.row;
+    min-height: Theme.row + 1.5 * Theme.body;
     preferred-height: 0;
     clip: true;
 
