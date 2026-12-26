@@ -628,3 +628,295 @@ fn every_look_fits_at_every_size_and_scale() {
         }
     }
 }
+
+fn twelve(look: Look, size: [f32; 2]) -> App {
+    let texts: Vec<String> = (1..=12).map(|n| format!("clip {n}")).collect();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let app = open(look, &texts);
+    app.resize_to(size);
+    app
+}
+
+/// The row of this clip. Inset numbers its actions like the clips.
+fn row_of(app: &App, index: i32) -> Option<ElementHandle> {
+    let line = app.lines()[index as usize].clone();
+    app.rows().into_iter().find(|row| {
+        let label = row.accessible_label().unwrap_or_default();
+        row.accessible_item_index() == Some(index as usize) && label.starts_with(&*line)
+    })
+}
+
+fn overlap(a: &ElementHandle, b: &ElementHandle) -> bool {
+    let (p, s) = (a.absolute_position(), a.size());
+    let (q, t) = (b.absolute_position(), b.size());
+    let down = p.y + 4.0 < q.y + t.height && q.y + 4.0 < p.y + s.height;
+    down && p.x + 4.0 < q.x + t.width && q.x + 4.0 < p.x + s.width
+}
+
+/// What Control and this digit paste, if they paste anything.
+fn pasted_by(app: &App, digit: i32) -> Option<String> {
+    let window = app.window();
+    app.hold(Key::Control);
+    app.press(digit.to_string());
+    app.wait();
+    // The window may be closed by now, and Slint keeps the held keys for the next one.
+    window.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let pasted = app.fake.calls().contains(&"paste");
+    pasted.then(|| String::from_utf8(app.fake.written()[0].data.clone()).unwrap())
+}
+
+fn read_aloud(app: &App) -> Vec<SharedString> {
+    let window = app.window();
+    let all = ElementQuery::from_root(&window).find_all();
+    all.iter()
+        .filter(|element| {
+            !matches!(
+                element.accessible_live_region(),
+                None | Some(AccessibleLiveness::Off)
+            )
+        })
+        .filter_map(|element| element.accessible_label())
+        .collect()
+}
+
+#[test]
+fn another_look_shows_the_clips_at_once() {
+    for look in Look::ALL {
+        let from = if look == Look::Menu {
+            Look::Sheet
+        } else {
+            Look::Menu
+        };
+        let app = open(from, &["one", "two"]);
+        let mut settings = app.view.settings();
+        settings.look = look;
+        app.view.change_settings(settings);
+        app.until("the rows", |app| app.lines().len() == 2);
+        app.wait();
+        assert_eq!(app.rows().len(), 2, "{from:?} to {look:?}");
+    }
+}
+
+#[test]
+fn a_digit_never_pastes_a_clip_under_a_sentence() {
+    let long =
+        "Copied, but the system did not bring that window to the front, so paste it yourself.";
+    for (look, size, least) in SIZES {
+        for size in [size, least] {
+            for at in [0, 5, 8] {
+                let app = twelve(look, size);
+                app.select(at);
+                app.view.tell(Cause::SettingsProblem, long);
+                settle();
+                let window = app.window();
+                let clips = window.global::<Clips>();
+                let mut said = ElementHandle::find_by_accessible_label(&window, long);
+                let said = said.next().expect("the sentence");
+                let is_covered = |index| row_of(&app, index).is_none_or(|row| overlap(&row, &said));
+                let (first, last) = (clips.get_first_row(), clips.get_last_row());
+                assert!(first <= last, "{look:?}, open {at}");
+                for index in first..=last.min(first + 8) {
+                    assert!(!is_covered(index), "{look:?}, open {at}: {index}");
+                }
+                assert!(!is_covered(at), "{look:?}: the chosen clip {at}");
+                let expected = app.lines()[first as usize].clone();
+                assert_eq!(pasted_by(&app, 1), Some(expected), "{look:?}, open {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_digit_never_pastes_a_clip_under_the_places_or_the_actions() {
+    for (look, size, least) in SIZES {
+        for size in [size, least] {
+            for key in [Key::Backtab, Key::Tab] {
+                let app = twelve(look, size);
+                app.give_places();
+                app.press(key);
+                let window = app.window();
+                let clips = window.global::<Clips>();
+                let first = clips.get_first_row();
+                let all = ElementQuery::from_root(&window)
+                    .match_accessible_role(AccessibleRole::ListItem)
+                    .find_all();
+                let mut others = all.into_iter().filter(|item| {
+                    let label = item.accessible_label().unwrap_or_default();
+                    !label.starts_with("clip ")
+                });
+                let row = row_of(&app, first);
+                let covered = row.is_none_or(|row| others.any(|other| overlap(&row, &other)));
+                let expected = (!covered).then(|| app.lines()[first as usize].clone());
+                let what = format!("{look:?}, {size:?}, {key:?}");
+                assert_eq!(pasted_by(&app, 1), expected, "{what}");
+                if covered {
+                    // The rows are in sight now, and the next press is for them.
+                    assert_eq!(clips.get_keys_go_to(), KeysGoTo::Clips, "{what}");
+                    let expected = app.lines()[clips.get_first_row() as usize].clone();
+                    assert_eq!(pasted_by(&app, 1), Some(expected), "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_action_the_keys_reach_is_in_sight() {
+    for (look, size, least) in SIZES {
+        for size in [size, least] {
+            let app = open(look, &["one", "two", "three"]);
+            app.resize_to(size);
+            app.wait();
+            let window = app.window();
+            let clips = window.global::<Clips>();
+            // With an open group there is one more.
+            let mut keys: Vec<KeyHint> = clips.get_keys().iter().collect();
+            let offers_preview = keys.iter().any(|key| key.id == "preview");
+            assert_eq!(offers_preview, WITH_LARGE_PREVIEW.contains(&look));
+            keys.insert(0, hint("active-group", "Paste the group"));
+            clips.set_keys(ModelRc::new(VecModel::from(keys)));
+            app.press(Key::Tab);
+            let mut before = -2;
+            while clips.get_action() != before {
+                before = clips.get_action();
+                if before >= 0 {
+                    let action = clips.get_keys().row_data(before as usize).unwrap().action;
+                    let all = ElementQuery::from_root(&window).find_all();
+                    let height = window.window().size().height as f32;
+                    let seen = all.iter().any(|element| {
+                        let label = element.accessible_label().unwrap_or_default();
+                        let (at, size) = (element.absolute_position(), element.size());
+                        label.contains(action.as_str())
+                            && size.height > 4.0
+                            && at.y >= 0.0
+                            && at.y + size.height <= height + 1.0
+                    });
+                    assert!(seen, "{look:?}, {size:?}: {action}");
+                }
+                app.press(Key::DownArrow);
+            }
+            assert!(before >= 2, "{look:?}: {before}");
+        }
+    }
+}
+
+#[test]
+fn a_screen_reader_hears_which_place_and_which_action_is_marked() {
+    for look in Look::ALL {
+        let app = open(look, &["one", "two"]);
+        app.give_places();
+        let window = app.window();
+        let clips = window.global::<Clips>();
+        app.press(Key::Backtab);
+        assert!(read_aloud(&app).contains(&"all".into()), "{look:?}");
+        app.press(Key::DownArrow);
+        let marked = clips.get_place_marked();
+        assert!(read_aloud(&app).contains(&marked), "{look:?}: {marked}");
+        app.press(Key::Escape);
+        let clip = |heard: Vec<SharedString>| heard.iter().any(|label| label.starts_with("two"));
+        assert!(clip(read_aloud(&app)), "{look:?}");
+
+        app.press(Key::Tab);
+        let first = clips.get_primary().action;
+        assert!(read_aloud(&app).contains(&first), "{look:?}: {first}");
+        app.press(Key::DownArrow);
+        let next = clips.get_keys().row_data(0).unwrap().action;
+        assert!(read_aloud(&app).contains(&next), "{look:?}: {next}");
+    }
+}
+
+#[test]
+fn inset_names_the_open_place_and_esc_leaves_it() {
+    let app = open(Look::Inset, &["one", "two"]);
+    app.give_places();
+    let window = app.window();
+    let clips = window.global::<Clips>();
+    let (visits, log) = logged::<SharedString>();
+    clips.on_visit(log);
+    let heads = |name: &str| {
+        let found = ElementHandle::find_by_accessible_label(&window, name);
+        let heads = found.filter(|e| e.accessible_role() == Some(AccessibleRole::Text));
+        heads.filter(|e| e.absolute_position().y < 30.0).count()
+    };
+    app.press(Key::Backtab);
+    assert_eq!((heads("all"), heads("Kept")), (1, 0));
+    app.press(Key::Escape);
+    clips.set_place("1".into());
+    settle();
+    assert_eq!((heads("1"), heads("Kept")), (1, 0));
+    app.press(Key::Escape);
+    assert!(app.is_open());
+    assert_eq!(visits.take(), ["all"]);
+    clips.set_place("all".into());
+    app.press(Key::Escape);
+    assert!(!app.is_open());
+}
+
+#[test]
+fn rows_stay_between_two_clicks_with_control() {
+    for look in Look::ALL {
+        let app = open(look, &["one", "two", "three"]);
+        let row = row_of(&app, 1).unwrap();
+        let (at, size) = (row.absolute_position(), row.size());
+        let position = LogicalPosition::new(at.x + 60.0, at.y + size.height / 2.0);
+        let button = PointerEventButton::Left;
+        app.hold(Key::Control);
+        app.send(WindowEvent::PointerMoved { position });
+        app.send(WindowEvent::PointerPressed { position, button });
+        app.send(WindowEvent::PointerReleased { position, button });
+        let before = app.lines();
+        app.copy("four");
+        app.wait();
+        assert_eq!(app.lines(), before, "{look:?}");
+        app.let_go(Key::Control);
+        app.until("the new clip", |app| app.lines().len() == 4);
+
+        // The key comes up before the button.
+        app.hold(Key::Control);
+        app.send(WindowEvent::PointerPressed { position, button });
+        app.let_go(Key::Control);
+        app.send(WindowEvent::PointerReleased { position, button });
+        app.copy("five");
+        app.until("the next clip", |app| app.lines().len() == 5);
+    }
+}
+
+#[test]
+fn esc_and_enter_are_named_for_what_they_do() {
+    for look in Look::ALL {
+        let app = open(look, &[]);
+        app.wait();
+        let window = app.window();
+        let clips = window.global::<Clips>();
+        let offers = |word: &str| {
+            let all = ElementQuery::from_root(&window).find_all();
+            let mut labels = all.iter().filter_map(|e| e.accessible_label());
+            labels.any(|label| label.contains(word))
+        };
+        assert_eq!(clips.get_primary().action, "Close", "{look:?}");
+        assert!(!offers("Paste"), "{look:?}");
+
+        for text in ["one", "two", "three"] {
+            app.copy(text);
+        }
+        app.until("the copies", |app| app.lines().len() == 3);
+        app.select(1);
+        let esc = || clips.get_keys().iter().last().unwrap();
+        assert_eq!((esc().key, esc().action), ("Esc".into(), "Close".into()));
+        assert!(clips.get_primary().action.starts_with("Paste"), "{look:?}");
+        app.press_with(Key::Shift, Key::DownArrow);
+        assert_eq!(clips.get_picked().row_count(), 2, "{look:?}");
+        assert_eq!(
+            (esc().id, esc().action),
+            ("clear".into(), "Clear selection".into())
+        );
+        app.press(Key::Escape);
+        assert!(
+            app.is_open() && clips.get_picked().row_count() == 0,
+            "{look:?}"
+        );
+        assert_eq!(esc().action, "Close", "{look:?}");
+    }
+}
