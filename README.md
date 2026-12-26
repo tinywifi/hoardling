@@ -15,6 +15,8 @@ into groups. You can also edit or compare clips, and read the text in a picture.
 
 ## Get Hoardling
 
+There is no download yet, but you can [build Hoardling yourself](#build-from-source).
+
 [Download Hoardling](https://github.com/tinywifi/hoardling/releases/latest) for Windows 10 or 11
 (installer or portable ZIP, x64 and ARM64) or macOS 11 and later (one disk image for Intel and Apple silicon).
 
@@ -94,7 +96,8 @@ Server 2025 machines, except for disk size, measured once. The build had a simpl
 
 The release build still needs a full [test by hand](docs/manual-checks.md) on Windows and macOS.
 
-Plans for later releases include sync between computers, encrypted history and scripts.
+Planned for later releases, and not part of this one: sync between computers, scripts, a history
+locked with a password, Touch ID or Windows Hello, copy buffers, and more control from the command line.
 
 ## Build from source
 
@@ -105,3 +108,12 @@ cargo build --release --locked -p hoardling
 ```
 
 [MIT licence](LICENSE)
+
+Ditto and SparkClip belong to their owners, and Hoardling has no connection with them.
+
+<a href="https://slint.dev">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/MadeWithSlint-logo-light.svg">
+    <img src="docs/pictures/MadeWithSlint-logo-dark.svg" width="160" alt="Made with Slint">
+  </picture>
+</a>
