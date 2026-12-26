@@ -558,6 +558,53 @@ mod tests {
     }
 
     #[test]
+    fn reading_time_runs_only_while_the_window_is_visible() {
+        let mut queue = queue([news(Cause::WinV)]);
+        queue.set_visible(false, at(5));
+        queue.set_visible(true, at(100));
+        assert_eq!(queue.wait(at(100)), Some(secs(1)));
+    }
+
+    #[test]
+    fn a_failure_is_never_read_away() {
+        let mut queue = queue([failure()]);
+        assert_eq!(shown(&mut queue, 9999), Some(Cause::BrokenRule));
+    }
+
+    #[test]
+    fn the_next_one_keeps_its_whole_time_when_the_one_before_is_ended() {
+        let mut queue = queue([news(Cause::WinV), news(Cause::LoginEntry)]);
+        queue.end(Cause::WinV, at(5));
+        assert_eq!(queue.wait(at(5)), Some(secs(6)));
+    }
+
+    #[test]
+    fn a_stepped_to_notice_that_ran_out_is_not_returned_to() {
+        let mut queue = queue([failure(), news(Cause::WinV)]);
+        queue.step(at(0));
+        assert_eq!(shown(&mut queue, 6), Some(Cause::BrokenRule));
+        assert!(queue.put(news(Cause::WinV), at(7)));
+        assert_eq!(shown(&mut queue, 7), Some(Cause::BrokenRule));
+    }
+
+    #[test]
+    fn stepping_long_after_goes_on_from_what_is_there_now() {
+        let causes = [Cause::WinV, Cause::LoginEntry, Cause::CommandLine];
+        let mut queue = queue(causes.map(news));
+        queue.step(at(100));
+        assert_eq!(shown(&mut queue, 100), Some(Cause::CommandLine));
+    }
+
+    #[test]
+    fn an_action_gets_the_longer_time_of_the_system_too() {
+        let mut with_action = news(Cause::Update);
+        with_action.actions[0] = Some("status");
+        let mut queue = queue([with_action]);
+        queue.set_reading_time(secs(30));
+        assert_eq!(queue.wait(at(0)), Some(secs(30)));
+    }
+
+    #[test]
     fn undo_goes_at_its_deadline_also_while_held_hidden_or_waiting() {
         let mut held = queue([undo(600)]);
         held.set_held(true, at(0));
