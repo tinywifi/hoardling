@@ -1,10 +1,13 @@
 // Many texts here have one match.
 #![allow(clippy::single_range_in_vec_init)]
 
-use hoardling_core::{Added, Capture, ClipId, Format, Marker, Marks, Match, Origin, Query, Store};
+use hoardling_core::{
+    Added, Capture, ClipId, Format, Marker, Marks, Match, Origin, Query, Store, file_path,
+};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::{Duration, Instant};
+use unicode_normalization::is_nfc;
 
 const NOW: i64 = 1_800_000_000_000;
 const KIB: usize = 1024;
@@ -64,7 +67,9 @@ fn every_place_of_the_text_is_marked() {
         ["HELLO WORLD", "Hello World"]
     );
     assert_eq!(marked("  hello   world ", "hello world"), ["hello world"]);
-    assert!(all("hello world", "hello\nworld, hello  world").is_empty());
+    let gaps = "hello\nworld, hello  world";
+    assert_eq!(all("hello world", gaps), [0..11, 13..25]);
+    assert_eq!(all("wor*, hello w", gaps), [6..21]);
     assert!(all("world hello", "hello world").is_empty());
     assert_eq!(marked("\"hi\"", "hi \"hi\""), ["\"hi\""]);
     assert_eq!(marked("100%", "100 or 100%"), ["100%"]);
@@ -169,7 +174,7 @@ fn a_slow_pattern_does_not_run_over_its_time() {
 #[test]
 fn the_first_match_does_not_need_the_whole_text() {
     let text = format!("abz{}", noise(10 * KIB * KIB));
-    let marker = marker("/^abz|[a-f]{9}z/");
+    let marker = marker("/^abz|[a-f]*a[a-f]{9}z/");
     let time = |most| {
         let started = Instant::now();
         let marks = marker.marks(&text, most, later());
@@ -240,15 +245,29 @@ fn a_nul_inside_a_word_is_passed_over_like_in_the_index() {
     for (input, place) in [
         ("abcd", Some(0..5)),
         ("bcd", Some(1..5)),
-        ("ab", Some(0..2)),
+        ("cd", Some(3..5)),
+        ("cb", None),
     ] {
         let q = Query::parse(input, NOW, 0).unwrap();
         assert_eq!(found(&store, &q).contains(&ids[0]), place.is_some());
         assert_eq!(all(input, text), Vec::from_iter(place), "{input}");
     }
+    assert_eq!(all("ab", text), [0..2, 6..9]);
+    assert_eq!(all(r"/a\w+$|^ab/", text), [0..2, 6..9]);
     // The first NUL comes long after the first look.
     let late = format!("{}ab\0cd", "x".repeat(100 * KIB));
     assert_eq!(all("abcd", &late), [100 * KIB..100 * KIB + 5]);
+}
+
+#[test]
+fn an_accent_of_its_own_is_marked_with_its_letter() {
+    let text = "cafe\u{301} café cafe";
+    assert_eq!(all("café", text), [0..6, 7..12]);
+    assert_eq!(all("cafe\u{301}", text), [0..6, 7..12]);
+    assert_eq!(all("é", text), [3..6, 10..12]);
+    assert_eq!(all("cafe", text), [13..17]);
+    assert_eq!(all("caf? c", text), [0..8]);
+    assert_eq!(all("/f.\\b/", text), [2..6, 9..12, 15..17]);
 }
 
 #[test]
@@ -273,6 +292,7 @@ fn files_are_marked_in_the_names_they_are_shown_with() {
         ("budget", "budget-2026.xlsx", 0..6),
         ("*.xlsx", "budget-2026.xlsx", 11..16),
         ("plan", "plan.txt", 0..4),
+        ("me/plan", &file_path("file:///home/me/plan.txt"), 6..13),
     ] {
         let q = Query::parse(input, NOW, 0).unwrap();
         assert_eq!(store.search(&q, 10).unwrap().len(), 1, "{input}");
@@ -281,12 +301,11 @@ fn files_are_marked_in_the_names_they_are_shown_with() {
 }
 
 #[test]
-fn a_text_too_long_for_a_pattern_is_refused_without_repeating_it() {
-    let q = Query::parse(&"secret".repeat(2000), NOW, 0).unwrap();
-    let Err(e) = Marker::new(&q) else {
-        panic!("a text of 12,000 letters fitted")
-    };
-    assert!(!format!("{e} {e:?}").contains("secret"));
+fn a_long_text_is_marked_as_far_as_it_is_searched_for() {
+    let text = "ӁİΆÉ".repeat(750);
+    assert_eq!(all(&text, &text), [0..text.len()]);
+    let end = text.char_indices().nth(1000).unwrap().0;
+    assert_eq!(all(&text, &text[..end + 6]), [0..end]);
 }
 
 // Every letter that has another form, and those that the index cannot tell apart.
@@ -311,10 +330,7 @@ fn every_letter_is_marked_where_the_index_finds_it() {
         })
         .collect();
     for text in &texts {
-        let q = Query {
-            matching: Match::Plain(text.clone()),
-            ..Query::parse("", NOW, 0).unwrap()
-        };
+        let q = Query::parse(text, NOW, 0).unwrap();
         let marks = Marker::new(&q).unwrap();
         let marks = marks.marks(&joined, usize::MAX, later()).ranges;
         let marked: BTreeSet<ClipId> = marks
@@ -429,18 +445,20 @@ fn marks_agree_with_the_search_on_random_texts() {
                 assert!(marks.windows(2).all(|two| two[0].end < two[1].start));
                 let in_text = |r: &Range<usize>| !r.is_empty() && text.get(r.clone()).is_some();
                 assert!(marks.iter().all(in_text), "{what}");
+                assert_eq!(!marks.is_empty(), found.contains(id), "{what}");
                 if let Match::Regex(re) = &q.matching {
-                    assert_eq!(marks, every_match(re.as_str(), text), "{what}");
-                    assert_eq!(re.is_match(text), found.contains(id), "{what}");
+                    // The search and the marks see the other texts in another form.
+                    if is_nfc(text) && !text.contains(['\0', '\u{ffff}']) {
+                        assert_eq!(marks, every_match(re.as_str(), text), "{what}");
+                    }
                     hits[2] += marks.len();
                     continue;
                 }
-                assert_eq!(!marks.is_empty(), found.contains(id), "{what}");
                 pieces.extend(marks.iter().map(|mark| text[mark.clone()].to_string()));
                 if matches!(q.matching, Match::Plain(_)) {
                     let mut rest = text.clone();
                     for mark in marks.iter().rev() {
-                        rest.replace_range(mark.clone(), "\n");
+                        rest.replace_range(mark.clone(), "█");
                     }
                     rests.push(rest);
                     hits[0] += marks.len();

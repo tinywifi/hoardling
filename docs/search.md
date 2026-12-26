@@ -4,30 +4,44 @@ Click the search field and type. The list shows the clips that match, the newest
 
 ## Type a few words
 
-Type any part of what you remember. It does not have to be a whole word. The words must stand together in the clip, in the order you type them. Do not put quotes around them, because quotes are searched for like any other sign.
+Type any part of what you remember. It does not have to be a whole word. The words must stand together in the clip, in the order you type them. A space also finds several spaces or a new line. Do not put quotes around the words, because quotes are searched for like any other sign. In the examples, ⏎ marks a new line.
 
 | you type | finds | does not find |
 |---|---|---|
 | `invoice` | `invoice 1043`, `old invoices` | `receipt` |
 | `voic` | `invoice 1043` | `vice` |
-| `blue car` | `my blue car` | `blue fast car`, `car blue` |
+| `blue car` | `my blue car`, `blue⏎car` | `blue fast car`, `car blue` |
 | `blue    car` | `blue car` | `bluecar` |
 | `"hi"` | `say "hi"` | `say hi` |
+| `"hi there"` | `say "hi⏎there"` | `say hi there` |
 | `http://example.com` | `see http://example.com/page` | `example.com` |
 
 ## Which letters count as the same
 
-Capital and small letters are the same. Accents are not ignored. The four Turkish forms of the letter i are all the same, except in patterns.
+| this means | you type | finds | does not find |
+|---|---|---|---|
+| Capital and small letters are the same | `tea` | `TEA`, `Tea` | `ten` |
+| This is so in other alphabets too, all but a few rare letters | `привет` | `ПРИВЕТ` | `пока` |
+| A letter with an accent is another letter | `cafe` | `CAFE` | `café` |
+| The other way round too | `café` | `CAFÉ` | `cafe` |
+| Some programs store the accent as a sign of its own, which makes no difference | `café` | `café` | `cafe` |
+| The four Turkish forms of the letter i are the same | `istanbul` | `İstanbul`, `ıstanbul`, `ISTANBUL` | `Ankara` |
+| Also with a wildcard | `ist*bul` | `İstanbul` | `Ankara` |
+| But not in a pattern | `/istanbul/` | `ISTANBUL` | `İstanbul` |
 
-| you type | finds | does not find |
+## Copied files
+
+Copied files are found by their names and folders, written as your computer shows them. Wildcards and patterns, which are explained below, look at each file by itself.
+
+| you type | finds the file | not the file |
 |---|---|---|
-| `tea` | `TEA`, `Tea` | `ten` |
-| `привет` | `ПРИВЕТ` | `пока` |
-| `cafe` | `CAFE` | `café` |
-| `café` | `CAFÉ` | `cafe` |
-| `istanbul` | `İstanbul`, `ıstanbul`, `ISTANBUL` | `Ankara` |
-| `ist*bul` | `İstanbul` | `Ankara` |
-| `/istanbul/` | `ISTANBUL` | `İstanbul` |
+| `my report` | `C:\Users\Anna\My Report.docx` | `C:\Users\Anna\Report.docx` |
+| `größe` | `/Users/anna/Größe.txt` | `/Users/anna/Grosse.txt` |
+| `Users\Anna` | `C:\Users\Anna\plan.txt` | `C:\Users\Ben\plan.txt` |
+| `C:\temp\*` | `C:\temp\plan.txt` | `D:\temp\plan.txt` |
+| `\\server\*.txt` | `\\server\share\plan.txt` | `\\server\share\plan.pdf` |
+| `file` | `C:\temp\file.txt` | `C:\temp\plan.txt` |
+| `/\.txt$/` | `/Users/anna/plan.txt` | `/Users/anna/plan.txt.zip` |
 
 ## Filters
 
@@ -42,7 +56,7 @@ The examples in this part are searched on 25 December 2026 at 15:00, in these si
 | Meeting | meeting moved to Friday |  | slack.exe | Work | pinned |  |  | 2026-12-24 10:00 |
 | Photo | (a picture) | beach holiday | firefox.exe |  |  |  |  | 2026-11-30 18:00 |
 | List | (a file) |  | explorer.exe | Tax papers |  |  |  | 2026-10-01 12:00 |
-| Drawing | (a drawing) |  | draw.exe |  |  |  |  | 2026-12-01 12:00 |
+| Drawing | (a drawing) |  | com.example.draw (Sketch Pad) |  |  |  |  | 2026-12-01 12:00 |
 
 | filter | you type | finds | does not find |
 |---|---|---|---|
@@ -51,14 +65,18 @@ The examples in this part are searched on 25 December 2026 at 15:00, in these si
 | Copied files only | `kind:files` | `List` | `Invoice` |
 | Anything else | `kind:other` | `Drawing` | `Photo` |
 | The app it was copied from, or part of its name | `app:firefox` | `Recipe`, `Photo` | `Invoice` |
+| On a Mac, the name that you see | `app:sketch` | `Drawing` | `Invoice` |
+| On a Mac, the identifier also works | `app:com.example` | `Drawing` | `Invoice` |
 | A group and the groups inside it | `in:work` | `Invoice`, `Meeting` | `List` |
 | A group with a space in its name | `in:"tax papers"` | `List` | `Invoice` |
+| Without the second quote, all that follows is the name | `in:"tax papers` | `List` | `Invoice` |
 | Kept and pinned clips | `is:kept` | `Recipe`, `Meeting` | `Invoice` |
 | Part of the window title | `window:invoice` | `Invoice` | `Recipe` |
 | Capitals and Turkish letters do not matter here either | `window:İNVOİCE` | `Invoice` | `Recipe` |
 | Part of the web page address | `page:example.com` | `Recipe` | `Photo` |
 | Used in the last 2 hours | `since:2h` | `Invoice` | `Meeting` |
 | Used in the last 3 days | `since:3d` | `Invoice`, `Meeting` | `Recipe` |
+| Filters can be written in capital letters | `SINCE:3D` | `Invoice`, `Meeting` | `Recipe` |
 | Used in the last week | `since:1w` | `Invoice`, `Meeting`, `Recipe` | `Drawing` |
 | Used today | `since:today` | `Invoice` | `Meeting` |
 | Used yesterday or later | `since:yesterday` | `Invoice`, `Meeting` | `Recipe` |
@@ -86,7 +104,7 @@ If a value makes no sense, you get a message and no list.
 
 ## Wildcards
 
-A wildcard stands for text you do not know. `*` stands for any text, also none, even over several lines. `?` stands for exactly one letter, digit or other sign. A `*` or `?` typed as a word of its own means itself, as long as no other word has a wildcard. To search for a real star or question mark inside a word, type `\*` or `\?`. In a text, ⏎ below marks a new line.
+A wildcard stands for text you do not know. `*` stands for any text, also none, even over several lines. `?` stands for exactly one letter, digit or other sign. A `*` or `?` typed as a word of its own means itself, as long as no other word has a wildcard. To search for a real star or question mark inside a word, type `\*` or `\?`. For a backslash with a wildcard after it, type `\\`. In a path like that of a file, a `\` is always a backslash.
 
 | you type | finds | does not find |
 |---|---|---|
@@ -97,6 +115,8 @@ A wildcard stands for text you do not know. `*` stands for any text, also none, 
 | `why?` | `why not` | `why` |
 | `why\?` | `why?` | `why not` |
 | `a\*b` | `a*b` | `axb` |
+| `a\\*` | `a\b` | `a*` |
+| `cd C:\temp\*` | `cd C:\temp\new` | `cd C:\temp*` |
 | `*` | `2*3` | `23` |
 
 ## Patterns
@@ -116,6 +136,8 @@ A pattern describes the shape of a text, for example four digits. It is what pro
 | a whole word | `/\bcat\b/` | `a cat sat` | `concat` |
 | a dot is any one sign, but not a new line | `/one.two/` | `one two` | `one⏎two` |
 | capital letters matter | `/(?-i)NASA/` | `NASA` | `nasa` |
+| a space is no more than a space | `/blue car/` | `blue car` | `blue⏎car` |
+| any space or new line | `/blue\scar/` | `blue car`, `blue⏎car` | `bluecar` |
 | text that looks like a filter | `/in:progress/` | `work in:progress` | `in progress` |
 
 ## What is not found, and why
@@ -126,6 +148,8 @@ Only the beginning of a very long text is searched: the first 256 KB. That is ab
 |---|---|
 | 255 | yes |
 | 257 | no |
+
+Only the first 1,000 letters of what you type are searched for.
 
 A very large copy is not stored at all, so it cannot be found. The limit is 64 MB unless you change it in the settings.
 
@@ -138,6 +162,4 @@ A picture has no text to search. Find it by its title, by its app, by its date o
 
 Search reads the plain text and the title of a clip. It does not read colours, fonts or other formatting.
 
-Searching for one or two letters, with a wildcard or with a pattern takes longer than searching for words. In a very long history it can stop before it reaches the oldest clips. Type more letters, or add a filter, to look at fewer clips.
-
-In a very long clip, a wildcard or a pattern is only sure to find a match that is shorter than about 4,000 letters.
+Searching for one or two letters, with a wildcard or with a pattern takes longer than searching for words. So does a very common word with a filter that hardly any clip passes. In a very long history such a search can stop before it reaches the oldest clips. Type more letters, or add a filter, to look at fewer clips.

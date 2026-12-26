@@ -124,6 +124,21 @@ fn copies_are_stored_and_found() {
 }
 
 #[test]
+fn a_copy_is_found_by_the_name_and_by_the_identifier_of_its_app() {
+    let worker = Worker::new(&Settings::default());
+    let Job::Capture(mut copied, recording) = copy(&[("text/plain", b"a drawing")]) else {
+        unreachable!()
+    };
+    copied.capture.source_app = Some("com.example.draw".into());
+    copied.source.program = Some("Sketch Pad".into());
+    worker.send(Job::Capture(copied, recording));
+    assert!(matches!(worker.next(), Reply::Saved));
+    for input in ["app:sketch", "app:com.example"] {
+        assert_eq!(worker.lines(input), ["a drawing"]);
+    }
+}
+
+#[test]
 fn stale_searches_are_dropped() {
     let (send, replies) = mpsc::channel();
     let (go, gate) = mpsc::channel::<()>();
