@@ -370,11 +370,14 @@ export component MainWindow inherits Window {
         if command == "clear" {
             if Clips.picked.length > 1 {
                 Clips.pick(root.selected, { shift: false });
-            } else if root.query.is-empty {
-                root.dismissed();
-            } else {
+            } else if !root.query.is-empty {
                 input.focus();
                 Clips.empty-search();
+            } else if Theme.look == LookName.inset && Clips.place != "all" {
+                // It says so beside the name of the place.
+                Clips.open("all");
+            } else {
+                root.dismissed();
             }
             return true;
         }

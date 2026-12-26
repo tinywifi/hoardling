@@ -402,11 +402,15 @@ export component InsetBody inherits Rectangle {
     if root.places: Rectangle {
         y: root.pad;
         height: Theme.row;
-        Label {
+        for place in Clips.places: Rectangle {
             x: 16px * Theme.scale;
             width: exit.x - self.x;
-            text: Clips.kept.is-empty ? @tr("Kept") : @tr("Kept {}", Clips.kept);
-            font-weight: 600;
+            if place.id == Clips.place: Label {
+                x: 0;
+                width: parent.width;
+                text: place.number.is-empty ? place.label : place.label + " " + place.number;
+                font-weight: 600;
+            }
         }
         exit := Action {
             width: self.natural;
