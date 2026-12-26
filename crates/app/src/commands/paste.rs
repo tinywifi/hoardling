@@ -1,7 +1,6 @@
 //! Pasting, copying and typing the clips that the person has picked.
 
 use super::{Command, Here};
-use crate::Screen;
 use crate::clipboard::{Aim, Line, Order, What};
 use crate::help;
 use crate::palette::Applies;
@@ -238,7 +237,7 @@ impl Begun {
         let gone_on = self.gone_on(view);
         if is_last || gone_on.is_some() {
             // First, since that takes away what stands in the footer.
-            view.go(Screen::Clips, "");
+            view.go_back();
         }
         self.is_wanted(view, gone_on)
     }
@@ -262,26 +261,26 @@ fn begin(view: &Rc<View>, here: &Here, what: What, then: Then) {
     let clips: Vec<ClipId> = has_questions.map(|row| row.id).collect();
     let order = order(view, ids(here), what);
     let aim = view.aim();
-    let mut begun = Begun { order, aim, then };
+    let begun = Begun { order, aim, then };
     if clips.is_empty() {
         return begun.go_on(view);
     }
     let delay = Duration::from_millis(begun.order.settings.type_delay.into());
-    view.send(Job::With(Box::new(move |store| {
-        let found = look_for_questions(store, &clips, types.then_some(delay));
+    view.send(Job::Read(Box::new(move |store| {
+        let look = |store: &Store| look_for_questions(store, &clips, types.then_some(delay));
+        let found = store.map(look);
         Box::new(move |view| {
+            // Without a history that has been told.
+            let Some(found) = found else { return };
             // The person has asked for something else since.
             if view.pastes.begun.get() != number || !begun.is_wanted(view, begun.gone_on(view)) {
                 return;
             }
             match found {
                 Ok((names, typing)) if names.is_empty() && typing.is_none() => begun.go_on(view),
-                Ok((names, typing)) => {
-                    if !view.is_open() {
-                        view.open_for(&mut begun.aim);
-                    }
-                    ask(view, begun, &names, typing);
-                }
+                Ok((names, typing)) => view.open_for(begun.aim.clone(), move |view, aim| {
+                    ask(view, Begun { aim, ..begun }, &names, typing);
+                }),
                 Err(e) => view.tell(&begun.order.not_done(&e.to_string())),
             }
         })
@@ -404,20 +403,19 @@ fn ask_for_administrator(view: &Rc<View>, mut order: Order, aim: Aim) {
     let rows = move |_: &str| answers.to_vec();
     order.own_keys = false;
     let then = Then::Send;
-    let mut begun = Begun { order, aim, then };
-    if !view.is_open() {
-        view.open_for(&mut begun.aim);
-    }
     let hint = lang.say("paste.administrator-ask", &[]);
-    view.choose(&hint, rows, move |view, chosen, _| {
-        let mut begun = begun.clone();
-        if chosen == "yes" && begun.is_wanted_after(view, true) {
-            if let Some(target) = &begun.aim.target {
-                view.pastes.allowed.borrow_mut().allow(target.clone());
+    view.open_for(aim, move |view, aim| {
+        let begun = Begun { order, aim, then };
+        view.choose(&hint, rows, move |view, chosen, _| {
+            let mut begun = begun.clone();
+            if chosen == "yes" && begun.is_wanted_after(view, true) {
+                if let Some(target) = &begun.aim.target {
+                    view.pastes.allowed.borrow_mut().allow(target.clone());
+                }
+                view.hand_over(begun.order, begun.aim, true);
             }
-            view.hand_over(begun.order, begun.aim, true);
-        }
-        Ok(())
+            Ok(())
+        });
     });
 }
 
@@ -457,16 +455,22 @@ fn open_folder(view: &Rc<View>, here: &Here) {
     let Some(id) = here.clips.first().map(|row| row.id) else {
         return;
     };
-    view.send(Job::With(Box::new(move |store| {
-        let path = file_paths([store.formats(id)]).map(|paths| {
+    view.send(Job::Read(Box::new(move |store| {
+        let first = |store: &Store| {
+            let paths = file_paths([store.formats(id)])?;
             let text = paths.formats.into_iter().next().map(|text| text.data);
             let text = String::from_utf8(text.unwrap_or_default()).unwrap_or_default();
-            text.lines().next().unwrap_or_default().to_string()
-        });
+            Ok::<_, Error>(text.lines().next().unwrap_or_default().to_string())
+        };
+        let path = store.map(first);
         Box::new(move |view| match path {
-            Ok(path) if path.is_empty() => view.tell(&view.lang().say("paste.no-path", &[])),
-            Ok(path) => mark(view, path.into()),
-            Err(e) => not_opened(view, &e.to_string()),
+            // That has been told.
+            None => {}
+            Some(Ok(path)) if path.is_empty() => {
+                view.tell(&view.lang().say("paste.no-path", &[]));
+            }
+            Some(Ok(path)) => mark(view, path.into()),
+            Some(Err(e)) => not_opened(view, &e.to_string()),
         })
     })));
 }

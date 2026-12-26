@@ -6,7 +6,7 @@ use desk::*;
 use hoardling::commands::Here;
 use hoardling::settings::{ClickDoes, DoubleClickDoes, EnterDoes, Settings};
 use hoardling::worker::Job;
-use hoardling::{Frame, Screen};
+use hoardling::{Commands, Frame, Screen, help};
 use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::{Blocked, Event, Platform};
@@ -62,6 +62,7 @@ impl App {
         };
         Here {
             clips: lines.iter().map(row).collect(),
+            ..Here::default()
         }
     }
 
@@ -123,8 +124,9 @@ impl App {
     /// A question has taken the place of the clips.
     fn asks(&self, hint: &str) {
         self.until(hint, |app| {
-            let window = app.window();
-            app.view.shown() == Screen::Commands && Frame::get(&window).get_hint() == hint
+            // It opens for the question if it is closed.
+            let hints = app.view.window().map(|w| Frame::get(&w).get_hint());
+            app.view.shown() == Screen::Commands && hints.is_some_and(|at| at == hint)
         });
         self.press(Key::Shift);
         pause();
@@ -133,7 +135,7 @@ impl App {
     /// The history does nothing until the answer is dropped, as during an import.
     fn hold_history(&self) -> Sender<()> {
         let (held, wait) = mpsc::channel();
-        self.view.send(Job::With(Box::new(move |_| {
+        self.view.send(Job::Read(Box::new(move |_| {
             let _ = wait.recv();
             Box::new(|_| {})
         })));
@@ -144,6 +146,27 @@ impl App {
     fn go_elsewhere(&self) {
         self.view.on_focus(false);
         self.fake.put_in_front(Some(2));
+    }
+
+    /// Enter on the command in the command list, for the marked clip.
+    fn choose_command(&self, id: &str) {
+        let lang = self.view.lang();
+        let name = lang.label(help::entry(id).unwrap());
+        self.type_text(&format!(">{name}"));
+        self.until(id, |app| {
+            let marked = Commands::get(&app.window()).get_marked_id();
+            app.view.shown() == Screen::Commands && marked == id
+        });
+        pause();
+        self.press(Key::Return);
+    }
+
+    /// An empty history takes the place of this one.
+    fn change_history(&self) {
+        self.view.send(Job::Reopen(Box::new(|| {
+            let store = Store::in_memory().unwrap();
+            (Some(store), Box::new(|_| {}))
+        })));
     }
 
     fn open_again(&self, lines: usize) {
@@ -411,6 +434,32 @@ fn template_off(app: &App) {
 }
 
 #[test]
+fn one_question_follows_another_and_the_answers_go_where_they_belong() {
+    let app = open(Settings::default(), &["{=ask:Name} from {=ask:Town}"]);
+    template(&app);
+    app.choose_command("paste-plain");
+    for (hint, answer) in [("Name?", "Ada"), ("Town?", "London")] {
+        app.asks(hint);
+        assert_eq!(app.window().get_query(), "");
+        app.type_text(answer);
+        app.press(Key::Return);
+    }
+    app.pastes(&["Ada from London"]);
+    assert!(!app.view.is_open());
+
+    // Esc at the second one goes back to the clips.
+    app.open_again(1);
+    app.press(Key::Return);
+    app.asks("Name?");
+    app.press(Key::Return);
+    app.asks("Town?");
+    app.press(Key::Escape);
+    app.until("the clips", |app| app.view.shown() == Screen::Clips);
+    app.wait();
+    assert_eq!(app.pasted().len(), 1);
+}
+
+#[test]
 fn leaving_the_question_pastes_nothing() {
     let app = open(Settings::default(), &["{=ask:Name}"]);
     template(&app);
@@ -460,8 +509,7 @@ fn the_questions_for_a_line_come_before_its_first_clip() {
 #[test]
 fn a_clip_with_line_breaks_is_typed_after_a_yes() {
     let app = open(Settings::default(), &["one", "two\nthree"]);
-    let marked = || app.view.marked();
-    app.view.run_on("type-out", &marked());
+    app.choose_command("type-out");
     app.asks("Type the clip?");
     app.press(Key::DownArrow);
     app.press(Key::Return);
@@ -470,7 +518,7 @@ fn a_clip_with_line_breaks_is_typed_after_a_yes() {
     assert_eq!(app.fake.typed(), "");
 
     pause();
-    app.view.run_on("type-out", &marked());
+    app.choose_command("type-out");
     app.asks("Type the clip?");
     app.press(Key::Return);
     app.until("the text", |app| app.fake.typed() == "two\nthree");
@@ -697,11 +745,10 @@ fn another_history_gets_nothing_of_what_was_meant_for_this_one() {
     let settings = with(|s| s.paste_delay = 500);
     let app = open(settings, &["{=ask:Name}", "two", "three"]);
     app.run("paste-in-turn", &["two", "three"]);
-    let here = app.view.marked();
     let next = |app: &App| assert!(app.view.run_on("paste-next", &Here::default()));
     next(&app);
     app.until("the first one", |app| !app.fake.written().is_empty());
-    app.view.forget_pastes();
+    app.change_history();
     app.wait();
     app.wait();
     assert!(app.fake.sent().is_empty());
@@ -712,18 +759,12 @@ fn another_history_gets_nothing_of_what_was_meant_for_this_one() {
     assert!(app.fake.sent().is_empty());
 
     // A template that is being looked at for its questions.
-    app.view.run_on("make-template", &here);
-    app.until("the template", |app| {
-        let row = |at| {
-            app.window().set_selected(at);
-            app.view.marked().clips.into_iter().next()
-        };
-        (0..3).any(|at| row(at).is_some_and(|row| row.template))
-    });
-    let template = app.view.marked();
+    app.copy("{=ask:Name}");
+    app.until("the copy", |app| app.lines().len() == 1);
+    template(&app);
     let held = app.hold_history();
-    assert!(app.view.run_on("paste", &template));
-    app.view.forget_pastes();
+    app.run("paste", &["{=ask:Name}"]);
+    app.change_history();
     drop(held);
     app.wait();
     assert_eq!(app.view.shown(), Screen::Clips);

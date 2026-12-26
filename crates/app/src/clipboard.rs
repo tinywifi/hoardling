@@ -439,7 +439,7 @@ mod tests {
         thread::spawn(move || {
             for job in asked {
                 let _ = match job {
-                    Job::Read { to, .. } => {
+                    Job::Fetch { to, .. } => {
                         let formats = clip("ours").to_vec();
                         let template = false;
                         let _ = to.send(Ok(Stored { formats, template }));
@@ -672,15 +672,16 @@ mod tests {
 
     #[test]
     fn a_paste_that_is_not_wanted_any_more_after_the_last_read_leaves_the_clipboard_alone() {
+        type Happens = fn(&Desk);
         let another_app = |desk: &Desk| {
             desk.fake.put_in_front(Some(2));
             desk.fake.remember_target();
         };
         let another_history = "Not pasted: another history was opened meanwhile.";
-        let cases: [(&dyn Fn(&Desk), &str); 3] = [
-            (&another_app, MOVED),
-            (&|desk| desk.requests.opened(), MOVED),
-            (&|desk| desk.requests.forget(), another_history),
+        let cases: [(Happens, &str); 3] = [
+            (another_app, MOVED),
+            (|desk| desk.requests.opened(), MOVED),
+            (|desk| desk.requests.forget(), another_history),
         ];
         for (happens, said) in cases {
             let desk = desk();

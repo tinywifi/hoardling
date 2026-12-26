@@ -385,7 +385,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
 
     fn stored(&self, id: ClipId) -> Result<Stored, Done> {
         let (to, answer) = mpsc::channel();
-        let _ = self.turn.jobs.send(Job::Read { id, to });
+        let _ = self.turn.jobs.send(Job::Fetch { id, to });
         let now = Instant::now();
         let until = self.until.get().unwrap_or(now + LATEST);
         match answer.recv_timeout(until.saturating_duration_since(now)) {
@@ -712,7 +712,7 @@ mod tests {
     fn history(asked: Receiver<Job>, clips: Vec<Stored>, slow: Duration, tell: Told) {
         for job in asked {
             match job {
-                Job::Read { id, to } => {
+                Job::Fetch { id, to } => {
                     thread::sleep(slow);
                     let clip = &clips[id.0 as usize - 1];
                     let _ = to.send(Ok(Stored {

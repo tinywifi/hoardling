@@ -8,6 +8,7 @@ use hoardling::cli::Command;
 use hoardling::commands;
 use hoardling::health::{self, Action, NotSaved, Problem};
 use hoardling::instance::Answer;
+use hoardling::log;
 use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view;
@@ -23,6 +24,7 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -1263,6 +1265,23 @@ fn a_slow_program_does_not_hold_up_the_end_of_the_session() {
     app.view.finish();
     // Waiting twice in vain would take this long.
     assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn what_the_end_of_the_session_loses_is_in_the_log() {
+    let app = App::open_with(&["one"]);
+    let (_go_on, may_go_on) = mpsc::channel::<()>();
+    app.view.send(Job::With(Box::new(move |_| {
+        let _ = may_go_on.recv();
+        Box::new(|_| {})
+    })));
+    app.view.send(Job::With(Box::new(|store| {
+        store.add(&capture("the edit")).unwrap();
+        Box::new(|_| {})
+    })));
+    app.view.finish();
+    let lines = log::recent();
+    assert!(lines.iter().any(|line| line.contains("may be lost")));
 }
 
 #[test]

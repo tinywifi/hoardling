@@ -129,6 +129,7 @@ pub(crate) fn listen(view: &Rc<View>, window: &slint::Window) {
         let Some(view) = view.upgrade() else {
             return EventResult::Propagate;
         };
+        view.forget_press();
         let taken = match event {
             WindowEvent::ModifiersChanged(now) => {
                 held = now.state();

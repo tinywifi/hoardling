@@ -316,6 +316,7 @@ pub struct Store {
     pub(crate) stop_at: StopAt,
     // The last delete that `end_undo` gave up.
     pub(crate) undo_ended: i64,
+    pub(crate) cleared: bool,
 }
 
 pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey, c.template";
@@ -1227,6 +1228,7 @@ impl Store {
             search_budget: crate::search::DEFAULT_SEARCH_BUDGET,
             stop_at,
             undo_ended: i64::MIN,
+            cleared: false,
         })
     }
 }
