@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use hoardling_core::compare::{Change, Line, compare, counts};
+use hoardling_core::compare::{Change, Line, compare, counts, lines_of};
 use hoardling_core::qr::qr;
 use regex::{Regex, RegexBuilder};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
@@ -264,8 +264,6 @@ enum Item {
         index: usize,
         left: Option<usize>,
         right: Option<usize>,
-        /// Where the shown text starts in the line.
-        from: usize,
     },
     Folded(usize),
 }
@@ -303,7 +301,7 @@ pub fn comparison(old: Option<&str>, new: Option<&str>) -> Comparison {
     if old == new {
         return Comparison::NoRows(NoRows::SameText);
     }
-    let count = |text: &str| text.lines().take(MAX_LINES + 1).count();
+    let count = |text: &str| lines_of(text).take(MAX_LINES + 1).count();
     if count(old) + count(new) > MAX_LINES {
         return Comparison::NoRows(NoRows::TooManyLines);
     }
@@ -335,7 +333,6 @@ fn items(lines: &[Line]) -> Vec<Item> {
             hidden if same && hidden > 1 => head..head + hidden,
             _ => 0..0,
         };
-        let from = if same { Vec::new() } else { starts(run) };
         for (i, line) in run.iter().enumerate() {
             left += usize::from(line.change != Change::Added);
             right += usize::from(line.change != Change::Removed);
@@ -344,7 +341,6 @@ fn items(lines: &[Line]) -> Vec<Item> {
                     index: index + i,
                     left: (line.change != Change::Added).then_some(left),
                     right: (line.change != Change::Removed).then_some(right),
-                    from: from.get(i).copied().unwrap_or(0),
                 });
             } else if i == hidden.start {
                 items.push(Item::Folded(hidden.len()));
@@ -355,20 +351,8 @@ fn items(lines: &[Line]) -> Vec<Item> {
     items
 }
 
-/// Where each changed line starts to be shown. The first removed line answers the
-/// first added one, and so on.
-fn starts(run: &[Line]) -> Vec<usize> {
-    let mut from = vec![0; run.len()];
-    let of = |change| (0..run.len()).filter(move |&i| run[i].change == change);
-    for (old, new) in of(Change::Removed).zip(of(Change::Added)) {
-        let start = shown_from(&run[old].text, &run[new].text);
-        from[old] = start;
-        from[new] = start;
-    }
-    from
-}
-
-/// 0, unless the cut starts of two lines would not show where they differ.
+/// Where to begin with two lines that stand side by side. 0, unless their cut starts would
+/// not show where they differ.
 fn shown_from(old: &str, new: &str) -> usize {
     let ((old_start, old_cut), (new_start, new_cut)) = (cut(old), cut(new));
     if !old_cut && !new_cut {
@@ -417,16 +401,22 @@ impl Rows {
     pub fn note(&self, lang: &Lang) -> Option<String> {
         self.coarse.then(|| lang.say("edit.rough", &[]))
     }
-    pub fn row(&self, index: usize) -> Option<Row<'_>> {
+    /// All of a line, however long it is.
+    pub fn line(&self, index: usize) -> Option<&str> {
+        match *self.items.get(index)? {
+            Item::Folded(_) => None,
+            Item::Line { index, .. } => Some(&self.lines[index].text),
+        }
+    }
+    /// `beside` is the row that this one is shown next to. Two long lines are cut so that both
+    /// show the first place where they differ.
+    pub fn row(&self, index: usize, beside: Option<usize>) -> Option<Row<'_>> {
+        let other = beside.and_then(|beside| self.line(beside));
         Some(match *self.items.get(index)? {
             Item::Folded(count) => Row::Folded(count),
-            Item::Line {
-                index,
-                left,
-                right,
-                from,
-            } => {
+            Item::Line { index, left, right } => {
                 let line = &self.lines[index];
+                let from = other.map_or(0, |other| shown_from(&line.text, other));
                 let (text, cut_end) = cut(&line.text[from..]);
                 Row::Line {
                     change: line.change,
@@ -466,7 +456,8 @@ pub fn qr_picture(text: &str, room: u32, lang: &Lang) -> Result<Picture, String>
         lang.count("edit.code-too-long", text.len() as u64, &[("most", &most)])
     })?;
     let modules = code.size + 2 * QUIET;
-    let scale = (room as usize / modules).max(1);
+    // No camera can read squares of one pixel. The picture is larger than the room then.
+    let scale = (room as usize / modules).max(2);
     let side = modules * scale;
     let mut pixels = vec![255; side * side * 4];
     for (i, _) in code.dark.iter().enumerate().filter(|(_, dark)| **dark) {
@@ -512,19 +503,36 @@ pub enum Save {
     Nothing,
     Text,
     LosesFormatting,
+    /// The history refuses it, and the clip stays as it was.
+    Empty,
+    /// The history refuses it. This is the most bytes that a clip may have.
+    TooLarge(u64),
 }
 
 impl Save {
     pub fn warning(self, lang: &Lang) -> Option<String> {
-        (self == Save::LosesFormatting).then(|| lang.say("edit.loses-formatting", &[]))
+        let (key, most) = match self {
+            Save::Nothing | Save::Text => return None,
+            Save::LosesFormatting => ("edit.loses-formatting", 0),
+            Save::Empty => ("edit.empty", 0),
+            Save::TooLarge(most) => ("edit.too-large", most >> 20),
+        };
+        Some(lang.say(key, &[("most", &lang.number(most))]))
     }
 }
 
-pub fn save(original: &str, edited: &str, formatted: bool) -> Save {
-    match (original == edited, formatted) {
-        (true, _) => Save::Nothing,
-        (false, false) => Save::Text,
-        (false, true) => Save::LosesFormatting,
+/// `most` is the maximum size of a clip in bytes.
+pub fn save(original: &str, edited: &str, formatted: bool, most: u64) -> Save {
+    if original == edited {
+        Save::Nothing
+    } else if edited.is_empty() {
+        Save::Empty
+    } else if edited.len() as u64 > most {
+        Save::TooLarge(most)
+    } else if formatted {
+        Save::LosesFormatting
+    } else {
+        Save::Text
     }
 }
 
@@ -717,7 +725,7 @@ mod tests {
 
     fn drawn(rows: &Rows) -> Vec<String> {
         (0..rows.len())
-            .map(|i| match rows.row(i).unwrap() {
+            .map(|i| match rows.row(i, None).unwrap() {
                 Row::Folded(n) => folded_sentence(n, &en()),
                 Row::Line {
                     change,
@@ -772,7 +780,7 @@ mod tests {
             format!("a{}", "\u{301}".repeat(5000)),
         ] {
             let rows = rows(&long, "short");
-            let Some(Row::Line { text, cut_end, .. }) = rows.row(0) else {
+            let Some(Row::Line { text, cut_end, .. }) = rows.row(0, None) else {
                 panic!("no row");
             };
             assert!(cut_end);
@@ -780,7 +788,7 @@ mod tests {
             assert!(text.graphemes(true).count() <= LINE_CHARS);
         }
         let rows = rows(&"é".repeat(600), "é");
-        let Some(Row::Line { text, cut_end, .. }) = rows.row(0) else {
+        let Some(Row::Line { text, cut_end, .. }) = rows.row(0, None) else {
             panic!("no row");
         };
         assert_eq!((text.chars().count(), cut_end), (LINE_CHARS, true));
@@ -797,6 +805,7 @@ mod tests {
     fn a_sentence_stands_for_equal_texts_and_for_what_is_no_text() {
         assert_eq!(no_rows(Some("a"), Some("a")), NoRows::SameText);
         assert_eq!(no_rows(Some("a\r\n"), Some("a")), NoRows::SameLines);
+        assert_eq!(no_rows(Some("a\rb"), Some("a\nb")), NoRows::SameLines);
         assert_eq!(no_rows(None, Some("a")), NoRows::NoText);
         assert_eq!(no_rows(None, None), NoRows::NoText);
         for (why, english, german) in [
@@ -823,7 +832,7 @@ mod tests {
 
     #[test]
     fn too_many_lines_get_a_sentence_instead_of_a_comparison() {
-        let old = "a\n".repeat(MAX_LINES / 2);
+        let old = "a\r".repeat(MAX_LINES / 2);
         let new = "b\n".repeat(MAX_LINES / 2 + 1);
         let why = no_rows(Some(&old), Some(&new));
         assert_eq!(why, NoRows::TooManyLines);
@@ -852,31 +861,33 @@ mod tests {
         );
     }
 
-    /// The text of each row, and whether its start and its end are cut.
-    fn pieces(rows: &Rows) -> Vec<(&str, bool, bool)> {
-        (0..rows.len())
-            .filter_map(|i| match rows.row(i)? {
-                Row::Line {
-                    text,
-                    cut_start,
-                    cut_end,
-                    ..
-                } => Some((text, cut_start, cut_end)),
-                Row::Folded(_) => None,
-            })
-            .collect()
+    /// The text of two rows side by side, and whether its start and its end are cut.
+    fn pieces(rows: &Rows, old: usize, new: usize) -> [(&str, bool, bool); 2] {
+        [(old, new), (new, old)].map(|(row, beside)| match rows.row(row, Some(beside)) {
+            Some(Row::Line {
+                text,
+                cut_start,
+                cut_end,
+                ..
+            }) => (text, cut_start, cut_end),
+            _ => panic!("no line"),
+        })
     }
 
     #[test]
     fn long_lines_that_differ_far_in_show_the_difference() {
         let old = format!("{}old{}", "é".repeat(3000), "z".repeat(3000));
         let new = old.replace("old", "new");
-        let rows = rows(&old, &new);
-        let pieces = pieces(&rows);
-        for (piece, word) in pieces.iter().zip(["old", "new"]) {
-            assert!(piece.0.starts_with(&"é".repeat(40)));
-            assert!(piece.0.contains(word));
-            assert_eq!((piece.1, piece.2), (true, true));
+        // Another line above it must not get in the way.
+        for (before, at) in [("", 0), ("short\n", 1)] {
+            let rows = rows(&format!("{before}{old}"), &new);
+            let pieces = pieces(&rows, at, at + 1);
+            for (piece, word) in pieces.iter().zip(["old", "new"]) {
+                assert!(piece.0.starts_with(&"é".repeat(40)));
+                assert!(piece.0.contains(word));
+                assert_eq!((piece.1, piece.2), (true, true));
+            }
+            assert_eq!(rows.line(at), Some(&*old));
         }
     }
 
@@ -884,7 +895,7 @@ mod tests {
     fn a_difference_near_the_start_leaves_the_start_alone() {
         let old = "a".repeat(600);
         let rows = rows(&old, &format!("b{old}"));
-        assert!(pieces(&rows).iter().all(|piece| !piece.1));
+        assert!(pieces(&rows, 0, 1).iter().all(|piece| !piece.1));
     }
 
     #[test]
@@ -908,7 +919,8 @@ mod tests {
                 assert_eq!(at(centre(x), centre(y)), [shade, shade, shade, 255]);
             }
         }
-        assert_eq!(qr_picture("hi", 1, &en()).unwrap().side as usize, modules);
+        let least = qr_picture("hi", 1, &en()).unwrap();
+        assert_eq!(least.side as usize, 2 * modules);
     }
 
     /// What a scanner reads from the finished picture.
@@ -1001,9 +1013,10 @@ mod tests {
 
     #[test]
     fn saving_is_offered_for_a_change_and_warns_about_formatting() {
-        assert_eq!(save("a", "a", true), Save::Nothing);
-        assert_eq!(save("a", "b", false), Save::Text);
-        assert_eq!(save("a", "b", true), Save::LosesFormatting);
+        assert_eq!(save("a", "a", true, 1), Save::Nothing);
+        assert_eq!(save("a", "b", false, 1), Save::Text);
+        assert_eq!(save("a", "b", true, 1), Save::LosesFormatting);
+        assert_eq!(Save::Nothing.warning(&en()), None);
         assert_eq!(Save::Text.warning(&en()), None);
         assert_eq!(
             Save::LosesFormatting.warning(&en()).unwrap(),
@@ -1013,5 +1026,31 @@ mod tests {
             Save::LosesFormatting.warning(&de()).unwrap(),
             "Beim Speichern bleibt nur der reine Text, deshalb verliert dieser Clip seine Formatierung."
         );
+    }
+
+    #[test]
+    fn a_text_that_the_history_refuses_is_named_before_it_is_saved() {
+        let most = 2 << 20;
+        let full = "é".repeat(1 << 20);
+        assert_eq!(save("a", &full, false, most), Save::Text);
+        // A clip from before the maximum was lowered.
+        let larger = format!("{full}a");
+        assert_eq!(save(&larger, &larger, true, most), Save::Nothing);
+        for (edited, english, german) in [
+            (
+                "",
+                "An empty text is not saved, so this clip keeps the text it had.",
+                "Ein leerer Text wird nicht gespeichert, deshalb behält dieser Clip seinen bisherigen Text.",
+            ),
+            (
+                &larger,
+                "A clip may have up to 2 MB, so this text is not saved yet. Shorten it, or raise “Maximum clip size”.",
+                "Ein Clip darf höchstens 2 MB groß sein, deshalb ist dieser Text noch nicht gespeichert. Kürzen Sie ihn, oder erhöhen Sie „Maximale Clipgröße“.",
+            ),
+        ] {
+            let save = save("a", edited, true, most);
+            assert_eq!(save.warning(&en()).unwrap(), english);
+            assert_eq!(save.warning(&de()).unwrap(), german);
+        }
     }
 }
