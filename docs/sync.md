@@ -115,6 +115,18 @@ list could not be read whole from the settings.
 
 A clip that came from another machine does not go on to the next one by itself.
 
+## Ports
+
+Clips arrive on TCP port 47215, over IPv4. The number is fixed in
+`crates/app/src/sync_net.rs`, and no setting changes it. The computer listens there
+while sync is on.
+
+Pairing uses another free port each time. It is shown beside the code and closes as
+soon as somebody connects. A firewall that lets in port 47215 and nothing else
+therefore stops the pairing on the computer that shows the code. It is easier to
+allow Hoardling as a program. The computer that sends a clip or takes the code needs
+no open port for that.
+
 ## Time limits
 
 Pairing has 30 seconds from the moment the function is called. A sender has 30 seconds

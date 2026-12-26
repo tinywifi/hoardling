@@ -94,6 +94,7 @@ const PUT_AWAY: Duration = Duration::from_secs(60);
 
 /// Something to do on the UI thread, in turn with everything else there.
 pub type Call = Box<dyn FnOnce(&Rc<View>) + Send>;
+type Wish = Box<dyn FnOnce(&Rc<View>)>;
 
 thread_local! {
     static VIEW: RefCell<Option<Rc<View>>> = const { RefCell::new(None) };
@@ -229,8 +230,8 @@ pub struct View {
     going: RefCell<Option<Going>>,
     /// The number of the last change of screens.
     turns: Cell<u64>,
-    /// How often the window was closed, or was to be.
-    closings: Cell<u64>,
+    /// What is to happen once a closed window has left its page.
+    wishes: RefCell<Vec<Wish>>,
     /// Runs right after a change of screens.
     settling: Timer,
     /// The search in the list of clips while another screen has the field.
@@ -353,7 +354,7 @@ impl View {
             kept: RefCell::default(),
             going: RefCell::default(),
             turns: Cell::default(),
-            closings: Cell::default(),
+            wishes: RefCell::default(),
             settling: Timer::default(),
             searched: RefCell::default(),
             way_back: RefCell::default(),
@@ -665,7 +666,7 @@ impl View {
         }
         let listens = self.platform.set_paused(false).is_ok();
         self.heard(if listens {
-            self.clipboard.read_unannounced();
+            self.clipboard.read();
             health::Event::ListenerStarted
         } else {
             health::Event::ListenerFailed(ListenerFault::NotStarted)
@@ -835,15 +836,24 @@ impl View {
     /// Now, or when the page of a window that was closed a moment ago has been left. A field in it hands
     /// over what was typed before that. Not at all if the window is to be closed again meanwhile.
     fn once_left(self: &Rc<Self>, call: impl FnOnce(&Rc<View>) + 'static) {
-        if self.is_open() || self.going.borrow().is_none() {
+        let nothing_waits = self.going.borrow().is_none() && self.wishes.borrow().is_empty();
+        if self.is_open() || nothing_waits {
             return call(self);
         }
-        let (view, closings) = (self.clone(), self.closings.get());
-        Timer::single_shot(Duration::ZERO, move || {
-            if view.closings.get() == closings {
-                view.once_left(call);
-            }
-        });
+        self.wishes.borrow_mut().push(Box::new(call));
+        self.grant();
+    }
+
+    /// All wishes together and in their order, since the last one has to win. Slint does not run timers
+    /// of the same moment in the order they were started in.
+    fn grant(self: &Rc<Self>) {
+        if self.going.borrow().is_some() {
+            let view = self.clone();
+            return Timer::single_shot(Duration::ZERO, move || view.grant());
+        }
+        for call in self.wishes.take() {
+            call(self);
+        }
     }
 
     /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
@@ -934,7 +944,7 @@ impl View {
     /// Lets go of everything the window showed. If it opens again soon, nobody can tell it from a new
     /// one.
     pub fn close(self: &Rc<Self>) {
-        self.closings.set(self.closings.get() + 1);
+        self.wishes.take();
         let Some(window) = self.window() else {
             return;
         };
@@ -1807,8 +1817,8 @@ impl View {
             return true;
         }
         let known = window.invoke_run(id.into());
-        // The window reports a move by key like a click.
-        self.clicked.set(clicked);
+        // The window reports a move by key like a click. A new search has forgotten the click.
+        self.clicked.set(clicked && self.clicked.get());
         known
     }
 
@@ -1914,12 +1924,13 @@ impl View {
 
         let old = selected(&window);
         let searched = self.search.replace(Search::Done) != Search::Done;
-        let index = if searched {
-            0
-        } else {
-            let kept = self.rows.borrow().get(old).map(|row| row.id);
-            let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
-            found.unwrap_or(old.min(rows.len().saturating_sub(1)))
+        let kept = self.rows.borrow().get(old).map(|row| row.id);
+        let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
+        let clicked = self.clicked.get();
+        let index = match found {
+            Some(index) if !searched || clicked => index,
+            _ if searched => 0,
+            _ => old.min(rows.len().saturating_sub(1)),
         };
         let more = cut_short || rows.len() == MOST_ROWS as usize;
         self.show_count(&window, rows.len() as u64, more, clips, searched);
@@ -1943,11 +1954,14 @@ impl View {
         self.show_keys(&window);
         self.preview();
         for id in self.waiting.take() {
-            if id != "commands" {
+            if id == "commands" {
+                if self.is_open() {
+                    // Not by `run`, which does nothing right after a change of screens: `>` is typed.
+                    self.run_on(&id, &self.marked());
+                }
+            } else if !clicked {
+                // The person has clicked since otherwise, so the key is not about that row.
                 self.run(&id, false);
-            } else if self.is_open() {
-                // Not by `run`, which does nothing right after a change of screens: `>` is typed.
-                self.run_on(&id, &self.marked());
             }
         }
     }

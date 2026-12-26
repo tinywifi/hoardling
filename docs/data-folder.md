@@ -52,6 +52,9 @@ It looks at the folder at each start, before it reads anything from it:
   it would take those files away from the people who share them. Choose a new folder.
 - **It is a whole drive, such as `D:\` or `/Volumes/Stick`.** Hoardling does not start, because
   all of the drive would be closed to others. Choose a folder on it.
+- **It is on a server,** as some companies set it up for `%APPDATA%`. Hoardling does not start
+  there, because that can damage the history: set `HOARDLING_DATA` to a folder on this computer,
+  or use the portable copy.
 - **The drive cannot keep files private,** such as a USB stick with FAT or exFAT. Hoardling
   works there and tells you at each start. Everyone who gets hold of the drive can read your
   clips. Scripts and programs from the settings run there too, if you turned them on.

@@ -2,13 +2,14 @@
 
 use hoardling::cli;
 use hoardling::instance::{Claim, claim};
-use hoardling::startup::{first_or_sent, quit};
+use hoardling::startup::{first_or_sent, send};
 use hoardling::view::{self, Gate};
 use std::path::Path;
 use std::process::{Child, Command, exit};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+const QUIT: cli::Command = cli::Command::Quit;
 const FOLDER: &str = "HOARDLING_TEST_QUIT";
 const TAKES: Duration = Duration::from_millis(700);
 
@@ -55,14 +56,14 @@ fn start_old_one(dir: &Path) -> Child {
 fn quit_ends_when_the_old_one_has_ended() {
     let dir = tempfile::tempdir().unwrap();
     let mut old = start_old_one(dir.path());
-    assert_eq!(quit(dir.path()), Ok(Vec::new()));
+    assert_eq!(send(dir.path(), &QUIT), Ok(Vec::new()));
     assert!(matches!(claim(dir.path()), Ok((Claim::First(_), ..))));
     old.wait().unwrap();
 
     // A start that comes before the end takes the place itself.
     let mut old = start_old_one(dir.path());
     thread::scope(|scope| {
-        scope.spawn(|| quit(dir.path()));
+        scope.spawn(|| send(dir.path(), &QUIT));
         thread::sleep(TAKES / 2);
         let start = cli::Command::Start { hidden: false };
         assert!(first_or_sent(dir.path(), &start).0.is_ok());
@@ -71,9 +72,12 @@ fn quit_ends_when_the_old_one_has_ended() {
 }
 
 #[test]
-fn quit_without_anybody_to_end_makes_nothing() {
+fn without_anybody_who_runs_no_folder_is_made() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    assert_eq!(quit(&data), Ok(Vec::new()));
+    for command in [QUIT, cli::Command::Hide] {
+        assert_eq!(send(&data, &command), Ok(Vec::new()));
+    }
+    assert!(send(&data, &cli::Command::List).is_err());
     assert!(!data.exists());
 }

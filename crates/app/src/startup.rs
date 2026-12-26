@@ -14,11 +14,14 @@ const TRY_AGAIN: Duration = Duration::from_secs(1);
 
 pub use hoardling_sys::autostart::Entry as LoginEntry;
 
-/// `quit` has to arrive also if `instance::claim` refuses the folder, so it does not ask for that.
-pub fn quit(dir: &Path) -> Answer {
-    let send = |client: Client| client.send(&Command::Quit);
-    match instance::running(dir).and_then(|running| running.map(send).transpose()) {
-        Ok(answer) => answer.unwrap_or(Ok(Vec::new())),
+/// For a command that starts nothing. `instance::claim` closes the folder and tells that only once,
+/// which the next start has to show, and `quit` has to arrive also if it refuses the folder.
+pub fn send(dir: &Path, command: &Command) -> Answer {
+    let sent = |client: Client| client.send(command);
+    match instance::running(dir).and_then(|running| running.map(sent).transpose()) {
+        Ok(Some(answer)) => answer,
+        Ok(None) if matches!(command, Command::Quit | Command::Hide) => Ok(Vec::new()),
+        Ok(None) => Err("Hoardling is not running".into()),
         Err(e) => Err(e.to_string()),
     }
 }

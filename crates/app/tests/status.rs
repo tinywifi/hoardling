@@ -406,7 +406,7 @@ fn a_copy_from_a_pause_is_neither_read_nor_missed() {
 
 /// It can still be one from the pause, so it is not read.
 #[test]
-fn a_copy_that_nobody_told_of_after_a_pause_is_said() {
+fn a_copy_that_nobody_told_of_after_a_pause_is_read_too() {
     let app = app(Settings::default());
     let copy = |text| app.fake.copy(capture(text), vec![source("notepad.exe")]);
     app.view.pause(true);
@@ -414,10 +414,9 @@ fn a_copy_that_nobody_told_of_after_a_pause_is_said() {
     app.resume();
     copy("two");
     app.view.on_event(HOTKEY);
-    app.wait();
-    assert_eq!((app.lines(), app.fake.reads()), (Vec::new(), 0));
+    app.until("the copy", |app| app.lines() == ["two"]);
     app.see();
-    assert_eq!(app.points(), ["missed-copy"]);
+    assert_eq!(app.headline(), WELL);
 }
 
 #[test]
