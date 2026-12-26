@@ -41,14 +41,14 @@ fn main() -> ExitCode {
         Command::Elevated(folder, _) => folder.clone(),
         _ => settings::data_dir(),
     };
-    if command == Command::Quit {
-        return print(startup::quit(&dir), None);
-    }
-    let hidden = command == Command::Start { hidden: true };
     let starts = matches!(
         command,
         Command::Start { .. } | Command::Elevated(..) | Command::Show
     );
+    if !starts {
+        return print(startup::send(&dir, &command), None);
+    }
+    let hidden = command == Command::Start { hidden: true };
     let (first, notice) = match &command {
         Command::Elevated(_, old) => {
             startup::take_over(&dir, || rights::starter(*old), startup::WAIT_FOR_OLD)
@@ -60,15 +60,13 @@ fn main() -> ExitCode {
         _ => ((first, notice), Rights::default()),
     };
     let answer = match first {
-        Ok((server, dir)) if starts => return run(dir, server, hidden, notice, rights),
-        Ok(_) if command == Command::Hide => Ok(Vec::new()),
-        Ok(_) => Err("Hoardling is not running".into()),
+        Ok((server, dir)) => return run(dir, server, hidden, notice, rights),
         Err(answer) => answer,
     };
     let why = together(answer.as_ref().err(), notice.as_ref());
     let code = print(answer, notice);
     // Whoever started it from the desktop sees nothing of what was printed.
-    if starts && !why.is_empty() {
+    if !why.is_empty() {
         let shown = slint::spawn_local(async move { view::give_up(&why, end) });
         let _ = shown.map(|_| slint::run_event_loop_until_quit());
     }
@@ -90,6 +88,7 @@ fn run(
     rights: Rights,
 ) -> ExitCode {
     log::keep_in(&folder);
+    let told = notice.clone();
     // The system's icons and hotkeys need an event loop that is running.
     let started = slint::spawn_local(async move {
         // Nobody waits in front of the screen for one that starts with the computer.
@@ -115,7 +114,7 @@ fn run(
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => print(
             Err(format!("Hoardling cannot open windows here: {e}")),
-            None,
+            told,
         ),
     }
 }
