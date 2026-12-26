@@ -161,6 +161,10 @@ impl Lang {
             .iter()
             .filter_map(|(key, german)| {
                 let pattern = key.strip_prefix("english.")?;
+                // Short ones such as "{} of {}" belong to `@tr` and would fit much else.
+                if pattern.replace("{}", "").len() < 12 {
+                    return None;
+                }
                 let values = captures(pattern, said)?;
                 Some((pattern.len(), german, values))
             })

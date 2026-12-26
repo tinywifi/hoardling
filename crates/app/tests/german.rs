@@ -78,10 +78,10 @@ fn a_new_language_shows_at_once() {
     );
     app.view.tell("That clip is no longer there.");
     assert_eq!(app.window().get_notice(), "Dieser Clip ist nicht mehr da.");
-    app.view.tell("Not pasted: That clip is no longer there..");
+    app.view.tell("Not pasted: That clip is no longer there.");
     assert_eq!(
         app.window().get_notice(),
-        "Nicht eingefügt: Dieser Clip ist nicht mehr da.."
+        "Nicht eingefügt: Dieser Clip ist nicht mehr da."
     );
 
     speak(&app, "en");
