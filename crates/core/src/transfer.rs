@@ -478,8 +478,8 @@ impl Intake<'_> {
                 moves.push((id, old, above));
             }
         }
-        // Not one by one with the new places, because FTS5 starts a segment for every
-        // rowid that is lower than the one before.
+        // Only for speed: `index_clip` takes out whatever is still at a new place, but
+        // one by one between the new texts that takes a tenth longer.
         for old in moves.iter().rev().filter_map(|(_, old, _)| *old) {
             unindex(self.conn, old)?;
         }
