@@ -603,15 +603,14 @@ impl Store {
         };
         // Not with `open`: a history that was open a moment ago is not set aside.
         let (found, _alone) = clean_up(path)?;
+        let needs_password = || Error::NeedsPassword {
+            found,
+            recovered_from: None,
+            plain_copy: lock::plain_copy(path),
+        };
         // Another Hoardling can have changed the encryption since. That is no damage.
         match (found, self.conn.key()) {
-            (Found::Encrypted, None) => {
-                return Err(Error::NeedsPassword {
-                    found,
-                    recovered_from: None,
-                    plain_copy: lock::plain_copy(path),
-                });
-            }
+            (Found::Encrypted, None) => return Err(needs_password()),
             (Found::Plain, Some(_)) if has_content(path) => {
                 return Err(Error::NotEncrypted {
                     recovered_from: last_damaged(path),
@@ -619,11 +618,22 @@ impl Store {
             }
             _ => {}
         }
-        self.conn.open_again().map_err(by_kind)?;
-        if let Some(key) = self.conn.key() {
+        let opened = self.conn.open_again().map_err(by_kind);
+        let Some(key) = self.conn.key() else {
+            return opened;
+        };
+        if opened.is_ok() {
             lock::delete_copies(path, key);
+        } else if matches!(opened, Err(Error::Lock(LockError::KeyDoesNotFit)))
+            && matches!(
+                lock::unlock_with_login(path, key.bytes()),
+                Err(LockError::WrongKey)
+            )
+        {
+            // It was turned off and on again, and has another password now.
+            return Err(needs_password());
         }
-        Ok(())
+        opened
     }
 
     /// The key, if the history is encrypted: for `change_password`, and for

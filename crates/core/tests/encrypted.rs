@@ -1631,6 +1631,30 @@ fn a_store_that_is_closed_while_another_hoardling_changes_it_does_not_call_it_da
     assert!(matches!(said, Some(Error::NotEncrypted { .. })), "{said:?}");
 }
 
+// The store was closed for a change that was refused, and then the other one turned the encryption off
+// and on again.
+#[test]
+fn a_history_with_a_new_password_is_not_called_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let mut store = closed_by_a_refused_change(&path);
+    lock::decrypt(&path, &key(&path)).unwrap();
+    drop(lock::encrypt(&path, "a new password").unwrap());
+    let said = store.open_again().err();
+    assert!(
+        matches!(said, Some(Error::NeedsPassword { .. })),
+        "{said:?}"
+    );
+
+    // With the key file of the store, nobody can tell this from damage.
+    fs::write(dir.path().join("clips.db.key"), &sample().key_file).unwrap();
+    let said = store.open_again().err();
+    assert!(
+        matches!(said, Some(Error::Lock(LockError::KeyDoesNotFit))),
+        "{said:?}"
+    );
+}
+
 #[test]
 fn an_older_history_is_not_forgotten_with_a_newer_one_that_is_encrypted() {
     let dir = tempfile::tempdir().unwrap();
