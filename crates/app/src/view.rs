@@ -598,7 +598,11 @@ impl View {
         let (old, saved) = {
             let mut loaded = self.loaded.borrow_mut();
             let old = mem::replace(&mut loaded.settings, settings.clone());
-            let saved = loaded.save(&self.dir);
+            let saved = if self.first.get() {
+                loaded.write(&self.dir)
+            } else {
+                loaded.save(&self.dir)
+            };
             if saved.is_err() {
                 unsaved = keep_old_limits(&old, &mut settings);
                 loaded.settings = settings.clone();
