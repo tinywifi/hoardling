@@ -174,6 +174,8 @@ struct Made {
     at: Instant,
     /// As in `Copied`.
     number: i64,
+    /// Clips with the same one are the same clip.
+    hash: [u8; 32],
 }
 
 impl Made {
@@ -250,9 +252,16 @@ impl<F: Fn(Reply)> Worker<F> {
             Job::Capture(copied, recording, at) => {
                 let by = copied.sources().cloned().collect();
                 let number = copied.number;
-                let made = Made { by, at, number };
                 match recording.judge(*copied) {
-                    Judged::Save(clip, remarks) => self.capture(clip, remarks, made),
+                    Judged::Save(clip, remarks) => {
+                        let made = Made {
+                            by,
+                            at,
+                            number,
+                            hash: clip.hash(),
+                        };
+                        self.capture(clip, remarks, made);
+                    }
                     Judged::LeftOut(why) => self.say(why),
                 }
                 Ok(())
@@ -334,6 +343,16 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 
     fn capture(&mut self, clip: Capture, remarks: Vec<String>, made: Made) {
+        // A program can take several steps for one copy, and it marks what the last one left.
+        let saved = self.fresh.iter_mut().map(|one| &mut one.made);
+        let waiting = self.unsaved.iter_mut().map(|one| &mut one.made);
+        for earlier in saved.chain(waiting).filter(|one| one.hash == made.hash) {
+            let is_step = |source| earlier.is_right_before(source, made.at);
+            if made.by.iter().any(is_step) {
+                earlier.at = made.at;
+                earlier.number = made.number;
+            }
+        }
         let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
         let unsaved: usize = self.unsaved.iter().map(|one| size(&one.clip)).sum();
         if unsaved > 0 && unsaved + size(&clip) > MOST_UNSAVED {
@@ -354,35 +373,21 @@ impl<F: Fn(Reply)> Worker<F> {
         self.try_at = None;
         self.remove_unwanted();
         while let Some(next) = self.unsaved.pop_front() {
-            let added = self.store.try_add(&next.clip);
+            let added = self.store.try_add(&next.clip, &next.made.hash);
             if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
                 return self.unsaved.push_front(next);
             }
             self.tidy.clip_added(Instant::now());
-            match added {
-                Ok(Added::New(id) | Added::Restored(id)) => {
-                    let now = next.made.at;
-                    self.fresh
-                        .retain(|one| now.saturating_duration_since(one.made.at) <= MARK_WAIT);
-                    self.fresh.push(Fresh {
-                        id,
-                        was_deleted: matches!(added, Ok(Added::Restored(_))),
-                        made: next.made,
-                    });
-                }
-                Ok(Added::Moved(id)) => {
-                    // A program can take several steps for one copy.
-                    let Made { by, at, number } = &next.made;
-                    for one in self.fresh.iter_mut().filter(|one| one.id == id) {
-                        let made = &mut one.made;
-                        if by.iter().any(|source| made.is_right_before(source, *at)) {
-                            made.at = *at;
-                            made.number = *number;
-                        }
-                    }
-                }
-                _ => {}
+            if let Ok(Added::New(id) | Added::Restored(id)) = added {
+                let now = next.made.at;
+                self.fresh
+                    .retain(|one| now.saturating_duration_since(one.made.at) <= MARK_WAIT);
+                self.fresh.push(Fresh {
+                    id,
+                    was_deleted: matches!(added, Ok(Added::Restored(_))),
+                    made: next.made,
+                });
             }
             (self.reply)(match added {
                 Ok(Added::New(_) | Added::Moved(_) | Added::Restored(_)) => {

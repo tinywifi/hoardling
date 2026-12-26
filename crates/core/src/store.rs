@@ -512,13 +512,13 @@ impl Store {
     /// comes back. What is known about its origin is replaced by that of the new
     /// copy.
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
-        self.put(c, &[], None)
+        self.put(c, &c.hash(), &[], None)
     }
 
     /// Like `add`, which waits up to two seconds while another program writes. This one fails at
-    /// once.
-    pub fn try_add(&mut self, c: &Capture) -> Result<Added, Error> {
-        self.at_once(|store| store.add(c))
+    /// once. It takes the hash of `c`, so that another try with a large clip does not make it again.
+    pub fn try_add(&mut self, c: &Capture, hash: &[u8; 32]) -> Result<Added, Error> {
+        self.at_once(|store| store.put(c, hash, &[], None))
     }
 
     fn at_once<T>(
@@ -536,7 +536,7 @@ impl Store {
     /// if it was deleted. Everything else about it stays, above all the app it was
     /// copied from, because a rule may forbid to send what that app copies.
     pub fn add_received(&mut self, c: &Capture, from: &str) -> Result<Added, Error> {
-        self.put(c, &[], Some(from))
+        self.put(c, &c.hash(), &[], Some(from))
     }
 
     /// Stores the cleaned text as the content of the clip and keeps the formats
@@ -557,20 +557,21 @@ impl Store {
             at: copied.at,
             origin: copied.origin.clone(),
         };
-        self.put(&shown, &copied.formats, None)
+        self.put(&shown, &shown.hash(), &copied.formats, None)
     }
 
     fn put(
         &mut self,
         c: &Capture,
+        hash: &[u8; 32],
         original: &[Format],
         from: Option<&str>,
     ) -> Result<Added, Error> {
         if total_size(&c.formats) + total_size(original) > self.max_clip_bytes {
             return Ok(Added::TooLarge);
         }
-        let (hash, kind, preview) = (c.hash(), c.kind(), c.preview());
-        let added = self.write(|tx| Ok(add_in(tx, c, original, from, &hash, kind, &preview)?))?;
+        let (kind, preview) = (c.kind(), c.preview());
+        let added = self.write(|tx| Ok(add_in(tx, c, original, from, hash, kind, &preview)?))?;
         self.merge_a_little();
         Ok(added)
     }

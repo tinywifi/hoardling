@@ -661,6 +661,41 @@ fn the_time_for_the_mark_counts_from_the_last_step_of_a_copy() {
     assert_eq!(worker.lines(""), ["secret"]);
 }
 
+#[test]
+fn a_mark_reaches_every_step_of_a_copy_that_waits_for_the_history() {
+    for saved_before in [0, 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+        let (start, ms) = (Instant::now(), Duration::from_millis);
+        let text: (&str, &[u8]) = ("text/plain", b"secret");
+        let both = [text, ("text/html", b"<b>secret</b>")];
+        let steps = [
+            copy_by(&["Vault"], &[text], start),
+            copy_by(&["Vault"], &both, start + ms(400)),
+        ];
+        for (number, step) in steps.into_iter().enumerate() {
+            if number == saved_before {
+                other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            }
+            worker.send(step);
+            if number < saved_before {
+                assert!(matches!(worker.next(), Reply::Changed));
+            }
+        }
+        worker.send(marked_by("Vault", start + ms(850)));
+        worker.list("");
+        other.execute_batch("COMMIT").unwrap();
+        // Whatever still waited is saved before this.
+        worker.send(copy(&[("text/plain", b"one")]));
+        for _ in 0..saved_before + 1 {
+            assert!(matches!(worker.next(), Reply::Changed));
+        }
+        assert_eq!(worker.lines(""), ["one"], "{saved_before}");
+    }
+}
+
 /// A clip was deleted, and after it one that was kept, named and given a hotkey. The worker has
 /// just saved that one again.
 fn kept_and_deleted_and_back(dir: &Path, start: Instant) -> (Worker, Store, ClipId) {

@@ -687,19 +687,20 @@ fn a_file_that_cannot_be_looked_at_is_an_error_that_may_pass() {
 
 #[test]
 fn an_add_does_not_have_to_wait_for_another_writer() {
+    let one = text("one", 1);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     let mut store = Store::open(&path).unwrap().store;
     let other = rusqlite::Connection::open(&path).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     let start = Instant::now();
-    assert!(store.try_add(&text("one", 1)).unwrap_err().may_pass());
+    assert!(store.try_add(&one, &one.hash()).unwrap_err().may_pass());
     assert!(start.elapsed() < Duration::from_secs(1));
     // The next one waits again.
-    assert!(store.add(&text("one", 1)).is_err());
+    assert!(store.add(&one).is_err());
     assert!(start.elapsed() > Duration::from_secs(2));
     other.execute_batch("COMMIT").unwrap();
-    store.try_add(&text("one", 1)).unwrap();
+    store.try_add(&one, &one.hash()).unwrap();
 }
 
 #[test]
