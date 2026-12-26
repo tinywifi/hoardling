@@ -13,8 +13,8 @@ use hoardling::rules_view::{RuleProblem, compile};
 use hoardling::settings as stored;
 use hoardling::settings_view::{
     Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, Widget, answer,
-    change_or_ask, counted, entry_problem, notice, only, own_separator, part_of, place, search,
-    section_of, sections, to_count,
+    change_or_ask, counted, entry_problem, forget_counts, notice, only, own_separator, part_of,
+    place, search, section_of, sections, to_count,
 };
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, ElementQuery, ElementRoot, mock_elapsed_time,
@@ -835,6 +835,15 @@ impl Fixture {
         self.keeper.borrow_mut().counted();
         self.keeper.borrow().show(&self.frame);
         wait(1);
+    }
+
+    /// What the app does with `News::Clips`.
+    fn change_history(&self, clips: fn(&stored::Settings) -> Option<u64>) {
+        let mut keeper = self.keeper.borrow_mut();
+        keeper.clips = clips;
+        forget_counts(&mut keeper.questions);
+        keeper.count();
+        keeper.show(&self.frame);
     }
 
     /// Goes to a control of the section with Tab.
@@ -2001,6 +2010,45 @@ fn a_number_that_comes_later_is_read_before_it_is_answered() {
     fixture.arrive();
     fixture.come_back("max-clips");
     assert_eq!(fixture.settings().max_clips, Some(3));
+}
+
+#[test]
+fn a_changed_history_brings_a_new_number_and_a_new_pause() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.keeper.borrow_mut().is_slow = true;
+    let to_delete = |typed: &str| {
+        fixture.enter(typed);
+        fixture.arrive();
+        settle();
+        fixture.press(Key::Tab);
+        fixture.press(Key::RightArrow);
+    };
+    fixture.tab_to("max-clips", "");
+    to_delete("500");
+    fixture.change_history(|_| Some(4600));
+    fixture.part(
+        AccessibleRole::Text,
+        "4,500 clips would be deleted for good.",
+    );
+    fixture.arrive();
+    fixture.part(
+        AccessibleRole::Text,
+        "4,600 clips would be deleted for good.",
+    );
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+    settle();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(500));
+
+    // A copy that changes nothing about it holds nobody up.
+    settle();
+    to_delete("400");
+    fixture.change_history(|_| Some(4600));
+    fixture.arrive();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(400));
 }
 
 #[test]

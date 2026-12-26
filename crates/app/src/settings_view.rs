@@ -185,9 +185,17 @@ pub struct Question {
     /// What was in force when it was asked.
     old: u32,
     value: u32,
-    /// The limits that were handed out to be counted with, and how many clips would go, as soon as
-    /// somebody has said so.
-    count: Option<(Limits, Option<u64>)>,
+    count: Option<Count>,
+}
+
+#[derive(Clone)]
+struct Count {
+    /// The limits that were handed out to be counted with.
+    with: Limits,
+    /// How many would go, as soon as somebody has said so.
+    lost: Option<u64>,
+    /// The history has changed since.
+    is_old: bool,
 }
 
 impl Question {
@@ -204,8 +212,8 @@ impl Question {
 
     /// Nothing if another limit has changed since it was counted.
     fn lost(&self, settings: &Settings, lang: &Lang) -> Option<u64> {
-        let (counted, lost) = self.count?;
-        (counted == limits(&self.taken(settings, lang))).then_some(lost)?
+        let count = self.count.as_ref()?;
+        (count.with == limits(&self.taken(settings, lang))).then_some(count.lost)?
     }
 }
 
@@ -1131,13 +1139,26 @@ pub fn to_count(settings: &Settings, questions: &mut Vec<Question>, lang: &Lang)
     let mut wanted = Vec::new();
     for question in questions {
         let taken = question.taken(settings, lang);
-        let limits = limits(&taken);
-        if question.count.is_none_or(|(counted, _)| counted != limits) {
-            question.count = Some((limits, None));
+        let with = limits(&taken);
+        let known = question.count.take().filter(|count| count.with == with);
+        if known.as_ref().is_none_or(|count| count.is_old) {
             wanted.push(taken);
         }
+        question.count = Some(Count {
+            with,
+            lost: known.and_then(|count| count.lost),
+            is_old: false,
+        });
     }
     wanted
+}
+
+/// The history has changed, so `to_count` hands out every question once more. What was
+/// counted stays on the screen until the new number is there.
+pub fn forget_counts(questions: &mut [Question]) {
+    for count in questions.iter_mut().filter_map(|q| q.count.as_mut()) {
+        count.is_old = true;
+    }
 }
 
 /// The number in the field of a limit. 0 stands for none.
@@ -1160,13 +1181,17 @@ pub fn counted(
     lost: Option<u64>,
     lang: &Lang,
 ) -> Option<Settings> {
-    let counted = limits(wanted);
-    let about = |q: &Question| limits(&q.taken(settings, lang)) == counted;
+    let with = limits(wanted);
+    let about = |q: &Question| limits(&q.taken(settings, lang)) == with;
     let at = questions.iter().position(about)?;
     if lost == Some(0) || !stricter(settings, wanted) {
         return Some(questions.remove(at).taken(settings, lang));
     }
-    questions[at].count = Some((counted, lost));
+    questions[at].count = Some(Count {
+        with,
+        lost,
+        is_old: false,
+    });
     None
 }
 
@@ -2147,6 +2172,28 @@ mod tests {
         assert!(come(&settings, &mut questions, &third, Some(0)));
         assert!(come(&settings, &mut questions, &third, Some(7)));
         assert!(questions.is_empty());
+    }
+
+    #[test]
+    fn a_changed_history_is_counted_again_and_the_old_number_stays_until_then() {
+        let mut settings = Settings::default();
+        let mut questions = Vec::new();
+        let new = New::Number(30);
+        assert!(by_hand(&settings, &mut questions, "max-age-days", new).is_none());
+        count_all(&mut settings, &mut questions, |_| Some(1));
+        let said = |questions: &[Question]| {
+            let field = ("max-age-days", "");
+            let asks = asked_about(&Settings::default(), questions, field, &english());
+            asks.map(|(_, [question, ..])| question).unwrap_or_default()
+        };
+        let one = "1 clip would be deleted for good.";
+        forget_counts(&mut questions);
+        assert_eq!(said(&questions), one);
+        let again = to_count(&settings, &mut questions, &english()).remove(0);
+        assert!(to_count(&settings, &mut questions, &english()).is_empty());
+        assert_eq!(said(&questions), one);
+        assert!(counted(&settings, &mut questions, &again, Some(70), &english()).is_none());
+        assert_eq!(said(&questions), "70 clips would be deleted for good.");
     }
 
     #[test]
