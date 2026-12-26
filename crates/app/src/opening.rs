@@ -29,6 +29,8 @@ pub struct Desk {
     /// `places` has not heard of `now` yet.
     moved: Cell<bool>,
     unwritten: Cell<bool>,
+    /// The size is that of the first start, which is not the one to keep.
+    passing: Cell<bool>,
 }
 
 impl Desk {
@@ -66,6 +68,7 @@ impl Desk {
         self.now.set(opened.as_ref().map(|opened| opened.rect));
         self.opened.replace(opened);
         self.moved.set(false);
+        self.passing.set(false);
     }
 
     /// Before the window is shown, and once more afterwards, since the system can have moved it.
@@ -119,6 +122,16 @@ impl Desk {
         size: Size<Logical>,
     ) {
         self.keep(platform);
+        self.resize(platform, window, size);
+    }
+
+    /// A step of the first start has this size. It would not fit where a small window was opened.
+    pub(crate) fn pass(&self, platform: &dyn Platform, window: &MainWindow, size: Size<Logical>) {
+        self.resize(platform, window, size);
+        self.passing.set(true);
+    }
+
+    fn resize(&self, platform: &dyn Platform, window: &MainWindow, size: Size<Logical>) {
         let Some(now) = self.now.get() else { return };
         let corner = Anchor::Pointer(Point::new(now.x, now.y));
         self.stands(fit(look_of(window), &platform.monitors(), corner, size));
@@ -127,7 +140,7 @@ impl Desk {
 
     /// Remembers where the person has put the window.
     pub(crate) fn keep(&self, platform: &dyn Platform) {
-        if !self.moved.take() {
+        if !self.moved.take() || self.passing.get() {
             return;
         }
         if let (Some(opened), Some(now)) = (&mut *self.opened.borrow_mut(), self.now.get())

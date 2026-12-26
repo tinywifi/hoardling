@@ -9,14 +9,14 @@ use hoardling::hotkeys::Press;
 use hoardling::opening::FILE;
 use hoardling::settings::{HotkeyAgain, Look, OpenAt, Settings};
 use hoardling::view::View;
-use hoardling::{MainWindow, Screen};
+use hoardling::{MainWindow, Screen, Start};
 use hoardling_core::Store;
 use hoardling_sys::fake::Fake;
 use hoardling_sys::place::{Monitor, Native, Point, Rect};
 use hoardling_sys::{Blocked, Platform};
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
-use slint::ComponentHandle;
 use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, Global};
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
@@ -266,6 +266,44 @@ fn reset_puts_the_window_in_the_middle_and_forgets_its_place() {
     assert!(app.view.run("reset-place", false));
     app.view.on_event(HOTKEY);
     assert_eq!(place(&app), middle);
+}
+
+/// The program was started with a double click there.
+#[test]
+fn the_first_start_fits_on_the_screen_at_every_step_and_leaves_no_size_behind() {
+    for look in [Look::Menu, Look::Workbench] {
+        let app = app(Settings::default());
+        point_at(&app.fake, (1500.0, 900.0));
+        app.view.first_start();
+        app.view.open();
+        let stands = |size: (u32, u32), step: &str| {
+            assert_eq!(size_of(&app.window()), size, "{step}");
+            let place = place(&app);
+            let (width, height) = (f64::from(size.0), f64::from(size.1));
+            assert_eq!((place.width, place.height), (width, height), "{step}");
+            assert!(place.right() <= 1920.0, "{step}: {place:?}");
+            assert!(place.bottom() <= 1040.0, "{step}: {place:?}");
+        };
+        stands((800, 550), "the keys");
+        app.press(Key::Return);
+        stands((1120, 686), "the looks");
+
+        drag(&app, 300.0, 200.0, 1120.0, 686.0);
+        mock_elapsed_time(Duration::from_millis(500));
+        let window = app.window();
+        let start = Start::get(&window);
+        // As they stand in the page.
+        start.invoke_choose_look(if look == Look::Menu { 1 } else { 5 });
+        start.invoke_start();
+        app.until("the clips", |app| {
+            app.view.shown() == Screen::Clips && size_of(&app.window()).0 < 1120
+        });
+        assert_eq!(app.view.settings().look, look);
+        app.view.close();
+        mock_elapsed_time(Duration::from_millis(500));
+        app.wait();
+        assert!(!is_written(&app), "nobody has chosen a size");
+    }
 }
 
 #[test]

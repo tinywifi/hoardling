@@ -8,6 +8,7 @@ use crate::notice_queue::Cause;
 use crate::screens::{Head, Page};
 use crate::settings::{Accent, Look, Settings, Theme as Mode};
 use crate::{Clips, KeyHint, KeyList, MainWindow, Screen, Start, Theme};
+use hoardling_sys::place::{Logical, Size};
 use slint::{ComponentHandle, Image, LogicalSize, Model, ModelRc, SharedString, Timer};
 use std::{
     cell::{Cell, RefCell},
@@ -87,7 +88,7 @@ impl Setup {
         s.set_shortcut(keys.replace('+', " + ").into());
         s.set_choosing(true);
         w.global::<KeyList>().set_recording(Default::default());
-        w.window().set_size(LogicalSize::new(1120., 686.));
+        resize(v, w, 1120., 686.);
         self.paint(v, w);
     }
 
@@ -157,7 +158,7 @@ impl Setup {
             || s.get_held().row_count() > 0
         {
             self.reset(v, w);
-            w.window().set_size(LogicalSize::new(800., 550.));
+            resize(v, w, 800., 550.);
         } else {
             v.close();
         }
@@ -183,15 +184,8 @@ impl Setup {
         // The system has these keys already, and now the table learns of them.
         v.look_after_keys();
         v.go(Screen::Clips, "");
-        v.later(|view| {
-            if view.shown() == Screen::Clips
-                && let Some(w) = view.window()
-            {
-                w.window()
-                    .set_size(size(view.settings().look, w.global::<Theme>().get_scale()));
-                crate::shape::follow_history(&w);
-            }
-        });
+        // Of two calls for later the second one can come first, and this one has to follow `go`.
+        v.later(|view| view.later(take_normal_size));
     }
 
     fn change(&self, v: &Rc<View>, w: &MainWindow, change: impl FnOnce(&mut Settings)) {
@@ -320,7 +314,7 @@ impl Page for Setup {
         self.reset(v, w);
         s.set_login(false);
         s.set_ditto(crate::transfer_work::ditto_available());
-        w.window().set_size(LogicalSize::new(800., 550.));
+        resize(v, w, 800., 550.);
         let call = with.clone();
         s.on_edit_key(move |chord| {
             call(&|p, v, w| {
@@ -432,8 +426,34 @@ impl Page for Setup {
 }
 
 fn size(look: Look, scale: f32) -> LogicalSize {
-    let size = crate::opening::normal(crate::themes::look_name(look), scale.into());
+    logical(crate::opening::normal(
+        crate::themes::look_name(look),
+        scale.into(),
+    ))
+}
+
+fn logical(size: Size<Logical>) -> LogicalSize {
     LogicalSize::new(size.width as f32, size.height as f32)
+}
+
+fn resize(v: &View, w: &MainWindow, width: f64, height: f64) {
+    let size = Size::new(width, height);
+    w.window().set_size(logical(size));
+    v.desk.pass(&*v.platform, w, size);
+}
+
+fn take_normal_size(v: &Rc<View>) {
+    if v.shown() != Screen::Clips {
+        return;
+    }
+    let Some(w) = v.window() else { return };
+    let look = crate::themes::look_name(v.settings().look);
+    let normal = crate::opening::normal(look, w.global::<Theme>().get_scale().into());
+    w.window().set_size(logical(normal));
+    v.desk.dressed(&*v.platform, &w, normal);
+    if let Some(low) = crate::shape::follow_history(&w) {
+        v.desk.resized(low);
+    }
 }
 
 impl Setup {
