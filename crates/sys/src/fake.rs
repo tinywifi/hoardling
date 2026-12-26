@@ -89,6 +89,12 @@ impl Fake {
         state.number += 1;
     }
 
+    /// The same for a mark that is only added, on macOS, where the number stays.
+    pub fn add_mark(&self, sources: Vec<Source>) {
+        self.mark_private(sources);
+        self.state().number -= 1;
+    }
+
     /// Stands in for changes that nobody has told us about.
     pub fn set_clipboard_number(&self, number: i64) {
         self.state().number = number;

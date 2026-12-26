@@ -388,14 +388,46 @@ fn marked_by(program: &str, at: Instant) -> Job {
         private: true,
         ..by(program)
     };
-    Job::MarkedPrivate(Box::new(source), at)
+    Job::MarkedPrivate(Box::new(source), at, None)
+}
+
+fn numbered(job: Job, to: i64) -> Job {
+    match job {
+        Job::Capture(mut copied, recording, at) => {
+            copied.number = to;
+            Job::Capture(copied, recording, at)
+        }
+        Job::MarkedPrivate(source, at, _) => Job::MarkedPrivate(source, at, Some(to)),
+        job => job,
+    }
+}
+
+#[test]
+fn a_mark_that_was_only_added_takes_the_clip_of_its_copy_and_no_other() {
+    let worker = Worker::new(&Settings::default());
+    let (start, ms) = (Instant::now(), Duration::from_millis);
+    let copy = |text: &str, number: i64| {
+        let at = start + ms(100 * number as u64);
+        let copied = copy_by(&["Front"], &[("text/plain", text.as_bytes())], at);
+        worker.send(numbered(copied, number));
+        assert!(matches!(worker.next(), Reply::Changed));
+    };
+    copy("ordinary", 1);
+    copy("secret", 2);
+    // On a copy that a rule left out.
+    worker.send(numbered(marked_by("Front", start + ms(300)), 3));
+    assert_eq!(worker.lines(""), ["secret", "ordinary"]);
+    // The program takes a second step for its copy, and marks that however late.
+    copy("secret", 4);
+    worker.send(numbered(marked_by("Front", start + ms(5000)), 4));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.lines(""), ["ordinary"]);
 }
 
 #[test]
 fn a_new_clip_goes_if_its_program_marks_it_as_private_in_time() {
     let ms = Duration::from_millis;
-    // On macOS we hear of a mark only at the second look, up to 600 ms after the copy.
-    let longest = if cfg!(target_os = "macos") { 800 } else { 500 };
+    let longest = 500;
     for (programs, marks, after, goes) in [
         (&["Vault"][..], "Vault", ms(0), true),
         (&["Vault"], "Vault", ms(longest), true),

@@ -334,8 +334,7 @@ fn a_mark_counts_only_for_a_new_clip_of_its_program_and_not_for_long() {
 
     app.copy("two");
     app.until("the next copy", |app| app.lines().len() == 4);
-    // Longer than on any system.
-    thread::sleep(Duration::from_millis(801));
+    thread::sleep(Duration::from_millis(501));
     app.mark("notepad.exe");
     app.copy("three");
     app.until("the last copy", |app| app.lines()[0] == "three");

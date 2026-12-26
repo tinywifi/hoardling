@@ -24,17 +24,16 @@ const TRY_AGAIN: Duration = Duration::from_millis(250);
 /// What may be kept meanwhile, which is as much as the largest copy that Windows hands over.
 const MOST_UNSAVED: usize = 128 << 20;
 
-/// How long after its copy a program can still mark it as private. macOS does not report a mark, so
-/// the second look for one has to count, which comes up to 600 ms after the copy.
-const MARK_WAIT: Duration =
-    Duration::from_millis(if cfg!(target_os = "macos") { 800 } else { 500 });
+/// How long after its copy a program can copy it once more and mark it as private then.
+const MARK_WAIT: Duration = Duration::from_millis(500);
 
 pub enum Job {
     /// With the rules that it was read with, and when that was.
     Capture(Box<Copied>, Arc<Recording>, Instant),
     /// A program has marked what is on the clipboard now as private. With that program, and when we
-    /// saw it. New clips from right before that can be the same copy, so they are removed.
-    MarkedPrivate(Box<Source>, Instant),
+    /// saw it. New clips from right before that can be the same copy, so they are removed. With a
+    /// number it is only the clip of the copy with that number, however old it is.
+    MarkedPrivate(Box<Source>, Instant, Option<i64>),
     /// Only the newest list that is waiting is made. The answer carries its ticket.
     List {
         input: String,
@@ -163,6 +162,8 @@ struct Worker<F> {
 struct Made {
     by: Vec<Source>,
     at: Instant,
+    /// As in `Copied`.
+    number: i64,
 }
 
 impl Made {
@@ -238,18 +239,22 @@ impl<F: Fn(Reply)> Worker<F> {
         match job {
             Job::Capture(copied, recording, at) => {
                 let by = copied.sources().cloned().collect();
+                let number = copied.number;
+                let made = Made { by, at, number };
                 match recording.judge(*copied) {
-                    Judged::Save(clip, remarks) => self.capture(clip, remarks, Made { by, at }),
+                    Judged::Save(clip, remarks) => self.capture(clip, remarks, made),
                     Judged::LeftOut(why) => self.say(why),
                 }
                 Ok(())
             }
-            Job::MarkedPrivate(source, at) => {
-                self.unsaved
-                    .retain(|one| !one.made.is_right_before(&source, at));
-                let is_it = |(_, made): &mut (_, Made)| made.is_right_before(&source, at);
-                let marked = self.fresh.extract_if(.., is_it).map(|(id, _)| id);
-                self.unwanted.extend(marked);
+            Job::MarkedPrivate(source, at, number) => {
+                let is_it = |made: &Made| match number {
+                    Some(number) => made.number == number,
+                    None => made.is_right_before(&source, at),
+                };
+                self.unsaved.retain(|one| !is_it(&one.made));
+                let marked = self.fresh.extract_if(.., |(_, made)| is_it(made));
+                self.unwanted.extend(marked.map(|(id, _)| id));
                 self.save();
                 Ok(())
             }
@@ -349,10 +354,11 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 Ok(Added::Moved(id)) => {
                     // A program can take several steps for one copy.
-                    let Made { by, at } = &next.made;
+                    let Made { by, at, number } = &next.made;
                     for (_, made) in self.fresh.iter_mut().filter(|(one, _)| *one == id) {
                         if by.iter().any(|source| made.is_right_before(source, *at)) {
                             made.at = *at;
+                            made.number = *number;
                         }
                     }
                 }

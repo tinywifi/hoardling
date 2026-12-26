@@ -228,7 +228,10 @@ impl<F: Fn(Done)> Turn<F> {
         // first, and one that was made during a pause.
         let want = |source: &Source| {
             if source.private {
-                let marked = Job::MarkedPrivate(Box::new(source.clone()), began);
+                // On macOS a mark does not raise the number, so it belongs to what we have seen already.
+                let seen = self.looked_at.max(*lock(&self.shared.handled));
+                let number = (seen != 0 && self.clipboard.number() == seen).then_some(seen);
+                let marked = Job::MarkedPrivate(Box::new(source.clone()), began, number);
                 let _ = self.jobs.send(marked);
                 let rule = String::new();
                 return Wanted::Nothing { rule };
@@ -550,7 +553,7 @@ mod tests {
         };
         let is_passed_on = || {
             let job = desk.jobs.recv_timeout(Duration::from_secs(20));
-            matches!(job, Ok(Job::MarkedPrivate(source, _)) if source.program == vault.program)
+            matches!(job, Ok(Job::MarkedPrivate(source, ..)) if source.program == vault.program)
         };
         desk.fake.mark_private(vec![vault.clone()]);
         desk.requests.read();
@@ -726,6 +729,32 @@ mod tests {
         assert!(desk.done.try_recv().is_err());
     }
 
+    #[test]
+    fn a_mark_without_a_new_number_names_the_copy_it_was_added_to() {
+        let desk = desk();
+        let marked = || match desk.jobs.recv_timeout(Duration::from_secs(20)) {
+            Ok(Job::MarkedPrivate(_, _, number)) => number,
+            _ => panic!("no mark"),
+        };
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        desk.fake.add_mark(safe());
+        desk.requests.read();
+        assert_eq!(marked(), Some(desk.fake.number()));
+        // It must not take another clip because this copy never became one.
+        copy(&desk.fake, "left out", "Vault");
+        assert_eq!(desk.read(), None);
+        desk.fake.add_mark(safe());
+        desk.requests.read();
+        assert_eq!(marked(), Some(desk.fake.number()));
+        // Emptied and put there again.
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        desk.fake.mark_private(safe());
+        desk.requests.read();
+        assert_eq!(marked(), None);
+    }
+
     fn safe() -> Vec<Source> {
         vec![Source {
             program: Some("Safe".into()),
@@ -745,7 +774,7 @@ mod tests {
         desk.requests.read();
         thread::sleep(Duration::from_millis(700));
         drop(held);
-        let Ok(Job::MarkedPrivate(_, at)) = desk.jobs.recv() else {
+        let Ok(Job::MarkedPrivate(_, at, _)) = desk.jobs.recv() else {
             panic!("no mark");
         };
         assert!(at.saturating_duration_since(asked) < Duration::from_millis(500));
