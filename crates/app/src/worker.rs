@@ -291,6 +291,8 @@ impl<F: Fn(Reply)> Worker<F> {
 
     fn go_on_with(&mut self, mut store: Store) {
         store.set_max_clip_bytes(max_clip_bytes(&self.settings));
+        // The copies that wait are newer than a clearing before this.
+        store.take_cleared();
         match self.undo_ended {
             Some(ended) => store.end_undo_until(ended),
             // What earlier runs deleted is not brought back. If this fails, the purge that comes next
@@ -1164,6 +1166,61 @@ mod tests {
         }
         let back = with(&jobs, |store| store.undo_delete().unwrap());
         assert_eq!(back, None);
+    }
+
+    // As when the history is locked and unlocked: two works on it follow each other.
+    #[test]
+    fn what_was_given_up_for_good_stays_so_after_a_history_that_was_closed_in_between() {
+        let (_dir, path, store) = store_with(&["secret", "other"]);
+        let (reply, next) = receiving();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let done = || while !matches!(next(), Reply::Then(_)) {};
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let other = with(&jobs, move |store| {
+            store.delete(&[ClipId(1)]).unwrap();
+            store.end_undo().unwrap();
+            store.delete(&[ClipId(2)]).unwrap();
+            // The purge has to wait for another program.
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            other
+        });
+        done();
+        jobs.send(Job::Reopen(Box::new(move || {
+            drop(other);
+            (None, Box::new(|_| {}))
+        })))
+        .unwrap();
+        done();
+        jobs.send(Job::Reopen(Box::new(move || {
+            (Some(Store::open(&path).unwrap().store), Box::new(|_| {}))
+        })))
+        .unwrap();
+        done();
+        let back = with(&jobs, |store| {
+            (store.undo_delete().unwrap(), store.undo_delete().unwrap())
+        });
+        assert_eq!(back, (Some(1), None));
+    }
+
+    #[test]
+    fn a_history_that_was_cleared_while_it_was_reopened_loses_no_later_copy() {
+        let (_dir, path, store) = store_with(&["old"]);
+        let (reply, next) = receiving();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let to = path.clone();
+        jobs.send(Job::Reopen(Box::new(move || {
+            let mut store = Store::open(&to).unwrap().store;
+            store.clear_history().unwrap();
+            (Some(store), Box::new(|_| {}))
+        })))
+        .unwrap();
+        while !matches!(next(), Reply::Then(_)) {}
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        jobs.send(copy("a later copy")).unwrap();
+        with(&jobs, move |_| other.execute_batch("COMMIT").unwrap());
+        thread::sleep(2 * TRY_AGAIN);
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 1);
     }
 
     #[test]
