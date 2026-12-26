@@ -14,6 +14,7 @@ use crate::notices::Notices;
 use crate::startup::{LoginCheck, LoginEntry, check_writable, start_problems};
 use crate::status_view::{self, Act, Fact, Known, Point, Step, Words, copied, old_settings, steps};
 use crate::view::View;
+use crate::worker::ENDED_EARLY;
 use crate::{Condition, Describe, Help, KeyHint, MainWindow, Screen, StatusFact, StatusPoint};
 use hoardling_sys::{autostart, open, utc_offset_minutes, volume};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -45,6 +46,8 @@ pub(crate) struct Held {
     pub damaged_now: bool,
     /// Clips are being copied out of a history that was set aside.
     pub recovers: bool,
+    /// The end before this start cut off work on the history.
+    pub ended_early: bool,
     /// The history is closed for a moment, or for good.
     pub closed: bool,
     pub rescued: Option<recovery::Rescued>,
@@ -147,6 +150,24 @@ pub fn fill(window: &MainWindow, lang: &Lang, known: &Known, rows: &Rows) -> sta
     page
 }
 
+/// Comes behind `ENDED_EARLY` in the log, so that only one start says it.
+const SAID: &str = "The start after it has said so.";
+
+fn is_unsaid(log: &str) -> bool {
+    let is_about_it = |line: &&str| line.ends_with(ENDED_EARLY) || line.ends_with(SAID);
+    let last = log.lines().rfind(is_about_it);
+    last.is_some_and(|line| line.ends_with(ENDED_EARLY))
+}
+
+/// Whether the end before this start cut off work on the history. Only the first call after it says so.
+pub(crate) fn ended_early(data: &Path) -> bool {
+    let unsaid = fs::read_to_string(data.join(log::FILE)).is_ok_and(|log| is_unsaid(&log));
+    if unsaid {
+        log::note("history", SAID);
+    }
+    unsaid
+}
+
 /// The file and its log. SQLite has it open, so it is only looked at from outside.
 fn size_of(history: &Path) -> u64 {
     let mut log = history.as_os_str().to_owned();
@@ -215,6 +236,7 @@ impl Status {
             newer: None,
             checked: None,
             has_log: found.has_log,
+            ended_early: held.ended_early,
         }
     }
 
@@ -427,5 +449,25 @@ impl Page for Status {
             News::Hotkeys => {}
         }
         self.fill_in(view, window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_start_after_it_says_that_an_end_came_too_early() {
+        let early = format!("2026-12-26T06:00:00Z history: {ENDED_EARLY}\n");
+        let said = format!("2026-12-26T06:01:00Z history: {SAID}\n");
+        let other = "2026-12-26T06:01:00Z settings: read\n";
+        for (log, unsaid) in [
+            (String::new(), false),
+            (format!("{early}{other}"), true),
+            (format!("{early}{said}{other}"), false),
+            (format!("{early}{said}{early}"), true),
+        ] {
+            assert_eq!(is_unsaid(&log), unsaid, "{log}");
+        }
     }
 }

@@ -2138,6 +2138,7 @@ administrator = "Hoardling läuft als Administrator."
 login-rights = "Hoardling wurde beim Anmelden ohne Administratorrechte gestartet."
 declined = "Sie haben Hoardling keine Administratorrechte gegeben."
 removable = "Der Verlauf liegt auf einem Wechseldatenträger."
+ended-early = "Hoardling wurde beim letzten Mal beendet, während es noch am Verlauf arbeitete."
 
 [say.status.choice-todo]
 paused = "Was Sie kopieren, wird erst wieder gespeichert, wenn Sie die Aufzeichnung fortsetzen."
@@ -2145,6 +2146,7 @@ administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen,
 login-rights = "Um in Administratorfenster einzufügen, beenden Sie es und starten Sie es neu."
 declined = "Daher kann es nicht in Administratorfenster einfügen. Um das zu erlauben, beenden Sie es und starten Sie es neu."
 removable = "Beenden Sie Hoardling, bevor Sie ihn entfernen."
+ended-early = "Die letzten Kopien und Änderungen von damals können fehlen."
 
 [say.status.old]
 running = "Die Clips des alten Verlaufs werden in diesen kopiert. Sie können weiterarbeiten."

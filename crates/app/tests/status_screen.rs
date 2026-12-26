@@ -51,6 +51,7 @@ fn well() -> Known {
         elevated: false,
         elevation: None,
         prompt: None,
+        ended_early: false,
         removable: false,
         portable: false,
         history: Some(Ok((1204, 50_540_000))),
@@ -169,6 +170,7 @@ fn everything() -> Known {
         foreign_backups: true,
         elevation: Some(Elevation::NotAtLogin),
         prompt: Some(Prompt::Ended),
+        ended_early: true,
         removable: true,
         sync: true,
         sync_faults: vec![sync_view::Fault {

@@ -30,7 +30,7 @@ const MOST_UNSAVED: usize = 128 << 20;
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 const NOT_OPEN: &str = "the history is not open";
 /// For the log, since nobody can be told any more.
-pub(crate) const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
+pub const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
 
 /// Nobody but the worker has the history open while this runs. It gives the history to go on with,
 /// or none when that one has to stay closed. A panic in it ends the released Hoardling at once, and so

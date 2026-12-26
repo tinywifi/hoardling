@@ -1496,6 +1496,7 @@ administrator = "Hoardling runs as administrator."
 login-rights = "Hoardling started at login without administrator rights."
 declined = "You did not give Hoardling administrator rights."
 removable = "The history is on a removable drive."
+ended-early = "Hoardling ended the last time while it was still working on the history."
 
 [say.status.choice-todo]
 paused = "Nothing you copy is saved until you resume recording."
@@ -1503,6 +1504,7 @@ administrator = "To be safe it therefore makes no scheduled backups, does not sy
 login-rights = "To paste into administrator windows, quit it and start it again."
 declined = "So it cannot paste into administrator windows. To allow it, quit it and start it again."
 removable = "Quit Hoardling before you take the drive out."
+ended-early = "The last copies and changes from then may be missing."
 
 # The damaged history that was set aside, and its clips.
 [say.status.old]

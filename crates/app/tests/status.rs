@@ -6,7 +6,7 @@ use desk::*;
 use hoardling::health::{NotSaved, OpenFolder, Problem};
 use hoardling::settings::{Loaded, PatternRule, Settings};
 use hoardling::startup::LoginEntry;
-use hoardling::worker::Job;
+use hoardling::worker::{ENDED_EARLY, Job};
 use hoardling::{Commands, Condition, Frame, Screen};
 use hoardling_core::{Rescue, Store};
 use hoardling_sys::fake::Fake;
@@ -464,6 +464,20 @@ fn a_login_entry_that_could_not_be_written_is_said_with_the_reason() {
     app.click("Open the setting");
     app.arrived(Screen::Settings);
     assert_eq!(app.window().global::<Frame>().get_at(), "autostart");
+}
+
+#[test]
+fn an_end_that_cut_off_work_is_said_at_the_next_start() {
+    let app = app(Settings::default());
+    let line = format!("2026-12-26T06:00:00Z history: {ENDED_EARLY}\n");
+    fs::write(app.dir.path().join("log.txt"), line).unwrap();
+    app.view.on_start(None, None, SystemTime::now());
+    assert!(!app.view.is_open());
+    app.view.open();
+    let said = "The last copies and changes from then may be missing.";
+    assert!(app.notice().ends_with(said), "{}", app.notice());
+    app.see();
+    assert_eq!(app.points(), ["ended-early"]);
 }
 
 #[test]

@@ -69,6 +69,8 @@ pub struct Known {
     pub checked: Option<Checked>,
     /// The file is there. It is not before the first note.
     pub has_log: bool,
+    /// The end before this start cut off work on the history.
+    pub ended_early: bool,
 }
 
 /// What a button does. The app does it, and the words for it are here.
@@ -462,6 +464,9 @@ pub fn points(lang: &Lang, known: &Known) -> Vec<Point> {
         }
         points.push(point);
     }
+    if known.ended_early {
+        points.push(choice(lang, "ended-early"));
+    }
     if known.elevated {
         points.push(administrator(choice(lang, "administrator")));
     } else if known.prompt == Some(Prompt::Declined) {
@@ -738,6 +743,7 @@ mod tests {
             elevated: false,
             elevation: None,
             prompt: None,
+            ended_early: false,
             removable: false,
             portable: false,
             history: Some(Ok((1204, 50_540_000))),
@@ -828,6 +834,7 @@ mod tests {
             elevation: Some(Elevation::NotAtLogin),
             prompt: Some(Prompt::Ended),
             removable: true,
+            ended_early: true,
             sync: true,
             sync_faults: vec![sync_view::Fault {
                 id: "a1b2 unreached".into(),
@@ -893,6 +900,7 @@ mod tests {
             row("login-not-set", Some(Setting("autostart")), None),
             row("elevation-ended", Some(Setting("elevated-mode")), None),
             row("update-older", None, None),
+            row("ended-early", None, None),
             row("login-rights", None, None),
             row("removable", None, None),
         ];
@@ -1503,7 +1511,7 @@ mod tests {
         }
         assert_eq!(
             kinds(&known, "States: "),
-            ["login-rights", "removable", "sync"]
+            ["ended-early", "login-rights", "removable", "sync"]
         );
 
         assert_eq!(kinds(&well(), "Faults: "), ["none"]);
@@ -1634,7 +1642,7 @@ mod tests {
             }
             ids.sort();
             ids.dedup();
-            assert_eq!(ids.len(), 50, "{ids:?}");
+            assert_eq!(ids.len(), 51, "{ids:?}");
         }
     }
 

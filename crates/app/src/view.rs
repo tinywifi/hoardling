@@ -18,7 +18,7 @@ use crate::palette::{Applies, MOST_RECENT};
 use crate::preview::{Content, Preview};
 use crate::recording::Recording;
 use crate::screens::commands::Choice;
-use crate::screens::status::{Held, Status, recovery};
+use crate::screens::status::{Held, Status, ended_early, recovery};
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
@@ -431,6 +431,12 @@ impl View {
         old: Option<PathBuf>,
         began: SystemTime,
     ) {
+        if ended_early(&self.dir) {
+            self.held.borrow_mut().ended_early = true;
+            let lang = self.lang();
+            let part = |key: &str| lang.say(&format!("status.{key}.ended-early"), &[]);
+            self.tell(&format!("{} {}", part("choice"), part("choice-todo")));
+        }
         if let Some(folder) = &folder {
             self.tell(&told(folder));
         }
