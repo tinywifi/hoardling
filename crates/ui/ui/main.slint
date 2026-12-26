@@ -928,6 +928,8 @@ export component MainWindow inherits Window {
     in property <string> notice;
     // The rows are still being looked up, so an empty list means nothing yet.
     in property <bool> loading;
+    // Why an empty list without a search is empty, where "Nothing copied yet" would not be true.
+    in property <string> empty-text;
     // What the footer shows while there is no notice, the most important first. Without room for all
     // of them, the last ones are left out.
     in property <[KeyHint]> keys;
@@ -980,7 +982,7 @@ export component MainWindow inherits Window {
     property <string> kept-news;
     property <string> news: !root.status.is-empty ? root.status : root.has-selection ? root.label-of(root.rows[root.selected]) : root.nothing;
     // What stands in for the list while it is empty. A notice may say that the search itself is wrong.
-    property <string> nothing: root.rows.length > 0 || root.loading ? "" : root.query.is-empty ? @tr("Nothing copied yet") : root.notice.is-empty ? @tr("No matches") : "";
+    property <string> nothing: root.rows.length > 0 || root.loading ? "" : root.query.is-empty ? (root.empty-text.is-empty ? @tr("Nothing copied yet") : root.empty-text) : root.notice.is-empty ? @tr("No matches") : "";
 
     title: "Hoardling";
     preferred-width: 720px;
