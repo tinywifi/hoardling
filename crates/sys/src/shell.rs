@@ -90,6 +90,8 @@ pub struct Shell {
     hotkeys: Rc<RefCell<BTreeMap<u32, Key>>>,
     tray: TrayIcon,
     pause_item: CheckMenuItem,
+    open_item: MenuItem,
+    quit_item: MenuItem,
     _claim: Claim,
 }
 
@@ -131,6 +133,8 @@ impl Shell {
             hotkeys,
             tray,
             pause_item,
+            open_item: open,
+            quit_item: quit,
             _claim: claim,
         })
     }
@@ -140,6 +144,13 @@ impl Shell {
     pub fn set_paused(&self, on: bool) -> Result<(), Error> {
         self.pause_item.set_checked(on);
         self.draw_icon(on)
+    }
+
+    /// The three entries of the menu in the tray, which are in English until this is called.
+    pub fn set_words(&self, [open, pause, quit]: [&str; 3]) {
+        self.open_item.set_text(open);
+        self.pause_item.set_text(pause);
+        self.quit_item.set_text(quit);
     }
 
     fn draw_icon(&self, paused: bool) -> Result<(), Error> {

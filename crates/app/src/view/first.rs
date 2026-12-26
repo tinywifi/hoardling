@@ -239,7 +239,7 @@ impl Page for Setup {
     fn leave(&self, v: &Rc<View>, w: &MainWindow) {
         self.hide(v, w);
         if self.first.get() {
-            dress(w, &v.settings());
+            v.theme_fault(dress(w, &v.settings(), &v.lang()));
         }
     }
     fn show(self: Rc<Self>, v: &Rc<View>, w: &MainWindow, _: &str) {
@@ -458,7 +458,7 @@ impl Setup {
         let settings = self.draft.borrow();
         let s = w.global::<Start>();
         if self.first.get() {
-            dress(w, &settings);
+            v.theme_fault(dress(w, &settings, &v.lang()));
         }
         let t = w.global::<Theme>();
         let index = LOOKS.iter().position(|&l| l == settings.look).unwrap();
@@ -546,7 +546,7 @@ fn picture(settings: &Settings, lang: &Lang, scale: f32) -> Result<Image, slint:
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     let buffer = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let w = MainWindow::new_with_existing_window(&buffer)?;
-    dress(&w, settings);
+    dress(&w, settings, lang);
     buffer.set_size(size(settings.look, scale));
     let clips = w.global::<Clips>();
     clips.on_wrap_code(crate::cues::wrap_code);

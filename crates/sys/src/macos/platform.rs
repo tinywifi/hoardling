@@ -102,6 +102,10 @@ impl Platform for Mac {
         Ok(())
     }
 
+    fn set_tray_words(&self, words: [&str; 3]) {
+        self.shell.set_words(words);
+    }
+
     fn set_autostart(&self, on: bool) -> Result<(), Error> {
         autostart::set(on)
     }

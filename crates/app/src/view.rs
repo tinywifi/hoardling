@@ -49,7 +49,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{io, mem};
 
 /// The hotkeys that open and close the window.
@@ -171,7 +171,9 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
         return None;
     };
     window.set_loading(true);
-    window.set_notice(sentence(why).into());
+    let lang = Lang::new("system", &ui_languages());
+    let _ = slint::select_bundled_translation(lang.code());
+    window.set_notice(lang.english(&sentence(why)).as_ref().into());
     let on_escape = quit.clone();
     window.on_key(move |text, _, _| {
         if matches!(self.shown(), Screen::Start | Screen::Look) {
@@ -224,6 +226,10 @@ pub struct View {
     /// It stays for a while after it was closed.
     window: RefCell<Option<MainWindow>>,
     put_away: Timer,
+    theme_timer: Timer,
+    theme_stamp: Cell<Option<(SystemTime, u64)>>,
+    /// What was told about the colour file and is still so.
+    theme_fault: RefCell<Option<String>>,
     size: Cell<Option<PhysicalSize>>,
     /// The window is open and another app has the focus.
     behind: Cell<bool>,
@@ -365,6 +371,9 @@ impl View {
             front: RefCell::default(),
             window: RefCell::default(),
             put_away: Timer::default(),
+            theme_timer: Timer::default(),
+            theme_stamp: Cell::default(),
+            theme_fault: RefCell::default(),
             size: Cell::default(),
             behind: Cell::default(),
             page: RefCell::default(),
@@ -483,6 +492,7 @@ impl View {
         }
         if settings.language != old.language {
             self.lang.replace(language(&settings));
+            self.name_the_tray();
         }
         self.gate
             .control_on
@@ -501,13 +511,14 @@ impl View {
                 LoginEntry::Current
             }));
         }
+        let mut fault = None;
         if let Some(window) = &*self.window.borrow() {
             let look = window.global::<Theme>().get_look();
             if settings.look != old.look {
                 shape::fold(window);
                 window.global::<Clips>().invoke_forget();
             }
-            dress(window, &settings);
+            fault = Some(dress(window, &settings, &self.lang()));
             if settings.look != old.look {
                 shape::change_look(window, look);
             }
@@ -524,6 +535,10 @@ impl View {
         }
         self.send(Job::Settings(Box::new(settings)));
         self.follow(News::Settings);
+        if let Some(fault) = fault {
+            self.theme_fault(fault);
+            self.follow_theme();
+        }
         saved.is_ok()
     }
 
@@ -628,13 +643,12 @@ impl View {
     /// Asks the system to tell when the session ends and when the computer wakes up. Belongs to the main thread, and nothing is
     /// told any more once the view is gone.
     pub fn watch_the_session(self: &Rc<Self>) {
+        self.name_the_tray();
         let weak = Rc::downgrade(self);
         let changed = move |_| {
             if let Some(view) = weak.upgrade() {
                 (view.post)(Box::new(|view| {
-                    if let Some(window) = &*view.window.borrow() {
-                        crate::themes::apply(window, &view.loaded.borrow().settings);
-                    }
+                    view.colour_again();
                 }));
             }
         };
@@ -814,6 +828,7 @@ impl View {
                 window.set_notice(self.notice.take().into());
             }
             let _ = window.show();
+            self.follow_theme();
             self.platform.come_forward();
             self.behind.set(false);
         }
@@ -821,7 +836,8 @@ impl View {
 
     fn build(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
         let window = MainWindow::new()?;
-        dress(&window, &self.loaded.borrow().settings);
+        let fault = dress(&window, &self.settings(), &self.lang());
+        self.theme_fault(fault);
         // Without an answer a preview of code stays empty.
         window.global::<Clips>().on_wrap_code(cues::wrap_code);
         window.global::<Clips>().on_backwards(shape::backwards);
@@ -1392,6 +1408,8 @@ impl View {
 
     /// Says one sentence in the footer, now or when the window opens the next time.
     pub fn tell(&self, text: &str) {
+        let lang = self.lang();
+        let text = &*lang.english(text);
         match self.window() {
             Some(window) if self.is_held(&window) => {
                 let text = text.to_string();
@@ -1413,6 +1431,8 @@ impl View {
 
     /// For something that was told and is not so any more.
     fn take_back(&self, text: &str) {
+        let lang = self.lang();
+        let text = &*lang.english(text);
         let without = |said: &str| {
             let left = said.replace(text, "");
             left.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -1985,9 +2005,11 @@ impl View {
         self.show_numbers(&window, &mut listing, searched);
         window.set_loading(false);
         // Any other sentence is about something the person did since, so it stays.
+        let lang = self.lang();
+        let short = lang.english(CUT_SHORT);
         match (cut_short, window.get_notice().as_str()) {
-            (true, "") => window.set_notice(CUT_SHORT.into()),
-            (false, CUT_SHORT) => window.set_notice("".into()),
+            (true, "") => window.set_notice(short.as_ref().into()),
+            (false, said) if said == short => window.set_notice("".into()),
             _ => {}
         }
         match self.rows().filter(|_| !searched) {
@@ -2296,14 +2318,17 @@ fn settling_time() -> Duration {
     SETTLING.max(double_click_time())
 }
 
-/// What the window shows of the settings whatever is in it.
-fn dress(window: &MainWindow, settings: &Settings) {
+/// What the window shows of the settings whatever is in it. Gives the sentence about a colour file
+/// that cannot be used.
+fn dress(window: &MainWindow, settings: &Settings, lang: &Lang) -> Option<String> {
+    // The words that stand in the .slint files follow at once.
+    let _ = slint::select_bundled_translation(lang.code());
     window.global::<Theme>().set_wanted(match settings.theme {
         settings::Theme::System => ColorScheme::Unknown,
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
-    crate::themes::apply(window, settings);
+    let fault = crate::themes::apply(window, settings, lang);
     window
         .global::<crate::Sheet>()
         .set_slips(settings.paper_slips);
@@ -2316,6 +2341,7 @@ fn dress(window: &MainWindow, settings: &Settings) {
     describe.set_pause(pause.try_into().unwrap_or(i64::MAX));
     window.set_settings(cues::key_hint("settings", "", &settings.keys));
     window.set_row_keys(cues::row_keys(&settings.keys));
+    fault
 }
 
 /// Such as "12 of 140" for a search, or "1,000+ of 14,000" when there are more than it shows.
@@ -2634,3 +2660,4 @@ mod tests {
 }
 
 pub(crate) mod first;
+mod theme;

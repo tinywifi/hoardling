@@ -1,3 +1,4 @@
+use crate::lang::Lang;
 use crate::settings::{Look, Settings};
 use crate::{FileColours, LookName, MainWindow};
 use slint::{Color, ComponentHandle};
@@ -437,7 +438,8 @@ fn network_path(path: &str) -> bool {
     matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
-pub fn apply(window: &MainWindow, settings: &Settings) {
+/// Gives the sentence about a colour file that is not used although one is named.
+pub fn apply(window: &MainWindow, settings: &Settings, lang: &Lang) -> Option<String> {
     let t = window.global::<crate::Theme>();
     t.set_look(look_name(settings.look));
     let system = hoardling_sys::contrast::read();
@@ -463,18 +465,17 @@ pub fn apply(window: &MainWindow, settings: &Settings) {
             t.set_highlight_ink(rgb(c.highlight_text));
             t.set_ring(rgb(c.window_text));
         }
-        return;
+        return None;
     }
-    let Some(path) = settings.theme_file.as_deref().filter(|p| !p.is_empty()) else {
-        return;
-    };
+    let path = settings.theme_file.as_deref().filter(|p| !p.is_empty())?;
     if network_path(path) {
-        let lang =
-            crate::lang::Lang::new(&settings.language, &hoardling_sys::language::ui_languages());
-        window.set_notice(lang.say("settings.network-theme", &[]).into());
-        return;
+        return Some(lang.say("settings.network-theme", &[]));
     }
     match load(|limit| {
+        // Opening a pipe would wait for somebody to write into it.
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
             .take(limit)
@@ -489,9 +490,19 @@ pub fn apply(window: &MainWindow, settings: &Settings) {
                 ..Default::default()
             });
             t.set_file(theme.colours(t.get_native_danger()));
+            None
         }
-        Err(why) => window.set_notice(why.into()),
+        Err(why) => Some(lang.english(&why).into_owned()),
     }
+}
+
+/// What tells that the colour file is another one than before. `None` if there is none to read.
+pub(crate) fn stamp(path: &str) -> Option<(std::time::SystemTime, u64)> {
+    if path.is_empty() || network_path(path) {
+        return None;
+    }
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.modified().ok()?, file.len()))
 }
 
 pub(crate) fn look_name(look: Look) -> LookName {
