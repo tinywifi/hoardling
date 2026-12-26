@@ -1080,7 +1080,11 @@ impl View {
     pub(crate) fn done_with(self: &Rc<Self>, page: &Rc<impl Page>) {
         let same = |open: Rc<dyn Page>| std::ptr::addr_eq(Rc::as_ptr(&open), Rc::as_ptr(page));
         if self.page().is_some_and(same) && self.going.borrow().is_none() {
+            let Some(window) = self.window() else { return };
+            // The way back takes away what was said before it.
+            let told = window.get_notice();
             self.go_back();
+            window.set_notice(told);
         }
     }
 

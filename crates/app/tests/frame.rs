@@ -14,7 +14,8 @@ use hoardling::settings::Settings;
 use hoardling::view::View;
 use hoardling::worker::Job;
 use hoardling::{
-    Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine, SettingRow,
+    Commands, Frame, KeyHint, KeyList, MainWindow, PickRow, Screen, SettingKind, SettingLine,
+    SettingRow,
 };
 use hoardling::{SettingsSection, help::Control};
 use hoardling_core::{ClipId, Store};
@@ -23,6 +24,7 @@ use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
+use std::fs;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -53,6 +55,11 @@ const SEARCHED: [Screen; 5] = [
     Screen::Settings,
     Screen::Keys,
 ];
+
+/// The rows of a question.
+fn yes(_: &str) -> Vec<PickRow> {
+    vec![answer("yes", "Yes", "")]
+}
 
 /// Until a second Enter or click counts again.
 fn pause() {
@@ -1088,7 +1095,37 @@ fn a_question_takes_one_answer_and_stays_after_a_refusal() {
     app.press(Key::Return);
     app.arrived(Screen::Clips);
     assert_eq!(*answers.borrow(), ["yes", "yes"]);
+    assert_eq!(app.window().get_notice(), "");
     assert_eq!(app.pastes(), 0);
+}
+
+#[test]
+fn what_an_answer_tells_is_still_there_once_the_question_is_gone() {
+    for from in [Screen::Clips, Screen::Rules] {
+        let app = App::open_with(&["one"]);
+        if from != Screen::Clips {
+            app.go(from);
+        }
+        app.view.choose("Skip this app?", yes, |view, _, _| {
+            let settings = Settings {
+                skip_apps: vec!["Vault".into()],
+                ..view.settings()
+            };
+            view.change_settings(settings);
+            Ok(())
+        });
+        app.arrived(Screen::Commands);
+        // A file is in the place of the folder, so nothing can be saved.
+        fs::remove_dir_all(app.dir.path()).unwrap();
+        fs::write(app.dir.path(), "").unwrap();
+        pause();
+        app.press(Key::Return);
+        app.arrived(from);
+        app.wait();
+        let notice = app.window().get_notice();
+        fs::remove_file(app.dir.path()).unwrap();
+        assert!(notice.contains("could not be saved"), "{from:?}: {notice}");
+    }
 }
 
 // Both are in the place of the command list, with the same callback.
