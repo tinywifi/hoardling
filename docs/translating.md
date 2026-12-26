@@ -2,10 +2,11 @@
 
 ## What can be translated today
 
-The names and descriptions of the commands and settings, and what the screens and notices say.
-A few sentences are still in English until the screen that shows them is finished. The log,
-the answers of the command line, and what the system or another program reports stay as they
-are. The translations have not been checked by native speakers.
+The names and descriptions of the commands and settings, the windows, the menu in the tray and
+the notices. A new language shows at once. Some reasons for a failure are still in English, among
+them those of sync, scripts, outside programs and a key combination that cannot be read. So is
+whatever stops Hoardling before it has read the settings. The log, the answers of the command
+line, and what the system or another program reports stay as they are. The translations have not been checked by native speakers.
 
 ## For translators
 
@@ -42,6 +43,8 @@ In the file:
   setting.
 - Where a note names a setting in quotes, use the name you gave that setting.
 - Write a backslash as `\\` and a double quote as `\"`.
+- `[english]`, at the end, has the English words before the `=` and yours after it. Where `{}`
+  stands, Hoardling puts a value. Keep each `{}`, and keep their order.
 - Some headings, such as `[say.clips]`, hold one line for each plural form: `one` for one clip
   and `other` for several. If your language has more forms, say so in the issue.
 
@@ -65,12 +68,17 @@ In the file:
 
     cargo test -p hoardling --lib lang:: -- --nocapture
 
-It fails for a key that nothing uses, a value that is not text in quotes, a lost or misspelt
-name in braces and a file that is not valid. It lists missing texts without failing, in the
+It fails for a missing text, a key that nothing uses, a value that is not text in quotes, a lost
+or misspelt name in braces and a file that is not valid. It lists missing texts in the
 form the file uses, with the English text. Put them at the end of the file. If a heading in
 square brackets is already in the file, put the lines under that one, because a heading may
 stand only once. Replace the English before you save, because the check would count it as
 translated.
+
+Words that a window file marks with `@tr` go into `[english]`; `tests/german.rs` fails for one
+that German lacks. The build turns this table into the catalogues that Slint reads. An English
+sentence that arises in Rust where no language is known is translated when it is told, if
+`[english]` has it word for word.
 
 A key in `[say]` must not end in `.one` or `.other` unless it is a plural form. `say.part.other`
 is the one exception.
@@ -79,10 +87,6 @@ is the one exception.
 
 The check does not notice that an English text changed after it was translated.
 
-1. List the changes, and update the translations of what changed:
+List the changes, and update the translations of what changed:
 
-        git diff <last release> -- crates/app/src/help.rs crates/app/lang/en.toml
-
-2. Make missing texts fail too:
-
-        HOARDLING_LANG_COMPLETE=1 cargo test -p hoardling --lib lang::
+    git diff <last release> -- crates/app/src/help.rs crates/app/lang/en.toml
