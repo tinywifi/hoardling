@@ -2890,7 +2890,7 @@ mod tests {
         };
         assert_eq!(ids("").len(), items(&list).count());
         assert_eq!(ids("  ROW   height "), ["row-height"]);
-        assert_eq!(ids("caret pointer"), ["open-at"]);
+        assert_eq!(ids("cursor pointer"), ["open-at"]);
         assert!(ids("privacy").contains(&"hide-text"));
         assert!(ids("clean up copies").contains(&"clean-links"));
         assert_eq!(ids("dárk"), ids("dark"));

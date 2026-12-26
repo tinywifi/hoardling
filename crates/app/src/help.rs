@@ -319,7 +319,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Privacy, "change-password", "Change the password", "Sets a new password. Anyone who has the old password and an earlier copy of Hoardling's files can still open the history."),
     setting(Area::Window, "hotkey", "Hotkey for the window", "Opens Hoardling from any app.", Control::Key),
     setting(Area::Window, "hotkey-again", "Pressing the hotkey again", "Closes the window, or moves to the next clip if you choose that. Then adding Shift moves back, unless the hotkey already has Shift in it.", Control::Choice(HotkeyAgain::NAMES)),
-    setting(Area::Window, "open-at", "Where the window opens", "At the text caret, at the pointer, in the middle of the screen, or where it was last. If an app does not report its caret, the pointer is used.", Control::Choice(OpenAt::NAMES)),
+    setting(Area::Window, "open-at", "Where the window opens", "Next to the text cursor, at the mouse pointer, in the middle of the screen, or where it was last. If an app does not report its text cursor, the mouse pointer is used.", Control::Choice(OpenAt::NAMES)),
     setting(Area::Window, "open-on", "What is selected first", "Starts on the newest clip, or on the clip or group you used last.", Control::Choice(OpenOn::NAMES)),
     command(Area::Window, "reset-place", "Reset window size and place", "Puts the window back in the middle of this screen at its normal size."),
     setting(Area::Window, "stay-open", "Stay open", "Keeps the window open after a paste and when you click elsewhere. Esc still closes it.", Control::Switch).not_measured(),
