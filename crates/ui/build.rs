@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::{env, error::Error, fs, process};
+use std::time::SystemTime;
+use std::{env, error::Error, fs, io, process};
 
 /// Where the translations are, one file for each language, as for the rest of the program.
 const LANGUAGES: &str = "../app/lang";
@@ -50,9 +51,29 @@ fn write_catalogues(folder: &Path) -> Result<(), Box<dyn Error>> {
         }
         let into = folder.join(code).join("LC_MESSAGES");
         fs::create_dir_all(&into)?;
-        fs::write(into.join("hoardling-ui.po"), catalogue)?;
+        let catalogue_file = into.join("hoardling-ui.po");
+        fs::write(&catalogue_file, catalogue)?;
+        // Slint tells Cargo to watch these. If they were newer than this build, Cargo would build the
+        // window again every time.
+        let made = fs::metadata(&path)?.modified()?;
+        for written in catalogue_file.ancestors().take(4) {
+            set_modified(written, made)?;
+        }
     }
     Ok(())
+}
+
+fn set_modified(path: &Path, to: SystemTime) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // Without it no folder can be opened.
+        options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options.open(path)?.set_modified(to)
 }
 
 fn quoted(text: &str) -> String {
