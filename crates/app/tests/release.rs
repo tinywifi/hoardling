@@ -313,6 +313,45 @@ fn a_hidden_window_lets_go_of_what_it_showed() {
     assert!(after < before + 50_000, "{before} bytes, then {after}");
 }
 
+#[test]
+fn hiding_frees_the_scaled_image() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    let clips = window.global::<Clips>();
+    let show = |image: &SharedPixelBuffer<Rgb8Pixel>| {
+        window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default()])));
+        clips.set_away(false);
+        clips.set_previewing(true);
+        window.set_preview(PreviewData {
+            kind: PreviewKind::Image,
+            image: Image::from_rgb8(image.clone()),
+            ..Default::default()
+        });
+        clips.set_zoom(4);
+        window.show().unwrap();
+        screen.draw();
+        window.invoke_run("scroll-down".into());
+        screen.draw();
+    };
+    for look in LOOKS {
+        window.global::<Theme>().set_look(look);
+        let pixels = || SharedPixelBuffer::new(1600, 1000);
+        // As above, the check has to see that it is held.
+        let mut image = pixels();
+        show(&image);
+        assert!(!is_free(&mut image), "{look:?}");
+
+        let mut image = pixels();
+        show(&image);
+        window.hide().unwrap();
+        clips.invoke_forget();
+        window.set_rows(ModelRc::default());
+        window.set_preview(PreviewData::default());
+        update_timers_and_animations();
+        assert!(is_free(&mut image), "{look:?}: it is still held");
+    }
+}
+
 /// Asks for every word, as a screen reader does.
 fn read_aloud(window: &MainWindow) {
     for element in ElementQuery::from_root(window).find_all() {

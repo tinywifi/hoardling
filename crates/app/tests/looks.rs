@@ -2,11 +2,12 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, settle};
+use desk::{App, HOTKEY, capture, settle, source};
 use hoardling::settings::{Look, Settings};
 use hoardling::shape::{self, Side};
 use hoardling::{ClipRow, Clips, KeyHint, KeysGoTo, Place, PreviewKind, Theme};
-use hoardling_core::Store;
+use hoardling_core::{Format, Store};
+use hoardling_sys::Event;
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
 };
@@ -734,5 +735,81 @@ fn text_in_a_fixed_width_font_is_still_called_text() {
             let count = ElementHandle::find_by_accessible_label(&window, word).count();
             assert_eq!(count > 0, word == name, "{word} for {shown}");
         }
+    }
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels = vec![200; (width * height) as usize];
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    out
+}
+
+#[test]
+fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
+    let data = png(3000, 2000);
+    for look in Look::ALL {
+        let app = open(look, &["one"]);
+        let mut clip = capture("");
+        clip.formats = vec![Format {
+            name: "image/png".into(),
+            data: data.clone(),
+        }];
+        app.fake.copy(clip, vec![source("paint.exe")]);
+        app.view.on_event(Event::ClipboardChanged);
+        app.until("the image is listed", |app| app.lines().len() == 2);
+        app.select(0);
+        let window = app.window();
+        let clips = window.global::<Clips>();
+        let zoom = || {
+            assert!(app.view.run("image-zoom", false));
+            settle();
+        };
+        if WITH_LARGE_PREVIEW.contains(&look) {
+            zoom();
+            assert!(clips.get_previewing(), "{look:?}: it opens first");
+        }
+        let wide = |app: &App| app.window().get_preview().image.size().width;
+        let shown = || {
+            let mut found = ElementHandle::find_by_accessible_label(&window, "Copied image");
+            let picture = found.next().expect("the image");
+            (picture.size(), picture.absolute_position())
+        };
+        app.until("the image", |app| wide(app) > 0);
+        settle();
+        let (pixels, (small, place)) = (wide(&app), shown());
+        assert!(small.width >= 200.0, "{look:?}: {small:?}");
+        for times in [2, 4] {
+            zoom();
+            app.until("a sharper copy", |app| wide(app) + 4 > pixels * times);
+            let (size, at) = shown();
+            let expected = small.width * times as f32;
+            assert!((size.width - expected).abs() < 4.0, "{look:?}: {size:?}");
+            assert!(at.x < place.x - 50.0, "{look:?}: its middle stays");
+        }
+        let before = shown().1.y;
+        assert!(app.view.run("scroll-page-down", false));
+        settle();
+        assert!(shown().1.y < before - 20.0, "{look:?}");
+
+        zoom();
+        assert_eq!(shown(), (small, place), "{look:?}");
+        zoom();
+        app.select(1);
+        assert_eq!(clips.get_zoom(), 1, "{look:?}: another clip");
+        assert!(!app.view.run("image-zoom", false), "{look:?}: a text");
+
+        app.select(0);
+        zoom();
+        app.view.close();
+        settle();
+        assert_eq!(
+            (clips.get_zoom(), window.get_preview().image.size().width),
+            (1, 0)
+        );
     }
 }

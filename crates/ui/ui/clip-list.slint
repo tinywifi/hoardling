@@ -233,6 +233,7 @@ export component ClipPreview inherits Preview {
     in property <bool> scrolls: true;
 
     data: Clips.preview;
+    zoom: Clips.zoom;
     wrap-code(text, matches, columns) => {
         let wrapped = Clips.wrap-code(text, matches, columns);
         // A frame without the app has nobody who breaks lines.

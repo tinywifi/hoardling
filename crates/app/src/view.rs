@@ -90,6 +90,9 @@ const OBEY_WAIT: Duration = Duration::from_secs(5);
 /// would break off after every key.
 const SAY_MATCHES: Duration = Duration::from_millis(500);
 
+/// Of an image that is larger than its room, in pixels. Its copy takes 64 MB at most then.
+const LONGEST_SIDE: u32 = 4096;
+
 /// At least so long a second Enter or click can still be meant for what stood there before.
 const SETTLING: Duration = Duration::from_millis(500);
 
@@ -2238,8 +2241,12 @@ impl View {
             let row = rows.get(selected(&window))?;
             Some((row.id, row.used_at, search))
         });
-        if wanted == self.previewed.replace(wanted) {
+        let before = self.previewed.replace(wanted);
+        if wanted == before {
             return;
+        }
+        if wanted.map(|(id, ..)| id) != before.map(|(id, ..)| id) {
+            window.global::<Clips>().set_zoom(1);
         }
         match wanted {
             Some((id, ..)) => self.look_up(&window, id),
@@ -2248,10 +2255,14 @@ impl View {
     }
 
     fn look_up(&self, window: &MainWindow, id: ClipId) {
-        let room = (window.get_preview_width(), window.get_preview_height());
+        let zoom = window.global::<Clips>().get_zoom() as u32;
+        let side = |room: f32| (room as u32 * zoom).min(LONGEST_SIDE.max(room as u32));
         self.send(Job::Preview {
             id,
-            room: (room.0 as u32, room.1 as u32),
+            room: (
+                side(window.get_preview_width()),
+                side(window.get_preview_height()),
+            ),
             sought: self.rows().and_then(|rows| rows.sought()),
         });
     }
@@ -2266,6 +2277,25 @@ impl View {
         let shown = self.previewed.get().and_then(|(id, ..)| self.row(id));
         if let Some(row) = shown.filter(|row| row.kind == Kind::Image) {
             self.look_up(&window, row.id);
+        }
+    }
+
+    /// The image in the preview becomes larger, and in the end as small as it was. In a look that shows
+    /// none it opens first.
+    pub(crate) fn zoom(&self) {
+        let Some(window) = self.window() else { return };
+        let clips = window.global::<Clips>();
+        if !clips.get_wants_preview() {
+            shape::run(&window, "preview");
+            return;
+        }
+        clips.set_zoom(match clips.get_zoom() {
+            1 => 2,
+            2 => 4,
+            _ => 1,
+        });
+        if let Some((id, ..)) = self.previewed.get() {
+            self.look_up(&window, id);
         }
     }
 

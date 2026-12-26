@@ -164,6 +164,8 @@ export global Clips {
     changed question => { root.answer = root.question ? 0 : -1; }
     // The large preview was asked for, in the looks that have none beside the list.
     in-out property <bool> previewing;
+    // How much larger than its room an image in the preview is.
+    in-out property <int> zoom: 1;
     // It stands beside the menu, so the rows stay in sight.
     in-out property <bool> preview-beside;
     // It takes the place of the rows.
@@ -304,6 +306,7 @@ export global Clips {
     public function forget() {
         root.away = true;
         root.previewing = false;
+        root.zoom = 1;
         if root.question {
             root.answered(0);
             root.question = false;
@@ -683,6 +686,8 @@ export component Preview inherits Rectangle {
     property <bool> on-sheet: ground == Theme.surface && ink == Theme.text;
     property <color> quiet: on-sheet ? Theme.quiet : ink;
     in property <bool> body-only;
+    // For an image, which can be moved then.
+    in property <int> zoom: 1;
     in property <length> reading-size: Theme.body;
     // Zero keeps the font’s normal proportional spacing.
     in property <length> leading;
@@ -707,7 +712,8 @@ export component Preview inherits Rectangle {
     // Slint works a value out when somebody asks for it, and nobody asks a hidden window. Everything
     // that takes a text or an image from `data` has a `changed`, or it would hold on to the last one.
     changed data => {
-        if root.data.kind != PreviewKind.files {
+        // A sharper copy of the same image leaves it where a person has moved it.
+        if root.data.kind != PreviewKind.files && root.zoom == 1 {
             root.start-at(root.data.matches.length > 0 ? root.first-match : 0px);
         }
     }
@@ -856,25 +862,69 @@ export component Preview inherits Rectangle {
         }
 
         if root.data.kind == PreviewKind.image: Rectangle {
-            x: 0;
-            y: 0;
-            width: picture.width + 2 * root.edge;
-            height: picture.height + 2 * root.edge;
-            // A white screenshot would have no end on a light window.
-            border-width: root.edge;
-            border-color: root.on-sheet ? Theme.line : root.ink;
+            pan := Flickable {
+                // What is in the middle stays there.
+                property <int> zoom: root.zoom;
+                property <int> before: 1;
+                init => {
+                    self.before = self.zoom;
+                    root.content-height = self.content-height;
+                }
+                changed zoom => {
+                    let by = self.zoom / self.before;
+                    self.before = self.zoom;
+                    self.content-x = self.zoomed(self.content-x, self.width, self.content-width, by);
+                    root.content-height = self.content-height;
+                    root.content-y = self.zoomed(root.content-y, self.height, self.content-height, by);
+                }
+                changed content-height => { root.content-height = self.content-height; }
 
-            picture := Image {
-                // Slint takes the nearest pixel when it shrinks an image, so one that fits is sharpest.
-                property <float> fit: min(1, root.image-width / (self.source.width * 1phx), root.image-height / (self.source.height * 1phx));
-                x: root.edge;
-                y: root.edge;
-                source: root.data.image;
-                width: self.source.width * 1phx * self.fit;
-                height: self.source.height * 1phx * self.fit;
-                accessible-role: image;
-                accessible-label: @tr("Copied image");
-                changed source => { }
+                pure function zoomed(offset: length, room: length, length: length, by: float) -> length {
+                    let middle = (min(room, length / by) / 2 - offset) * by;
+                    return (min(room, length) / 2 - middle).clamp(min(0px, room - length), 0px);
+                }
+
+                x: 0;
+                y: 0;
+                width: root.measure;
+                height: parent.height;
+                mouse-drag-pan-enabled: root.zoom > 1;
+                content-y <=> root.content-y;
+                content-width: frame.width;
+                content-height: frame.height;
+
+                frame := Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: picture.width + 2 * root.edge;
+                    height: picture.height + 2 * root.edge;
+                    // A white screenshot would have no end on a light window.
+                    border-width: root.edge;
+                    border-color: root.on-sheet ? Theme.line : root.ink;
+
+                    picture := Image {
+                        // Slint takes the nearest pixel when it shrinks an image, so one that fits is sharpest.
+                        property <float> fit: min(1, root.image-width / (self.source.width * 1phx), root.image-height / (self.source.height * 1phx));
+                        x: root.edge;
+                        y: root.edge;
+                        source: root.data.image;
+                        width: self.source.width * 1phx * self.fit * root.zoom;
+                        height: self.source.height * 1phx * self.fit * root.zoom;
+                        accessible-role: image;
+                        accessible-label: @tr("Copied image");
+                        changed source => { }
+                    }
+                }
+            }
+
+            ScrollMark {
+                ink: root.on-sheet ? Theme.mark : root.ink;
+                hover-ink: root.quiet;
+                y: 0;
+                height: parent.height - Theme.gap;
+                view: pan.height;
+                content: pan.content-height;
+                offset <=> root.content-y;
             }
         }
 
@@ -955,7 +1005,7 @@ export component Preview inherits Rectangle {
         }
 
         // No line is above it that a cut row of letters could end at.
-        if root.content-y < -1px: above := Rectangle {
+        if root.content-y < -1px && root.data.kind != PreviewKind.image: above := Rectangle {
             x: 0;
             y: 0;
             width: root.measure;

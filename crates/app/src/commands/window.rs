@@ -3,6 +3,7 @@ use crate::Screen;
 use crate::palette::Applies;
 use crate::screens::commands::Commands;
 use crate::view::View;
+use hoardling_core::Kind;
 use std::rc::Rc;
 
 pub(super) const COMMANDS: &[Command] = &[
@@ -42,6 +43,11 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| view.reset_place(),
     },
     Command {
+        id: "image-zoom",
+        applies: one_image,
+        run: |view, _| view.zoom(),
+    },
+    Command {
         id: "quit",
         applies: always,
         run: |view, _| view.quit(),
@@ -59,6 +65,13 @@ fn not_in_the_list(view: &View, _: &Here) -> Applies {
 fn one_clip(_: &View, here: &Here) -> Applies {
     match here.clips[..] {
         [_] => Applies::Yes,
+        _ => Applies::No,
+    }
+}
+
+fn one_image(_: &View, here: &Here) -> Applies {
+    match &here.clips[..] {
+        [row] if row.kind == Kind::Image => Applies::Yes,
         _ => Applies::No,
     }
 }
