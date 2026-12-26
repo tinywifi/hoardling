@@ -569,6 +569,10 @@ fn another_look_in_the_settings_gets_its_own_size() {
     assert_eq!(change(Look::Glide), (700, 600));
     assert_eq!(change(Look::Inset), (700, 600));
     assert_eq!(app.lines().len(), 2);
+    for look in Look::ALL {
+        change(look);
+        app.until("the rows", |app| app.rows().len() == 2);
+    }
 }
 
 #[test]

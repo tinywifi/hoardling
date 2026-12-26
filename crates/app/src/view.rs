@@ -507,7 +507,9 @@ impl View {
             }
             if settings.look != old.look {
                 shape::fold(window);
-                window.global::<Clips>().invoke_forget();
+                let clips = window.global::<Clips>();
+                clips.invoke_forget();
+                clips.set_away(!self.is_open());
             }
             dress(window, &settings, &self.lang());
             if settings.look != old.look {
