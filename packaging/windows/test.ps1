@@ -13,6 +13,7 @@ $work = "$PWD\target\packaging\test"
 $app = "$env:LOCALAPPDATA\Programs\Hoardling"
 $exe = "$app\hoardling.exe"
 $data = "$env:APPDATA\Hoardling"
+$editing = "$env:USERPROFILE\.hoardling"
 $menu = "$([Environment]::GetFolderPath('Programs'))\Hoardling.lnk"
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
@@ -21,7 +22,7 @@ $entries = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 foreach ($key in $run, $approved) {
     if (-not (Test-Path $key)) { $null = New-Item -Force $key }
 }
-if ((Test-Path $app) -or (Test-Path $data) -or $env:HOARDLING_DATA -or (Get-ItemProperty $run).Hoardling) {
+if ((Test-Path $app) -or (Test-Path $data) -or (Test-Path $editing) -or $env:HOARDLING_DATA -or (Get-ItemProperty $run).Hoardling) {
     throw 'Hoardling is installed here, and this test would delete its clips.'
 }
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
@@ -246,10 +247,13 @@ Check 'the clips were kept' ((Hashes) -eq $before)
 '== uninstalling by hand, box left empty'
 $null = Install
 Set-ItemProperty $run Hoardling '"D:\Portable\hoardling.exe" --hidden'
+$null = New-Item -ItemType Directory "$editing\editing\one"
+Set-Content "$editing\editing\one\clip.txt" 'changed in another program'
 UninstallByHand $false
 LastWindow
 CheckRemoved
 Check 'the clips were kept' ((Hashes) -eq $before)
+Check 'a clip changed in another program was kept' (Test-Path "$editing\editing\one\clip.txt")
 Check "a portable copy's login entry was kept" ([bool](LoginEntry))
 Remove-ItemProperty $run Hoardling
 
@@ -263,6 +267,7 @@ Check 'it says that clips are left' $true
 LastWindow
 CheckRemoved
 Check 'the file in use is still there' (Test-Path "$data\hoardling.db")
+Check 'a clip changed in another program is gone' (-not (Test-Path $editing))
 $inUse.Close()
 
 '== uninstalling by hand, box ticked'
