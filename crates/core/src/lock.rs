@@ -590,14 +590,23 @@ pub(crate) fn clean_up_alone(db: &Path) -> Result<(Found, impl Sized), LockError
 // Keeps other Hoardlings away until the returned value is dropped. The file itself stays for
 // ever, because after deleting it two of them could each lock a file of their own.
 //
-// Some network drives offer no locks. There it goes on without one, and two Hoardlings at the same
-// moment can undo each other's work.
+// Some network drives offer no locks, and the file can belong to another user. There it goes on
+// without a lock, and two Hoardlings at the same moment can undo each other's work.
 fn alone(db: &Path) -> Result<Option<impl Sized>, LockError> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     let file = match private(&mut options).open(beside(db, ".lock")) {
         // There is no folder yet, so there is nothing to work on.
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        // One start as another user, for example with sudo, leaves a file that only that one can open.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            return Ok(None);
+        }
         file => file?,
     };
     match hold_lock(file) {

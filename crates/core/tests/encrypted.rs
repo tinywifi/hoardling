@@ -1232,6 +1232,25 @@ fn a_backup_never_costs_the_copies_that_a_change_has_left() {
     );
 }
 
+// One start as another user, for example with sudo, leaves a lock file that only that user can open.
+// Root can open everything, so as root this needs `setpriv --bounding-set -dac_override`.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_cannot_be_opened_does_not_shut_the_history() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    drop(open(&path));
+    let lock_file = dir.path().join("clips.db.lock");
+    fs::set_permissions(&lock_file, fs::Permissions::from_mode(0o0)).unwrap();
+    if fs::File::open(&lock_file).is_ok() {
+        return;
+    }
+    assert_eq!(found(Store::open(&path)), Found::Encrypted);
+    let store = open(&path);
+    assert_eq!(store.recent(1000, None).unwrap().len() as i64, CLIPS);
+}
+
 // The limit does what a quota does: SQLite only says "disk I/O error" for it.
 #[cfg(unix)]
 #[test]
