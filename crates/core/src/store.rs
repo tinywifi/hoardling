@@ -200,8 +200,11 @@ pub enum Error {
     /// [`stay_readable`](crate::lock::stay_readable) and then [`Store::open`].
     NotEncrypted,
     /// What went wrong with the key or the encryption, or while a history was
-    /// opened. Nothing was changed. Only `Damaged` and `KeyDoesNotFit` say
-    /// something about the history itself, so only then offer to start a new one.
+    /// opened. Only `Damaged` and `KeyDoesNotFit` say something about the history
+    /// itself, so only then offer to start a new one. Nothing was changed, with one
+    /// exception: on Windows, `Busy` can come after a lost or damaged history has
+    /// moved, because another program holds its log. The next try goes on from
+    /// there.
     Lock(LockError),
 }
 
@@ -1058,6 +1061,11 @@ impl Store {
     /// meanwhile, and only its `compact` can say `Locked`. Do it about one second
     /// after the last change, and before `compact`, which is then faster. An `add`
     /// only copies the log itself once it has 16 MB.
+    ///
+    /// That second store has to be closed before [`Store::encrypt`],
+    /// [`Store::decrypt`], [`Store::set_aside`] and [`Store::start_anew`], or the
+    /// first two say `Busy`. Open it again afterwards, with the
+    /// [`key`](Store::key) that the first store has then.
     ///
     /// Nothing is lost if this is never called, also not in a crash. But a power
     /// cut can take what is only in the log, because no change waits for the drive.
