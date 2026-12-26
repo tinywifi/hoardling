@@ -16,7 +16,7 @@ use hoardling::keymap;
 use hoardling::screens::News;
 use hoardling::settings::{CommandHotkey, Settings};
 use hoardling::worker::Job;
-use hoardling::{Frame, KeyList, KeyRow, MainWindow, Screen, Theme};
+use hoardling::{Clips, Frame, KeyList, KeyRow, MainWindow, Screen, Theme};
 use hoardling_core::{Added, ClipId, GroupId, HotkeyTarget, Store};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
 use slint::language::ColorScheme;
@@ -233,7 +233,7 @@ impl Fixture {
     /// Writes over all that stands in the search field.
     fn search(&self, text: &str) {
         self.frame.invoke_write_query(text.into());
-        self.frame.invoke_search(text.into());
+        self.frame.global::<Clips>().invoke_search(text.into());
         wait(1);
     }
 

@@ -1686,6 +1686,7 @@ fn high_contrast_underlines_matches_in_every_list() {
                 look,
                 ..Default::default()
             },
+            &Lang::new("en", &[]),
         );
         theme.set_hc(true);
         let mut rows = clips(2);

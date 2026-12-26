@@ -554,7 +554,7 @@ fn a_history_that_is_gone_marks_the_icon_and_is_not_recorded_into() {
     let app = app(Settings::default());
     let (tell, told) = mpsc::channel();
     app.view.send(Job::Reopen(Box::new(move || {
-        (None, Box::new(move |_| drop(tell.send(()))))
+        (None, Box::new(move |_| _ = tell.send(())))
     })));
     // A copy from before that waits for the next history.
     app.until("the end of the work", |_| told.try_recv().is_ok());
