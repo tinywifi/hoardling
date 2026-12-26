@@ -673,7 +673,10 @@ impl View {
             self.previewed.take();
             self.preview();
             // Another look or language has other rows, and other names for the places.
-            window.global::<Clips>().set_places(ModelRc::default());
+            let clips = window.global::<Clips>();
+            clips.set_places(ModelRc::default());
+            // The old look went away with all it showed. The window is still open, for the new one.
+            clips.set_away(false);
             if self.page().is_none() {
                 self.refresh();
             }
@@ -1073,6 +1076,13 @@ impl View {
             }
         });
         window.global::<Clips>().on_backwards(shape::backwards);
+        let weak = window.as_weak();
+        window.global::<Clips>().on_name_of_place(move |id| {
+            let places = weak.upgrade().map(|w| w.global::<Clips>().get_places());
+            let mut places = places.iter().flat_map(|places| places.iter());
+            let place = places.find(|place| place.id == id);
+            place.map(|place| place.label).unwrap_or_default()
+        });
         if let Some(size) = self.size.get() {
             window.window().set_size(size);
         }
@@ -2078,6 +2088,9 @@ impl View {
         let is_escape = text == SharedString::from(Key::Escape).as_str();
         let pressed = self.pressed.take();
         let on_clips = self.window().filter(|_| self.page().is_none());
+        // Before the key leads back to the rows.
+        let is_covered = |window: &MainWindow| window.global::<Clips>().get_covered();
+        let covered = on_clips.as_ref().is_some_and(is_covered);
         if on_clips.is_some_and(|window| hands::take(&window, text, held, repeated)) {
             return true;
         }
@@ -2094,6 +2107,10 @@ impl View {
         let Some(id) = command else {
             return self.type_in_search(text, held);
         };
+        // Nobody has seen which clip that is.
+        if covered && id.starts_with("paste-row:") {
+            return true;
+        }
         repeated && !MOVES.contains(&id.as_str())
             || self.run(&id, repeated)
             || self.type_in_search(text, held)
@@ -2460,7 +2477,11 @@ impl View {
             window.set_keys(hints);
         }
         let receiver = self.receiver.borrow();
-        clips.set_primary(cues::primary(receiver.as_deref(), &picked, settings, &lang));
+        clips.set_primary(if picked.is_empty() && !window.get_loading() {
+            cues::escape(0, searches, settings, &lang)
+        } else {
+            cues::primary(receiver.as_deref(), &picked, settings, &lang)
+        });
     }
 
     /// The list is for another group from now on, or for all clips again. It starts from its top.

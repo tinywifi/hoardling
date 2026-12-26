@@ -8,6 +8,9 @@ struct Room {
     height: length,
     step: length,
     extra: length,
+    // What something else covers at the upper and the lower edge.
+    over: length,
+    under: length,
 }
 
 // Only the chosen look exists, so there is one list at a time.
@@ -27,7 +30,10 @@ export component ListView inherits Flickable {
     in property <length> extra;
     // The rows of a page that stay in sight on the next one.
     in property <int> overlap: 1;
-    out property <Room> room: { width: self.width, height: self.height, step: self.step, extra: self.extra };
+    // How much of the rows a notice covers. Those rows get no digit.
+    in property <length> over;
+    in property <length> under;
+    out property <Room> room: { width: self.width, height: self.height, step: self.step, extra: self.extra, over: self.over, under: self.under };
 
     mouse-drag-pan-enabled: false;
     // While digits stand at the rows, the rows stay where they are.
@@ -140,8 +146,9 @@ export component Slot inherits Rectangle {
     property <int> serial;
     property <bool> placed: Built.placed >= self.serial;
     // The rows at both edges know whether they are cut there. A pixel does not count.
-    property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? root.place : root.place + 1) : -1;
-    property <int> last: self.placed && self.top < root.list.height + 0.5px && (self.end > root.list.height - 0.5px || root.place == Clips.rows.length - 1) ? (self.bottom < root.list.height + 1px ? root.place : root.place - 1) : -1;
+    property <length> floor: root.list.height - root.list.under;
+    property <int> first: self.placed && self.top < root.list.over + 0.5px && self.end > root.list.over - 0.5px ? (self.top + entry.y > root.list.over - 1px ? root.place : root.place + 1) : -1;
+    property <int> last: self.placed && self.top < self.floor + 0.5px && (self.end > self.floor - 0.5px || root.place == Clips.rows.length - 1) ? (self.bottom < self.floor + 1px ? root.place : root.place - 1) : -1;
     init => {
         Built.rows += 1;
         self.serial = Built.rows;
