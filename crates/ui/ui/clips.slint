@@ -188,7 +188,7 @@ export global Clips {
             || Theme.look == LookName.inset));
     in-out property <bool> pointer-down;
     // Rows keep their places while a hand is on them. The app holds new rows and sentences back.
-    out property <bool> held: root.control-held || root.pointer-down;
+    out property <bool> held: root.control-held || root.picking || root.pointer-down;
     callback released();
     changed held => {
         if !root.held {
@@ -219,6 +219,8 @@ export global Clips {
     in-out property <bool> follow: true;
     // Control went down (Cmd on macOS), and nothing else since.
     in-out property <bool> control-held;
+    // A clip was picked with Control or Cmd, which is still down for the next one. The digits stay away.
+    in-out property <bool> picking;
     in-out property <bool> numbered;
     // The rows that are wholly on screen.
     in-out property <int> first-row;
@@ -333,6 +335,7 @@ export global Clips {
         }
         root.go-to(KeysGoTo.clips);
         root.control-held = false;
+        root.picking = false;
         root.pointer-down = false;
         root.clicked-id = "";
     }
@@ -408,6 +411,8 @@ export global Clips {
     public function pick(index: int, modifiers: KeyboardModifiers) {
         // A click keeps the list in place even on a partly visible row.
         root.follow = false;
+        // The key may have come up before the button.
+        root.picking = modifiers.control && (root.control-held || root.picking);
         root.control-held = false;
         root.drop-status();
         root.go-to(KeysGoTo.clips);

@@ -248,11 +248,13 @@ export component MainWindow inherits Window {
         Clips.follow = true;
         if !root.brief {
             Clips.control-held = false;
+            Clips.picking = false;
         } else if root.focused {
             // The window may have lost it at the button, and typing always searches at first.
             input.focus();
         } else {
             Clips.control-held = false;
+            Clips.picking = false;
             Clips.drop-status();
             root.dismissed();
         }
@@ -473,6 +475,7 @@ export component MainWindow inherits Window {
         } else if event.text != Key.Shift && event.text != Key.ShiftR {
             // Control is held for something else. Some keyboards need Shift for a digit.
             Clips.control-held = false;
+            Clips.picking = false;
         }
         let alone = !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta;
         if event.text == Key.Delete && alone && (input.has-selection || root.text-follows-cursor()) {
@@ -498,6 +501,7 @@ export component MainWindow inherits Window {
     function let-go(event: KeyEvent) -> EventResult {
         if !event.modifiers.control {
             Clips.control-held = false;
+            Clips.picking = false;
         }
         return reject;
     }
