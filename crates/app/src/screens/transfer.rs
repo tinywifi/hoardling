@@ -1152,15 +1152,17 @@ fn change_backups(view: &Rc<View>, change: impl FnOnce(&mut ScheduledBackup)) {
 }
 
 fn not_chosen(view: &View, why: &hoardling_sys::Error) {
-    let why = why.to_string();
-    let said = view
-        .lang()
-        .say("transfer.screen.not-chosen", &[("why", &why)]);
+    let (lang, why) = (view.lang(), why.to_string());
+    let why = lang.english(&why);
+    let said = lang.say("transfer.screen.not-chosen", &[("why", &why)]);
     view.tell(Cause::NotDone, &said);
 }
 
 fn not_open(lang: &Lang, why: &hoardling_core::Error) -> String {
-    lang.say("transfer.not-open", &[("why", &why.to_string())])
+    lang.say(
+        "transfer.not-open",
+        &[("why", &lang.english(&why.to_string()))],
+    )
 }
 
 fn stopped(lang: &Lang, why: Stopped, cancelled: &str) -> String {
