@@ -1023,15 +1023,6 @@ fn an_unfinished_copy_gives_its_room_back_when_the_key_file_is_lost() {
     assert_eq!(names(dir.path()), ["clips.db"]);
     fs::write(dir.path().join("clips.db.key"), &sample().key_file).unwrap();
     assert_eq!(open(&path).recent(1000, None).unwrap().len() as i64, CLIPS);
-
-    // One that was here before is not touched.
-    let (new, key_file) = ("clips.db.new", dir.path().join("clips.db.key"));
-    fs::write(dir.path().join(new), &sample().plain).unwrap();
-    let mut store = open(&path);
-    fs::write(dir.path().join(new), &sample().plain).unwrap();
-    fs::remove_file(key_file).unwrap();
-    refused(&mut store, Store::decrypt);
-    assert!(fs::read(dir.path().join(new)).unwrap() == sample().plain);
 }
 
 fn holds(dir: &Path, wanted: &[u8]) -> bool {
@@ -1192,6 +1183,40 @@ fn stopped_at_the_last_step(store: &mut Store, path: &Path) {
     fs::create_dir_all(in_the_way.join("x")).unwrap();
     refused(store, Store::decrypt);
     fs::remove_dir_all(in_the_way).unwrap();
+}
+
+#[test]
+fn turning_the_encryption_off_works_once_nothing_is_in_the_way_any_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let mut store = open(&path);
+    fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+    for i in 0..3 {
+        stopped_at_the_last_step(&mut store, &path);
+        store.add(&text(&format!("after try {i}"), 1000)).unwrap();
+    }
+    let store = changed(store, Store::decrypt);
+    assert_eq!(store.recent(1000, None).unwrap().len() as i64, CLIPS + 3);
+    drop(store);
+    assert_eq!(names(dir.path()), ["clips.db"]);
+}
+
+// Hoardling writes the version last.
+fn unfinished() -> Vec<u8> {
+    let mut copy = sample().plain.clone();
+    copy[60..64].fill(0);
+    copy
+}
+
+#[test]
+fn an_unfinished_copy_does_not_keep_the_encryption_from_being_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let store = open(&path);
+    fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+    fs::write(dir.path().join("clips.db.new"), unfinished()).unwrap();
+    drop(changed(store, Store::decrypt));
+    assert_eq!(names(dir.path()), ["clips.db"]);
 }
 
 // The key file is lost, turning the encryption off fails at its last step, and the person quits and

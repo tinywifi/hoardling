@@ -831,7 +831,16 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connectio
         delete_copies(db, key);
     }
     let new = beside(db, ".new");
-    // One that is here already can be all that is left of the history, and is not replaced.
+    if from.is_some() && is_plain(&new)? {
+        // From a change that failed at its last step. Without the key file it can be all that anybody
+        // can read, until `swap` puts the history in its place, and then there is a later one.
+        if is_complete(&new)? {
+            fs::rename(&new, beside(db, ".old"))?;
+        } else {
+            discard(&new, true)?;
+        }
+    }
+    // Anything else that is here already is not replaced.
     let is_free = fs::symlink_metadata(&new).is_err();
     let e = match write_copy(&conn, db, to) {
         Ok(()) => return Ok(conn),
@@ -1732,6 +1741,34 @@ mod tests {
         full(with(faults, || decrypt(&db, &key)).unwrap_err());
         assert_whole(&db, Some(&key));
         assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+    }
+
+    #[test]
+    fn a_copy_from_an_earlier_try_stays_if_there_is_no_room_for_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = history(dir.path());
+        let conn = open(&db, None).unwrap();
+        conn.execute_batch("PRAGMA user_version = 1").unwrap();
+        drop(conn);
+        let copy = fs::read(&db).unwrap();
+        let key = DbKey::random().unwrap();
+        write_check(&db, &key);
+        switch(&db, None, Some(&key)).unwrap();
+        fs::remove_file(beside(&db, ".key")).unwrap();
+        fs::write(beside(&db, ".new"), &copy).unwrap();
+        let faults = Faults {
+            full_disk: true,
+            ..FINE
+        };
+        for _ in 0..2 {
+            let e = with(faults, || decrypt(&db, &key)).unwrap_err();
+            assert!(matches!(e, LockError::DriveFull), "{e:?}");
+            assert!(fs::read(beside(&db, ".old")).unwrap() == copy);
+            assert_eq!(files(dir.path()), ["h.db", "h.db.old"]);
+        }
+        decrypt(&db, &key).unwrap();
+        assert_whole(&db, None);
+        assert_eq!(files(dir.path()), ["h.db"]);
     }
 
     #[test]
