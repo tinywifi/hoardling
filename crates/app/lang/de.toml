@@ -374,7 +374,7 @@ label = "Als Vorlage verwenden"
 text = "Füllt beim Einfügen dieses Clips Platzhalter wie das Datum aus und fügt nur seinen Text ein. Der gespeicherte Clip bleibt, wie er ist."
 [help.restore-original]
 label = "Original zurückholen"
-text = "Ersetzt bereinigten Text durch das Original mit allen seinen Formaten."
+text = "Ersetzt bereinigten Text durch das Original mit allen seinen Formaten. Wurden mehrere Kopien zum selben Text, ist es das der letzten."
 [help.save-image]
 label = "Bild als Datei speichern"
 text = "Schreibt das Bild in eine PNG-Datei Ihrer Wahl."
@@ -572,7 +572,7 @@ label = "Eine Leerzeile dazwischen"
 text = "Lässt genau eine Leerzeile zwischen Textzeilen."
 [help.text-slug]
 label = "Slug"
-text = "Macht aus jeder Zeile eine Folge aus lateinischen Kleinbuchstaben, Ziffern und Bindestrichen und entfernt Buchstaben anderer Alphabete. Würde eine Zeile alle Buchstaben verlieren, wird nichts geändert und die Zeile genannt."
+text = "Macht aus jeder Zeile kleine Buchstaben und Ziffern beliebiger Alphabete, mit Bindestrichen verbunden, wie in Webadressen. Lateinische Buchstaben verlieren ihre Akzente."
 [help.text-ascii]
 label = "Nur ASCII"
 text = "Entfernt Akzente, ersetzt typografische Anführungszeichen und Striche durch die auf der Tastatur und entfernt, was keine solche Entsprechung hat, etwa Hebräisch, Kyrillisch und Emojis. Würde eine Zeile alle Buchstaben verlieren, wird nichts geändert und die Zeile genannt."
@@ -1116,6 +1116,7 @@ foreign = "Im Sicherungsordner liegen Dateien, die wie Ihre Sicherungen heißen,
 own-folder = "Die Sicherung konnte nicht erstellt werden, weil Hoardling nicht in seinen eigenen Datenordner schreiben kann. Es wird erneut versucht."
 no-room = "Die Sicherung konnte nicht erstellt werden, weil auf dem Laufwerk mit dem Datenordner von Hoardling kein Platz für eine weitere Kopie des Verlaufs ist. Schaffen Sie dort Platz. Es wird erneut versucht."
 no-key = "Es wurde keine Sicherung erstellt, weil die .key-Datei Ihres verschlüsselten Verlaufs nicht gelesen werden konnte. Ohne sie kann niemand den Verlauf wieder öffnen, exportieren Sie also Ihre Clips, bevor Sie Hoardling beenden."
+no-password = "Es wurde keine Sicherung erstellt, weil das Passwort in der .key-Datei Ihres verschlüsselten Verlaufs beschädigt ist. Legen Sie es mit „Passwort ändern“ neu fest, bevor Sie Hoardling beenden, dann werden wieder Sicherungen erstellt."
 
 [say.transfer.ask]
 ditto = "Die Clips, Gruppen und Zeitangaben werden in Ihren Verlauf kopiert. Die Datenbank von Ditto wird nur gelesen. Ein zweiter Import fügt nichts hinzu, und wenn Sie abbrechen, ändert sich nichts."
@@ -1174,8 +1175,10 @@ newest-with-clips = "Dies ist die neueste Sicherung, die Clips enthält."
 before-loss = "Diese Sicherung enthält weit mehr Clips als die neueste. Sie stammt wohl aus der Zeit, bevor Clips verloren gingen."
 no-backups = "Es wurden keine Sicherungen gefunden. Wählen Sie eine andere Datei."
 none-opens = "Keine dieser Sicherungen lässt sich öffnen. Wählen Sie eine andere Datei."
+none-without-password = "Keine dieser Sicherungen lässt sich ohne Passwort öffnen. Wählen Sie eine verschlüsselte und geben Sie das Passwort ein, mit dem sie erstellt wurde."
 foreign = "Einige Dateien hier heißen wie Sicherungen, sind aber Verknüpfungen oder gehören einem anderen Konto und werden deshalb ausgelassen. Wenn eine davon von einem anderen Ihrer Computer stammt, machen Sie Ihr Konto zum Besitzer dieser Datei."
 unreadable = "lässt sich nicht öffnen"
+needs-password = "verschlüsselt, Passwort nötig"
 question = "Die Sicherung ({age}) mit {clips} wiederherstellen?"
 question-uncounted = "Die Sicherung ({age}) wiederherstellen?"
 present = "Ihr Verlauf enthält jetzt {clips}. Was nach der Sicherung kopiert wurde, ist nicht in ihr enthalten."

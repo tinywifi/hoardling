@@ -231,7 +231,13 @@ fn a_damaged_key_file_is_not_a_wrong_password() {
         fs::write(&path, good.replace(line, &words.join(" "))).unwrap();
         let refused = unlock(&db, PASSWORD);
         assert!(matches!(refused, Err(LockError::KeyFileDamaged)), "{at}");
+        let noticed = hoardling_core::lock::check_key_file(&db);
+        assert!(matches!(noticed, Err(LockError::KeyFileDamaged)), "{at}");
     }
+    fs::write(&path, good.replace(line, "")).unwrap();
+    assert!(hoardling_core::lock::check_key_file(&db).is_err());
+    fs::write(&path, good).unwrap();
+    hoardling_core::lock::check_key_file(&db).unwrap();
 }
 
 // The same salt for everybody would let one table of passwords open every history.

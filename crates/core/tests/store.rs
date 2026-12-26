@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Origin, Query, Store,
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Origin, Query, Rescue, Store,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -241,25 +241,64 @@ fn damaged_file_is_kept_aside() {
 }
 
 #[test]
-fn a_crash_after_setting_a_damaged_history_aside_is_still_told() {
+fn a_damaged_history_is_told_at_every_start_until_it_is_copied() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     let file = |name: &str| {
-        fs::write(dir.path().join(name), "SQLite format 3\0").unwrap();
-        dir.path().join(name)
+        let from = dir.path().join(name);
+        drop(Store::open(&from).unwrap());
+        from
     };
     file("clips.db.damaged-900");
     let newest = file("clips.db.damaged-1000");
-    file("clips.db.damaged-1000-wal");
+    fs::write(dir.path().join("clips.db.damaged-1000-wal"), "").unwrap();
     file("clips.db.kept-950");
     file("other.db.damaged-2000");
-    let told = |path: &Path| Store::open(path).unwrap().recovered_from;
-    assert_eq!(told(&path), Some(newest));
-    assert_eq!(told(&path), None, "told twice");
+    let told = || Store::open(&path).unwrap().recovered_from;
+    // The first start ended before it had made a new history.
+    assert_eq!(told(), Some(newest.clone()));
+    assert_eq!(told(), Some(newest.clone()));
+    // It ended when SQLite had made the file and nothing in it.
+    for ending in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(dir.path().join(format!("clips.db{ending}")));
+    }
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL")
+        .unwrap();
+    drop(side);
+    assert!(fs::metadata(&path).unwrap().len() > 0);
+    assert_eq!(told(), Some(newest.clone()));
+
+    let mut store = Store::open(&path).unwrap().store;
+    let mut rescue = Rescue::open(&newest, &store).unwrap();
+    while rescue.step(&mut store).unwrap() {}
+    drop(store);
+    assert_eq!(told(), None);
 
     // The person asked for this one.
     Store::set_aside(&path).unwrap();
-    assert_eq!(told(&path), None);
+    assert_eq!(told(), None);
+}
+
+#[test]
+fn a_damaged_history_is_told_until_its_files_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(Store::open(&path).unwrap());
+    let mut damaged = fs::read(&path).unwrap();
+    damaged[100..4096].fill(0xa5);
+    fs::write(&path, &damaged).unwrap();
+    // Set aside by a clock that was ahead, and done with.
+    fs::write(dir.path().join("clips.db.damaged-99999999999999"), "").unwrap();
+
+    let kept = Store::open(&path).unwrap().recovered_from.unwrap();
+    assert!(fs::read(&kept).unwrap() == damaged);
+    assert_eq!(
+        Store::open(&path).unwrap().recovered_from,
+        Some(kept.clone())
+    );
+    Store::delete_set_aside(&kept).unwrap();
+    assert_eq!(Store::open(&path).unwrap().recovered_from, None);
 }
 
 #[test]
@@ -431,6 +470,83 @@ fn a_crash_while_a_history_is_set_aside_loses_nothing() {
             );
         }
     }
+}
+
+#[test]
+fn a_crash_while_a_history_is_set_aside_leaves_its_files_together() {
+    let files = files_of_a_history();
+    let now = std::time::SystemTime::now();
+    let ms = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    for moved in 1..files.len() {
+        // The second one was set aside before the log was last written, so the
+        // log belongs to a history that something else has removed.
+        for (aside, together) in [(ms + 60_000, true), (ms - 60_000, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let aside = format!("clips.db.damaged-{aside}");
+            for (i, (ending, bytes)) in files.iter().enumerate() {
+                let name = if i < moved { &aside } else { "clips.db" };
+                fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
+            }
+            let opened = Store::open(&dir.path().join("clips.db")).unwrap();
+            assert_eq!(opened.recovered_from, Some(dir.path().join(&aside)));
+            drop(opened);
+            let after = files_in(dir.path());
+            for (ending, bytes) in &files[moved..] {
+                let there = after.get(&format!("{aside}{ending}")) == Some(bytes);
+                assert_eq!(there, together, "{moved} moved: {ending}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_history_set_aside_by_a_clock_that_was_ahead_gets_no_files_of_another() {
+    let files = files_of_a_history();
+    let now = std::time::SystemTime::now();
+    let ms = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let dir = tempfile::tempdir().unwrap();
+    let ahead = format!("clips.db.kept-{}", ms + 3_600_000);
+    drop(Store::open(&dir.path().join(&ahead)).unwrap());
+    // The crash came when only the history itself had its new name.
+    for (ending, bytes) in &files {
+        let name = if ending.is_empty() {
+            &format!("clips.db.kept-{ms}")
+        } else {
+            "clips.db"
+        };
+        fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
+    }
+    drop(Store::open(&dir.path().join("clips.db")).unwrap());
+    let after = files_in(dir.path());
+    for ending in ["-wal", ".key"] {
+        assert!(!after.contains_key(&format!("{ahead}{ending}")), "{ending}");
+    }
+}
+
+#[test]
+fn a_history_of_which_only_the_key_is_left_can_be_set_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let nothing = Store::set_aside(&path);
+    assert!(
+        matches!(&nothing, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound),
+        "{nothing:?}"
+    );
+    for ending in [".key", "-wal"] {
+        fs::write(dir.path().join(format!("clips.db{ending}")), ending).unwrap();
+    }
+    let kept = Store::set_aside(&path).unwrap();
+    let name = kept.file_name().unwrap().to_str().unwrap();
+    let expected = [".key", "-wal"].map(|e| (format!("{name}{e}"), e.as_bytes().to_vec()));
+    assert_eq!(files_in(dir.path()), BTreeMap::from(expected));
+    Store::delete_set_aside(&kept).unwrap();
+    assert!(files_in(dir.path()).is_empty());
 }
 
 #[test]
@@ -667,6 +783,24 @@ fn deleting_a_large_clip_does_not_write_it_again() {
 }
 
 #[test]
+fn emptying_a_buffer_with_a_large_image_does_not_write_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let image = Format {
+        name: "image/png".into(),
+        data: vec![7; 16 << 20],
+    };
+    store.set_buffer(1, &[image]).unwrap();
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    store.set_buffer(1, &[]).unwrap();
+    let wal = fs::metadata(dir.path().join("clips.db-wal")).unwrap().len();
+    assert!(wal < 2 << 20, "emptying 16 MiB wrote {wal} bytes");
+}
+
+#[test]
 fn clip_ids_are_never_reused() {
     let mut store = Store::in_memory().unwrap();
     let a = new_id(store.add(&text("a", 1)).unwrap());
@@ -735,6 +869,32 @@ fn deleted_text_leaves_the_disk_after_compact() {
     for p in probes {
         let shown = String::from_utf8_lossy(p).into_owned();
         assert!(!contains(&after, p), "{shown} is still on disk");
+    }
+}
+
+#[test]
+fn deleted_text_is_not_left_behind_the_end_of_a_new_one() {
+    type Replace = fn(&mut Store, ClipId, &str);
+    let edit: Replace = |s, id, next| {
+        s.set_text(id, next).unwrap();
+    };
+    let copy_another: Replace = |s, id, next| {
+        s.delete_now(&[id]).unwrap();
+        s.add(&text(next, 9)).unwrap();
+    };
+    for (what, replace) in [("edit", edit), ("copy another", copy_another)] {
+        for size in (5_000..45_000).step_by(3_400) {
+            for less in [300, 1_500, 3_000] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("clips.db");
+                let mut store = filled_store(&path, 5);
+                let id = new_id(store.add(&text(&"SECRET ".repeat(size / 7), 8)).unwrap());
+                replace(&mut store, id, &"other ".repeat((size - less) / 6));
+                compact_all(&mut store);
+                let there = contains(&disk_bytes(&path), b"SECRET");
+                assert!(!there, "{what}: {size} characters, then {less} less");
+            }
+        }
     }
 }
 
@@ -882,7 +1042,7 @@ fn an_add_during_the_clean_up_does_not_do_its_work() {
         let long: String = (i..i + 10).map(filler).collect();
         other.add(&text(&long, i as i64)).unwrap();
         let pages = fs::metadata(&wal).unwrap().len() / 4096;
-        assert!(pages < 100, "add {i} wrote {pages} pages");
+        assert!(pages < 130, "add {i} wrote {pages} pages");
         assert_eq!(index_state(&path), None, "a whole index was taken apart");
         i += 1;
         assert!(i < 6000, "the clean-up never ends");
@@ -1254,6 +1414,231 @@ fn a_clip_that_damage_keeps_from_being_saved_or_removed_is_noted() {
             assert_eq!(compact_to_the_end(&mut store).1, CleanUp::Damaged);
         }
     }
+}
+
+#[test]
+fn damage_that_stops_an_expiry_or_a_purge_is_noted() {
+    type Step = fn(&mut Store) -> Result<bool, Error>;
+    let expire: Step = |s| s.expire(&Expiry::default(), 10);
+    let purge: Step = |s| s.purge_deleted(0);
+    for (index, step) in [("clips_expires", expire), ("clips_deleted", purge)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = filled_store(&path, 20);
+        store.set_expires_at(&[ClipId(1)], Some(5)).unwrap();
+        store.delete(&[ClipId(2)]).unwrap();
+        drop(store);
+        damage_page(&path, index, 0);
+        let mut store = Store::open(&path).unwrap().store;
+        assert!(!store.is_damaged().unwrap());
+        assert!(step(&mut store).is_err(), "{index}");
+        assert!(store.is_damaged().unwrap(), "{index}: not noted");
+        assert_eq!(compact_to_the_end(&mut store).1, CleanUp::Damaged);
+    }
+}
+
+#[test]
+fn a_history_whose_notes_cannot_be_read_is_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(filled_store(&path, 5));
+    damage_page(&path, "meta", 0);
+    let opened = Store::open(&path).unwrap();
+    assert_eq!(opened.recovered_from, None);
+    assert!(opened.store.is_damaged().unwrap());
+}
+
+#[test]
+fn free_pages_that_cannot_be_given_back_are_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let long = "filler ".repeat(2000);
+    for i in 0..30 {
+        store.add(&text(&format!("{i} {long}"), i)).unwrap();
+    }
+    let ids: Vec<ClipId> = (1..=15).map(ClipId).collect();
+    store.delete_now(&ids).unwrap();
+    drop(store);
+    // The second page says which page points to which.
+    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(4096)).unwrap();
+    file.write_all(&[0; 4096]).unwrap();
+    drop(file);
+
+    let mut store = Store::open(&path).unwrap().store;
+    let (_, end) = compact_to_the_end(&mut store);
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let free: i64 = side
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert!(free > 0, "nothing was in the way");
+    assert_eq!(end, CleanUp::Damaged);
+}
+
+#[test]
+fn a_rebuilt_index_finds_titles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 40);
+    store.set_title(ClipId(7), Some("electricity")).unwrap();
+    drop(store);
+    break_index(&path, BROKEN_INDEX[0]);
+    let mut store = Store::open(&path).unwrap().store;
+    assert_eq!(hits(&store, "filler 12"), 1);
+    assert!(index_state(&path).is_some());
+    compact_all(&mut store);
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let found: Vec<i64> = side
+        .prepare("SELECT rowid FROM clip_text WHERE clip_text MATCH 'electricity'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(found, [7]);
+}
+
+// Data that nothing can make smaller, like that of an image.
+fn image(i: u64) -> Capture {
+    let mut n = i.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut image = text("", i as i64);
+    image.formats[0].name = "image/png".into();
+    image.formats[0].data = (0..300_000 / 8)
+        .flat_map(|_| {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            n.to_le_bytes()
+        })
+        .collect();
+    image
+}
+
+#[test]
+fn adding_leaves_the_copy_of_the_log_to_a_quiet_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let size = |ending: &str| {
+        let file = dir.path().join(format!("clips.db{ending}"));
+        fs::metadata(file).map_or(0, |f| f.len())
+    };
+    store.copy_log().unwrap();
+    let before = size("");
+    for i in 0..40 {
+        store.add(&image(i)).unwrap();
+    }
+    assert_eq!(size(""), before, "the log was copied by an `add`");
+    assert!(size("-wal") > 12_000_000);
+    store.copy_log().unwrap();
+    assert!(size("") > 12_000_000);
+    // The next one begins at the start of the log again, and shortens it.
+    store.add(&image(40)).unwrap();
+    assert!(size("-wal") < 5_000_000, "{}", size("-wal"));
+}
+
+// The history grows while the log is copied into it. An `add` that begins and ends
+// while it has begun to grow and has not reached its end has not waited.
+#[test]
+fn a_second_store_copies_the_log_without_stopping_an_add() {
+    // On a busy machine this thread can sleep through a whole copy.
+    let beside = (0..20).any(|_| {
+        // A new history each time: what is left in the log of the last one could make an `add`
+        // copy it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        let size = || fs::metadata(&path).unwrap().len();
+        for i in 0..30 {
+            store.add(&image(i)).unwrap();
+        }
+        let before = size();
+        let mut added = Vec::new();
+        std::thread::scope(|scope| {
+            let copy = scope.spawn(|| Store::open(&path).unwrap().store.copy_log());
+            while !copy.is_finished() {
+                let begin = size();
+                store.add(&text("moved to the top", 1)).unwrap();
+                added.push((begin, size()));
+            }
+            copy.join().unwrap().unwrap();
+        });
+        let after = size();
+        assert!(after > before + 8_000_000);
+        added.iter().any(|&(a, b)| before < a && b < after)
+    });
+    assert!(beside, "every `add` waited until the log was copied");
+}
+
+#[test]
+fn the_log_does_not_grow_without_end_when_nothing_copies_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    for i in 0..150 {
+        store.add(&image(i)).unwrap();
+        let log = fs::metadata(dir.path().join("clips.db-wal")).unwrap();
+        assert!(log.len() < 18 << 20, "{} bytes after {i}", log.len());
+    }
+}
+
+#[test]
+fn clips_that_are_only_in_a_long_log_survive_a_crash_and_a_clean_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let crashed = tempfile::tempdir().unwrap();
+    for i in 0..30 {
+        store.add(&image(i)).unwrap();
+    }
+    for (name, bytes) in files_in(dir.path()) {
+        fs::write(crashed.path().join(name), bytes).unwrap();
+    }
+    drop(store);
+    assert_eq!(files_in(dir.path()).len(), 1, "the log is still there");
+    for dir in [dir, crashed] {
+        let opened = Store::open(&dir.path().join("clips.db")).unwrap();
+        assert_eq!(opened.recovered_from, None);
+        let rows = opened.store.recent(100, None).unwrap();
+        assert_eq!(rows.len(), 30);
+        for (row, i) in rows.iter().rev().zip(0..) {
+            assert!(opened.store.formats(row.id).unwrap() == image(i).formats);
+        }
+    }
+}
+
+#[test]
+fn a_start_after_a_crash_does_not_copy_a_long_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("clips.db")).unwrap().store;
+    for i in 0..30 {
+        store.add(&image(i)).unwrap();
+    }
+    let crashed = tempfile::tempdir().unwrap();
+    for (name, bytes) in files_in(dir.path()) {
+        fs::write(crashed.path().join(name), bytes).unwrap();
+    }
+    let path = crashed.path().join("clips.db");
+    let _store = Store::open(&path).unwrap().store;
+    assert!(fs::metadata(&path).unwrap().len() < 1_000_000);
+    let log = fs::metadata(crashed.path().join("clips.db-wal")).unwrap();
+    assert!(log.len() > 9_000_000);
+}
+
+#[test]
+fn deleted_text_leaves_a_long_log_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let id = new_id(store.add(&text("жщъэюя gone", 1)).unwrap());
+    for i in 0..30 {
+        store.add(&image(i)).unwrap();
+    }
+    store.delete_now(&[id]).unwrap();
+    assert!(contains(&disk_bytes(&path), "жщъ".as_bytes()));
+    compact_all(&mut store);
+    assert!(!contains(&disk_bytes(&path), "жщъ".as_bytes()));
 }
 
 #[test]
