@@ -446,6 +446,8 @@ export component InsetBody inherits Rectangle {
                     width: parent.width - 2 * root.pad;
                     border-radius: Theme.row-radius * Theme.scale;
                     background: choice.marked ? Theme.selected : mouse.has-hover ? Theme.hover : transparent;
+                    border-width: choice.marked ? Theme.accent-border : 0px;
+                    border-color: Theme.outline-ink;
                     Label {
                         x: (32px + 10px * place.depth) * Theme.scale;
                         width: max(0px, total.x - self.x - Theme.gap);
@@ -481,6 +483,8 @@ export component InsetBody inherits Rectangle {
             property <bool> active: i == Clips.action;
             property <length> inset: 10px * Theme.scale;
             background: active ? Theme.selected : click.has-hover ? Theme.hover : transparent;
+            border-width: active ? Theme.accent-border : 0px;
+            border-color: Theme.outline-ink;
             border-radius: Theme.row-radius * Theme.scale;
             accessible-role: list-item;
             accessible-label: item.action + " " + item.description;

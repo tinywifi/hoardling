@@ -1036,7 +1036,7 @@ fn the_arrows_move_a_page_that_is_too_long() {
     };
     let start = top();
     fixture.press(Key::DownArrow);
-    assert_eq!(top(), start - 28.0);
+    assert_eq!(top(), start - fixture.frame.global::<Theme>().get_row());
     fixture.press(Key::Home);
     assert_eq!(top(), start);
     fixture.press(Key::UpArrow);

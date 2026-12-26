@@ -515,6 +515,8 @@ component Backups inherits Described {
                     width: parent.width - Theme.gap - Theme.rail;
                     border-radius: Theme.radius;
                     background: line.lit ? Theme.accent : line.chosen ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+                    border-width: line.lit ? Theme.accent-border : 0px;
+                    border-color: Theme.outline-ink;
 
                     touch := TouchArea {
                         clicked => {

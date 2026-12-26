@@ -28,6 +28,9 @@ export global Theme {
         resolve-dye(dye, dark, sheet, list, hover, marked,
             look == LookName.sheet ? (dark ? #364353 : #f1f5f9) : sheet);
     out property <bool> swap-enter: dyed && resolved.swap;
+    // Workbench keeps the gold and navy pair, reversing it on light cloth.
+    out property <color> enter-fill: hc || custom ? on-accent : swap-enter ? on-match : match;
+    out property <color> enter-ink: hc || custom ? accent : swap-enter ? match : on-match;
     in property <bool> hc;
     in property <float> scale: 1;
     in property <color> window-ground: #000;
@@ -130,6 +133,7 @@ export global Theme {
         : style.fine == transparent ? accent : style.fine;
     out property <bool> bookmark: !custom && !hc && (look == LookName.sheet || (!dyed && (look == LookName.glide || look == LookName.still)));
     out property <bool> outline: dyed ? resolved.edge != accent : !custom && !hc && dark && (menu || workbench);
+    out property <length> accent-border: outline ? 2px : 0px;
     out property <color> outline-ink: dyed ? resolved.edge : outline ? on-accent : accent;
     out property <color> selected: !bookmark ? accent : style.tint == transparent ? sheet : style.tint;
     out property <color> on-selected: !bookmark ? on-accent : style.tint-ink == transparent ? text : style.tint-ink;
@@ -179,6 +183,6 @@ export global Theme {
     private property <bool> sheet-inks: look == LookName.sheet && !hc && !custom;
     out property <color> code-ink: !sheet-inks ? text : dark ? #ccbbff : #60459b;
     out property <color> file-ink: !sheet-inks ? text : dark ? #f7c985 : #895510;
-    out property <color> bow: !sheet-inks ? text : dark ? #81b5db : #7295b4;
-    out property <color> bow-middle: !sheet-inks ? text : dark ? #bedef5 : #355f84;
+    out property <color> bow: !sheet-inks ? text : dyed ? focus.mix(sheet, 70%) : dark ? #81b5db : #7295b4;
+    out property <color> bow-middle: !sheet-inks ? text : dyed ? focus : dark ? #bedef5 : #355f84;
 }

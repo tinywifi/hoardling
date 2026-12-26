@@ -2165,9 +2165,11 @@ fn accents_keep_text_and_edges_visible_on_all_the_grounds() {
             &fixture.window,
             &Settings {
                 look,
+                accent: hoardling::settings::Accent::Colour("teal".into()),
                 ..Settings::default()
             },
         );
+        assert_eq!(t.get_accent(), rgb(0, 108, 113));
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
             t.set_wanted(scheme);
             t.set_dye(Color::default());
@@ -2211,7 +2213,14 @@ fn accents_keep_text_and_edges_visible_on_all_the_grounds() {
                     } else {
                         rgb(255, 211, 105)
                     };
-                    assert!(contrast(strip, fill) >= 3.);
+                    assert_eq!(t.get_enter_fill(), strip);
+                    assert!(contrast(t.get_enter_fill(), fill) >= 3.);
+                    assert!(contrast(t.get_enter_ink(), strip) >= 4.5);
+                }
+                assert!(contrast(t.get_on_selected(), t.get_selected()) >= 4.5);
+                assert_eq!(t.get_bookmark(), look == Look::Sheet);
+                if !t.get_bookmark() {
+                    assert_eq!(t.get_selected(), fill);
                 }
                 assert_eq!(t.get_danger(), danger);
                 assert_eq!(t.get_found(), found);

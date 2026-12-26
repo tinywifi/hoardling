@@ -116,7 +116,7 @@ component Entry inherits Rectangle {
         border-top-left-radius: root.joined-above ? 0px : Theme.gap;
         border-bottom-left-radius: root.joined-below ? 0px : Theme.gap;
         background: root.lit ? Theme.selected : root.pointed ? Theme.hover : transparent;
-        border-width: root.selected && Theme.dyed && Theme.outline ? 2px : 0;
+        border-width: root.lit && Theme.dyed ? Theme.accent-border : 0px;
         border-color: Theme.outline-ink;
         if root.lit && !root.joined-above: Join { x: parent.width - self.width; y: -self.height; above: true; }
         if root.lit && !root.joined-below: Join { x: parent.width - self.width; y: parent.height; }
@@ -439,9 +439,9 @@ component Action inherits Press {
         if root.answer >= 0 { Clips.answered(root.answer); }
         else if !Clips.question { Clips.command(root.subject); }
     }
-    property <color> ink: !current ? Theme.on-accent : Theme.swap-enter || Theme.hc ? Theme.accent : Theme.on-match;
+    property <color> ink: !current ? Theme.on-accent : Theme.enter-ink;
     if root.current: Rectangle {
-        background: Theme.swap-enter || Theme.hc ? Theme.on-accent : Theme.match;
+        background: Theme.enter-fill;
     }
     word := Label {
         x: Theme.rail;

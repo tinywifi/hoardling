@@ -108,8 +108,8 @@ component Line inherits VerticalLayout {
             Rectangle {
                 border-radius: Theme.radius;
                 background: root.selected ? Theme.accent : root.recording || row.pointed ? Theme.hover : transparent;
-                border-width: root.recording ? 2px : 0;
-                border-color: Theme.dyed ? Theme.focus : Theme.accent;
+                border-width: root.recording ? 2px : root.selected ? Theme.accent-border : 0px;
+                border-color: root.recording ? Theme.focus : Theme.outline-ink;
 
                 VerticalLayout {
                     HorizontalLayout {

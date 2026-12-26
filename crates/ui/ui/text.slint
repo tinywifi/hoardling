@@ -265,6 +265,8 @@ component Tool inherits Described {
         height: parent.height - 2px;
         border-radius: Theme.radius;
         background: root.strong ? Theme.accent : root.chosen ? Theme.marked : root.pointed ? Theme.hover : transparent;
+        border-width: root.strong ? Theme.accent-border : 0px;
+        border-color: Theme.outline-ink;
     }
 
     HorizontalLayout {
@@ -289,7 +291,7 @@ component Tool inherits Described {
                     height: 17px;
                     border-radius: 2px;
                     // Away from the colour of the letters, light or dark.
-                    background: root.strong ? Theme.text.with-alpha(0.25) : root.chosen ? Theme.surface : Theme.marked;
+                    background: root.strong ? Theme.found-on-accent : root.chosen ? Theme.surface : Theme.marked;
                 }
 
                 piece := Text {
@@ -421,7 +423,7 @@ component Side inherits Rectangle {
     // It belongs to something that was picked before.
     in property <bool> old;
 
-    min-height: 2 * Theme.row;
+    min-height: Theme.row + 1.5 * Theme.body;
     preferred-height: 0;
     clip: true;
 

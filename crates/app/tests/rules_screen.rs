@@ -2186,6 +2186,7 @@ fn what_was_typed_is_handed_over_before_the_page_changes() {
 #[test]
 fn everything_works_with_the_pointer() {
     let fixture = Fixture::new(lived_in());
+    fixture.resize(720.0, 620.0);
     fixture.click(&fixture.part(AccessibleRole::ListItem, "Text, 3 rules"));
     fixture.click(&fixture.part(AccessibleRole::Button, "Private keys"));
     assert_eq!(fixture.settings().skip_patterns.len(), 4);
@@ -2398,6 +2399,7 @@ fn the_test_shows_the_cleaned_text_and_what_was_not_checked() {
     let mut settings = lived_in();
     settings.skip_apps.push("C:\\Tools\\*".into());
     let fixture = Fixture::new(settings);
+    fixture.resize(720.0, 620.0);
     let link = "https://www.bahn.de/buchung?from=Berlin&utm_source=newsletter";
     fixture.test(typed(link), from("firefox.exe"));
     assert!(fixture.says("https://www.bahn.de/buchung?from=Berlin"));
@@ -2442,6 +2444,7 @@ fn a_match_in_a_long_text_is_cut_out_with_its_surroundings() {
 #[test]
 fn a_screen_reader_gets_lists_with_their_rows() {
     let fixture = Fixture::new(lived_in());
+    fixture.resize(720.0, 620.0);
     let left = fixture.part(AccessibleRole::List, "What is recorded");
     assert_eq!(left.accessible_item_count(), Some(TEST + 1));
     fixture.enter("text");
@@ -3270,7 +3273,7 @@ fn a_long_name_ends_with_a_mark() {
         .map(|face| {
             let (at, size) = (face.absolute_position(), face.size());
             let right = at.x + size.width - 9.0;
-            ends_with_dots(&picture, 720, right - 40.0..right, at.y + 13.0)
+            ends_with_dots(&picture, 720, right - 40.0..right, at.y + size.height / 2.0)
         })
         .collect();
     assert_eq!(ends, [false, true, true]);
