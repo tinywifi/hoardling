@@ -36,7 +36,7 @@ pub enum News {
     Settings,
     Clips,
     Hotkeys,
-    /// Another app came to the front, or ours came back.
+    /// Another app came to the front, or ours came back. Also comes right after the window has opened.
     Front,
 }
 
@@ -45,11 +45,18 @@ pub trait Page: Any {
     fn head(&self, lang: &Lang) -> Head;
 
     /// Fills the whole global of the screen and sets its callbacks. The screen is drawn after it. `at`
-    /// is what it opens at, or empty.
+    /// is what it opens at, or empty. The change of screens is still going on, so this must not call
+    /// `View::go` or `View::choose`. Asking the history is fine.
     fn show(self: Rc<Self>, view: &Rc<View>, window: &MainWindow, at: &str);
 
+    /// The window is hidden, and the fields still hold what was typed. Wipe here what must not wait. `leave`
+    /// follows.
+    fn hide(&self, _: &Rc<View>, _: &MainWindow) {}
+
     /// Saves what was written, wipes passwords, ends the recorder and empties the models. Fields have
-    /// handed over what was typed by now. The window can be hidden.
+    /// handed over what was typed by now. The window can be hidden. The page is not in its place any more
+    /// and another one is on its way: this must not call `View::go` or `View::choose`, and `View::ask` does
+    /// nothing in it. A change goes through `View::send`.
     fn leave(&self, view: &Rc<View>, window: &MainWindow);
 
     /// For the footer, the most important first. Esc comes behind them by itself.

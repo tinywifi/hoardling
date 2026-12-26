@@ -219,21 +219,16 @@ impl Status {
     }
 
     fn count(&self, view: &View) {
-        if view.no_history.get() {
-            return;
-        }
-        if view.held.borrow().closed {
-            // Otherwise it opens again in a moment and is counted then.
-            if view.is_history_gone() {
-                self.found.borrow_mut().history = Some(Err(()));
-            }
-            return;
-        }
         let history = view.dir.join(HISTORY);
-        view.ask::<Status, _>(
+        view.ask(
+            self,
             move |store| Ok((store.clips().map_err(drop)?, size_of(&history))),
             |view, page, counted| {
-                page.found.borrow_mut().history = Some(counted);
+                if counted.is_none() && !view.is_history_gone() {
+                    // It opens again in a moment and is counted then.
+                    return;
+                }
+                page.found.borrow_mut().history = Some(counted.unwrap_or(Err(())));
                 page.fill(view);
             },
         );
@@ -242,12 +237,13 @@ impl Status {
     /// Each on its own, because a backup folder can be on a server that does not answer.
     fn look(&self, view: &View) {
         self.count(view);
-        view.ask_outside::<Status, _>(autostart::current, |view, page, login| {
+        view.ask_outside(self, autostart::current, |view, page, login| {
             page.found.borrow_mut().login = Some(login.map_err(drop));
             page.fill(view);
         });
         let (data, folder) = (view.dir.clone(), view.settings().scheduled_backup.folder);
-        view.ask_outside::<Status, _>(
+        view.ask_outside(
+            self,
             move || backup_plan::last(&data, Path::new(&folder)),
             |view, page, made| {
                 page.found.borrow_mut().last_backup = Some(made.map_err(drop));
@@ -255,7 +251,8 @@ impl Status {
             },
         );
         let (data, old) = (view.dir.clone(), view.held.borrow().old_history.clone());
-        view.ask_outside::<Status, _>(
+        view.ask_outside(
+            self,
             move || {
                 let found = Found {
                     old_settings: Some(old_settings(&data)),

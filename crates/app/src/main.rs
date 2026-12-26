@@ -168,6 +168,7 @@ fn start(
     view.on_start(open_folder, opened.recovered_from, began);
     view.install();
     view.watch_the_session();
+    view.watch_the_front();
     // What stands in for settings that cannot be read is not what the person wants.
     if !paused {
         // It can wait for a server that does not answer.
