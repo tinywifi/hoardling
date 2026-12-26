@@ -16,9 +16,11 @@ pub fn notice(cause: Cause, text: &str) -> Notice {
     let kind = match cause {
         Paused => Kind::Pause,
         UnreadSettings | BrokenRule | RecordingNotResumed | NotSaved | SettingsNotSaved
-        | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved => Kind::Failure,
+        | EditNotSaved | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved => {
+            Kind::Failure
+        }
         CopyNotSaved | HistoryTrouble | NotDone | NotPasted | Hotkey(_) | WinVNotChanged
-        | LoginNotChecked | SearchFailed => Kind::FailedOperation,
+        | EditedFile | LoginNotChecked | SearchFailed => Kind::FailedOperation,
         SearchCutShort | Reading | ThemeFile => Kind::Standing,
         _ => Kind::News,
     };

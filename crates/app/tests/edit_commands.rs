@@ -7,6 +7,7 @@ use hoardling::commands::Here;
 use hoardling::external;
 use hoardling::keymap::readable;
 use hoardling::lang::Lang;
+use hoardling::notice_queue::Cause;
 use hoardling::screens::editor::{self, EditorPage};
 use hoardling::settings::{OutsideEditor, Settings};
 use hoardling::worker::Job;
@@ -492,7 +493,7 @@ fn a_command_tells_that_its_clip_is_gone() {
     let id = here.clips[0].id;
     app.change(move |store| store.delete(&[id]).unwrap());
     for command in ["edit", "qr-code", "counts"] {
-        app.window().set_notice("".into());
+        app.view.end_notice(Cause::NotDone);
         assert!(app.view.run_on(command, &here));
         app.until("the reason", |app| {
             app.notice() == "That clip is no longer there."
@@ -752,7 +753,10 @@ mod outside {
         app.close_the_history();
         app.view.close();
         app.in_time("the end", App::has_no_page);
-        let notice = app.notice_later();
+        // That the history is not open stands in front of it.
+        app.notice_later();
+        app.view.end_notice(Cause::NotDone);
+        let notice = app.notice();
         assert!(notice.contains("clip.txt"), "{notice}");
     }
 
