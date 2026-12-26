@@ -319,7 +319,7 @@ impl Page for Setup {
         }
         self.reset(v, w);
         s.set_login(false);
-        s.set_ditto(crate::transfer_work::ditto_available());
+        s.set_ditto(crate::transfer_work::ditto_available(v.platform.app_data()));
         w.window().set_size(LogicalSize::new(800., 550.));
         let call = with.clone();
         s.on_edit_key(move |chord| {

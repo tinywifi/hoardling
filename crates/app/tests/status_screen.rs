@@ -497,6 +497,8 @@ fn the_button_for_the_log_comes_and_goes_with_a_pause() {
 #[test]
 fn a_button_that_is_only_half_in_sight_works_with_one_click() {
     let fixture = Fixture::new(four_faults);
+    // Fonts of another height can push it out of the first window.
+    fixture.resize(720.0, 1200.0);
     let place = || fixture.button("Open the setting").absolute_position();
     // The footer begins 9 px below the upper edge of the button.
     fixture.resize(720.0, place().y + 9.0 + 33.0);

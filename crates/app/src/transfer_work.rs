@@ -57,8 +57,8 @@ impl From<io::Error> for Stopped {
 }
 
 /// Whether Ditto has a database where it usually is, for the offer at the first start. Opens nothing.
-pub fn ditto_available() -> bool {
-    !ditto::usual_places().is_empty()
+pub fn ditto_available(app_data: [Option<PathBuf>; 2]) -> bool {
+    !ditto::usual_places(app_data).is_empty()
 }
 
 /// The history as it is after some work or a restore. Another program can hold it for a moment.

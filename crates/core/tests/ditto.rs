@@ -989,12 +989,6 @@ fn the_private_copy_is_closed_to_others_and_always_removed() {
 }
 
 #[test]
-#[cfg(not(windows))]
-fn there_are_no_usual_places_off_windows() {
-    assert_eq!(ditto::usual_places(), Vec::<PathBuf>::new());
-}
-
-#[test]
 fn errors_say_what_is_wrong() {
     let errors = [
         DittoError::NotDitto,

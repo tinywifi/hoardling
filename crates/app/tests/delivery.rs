@@ -112,6 +112,8 @@ impl Desk {
             saved.extend(self.done.try_iter().filter_map(|done| match done {
                 Done::NoCopy { rule, .. } => rule.map(|_| "(left out)".to_string()),
                 Done::NotRead(e) => Some(format!("(not read: {e})")),
+                // Comes with every copy.
+                Done::Filled(_) | Done::Copied { .. } => None,
                 _ => Some("(something else)".to_string()),
             }));
             if saved.len() > before {

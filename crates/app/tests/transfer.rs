@@ -17,6 +17,7 @@ use slint::{ComponentHandle, Model};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use tempfile::TempDir;
 
 /// The window with these clips in a history on the disk, which is the only kind that can be closed.
@@ -143,6 +144,7 @@ fn import_shows_counts_and_reasons() {
 fn a_damaged_history_from_before_does_not_stop_an_import() {
     let app = app_on(&["mine"], Settings::default());
     let path = app.dir.path().join(HISTORY);
+    let (tell, told) = mpsc::channel();
     app.view.send(Job::Reopen(Box::new(move || {
         let old = format!("{HISTORY}.damaged-1700000000000");
         fs::write(path.with_file_name(&old), "damaged").unwrap();
@@ -152,8 +154,9 @@ fn a_damaged_history_from_before_does_not_stop_an_import() {
         drop(db);
         let opened = Store::open(&path).unwrap();
         assert!(opened.recovered_from.is_some());
-        (Some(opened.store), Box::new(|_| {}))
+        (Some(opened.store), Box::new(move |_| _ = tell.send(())))
     })));
+    app.until("the history", |_| told.try_recv().is_ok());
     let folder = tempfile::tempdir().unwrap();
     let lines = import(&app, &ditto(folder.path(), &[Some("one")]));
     assert!(lines[0].starts_with("Added 1 clip."), "{lines:?}");
@@ -409,7 +412,11 @@ fn a_regular_backup_is_made_once_and_without_a_private_copy() {
     backups::look(&app.view);
     app.mark("notepad.exe");
     let last = |app: &App| app.view.backups.state.borrow().last.flatten();
-    app.until("the backup", |app| last(app).is_some());
+    app.until("the backup", |app| {
+        // Until the private copy is wiped, it would come back only after two minutes.
+        backups::look(&app.view);
+        last(app).is_some()
+    });
     assert_eq!(last(&app).unwrap().1, 1);
     let made = names(&folder);
     assert_eq!(made.len(), 1, "{made:?}");
