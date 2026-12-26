@@ -41,29 +41,27 @@ fn main() -> ExitCode {
         Command::Elevated(folder, old) => (folder.clone(), startup::wait_for_old(*old)),
         _ => (settings::data_dir(), Ok(())),
     };
-    if command == Command::Quit {
-        return print(startup::quit(&dir), None);
-    }
-    let hidden = command == Command::Start { hidden: true };
     let starts = matches!(
         command,
         Command::Start { .. } | Command::Elevated(..) | Command::Show
     );
+    if !starts {
+        return print(startup::send(&dir, &command), None);
+    }
+    let hidden = command == Command::Start { hidden: true };
     let may_begin = waited.and_then(|()| startup::check_place(&dir).map_err(Err));
     let (first, notice) = match may_begin {
         Ok(()) => first_or_sent(&dir, &command),
         Err(answer) => (Err(answer), None),
     };
     let answer = match first {
-        Ok((server, dir)) if starts => return run(dir, server, hidden, notice),
-        Ok(_) if command == Command::Hide => Ok(Vec::new()),
-        Ok(_) => Err("Hoardling is not running".into()),
+        Ok((server, dir)) => return run(dir, server, hidden, notice),
         Err(answer) => answer,
     };
     let why = together(answer.as_ref().err(), notice.as_ref());
     let code = print(answer, notice);
     // Whoever started it from the desktop sees nothing of what was printed.
-    if starts && !why.is_empty() {
+    if !why.is_empty() {
         let shown = slint::spawn_local(async move { view::give_up(&why, end) });
         let _ = shown.map(|_| slint::run_event_loop_until_quit());
     }
@@ -79,6 +77,7 @@ fn together(why: Option<&String>, notice: Option<&String>) -> String {
 /// `folder` is the one that `instance::claim` gave. Nothing may be read or written elsewhere.
 fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) -> ExitCode {
     log::keep_in(&folder);
+    let told = notice.clone();
     // The system's icons and hotkeys need an event loop that is running.
     let started = slint::spawn_local(async move {
         // Nobody waits in front of the screen for one that starts with the computer.
@@ -104,7 +103,7 @@ fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) ->
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => print(
             Err(format!("Hoardling cannot open windows here: {e}")),
-            None,
+            told,
         ),
     }
 }
