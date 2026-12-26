@@ -924,21 +924,22 @@ fn a_click_does_not_move_the_page() {
 #[test]
 fn rings_and_marked_rows_keep_the_same_distance_from_the_edges() {
     let fixture = Fixture::new();
+    let gap = fixture.frame().global::<Theme>().get_gap();
     for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
         fixture.resize(width, height);
         fixture.go_to("history");
         let page = fixture.page();
         fixture.tab_to("max-clips", "");
         let ring = fixture.spot();
-        assert_eq!(ring.x, page.x + 8.0);
+        assert_eq!(ring.x, page.x + gap);
         assert_eq!(ring.x + ring.width, width - 12.0);
         for mark in fixture.by_id("ScrollMark::mark") {
             let mark = area(&mark);
             let (left, right) = (mark.x, mark.x + mark.width);
-            assert!(right < page.x && left > page.x - 9.0 || left > ring.x + ring.width);
+            assert!(right < page.x && left > page.x - 1.0 - gap || left > ring.x + ring.width);
         }
         let row = area(&fixture.by_id("Sections::marked")[0]);
-        assert_eq!((row.x, row.x + row.width), (8.0, page.x - 1.0 - 8.0));
+        assert_eq!((row.x, row.x + row.width), (gap, page.x - 1.0 - gap));
     }
 }
 
