@@ -15,6 +15,7 @@ use crate::preview::{Content, Preview};
 use crate::recording::Recording;
 use crate::screens::commands::Choice;
 use crate::screens::{self, Head, News, Page};
+use crate::settings::OpenOn;
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
@@ -234,6 +235,7 @@ pub struct View {
     /// The clips in the window, without their text.
     rows: RefCell<Vec<Row>>,
     model: RefCell<Rc<VecModel<ClipRow>>>,
+    pub(crate) history: commands::history::Memory,
     /// With the time that its preview tells.
     previewed: Cell<Option<(ClipId, i64)>>,
     /// The last list that was asked for. Answers with another number are too late.
@@ -347,6 +349,7 @@ impl View {
             recent: RefCell::default(),
             rows: RefCell::default(),
             model: RefCell::default(),
+            history: Default::default(),
             previewed: Cell::default(),
             ticket: Cell::default(),
             search: Cell::default(),
@@ -656,6 +659,8 @@ impl View {
             // The search runs while the window is being built.
             self.search.set(Search::UnderWay);
             self.clicked.set(false);
+            let open_on_last = self.settings().open_on == OpenOn::Last;
+            self.history.opened(open_on_last);
             self.list("");
             if self.window.borrow().is_none() {
                 // Without a window there is nothing to say it in.
@@ -747,6 +752,7 @@ impl View {
         self.rows.take();
         self.model.take();
         self.previewed.take();
+        self.history.forget();
         self.waiting.take();
         self.searched.take();
         self.came_from.take();
@@ -1445,6 +1451,7 @@ impl View {
                 return;
             }
         }
+        self.history.forget();
         self.search.set(Search::UnderWay);
         self.clicked.set(false);
         self.waiting.take();
@@ -1469,6 +1476,7 @@ impl View {
             input: input.to_string(),
             limit: MOST_ROWS,
             ticket,
+            around: self.history.around(),
         });
     }
 
@@ -1481,14 +1489,21 @@ impl View {
 
         let old = selected(&window);
         let searched = self.search.replace(Search::Done) != Search::Done;
-        let index = if searched {
+        let fresh = searched || self.rows.borrow().is_empty();
+        let open_on_last = self.loaded.borrow().settings.open_on == OpenOn::Last;
+        let chosen = self
+            .history
+            .row(fresh && window.get_query().is_empty(), open_on_last, &rows);
+        let index = if let Some(chosen) = chosen {
+            chosen
+        } else if searched {
             0
         } else {
             let kept = self.rows.borrow().get(old).map(|row| row.id);
             let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
             found.unwrap_or(old.min(rows.len().saturating_sub(1)))
         };
-        let more = cut_short || rows.len() == MOST_ROWS as usize;
+        let more = cut_short || rows.len() >= MOST_ROWS as usize;
         self.show_count(&window, rows.len() as u64, more, clips, searched);
         self.rows.replace(rows);
         window.set_loading(false);
@@ -1544,7 +1559,7 @@ impl View {
         self.tell(&sentence(why));
     }
 
-    fn preview(&self) {
+    pub(crate) fn preview(&self) {
         let Some(window) = self.window() else { return };
         let wanted = {
             let rows = self.rows.borrow();
@@ -1631,19 +1646,63 @@ impl View {
             plain,
             aim,
         });
+        self.history.used(row.id);
     }
 
     pub(crate) fn delete(&self, here: &Here) {
-        let ids: Vec<ClipId> = here.clips.iter().map(|row| row.id).collect();
-        if !ids.is_empty() {
-            self.take_out(&ids);
-            self.send(Job::Delete(ids));
-            self.preview();
+        commands::history::delete(self, here);
+    }
+
+    /// The rows of the list and the highlighted clip. A list that is under way is from before
+    /// whatever asks for this, so it is dropped.
+    pub(crate) fn listed_rows(&self) -> (Vec<Row>, Option<ClipId>) {
+        self.ticket.set(self.ticket.get() + 1);
+        let rows = self.rows.borrow().clone();
+        let at = self.window().map(|window| selected(&window));
+        let cursor = at.and_then(|at| rows.get(at)).map(|row| row.id);
+        (rows, cursor)
+    }
+
+    pub(crate) fn change_rows(&self, ids: &[ClipId], change: impl Fn(&mut Row)) {
+        let mut rows = self.rows.borrow_mut();
+        rows.iter_mut()
+            .filter(|row| ids.contains(&row.id))
+            .for_each(change);
+    }
+
+    /// What the list of clips is searched for, also while a screen has the field.
+    pub(crate) fn search_text(&self) -> String {
+        match self.window() {
+            Some(window) if self.shown() == Screen::Clips => window.get_query().into(),
+            Some(_) => self.searched.borrow().clone(),
+            None => String::new(),
         }
     }
 
+    /// Shows the clips with this in the search field.
+    pub(crate) fn set_search(self: &Rc<Self>, text: &str) {
+        if !self.is_open() {
+            self.open();
+        }
+        if self.shown() != Screen::Clips {
+            self.searched.replace(text.into());
+            return self.go(Screen::Clips, "");
+        }
+        if let Some(window) = self.window() {
+            // Makes the list follow the selection again, if the person has scrolled it.
+            window.invoke_run("first".into());
+            window.invoke_write_query(text.into());
+        }
+        self.on_search();
+    }
+
+    /// The clip holds something else now, under the same id and time.
+    pub(crate) fn forget_preview(&self) {
+        self.previewed.take();
+    }
+
     // The rows go at once, so that the next Delete is for the clip that took their place.
-    fn take_out(&self, ids: &[ClipId]) {
+    pub(crate) fn take_out(&self, ids: &[ClipId]) {
         let Some(window) = self.window() else { return };
         let mut at = selected(&window);
         let left = {
@@ -1721,7 +1780,7 @@ fn selected(window: &MainWindow) -> usize {
     usize::try_from(window.get_selected()).unwrap_or(0)
 }
 
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     format!("{}.", text.trim_end_matches('.'))
 }
 

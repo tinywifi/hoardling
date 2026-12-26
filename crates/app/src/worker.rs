@@ -1,5 +1,6 @@
 use crate::clipboard::Aim;
 use crate::health::NotSaved;
+use crate::history_view;
 use crate::log;
 use crate::preview::Preview;
 use crate::recording::{Judged, Recording};
@@ -42,6 +43,8 @@ pub enum Job {
         input: String,
         limit: u32,
         ticket: u64,
+        /// A clip that the list without a search has to hold, however old it is.
+        around: Option<ClipId>,
     },
     Preview {
         id: ClipId,
@@ -340,8 +343,9 @@ impl<F: Fn(Reply)> Worker<F> {
                 input,
                 limit,
                 ticket,
+                around,
             } => {
-                (self.reply)(match self.search(&input, limit) {
+                (self.reply)(match self.search(&input, limit, around) {
                     Ok((found, clips)) => Reply::Rows {
                         ticket,
                         rows: found.rows,
@@ -473,12 +477,22 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    fn search(&self, input: &str, limit: u32) -> Result<(Found, u64), String> {
+    fn search(
+        &self,
+        input: &str,
+        limit: u32,
+        around: Option<ClipId>,
+    ) -> Result<(Found, u64), String> {
         let store = self.store.as_ref().ok_or("The history is not open")?;
         let now = now_ms();
         let query = Query::parse(input, now, hoardling_sys::utc_offset_minutes(now));
         let query = query.map_err(|e| e.to_string())?;
-        let found = store.search_report(&query, limit).map_err(text)?;
+        let mut found = store.search_report(&query, limit).map_err(text)?;
+        if input.trim().is_empty() {
+            let kept_first = self.settings.kept_first;
+            let listed = history_view::history(store, found.rows, limit, kept_first, around);
+            found.rows = listed.map_err(text)?;
+        }
         Ok((found, store.clips().map_err(text)?))
     }
 
@@ -785,6 +799,7 @@ mod tests {
             input: String::new(),
             limit: 10,
             ticket: 1,
+            around: None,
         })
         .unwrap();
         let Ok(Reply::Rows { rows, .. }) = next() else {
@@ -1028,6 +1043,7 @@ mod tests {
             input: String::new(),
             limit: 10,
             ticket: 1,
+            around: None,
         })
         .unwrap();
         assert!(matches!(next(), Reply::NoRows { ticket: 1, .. }));

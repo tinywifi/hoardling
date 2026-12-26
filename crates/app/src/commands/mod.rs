@@ -1,6 +1,7 @@
 //! The commands that work, whoever asks for them: a key, the command list, a click, a hotkey or the
 //! command line.
 
+pub(crate) mod history;
 mod window;
 
 use crate::palette::Applies;
@@ -24,7 +25,7 @@ pub struct Command {
 }
 
 /// One line for each area.
-pub const LISTS: &[&[Command]] = &[window::COMMANDS];
+pub const LISTS: &[&[Command]] = &[window::COMMANDS, history::COMMANDS];
 
 pub fn find(id: &str) -> Option<&'static Command> {
     LISTS.iter().copied().flatten().find(|c| c.id == id)
