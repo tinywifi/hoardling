@@ -767,6 +767,9 @@ mod outside {
         app.until("the program", |app| app.dir.path().join("editing").exists());
         app.window().global::<Editor>().invoke_finished();
         app.in_time("the end", |app| app.view.shown() == Screen::Clips);
+        app.arrived(Screen::Clips);
+        app.wait();
+        assert!(app.window().get_searching());
         assert!(app.has_no_page());
         assert_eq!(app.read(|store| store.clips().unwrap()), 1);
     }

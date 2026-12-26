@@ -692,6 +692,7 @@ pub(crate) fn into_text(data: Vec<u8>) -> String {
     String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into())
 }
 
+/// Not `outside`: the screen is still there, and the text would take the focus from the next one.
 fn wipe(editor: &Editor) {
     editor.set_title("".into());
     editor.set_counts("".into());
@@ -702,7 +703,6 @@ fn wipe(editor: &Editor) {
     editor.set_match_case(false);
     editor.set_finding(false);
     editor.set_searching(false);
-    editor.set_outside("".into());
 }
 
 /// Comes once at the start. What an earlier run left of clips in other programs is removed, except for

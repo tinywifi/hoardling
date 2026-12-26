@@ -77,7 +77,6 @@ impl Page for ComparePage {
         screen.set_changes(ModelRc::default());
         screen.set_left_name("".into());
         screen.set_right_name("".into());
-        screen.set_sentence("".into());
         screen.set_note("".into());
     }
 
