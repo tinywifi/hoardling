@@ -24,8 +24,11 @@ pub(crate) struct Conn {
     key: Option<DbKey>,
     flags: OpenFlags,
     set_up: SetUp,
-    // The damaged history whose place this one takes if it is new.
+    // The damaged or lost history whose place this one takes if it is new.
     pub(crate) aside: Option<PathBuf>,
+    // For `Opened`, from the first time that it was opened.
+    pub(crate) created: Cell<bool>,
+    pub(crate) saved_before_update: RefCell<Option<PathBuf>>,
     // Whether what comes next is a step that nobody waits for.
     pub(crate) in_step: bool,
     pub(crate) stop_at: StopAt,
@@ -47,6 +50,8 @@ impl Conn {
             flags,
             set_up,
             aside,
+            created: Cell::new(false),
+            saved_before_update: RefCell::new(None),
             in_step: false,
             stop_at: StopAt::default(),
         };

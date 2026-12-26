@@ -1,7 +1,10 @@
 use super::front::Watch;
 use super::origin;
 use crate::clipboard::item_names::{self, MAX_ITEMS};
-use crate::clipboard::{NoData, NotSaved, Raised, Reads, Taken, assemble, reads_for_all, wait};
+use crate::clipboard::{
+    NoData, NotSaved, Raised, Reads, Taken, assemble, read_within, reads_for_all, tell_private,
+    wait,
+};
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
 use hoardling_core::{Format, Source, Wanted, is_blank_text};
@@ -52,12 +55,18 @@ const PICTURES: [&str; 6] = [
 const MAX_NAME_BYTES: usize = 1 << 10;
 /// As `windows_formats` in the core has it, which is only built for Windows.
 const MAX_PIXELS: usize = 32 << 20;
+/// As long as Windows gets.
+const LIMIT: Duration = Duration::from_secs(3);
+const ASKING_LIMIT: Duration = Duration::from_secs(30);
 const FILL_TRIES: u32 = 10;
 const FILL_WAIT: Duration = Duration::from_millis(50);
 /// How long to look out for the app that got in the way of a write.
 const REFUSED_WAIT: Duration = Duration::from_millis(100);
 const POLL_SECONDS: f64 = 0.25;
 const POLL_TOLERANCE_SECONDS: f64 = 0.1;
+/// How many polls after a copy still look if it is marked private by now. A program that marks it
+/// as late as 700 ms after we have read it is still heard.
+const LOOKS_FOR_A_MARK: u8 = 4;
 
 /// Change count after our own last write, so the poll can skip it.
 static OWN_COUNT: AtomicIsize = AtomicIsize::new(-1);
@@ -66,8 +75,9 @@ static OWN_COUNT: AtomicIsize = AtomicIsize::new(-1);
 static WRITING: AtomicBool = AtomicBool::new(false);
 
 /// Polls the pasteboard change count on the run loop of the thread that
-/// creates it, which is the main thread in the app. It never reads content. The
-/// callback may drop the listener.
+/// creates it, which is the main thread in the app. It never reads content. A mark
+/// that a program adds to its copy right after it counts as a change, as it does on
+/// Windows. The callback may drop the listener.
 pub struct Listener {
     timer: Retained<NSTimer>,
     _fronts: Option<Watch>,
@@ -77,6 +87,7 @@ impl Listener {
     pub fn new(on_change: Box<dyn Fn()>) -> Result<Listener, Error> {
         let fronts = origin::watch_fronts();
         let last = Cell::new(change_count());
+        let looks_left = Cell::new(0u8);
         let on_change = Rc::new(on_change);
         let tick = RcBlock::new(move |_timer: NonNull<NSTimer>| {
             autoreleasepool(|_| {
@@ -88,9 +99,16 @@ impl Listener {
                 }
                 if now == last.replace(now) || now == OWN_COUNT.load(Ordering::SeqCst) {
                     origin::forget_earlier_fronts();
-                    return;
+                    // It does not raise the number.
+                    let looks = looks_left.replace(looks_left.get().saturating_sub(1));
+                    if looks == 0 || !is_private_by_now(&NSPasteboard::generalPasteboard()) {
+                        return;
+                    }
+                    looks_left.set(0);
+                } else {
+                    looks_left.set(LOOKS_FOR_A_MARK);
+                    origin::remember_source();
                 }
-                origin::remember_source();
                 // Without the listener nobody else may hold it while it runs.
                 let on_change = Rc::clone(&on_change);
                 on_change();
@@ -122,11 +140,36 @@ impl Drop for Listener {
 /// for the app that offered it until macOS gives up on that, and the first read can
 /// wait for the user to answer the system's paste permission prompt.
 ///
-/// `want` is asked before any data is, and only about copies that are not marked
-/// private. It is asked about every app that can have made the copy, and does not
-/// know the address of a page yet. It can be asked again.
+/// `want` is asked before any data is. It is asked about every app that can have made
+/// the copy, and does not know the address of a page yet. It can be asked again. Of a
+/// copy that is marked private it only hears.
+///
+/// Gives up after a while, or later if the system may be asking the person.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
-    autoreleasepool(|_| read_pasteboard(want, with, false)).map_err(Error::from)
+    read_in_time(want, with, false).map_err(Error::from)
+}
+
+/// `read` for when the main thread waits for it, so that the listener does not see the
+/// copy any more.
+pub fn read_last(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
+    read_in_time(want, with, true).map_err(Error::from)
+}
+
+/// `read_pasteboard` for everybody who cannot wait for as long as another app likes.
+pub(super) fn read_in_time(
+    want: &dyn Fn(&Source) -> Wanted,
+    with: Fields,
+    unseen: bool,
+) -> Result<Option<Copied>, NotSaved> {
+    let access = access_behavior(&NSPasteboard::generalPasteboard());
+    let limit = match access {
+        Access::Ask | Access::Default => ASKING_LIMIT,
+        Access::AlwaysAllow | Access::AlwaysDeny | Access::Unknown => LIMIT,
+    };
+    let read = move |want: &dyn Fn(&Source) -> Wanted| {
+        autoreleasepool(|_| read_pasteboard(want, with, unseen))
+    };
+    read_within(limit, want, read)
 }
 
 /// Call from a worker thread for the same reasons as `read`. It gives `Error::Busy`
@@ -303,7 +346,7 @@ pub(super) fn items_of(pb: &NSPasteboard, count: isize) -> Vec<Retained<NSPasteb
 }
 
 /// `unseen` is for a copy that the listener need not have seen yet.
-pub(super) fn read_pasteboard(
+fn read_pasteboard(
     want: &dyn Fn(&Source) -> Wanted,
     with: Fields,
     unseen: bool,
@@ -319,12 +362,30 @@ pub(super) fn read_pasteboard(
         .iter()
         .map(|item| item.types().iter().map(|t| t.to_string()).collect())
         .collect();
-    if items.is_empty() || has_private_item(&types) {
+    let item_with = |ty: &str| types.iter().position(|types| types.iter().any(|t| t == ty));
+    if items.is_empty() || item_with(OWN_TYPE).is_some() {
+        return Ok(None);
+    }
+    if has_private_item(&types) {
+        // The name that the app left with it is not read either.
+        let has_name = [SOURCE_TYPE, REMOTE_TYPE]
+            .iter()
+            .any(|ty| item_with(ty).is_some());
+        let sources = match has_name {
+            true => vec![Source::default()],
+            false if unseen => origin::sources_now(before, None, false),
+            false => origin::sources(before, None, false).unwrap_or_default(),
+        };
+        // Another copy has an event of its own, and perhaps another app.
+        if pb.changeCount() == before {
+            for source in sources {
+                tell_private(want, source);
+            }
+        }
         return Ok(None);
     }
 
     let mut reads = Reads::default();
-    let item_with = |ty: &str| types.iter().position(|types| types.iter().any(|t| t == ty));
     let declared = item_with(SOURCE_TYPE)
         .and_then(|at| read_data(&items[at], SOURCE_TYPE, MAX_NAME_BYTES, &mut reads).ok())
         .map(|id| String::from_utf8_lossy(&id).into_owned())
@@ -409,10 +470,16 @@ pub(super) fn read_pasteboard(
             source.page_address = address.clone();
         }
     }
-    if is_private_by_now(&pb) {
+    let is_private = is_private_by_now(&pb);
+    let changed = pb.changeCount() != before;
+    if is_private {
+        if !changed {
+            for source in sources {
+                tell_private(want, source);
+            }
+        }
         return Ok(None);
     }
-    let changed = pb.changeCount() != before;
     match judge(access, reads.tried, reads.got, changed) {
         Verdict::Denied => return Err(nothing_read(&reads).into()),
         Verdict::Changed => return Ok(None),

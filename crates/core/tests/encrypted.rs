@@ -2,8 +2,8 @@ use aes::Aes256;
 use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::NoPadding};
 use hoardling_core::lock::{self, DbKey, Found, LockError};
 use hoardling_core::{
-    Added, Capture, Changed, CleanUp, ClipId, Error, Expiry, Format, Group, Origin, Pin, Query,
-    Rescue, Row, Store,
+    Added, Capture, Changed, Checked, CleanUp, ClipId, Error, Format, Group, Limits, Origin, Pin,
+    Query, Rescue, Row, Store,
 };
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,8 +11,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PASSWORD: &str = "correct horse";
 const CLIPS: i64 = 400;
@@ -474,6 +474,13 @@ fn only_damage_met_while_opening_sets_an_encrypted_history_aside() {
     assert_eq!(previews(&again.store, 10), ["fresh"]);
 }
 
+fn at_most(clips: u32) -> Limits {
+    Limits {
+        max_clips: Some(clips),
+        ..Limits::default()
+    }
+}
+
 // What the store can still do with a damaged page in it.
 fn go_on(store: &mut Store) -> Vec<String> {
     // Without the index it reads every clip, and that takes longer on some machines.
@@ -549,17 +556,15 @@ fn go_on(store: &mut Store) -> Vec<String> {
         note(what, ended);
     };
     steps("purge", &mut || store.purge_deleted(0));
-    let rule = Expiry {
-        max_clips: Some(300),
-        max_age_days: None,
-    };
-    steps("expire", &mut || store.expire(&rule, 0));
+    steps("expire", &mut || store.expire(&at_most(300), 0));
     let mut end = None;
     steps("compact", &mut || {
         end = Some(store.compact(200)?);
         Ok(!matches!(end, Some(CleanUp::Done | CleanUp::Damaged)))
     });
     note("clean-up", Ok(format!("{end:?}")));
+    let is_fine = |checked| matches!(checked, Checked::Fine).to_string();
+    note("fine", store.check(&Arc::default()).map(is_fine));
     note("damaged", store.is_damaged().map(|is| is.to_string()));
     note("search gone", search(store, SECRET));
     note("search after", search(store, &filler(CLIPS)));
@@ -583,6 +588,12 @@ fn a_damaged_page_costs_an_encrypted_history_no_more_than_a_readable_one() {
     let plain = tempfile::tempdir().unwrap();
     let plain = plain.path().join("clips.db");
     fs::write(&plain, &sample().plain).unwrap();
+    // As full as those of the encrypted one, which was written in one go. A page that is nearly empty
+    // needs its neighbour with each delete.
+    let conn = Connection::open(&plain).unwrap();
+    conn.execute_batch("VACUUM").unwrap();
+    drop(conn);
+    let packed = fs::read(&plain).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = encrypted(dir.path());
     let (plain_pages, encrypted_pages) = (pages(&plain, "leaf"), pages(&path, "leaf"));
@@ -594,7 +605,7 @@ fn a_damaged_page_costs_an_encrypted_history_no_more_than_a_readable_one() {
         let last = pages.len() - 1;
         for at in BTreeSet::from([0, last / 2, last]) {
             let what = format!("{table}, page {at} of {last}");
-            fs::write(&plain, &sample().plain).unwrap();
+            fs::write(&plain, &packed).unwrap();
             let same = &plain_pages[table];
             damage(&plain, same[(same.len() - 1) * at / last.max(1)]);
             let mut store = Store::open(&plain).unwrap().store;
@@ -626,6 +637,14 @@ fn a_rebuilt_index_leaves_out_only_the_clips_that_cannot_be_read() {
             let path = encrypted(dir.path());
             let pages = pages(&path, "leaf");
             let last = pages[table].len() - 1;
+            let clips = |sql: &str| -> BTreeMap<i64, i64> {
+                let conn = Connection::open(&path).unwrap();
+                key(&path).apply(&conn).unwrap();
+                let mut stmt = conn.prepare(sql).unwrap();
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+                rows.collect::<Result<_, _>>().unwrap()
+            };
+            let id_of = clips("SELECT seq, id FROM clips");
             damage(&path, pages[table][last * at / 2]);
             for page in &pages["clip_text_data"] {
                 damage(&path, *page);
@@ -639,14 +658,8 @@ fn a_rebuilt_index_leaves_out_only_the_clips_that_cannot_be_read() {
             let q = Query::parse("filler", 0, 0).unwrap();
             assert!(store.search_report(&q, 1000).unwrap().cut_short, "{what}");
             drop(store);
-            let conn = Connection::open(&path).unwrap();
-            key(&path).apply(&conn).unwrap();
-            let mut stmt = conn.prepare("SELECT id FROM clip_text_docsize").unwrap();
-            let indexed: BTreeSet<i64> = stmt
-                .query_map([], |r| r.get(0))
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap();
+            let indexed = clips("SELECT id, 0 FROM clip_text_docsize");
+            let indexed: BTreeSet<i64> = indexed.keys().map(|seq| id_of[seq]).collect();
             assert!(indexed.len() < CLIPS as usize, "{what}: not rebuilt");
             assert!(readable.len() > CLIPS as usize / 2, "{what}: {readable:?}");
             let left_out: Vec<_> = readable.difference(&indexed).collect();
@@ -657,6 +670,74 @@ fn a_rebuilt_index_leaves_out_only_the_clips_that_cannot_be_read() {
             );
         }
     }
+}
+
+// The clips on such a page cannot be deleted, and each try ends the connection.
+#[test]
+fn clips_that_are_stuck_do_not_keep_the_others_in_an_encrypted_history() {
+    let plain = tempfile::tempdir().unwrap();
+    let plain = plain.path().join("clips.db");
+    fs::write(&plain, &sample().plain).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let [left_plain, left_encrypted] = [&plain, &path].map(|path| {
+        let leaves = &pages(path, "leaf")["formats"];
+        let some: Vec<i64> = leaves.iter().copied().step_by(7).collect();
+        some.iter().for_each(|page| damage(path, *page));
+        let mut store = match path == &plain {
+            true => Store::open(path).unwrap().store,
+            false => open(path),
+        };
+        let mut steps = 0;
+        while store.expire(&at_most(10), 0).unwrap() {
+            steps += 1;
+            assert!(steps < 200, "it never ends");
+        }
+        let rows = store.recent(1000, None).unwrap();
+        rows.iter().map(|row| row.id.0).collect::<BTreeSet<_>>()
+    });
+    assert!(left_encrypted.is_superset(&(CLIPS - 9..=CLIPS).collect()));
+    assert!((12..150).contains(&left_encrypted.len()));
+    let more = left_encrypted.len().abs_diff(left_plain.len());
+    assert!(more < 20, "{left_encrypted:?} {left_plain:?}");
+}
+
+#[test]
+fn damage_that_nothing_has_met_is_found_in_an_encrypted_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let mut leaves = pages(&path, "leaf");
+    leaves.remove("sqlite_schema");
+    // Without its notes a history counts as damaged from the start.
+    leaves.remove("meta");
+    for (table, pages) in leaves {
+        encrypted(dir.path());
+        damage(&path, pages[pages.len() / 2]);
+        let store = open(&path);
+        assert!(!store.is_damaged().unwrap(), "{table}: met already");
+        let checked = store.check(&Arc::default()).unwrap();
+        // `compact` can make the search index again.
+        let is_index = table.starts_with("clip_text");
+        assert_eq!(checked == Checked::Fine, is_index, "{table}: {checked:?}");
+        assert_eq!(store.is_damaged().unwrap(), !is_index, "{table}");
+        drop(store);
+        assert_eq!(names(dir.path()), ["clips.db", "clips.db.key"], "{table}");
+    }
+}
+
+#[test]
+fn a_check_of_an_encrypted_history_stops_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let page = pages(&path, "leaf")["formats"][0];
+    damage(&path, page);
+    let store = open(&path);
+    let stop = Arc::new(true.into());
+    assert_eq!(store.check(&stop).unwrap(), Checked::Interrupted);
+    assert!(!store.is_damaged().unwrap());
+    assert_eq!(previews(&store, 1).len(), 1);
+    let checked = store.check(&Arc::default()).unwrap();
+    assert!(matches!(checked, Checked::Damaged(_)));
 }
 
 // SQLCipher can give the end of a long value back as zeros and only refuse what comes after it.
@@ -1375,7 +1456,7 @@ fn a_copy_that_is_missing_unfinished_or_damaged_does_not_take_the_place_of_the_h
 // The key file is lost, turning the encryption off fails at its last step, and the person quits and
 // chooses "Start a new history".
 #[test]
-fn a_new_history_is_empty_and_the_last_readable_copy_goes_with_the_old_one() {
+fn a_new_history_is_empty_and_the_last_readable_copy_goes_only_with_the_old_one() {
     for ending in ["new", "old"] {
         let dir = tempfile::tempdir().unwrap();
         let path = encrypted(dir.path());
@@ -1404,18 +1485,100 @@ fn a_new_history_is_empty_and_the_last_readable_copy_goes_with_the_old_one() {
         }
 
         let mut store = Store::open(&path).unwrap().store;
+        assert_eq!(listed(&store), [&*copy]);
         let done = store.encrypt(PASSWORD);
         assert!(done.refused.is_none() && done.closed.is_none());
         assert_eq!(done.plain_copy.as_ref(), Some(&copy));
-        // Without its key file nobody can tell that it is a history.
-        fs::write(format!("{}.key", kept.display()), &sample().key_file).unwrap();
-        Store::delete_set_aside(&kept).unwrap();
-        assert!(!kept.exists());
+        assert_eq!(listed(&store), [&*copy]);
         let clips = Store::open(&copy).unwrap().store.recent(1000, None);
         assert_eq!(clips.unwrap().len() as i64, CLIPS);
-        Store::delete_set_aside(&copy).unwrap();
-        assert!(!copy.exists());
+        // Its key file is lost.
+        Store::delete_set_aside(&kept).unwrap();
+        assert!(!kept.exists() && !copy.exists());
         assert_eq!(lock::plain_copy(&path), None);
+        assert!(listed(&store).is_empty());
+    }
+}
+
+fn listed(store: &Store) -> Vec<PathBuf> {
+    let copies = store.copies_before_update().unwrap();
+    assert!(copies.iter().all(|copy| copy.is_readable));
+    copies.into_iter().map(|copy| copy.path).collect()
+}
+
+// `plain_copy` says nothing there, because nobody who opens it has asked for a password.
+#[test]
+fn a_readable_copy_beside_a_readable_history_is_listed_until_the_person_deletes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+    fs::write(dir.path().join("clips.db.old"), &sample().plain).unwrap();
+    fs::write(dir.path().join("clips.db.new"), unfinished()).unwrap();
+    lock::use_readable_copy(&path).unwrap();
+
+    let opened = Store::open(&path).unwrap();
+    assert_eq!(opened.plain_copy, None);
+    let mut store = opened.store;
+    let copies = listed(&store);
+    let [copy] = &copies[..] else {
+        panic!("{copies:?}")
+    };
+    // It has a name of its own, without a history beside it.
+    let alone = copy.to_str().unwrap().strip_suffix(".readable").unwrap();
+    assert!(alone.contains(".kept-") && !Path::new(alone).exists());
+
+    store.delete(&[ClipId(1)]).unwrap();
+    store.forget_deleted().unwrap();
+    assert_eq!(store.check(&Arc::default()).unwrap(), Checked::Fine);
+    drop(store);
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(listed(&store), [&**copy]);
+    assert!(fs::read(copy).unwrap() == unfinished());
+    // The encrypted history was set aside too. It is no copy.
+    Store::delete_set_aside(copy).unwrap();
+    assert!(listed(&store).is_empty());
+}
+
+// Something else has removed the history. Nothing is set aside then, and the copy from before the
+// last update is all that is left.
+#[test]
+fn the_last_copy_is_told_when_an_encrypted_history_is_gone() {
+    for start in [Store::open_with, Store::start_anew] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        // Its time is over.
+        let made = now.as_millis() - 8 * 86_400_000;
+        let copy = dir.path().join(format!("clips.db.before-update-{made}"));
+        fs::rename(&path, &copy).unwrap();
+        fs::copy(
+            path.with_extension("db.key"),
+            copy.with_extension(format!("before-update-{made}.key")),
+        )
+        .unwrap();
+
+        match Store::open(&path).err() {
+            Some(Error::NeedsPassword {
+                found: Found::KeyOnly,
+                recovered_from,
+                ..
+            }) => {
+                assert_eq!(recovered_from.as_ref(), Some(&copy));
+            }
+            said => panic!("{said:?}"),
+        }
+        for created in [true, false] {
+            let opened = start(&path, &key(&path)).unwrap();
+            assert_eq!(opened.created, created);
+            assert_eq!(opened.recovered_from.as_ref(), Some(&copy));
+            assert_eq!(opened.store.check(&Arc::default()).unwrap(), Checked::Fine);
+        }
+        let mut store = start(&path, &key(&path)).unwrap().store;
+        rescue_all(Rescue::open(&copy, &store), &mut store);
+        assert_eq!(store.recent(1000, None).unwrap().len() as i64, CLIPS);
+        // Nothing needs it any more.
+        assert_eq!(store.check(&Arc::default()).unwrap(), Checked::Fine);
+        assert!(!copy.exists());
     }
 }
 

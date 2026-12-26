@@ -34,7 +34,7 @@ impl fmt::Debug for Kept {
 /// files that only the app that copied them can write, a type that cannot be read or
 /// that the system does not take from us, or more than 128 MiB.
 ///
-/// `Error::Busy` means that it may work in a moment. Like `Platform::read_clipboard`
+/// `Error::Busy` means that it may work in a moment. Like `Clipboard::read`
 /// it can wait for an app that has only promised its data, and for the user to answer
 /// the system's question about pasting.
 pub fn keep() -> Result<Option<Kept>, Error> {
@@ -162,21 +162,23 @@ pub fn same(number: i64) -> bool {
 }
 
 /// What an app has just copied, for a buffer. `want` and `with` are those of
-/// `Platform::read_clipboard`, but the listener need not have seen the copy yet.
+/// `Clipboard::read`, but the listener need not have seen the copy yet.
 /// `Error::Busy` means that the clipboard has changed meanwhile, and an error of
-/// another kind that it cannot be read.
+/// another kind that it cannot be read. It gives up after the same time as `Clipboard::read`.
 pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
     let number = clipboard::change_count();
     let first = RefCell::new(None);
     let is_wanted = Cell::new(false);
     let ask = |source: &Source| {
+        if source.private {
+            return want(source);
+        }
         first.borrow_mut().get_or_insert_with(|| source.clone());
         let wanted = want(source);
         is_wanted.set(!matches!(wanted, Wanted::Nothing { .. }));
         wanted
     };
-    let read = autoreleasepool(|_| clipboard::read_pasteboard(&ask, with, true));
-    let content = match read {
+    let content = match clipboard::read_in_time(&ask, with, true) {
         Ok(Some(copied)) => Content::Copied(Box::new(copied)),
         Ok(None) if is_wanted.get() || clipboard::is_empty() => Content::Nothing,
         Ok(None) => Content::Private,
@@ -185,7 +187,7 @@ pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Err
     };
     let program = match first.into_inner() {
         Some(source) => source.path,
-        // Nobody was asked about a private copy.
+        // A private copy, or none.
         None if clipboard::is_remote() => None,
         None => autoreleasepool(|_| {
             let sources = origin::sources_now(number, None, false);

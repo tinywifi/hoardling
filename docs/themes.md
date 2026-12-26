@@ -16,6 +16,8 @@ line = "#2a3743"
 mark = "#51616f"
 hover = "#1a2530"
 marked = "#24425c"
+found = "#24425c"
+found-on-marked = "#3a6186"
 accent = "#6cb6ff"
 on-accent = "#08131d"
 ```
@@ -40,6 +42,8 @@ surface has to be solid.
 | `mark` | The scroll marks and the edge of the window. |
 | `hover` | Behind the row under the pointer. |
 | `marked` | Behind the other rows of a selection of several clips. |
+| `found` | Behind the letters that match the search. |
+| `found-on-marked` | The same in a row that is marked. |
 | `accent` | Behind the selected row and selected search text. |
 | `on-accent` | Text on `accent`. |
 
@@ -47,7 +51,7 @@ surface has to be solid.
 
 Text has to stay readable, so each of these needs a contrast of at least 4.5 to 1:
 
-- `text` on `surface`, on `hover` and on `marked`
+- `text` on `surface`, `hover`, `marked`, `found` and `found-on-marked`
 - `quiet` on `surface` and on `hover`
 - `on-accent` on `accent`
 

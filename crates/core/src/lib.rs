@@ -1,8 +1,12 @@
 mod address;
 pub mod archive;
+#[cfg(feature = "store")]
+mod before_update;
 pub mod bounded;
 #[cfg(feature = "store")]
 mod buffers;
+#[cfg(feature = "store")]
+mod check;
 #[cfg(feature = "sqlite")]
 mod cipher;
 pub mod clean;
@@ -35,18 +39,28 @@ pub mod script;
 #[cfg(feature = "store")]
 mod search;
 #[cfg(feature = "store")]
+mod seen;
+#[cfg(feature = "store")]
 mod store;
 pub mod template;
 pub mod text_export;
 pub mod transform;
 #[cfg(feature = "store")]
 mod undo;
+#[cfg(feature = "store")]
+mod usage;
 #[cfg(feature = "windows-formats")]
 pub mod windows_formats;
 
-pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, png_size};
 #[cfg(feature = "store")]
-pub use expire::Expiry;
+pub use before_update::CopyBeforeUpdate;
+#[cfg(feature = "store")]
+pub use check::Checked;
+pub use clip::{
+    Capture, ClipId, Format, Kind, Origin, file_path, is_png, percent_decode, png_size,
+};
+#[cfg(feature = "store")]
+pub use expire::Limits;
 pub use incoming::{Incoming, Skipped};
 #[cfg(feature = "store")]
 pub use layout::{count_clips, holds_only_ours, read_only_address};
@@ -66,3 +80,5 @@ pub use search::{Found, Match, Query, QueryError};
 pub use store::{Added, Changed, CleanUp, Details, Error, Opened, Row, Store};
 #[cfg(feature = "store")]
 pub use undo::UNDO_MS;
+#[cfg(feature = "store")]
+pub use usage::{FormatSize, Usage};

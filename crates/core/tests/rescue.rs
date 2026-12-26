@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Expiry, Format, HotkeyTarget, Origin, Pin, Query, Rescue, Store,
+    Added, Capture, ClipId, Error, Format, HotkeyTarget, Limits, Origin, Pin, Query, Rescue, Store,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -28,7 +28,7 @@ fn text(s: &str, at: i64) -> Capture {
 
 fn add(store: &mut Store, c: &Capture) -> ClipId {
     match store.add(c).unwrap() {
-        Added::New(id) | Added::Moved(id) => id,
+        Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
         Added::TooLarge => panic!("too large"),
     }
 }
@@ -167,6 +167,79 @@ const ORGANISED: &str =
         || ' ' || COALESCE(c.expires_at, '') || COALESCE(c.hotkey, '')
      FROM clips c LEFT JOIN clip_groups g ON g.id = c.group_id
      LEFT JOIN clip_groups p ON p.id = g.parent ORDER BY c.preview";
+
+// Without that, what a rescued clip says is still in the file after it was deleted.
+#[test]
+fn a_rescued_clip_is_in_the_index_at_its_place_alone() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    for i in 0..5 {
+        add(&mut store, &text(&format!("old {i}"), i));
+    }
+    drop(store);
+    let mut store = open(&new);
+    add(&mut store, &text("new one", 100));
+    assert_eq!(rescue_all(&old, &mut store), (5, 0));
+    let list = column(&new, "SELECT CAST(seq AS TEXT) FROM clips ORDER BY seq");
+    assert_eq!(list.len(), 6);
+    let indexed = "SELECT CAST(id AS TEXT) FROM clip_text_docsize ORDER BY id";
+    assert_eq!(column(&new, indexed), list);
+}
+
+#[test]
+fn apps_are_found_by_their_names_after_a_rescue() {
+    let (dir, old, new) = two_histories();
+    let mut store = open(&old);
+    for (i, app) in ["org.a", "org.b", "org.c"].iter().enumerate() {
+        let mut copy = text(app, i as i64);
+        copy.source_app = Some((*app).into());
+        add(&mut store, &copy);
+    }
+    store.set_app_name("org.a", "Letters").unwrap();
+    store.set_app_name("org.b", "Pictures").unwrap();
+    drop(store);
+    let find = |store: &Store, input: &str| -> Vec<String> {
+        let q = Query::parse(input, 0, 0).unwrap();
+        let rows = store.search(&q, 10).unwrap();
+        rows.into_iter().map(|r| r.preview).collect()
+    };
+
+    let mut store = open(&new);
+    // The name that was seen last is the one that counts.
+    store.set_app_name("org.b", "Photos").unwrap();
+    assert_eq!(rescue_all(&old, &mut store), (3, 0));
+    assert_eq!(find(&store, "app:letters"), ["org.a"]);
+    assert_eq!(find(&store, "app:photos"), ["org.b"]);
+    assert!(find(&store, "app:pictures").is_empty());
+
+    // The clips come without the names if those cannot be read.
+    damage_pages(&old, "apps", "leaf", &[0]);
+    let mut store = open(&dir.path().join("third.db"));
+    assert_eq!(rescue_all(&old, &mut store), (3, 0));
+    assert!(find(&store, "app:letters").is_empty());
+    assert_eq!(find(&store, "app:org."), ["org.c", "org.b", "org.a"]);
+}
+
+#[test]
+fn a_history_of_an_older_layout_comes_back() {
+    let first = include_str!("fixtures/layout-1.sql");
+    let second = concat!(
+        include_str!("fixtures/layout-1.sql"),
+        include_str!("fixtures/layout-2.sql")
+    );
+    for (layout, listed) in [(first, ""), (second, "WHERE deleted_at IS NULL")] {
+        let (_dir, old, new) = two_histories();
+        sql(&old, layout);
+        let previews_before = format!("SELECT preview FROM clips {listed} ORDER BY seq DESC");
+        let before = column(&old, &previews_before);
+        assert!(!before.is_empty());
+
+        let mut store = open(&new);
+        // The hashes in these files are made up, so no clip counts as whole.
+        assert_eq!(rescue_all(&old, &mut store), (0, before.len() as u64));
+        assert_eq!(previews(&store), before);
+    }
+}
 
 #[test]
 fn groups_titles_and_pins_come_back() {
@@ -356,9 +429,9 @@ fn a_value_of_the_wrong_kind_is_left_out_and_the_clip_comes_back() {
 
     // The limits spare what could have been protected, and a clip is not old
     // because its time is lost.
-    let rule = Expiry {
-        max_clips: None,
+    let rule = Limits {
         max_age_days: Some(1),
+        ..Limits::default()
     };
     while store.expire(&rule, 86_400_000 + 100).unwrap() {}
     assert_eq!(
@@ -667,9 +740,10 @@ fn a_clip_whose_hotkey_is_taken_is_kept_instead() {
     assert_eq!(rescue_all(&old, &mut store), (7, 0));
 
     // The limit takes every clip that nothing protects.
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(0),
         max_age_days: None,
+        ..Limits::default()
     };
     while store.expire(&rule, 0).unwrap() {}
     drop(store);
@@ -865,7 +939,7 @@ fn only_the_files_of_a_history_set_aside_are_deleted() {
     let kept = kept.file_name().unwrap().to_str().unwrap().to_owned();
     let damaged = "clips.db.damaged-12".to_string();
     for aside in [&kept, &damaged] {
-        for ending in ["", "-wal", "-shm", "-journal", ".key"] {
+        for ending in ["", "-wal", "-shm", "-journal", ".key", ".key-new"] {
             fs::write(file(&format!("{aside}{ending}")), "x").unwrap();
         }
     }
@@ -923,6 +997,33 @@ fn only_the_files_of_a_history_set_aside_are_deleted() {
     assert_eq!(names(), left);
 }
 
+// If the program ends in between, the copy is still named, and a second try deletes it.
+#[test]
+fn a_readable_copy_goes_after_the_history_that_it_went_along_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |ending: &str| dir.path().join(format!("clips.db.kept-1{ending}"));
+    let there = || [file("").exists(), file(".readable").exists()];
+    fs::write(file(""), [7; 100]).unwrap();
+    fs::write(file(".readable"), "SQLite format 3\0").unwrap();
+    // These cannot be deleted like a file.
+    fs::create_dir(file("-wal")).unwrap();
+    assert!(Store::delete_set_aside(&file("")).is_err());
+    assert_eq!(there(), [true, true]);
+    fs::remove_dir(file("-wal")).unwrap();
+    fs::create_dir(file(".readable-wal")).unwrap();
+    assert!(Store::delete_set_aside(&file("")).is_err());
+    assert_eq!(there(), [false, true]);
+    fs::remove_dir(file(".readable-wal")).unwrap();
+    Store::delete_set_aside(&file("")).unwrap();
+    assert_eq!(there(), [false, false]);
+
+    // The copy alone, if only that was asked for.
+    fs::write(file(""), [7; 100]).unwrap();
+    fs::write(file(".readable"), "SQLite format 3\0").unwrap();
+    Store::delete_set_aside(&file(".readable")).unwrap();
+    assert_eq!(there(), [true, false]);
+}
+
 #[test]
 fn deleting_a_history_set_aside_ends_with_the_history() {
     let dir = tempfile::tempdir().unwrap();
@@ -962,16 +1063,18 @@ fn the_key_of_a_history_goes_after_the_history() {
 }
 
 #[test]
-fn only_a_history_is_deleted() {
+fn only_a_file_with_such_a_name_is_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let refused = |path: &Path| {
         let result = Store::delete_set_aside(path);
         assert!(matches!(result, Err(Error::NotSetAside)), "{result:?}");
     };
-    let report = dir.path().join("Report.kept-2024");
-    fs::write(&report, "my report").unwrap();
-    refused(&report);
-    assert!(report.exists());
+    for name in ["Report", "Report.readable", "clips.db.left-1.readable"] {
+        let file = dir.path().join(name);
+        fs::write(&file, "mine").unwrap();
+        refused(&file);
+        assert!(file.exists());
+    }
 
     let folder = dir.path().join("x.kept-1");
     fs::create_dir(&folder).unwrap();

@@ -308,7 +308,8 @@ impl Import {
             Import::Running { stopping: true, .. } => vec![lang.say("transfer.stopping", &[])],
             Import::Running { done, total, .. } => vec![match total {
                 Some(total) => {
-                    lang.count("transfer.read-of", *total, &[("done", &done.to_string())])
+                    let done = lang.number(*done);
+                    lang.count("transfer.read-of", *total, &[("done", &done)])
                 }
                 None => lang.count("transfer.read", *done, &[]),
             }],
@@ -470,6 +471,8 @@ pub struct Restore {
     pub proposed: Option<usize>,
     /// Why that one, or why there is none, and that files of others were left out.
     pub why: String,
+    /// The language key of that reason, which tells them apart.
+    pub reason: &'static str,
 }
 
 pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Restore {
@@ -493,7 +496,7 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
             })
         })
     });
-    let why = match (before_loss, newest) {
+    let reason = match (before_loss, newest) {
         (Some(_), _) => "transfer.restore.before-loss",
         (None, Some(_)) if newest != opens => "transfer.restore.newest-with-clips",
         (None, Some(_)) => "transfer.restore.newest",
@@ -503,7 +506,7 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
         }
         (None, None) => "transfer.restore.none-opens",
     };
-    let mut why = lang.say(why, &[]);
+    let mut why = lang.say(reason, &[]);
     if left_out {
         why = format!("{why} {}", lang.say("transfer.restore.foreign", &[]));
     }
@@ -521,17 +524,20 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
         rows: rows.collect(),
         proposed: before_loss.or(newest),
         why,
+        reason,
     }
 }
 
 /// The question before a restore. `present` is the number of clips of the history now.
 pub fn restore_question(lang: &Lang, row: &BackupRow, present: u64) -> Vec<String> {
     let present = lang.count("clips", present, &[]);
+    // `row.clips` says why there is no number, which is not one.
+    let key = match row.file.clips {
+        Some(_) => "transfer.restore.question",
+        None => "transfer.restore.question-uncounted",
+    };
     vec![
-        lang.say(
-            "transfer.restore.question",
-            &[("age", &row.age), ("clips", &row.clips)],
-        ),
+        lang.say(key, &[("age", &row.age), ("clips", &row.clips)]),
         lang.say("transfer.restore.present", &[("clips", &present)]),
         lang.say("transfer.restore.kept", &[]),
     ]
@@ -645,7 +651,7 @@ fn summary(lang: &Lang, added: u64, merged: u64, skipped: &[&str]) -> Vec<String
     lines
 }
 
-fn age(lang: &Lang, made: SystemTime, now: SystemTime) -> String {
+pub(crate) fn age(lang: &Lang, made: SystemTime, now: SystemTime) -> String {
     let Ok(age) = now.duration_since(made) else {
         return lang.say("transfer.age.future", &[]);
     };
@@ -658,7 +664,7 @@ fn age(lang: &Lang, made: SystemTime, now: SystemTime) -> String {
     }
 }
 
-fn size(lang: &Lang, bytes: u64) -> String {
+pub(crate) fn size(lang: &Lang, bytes: u64) -> String {
     let (unit, per) = match bytes {
         0..0x10_0000 => ("KB", 1u64 << 10),
         0x10_0000..0x4000_0000 => ("MB", 1 << 20),

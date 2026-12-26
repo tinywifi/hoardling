@@ -1,8 +1,23 @@
-// Puts packaging/update.pub, the public key for updates, into the program. A
-// build made while the owner has not added that file has no update check.
-use std::{env, fs, io, path::Path};
+use std::{env, fs, io, path::Path, process};
 
 fn main() {
+    // The tests find elements through Slint's debug info, which a release build has no use for.
+    let debug = env::var("PROFILE").is_ok_and(|profile| profile == "debug");
+    let config = slint_build::CompilerConfiguration::new().with_debug_info(debug);
+    if let Err(error) = slint_build::compile_with_config("ui/main.slint", config) {
+        eprintln!("{error}");
+        process::exit(1);
+    }
+    // The tests that draw their own window need it too.
+    if debug {
+        println!("cargo:rustc-env=SLINT_EMIT_DEBUG_INFO=1");
+    }
+    write_update_key();
+}
+
+// Puts packaging/update.pub, the public key for updates, into the program. A
+// build made while the owner has not added that file has no update check.
+fn write_update_key() {
     // The folder, so that adding or removing the file is noticed.
     println!("cargo:rerun-if-changed=../../packaging");
     let file = match fs::read_to_string("../../packaging/update.pub") {

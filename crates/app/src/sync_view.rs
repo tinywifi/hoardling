@@ -12,7 +12,8 @@ use hoardling_sync::SyncError;
 use crate::{
     lang::Lang,
     peers::{
-        AppCheck, Kinds, Machine, Outgoing, PeerId, Peers, Switches, WhyNot, may_go, plain_name,
+        AppCheck, Kinds, Machine, Outgoing, PeerId, Peers, Switches, WhyNot, fold, may_go,
+        plain_name, unlike,
     },
     sync_net::{PORT, PairError, Refusal, SendError, is_local},
 };
@@ -146,12 +147,7 @@ fn named(lang: &Lang, peers: &Peers) -> Vec<(Machine, String)> {
     let mut all: Vec<(Machine, String)> = Vec::new();
     for machine in others(peers) {
         let base = clean_name(lang, &machine.name);
-        let mut name = base.clone();
-        let mut number = 1;
-        while all.iter().any(|(_, taken)| *taken == name) {
-            number += 1;
-            name = format!("{base} ({number})");
-        }
+        let name = unlike(&base, |name| all.iter().any(|(_, t)| fold(t) == fold(name)));
         all.push((machine, name));
     }
     all

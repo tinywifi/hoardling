@@ -7,7 +7,8 @@ const TEXT_CONTRAST: f64 = 4.5;
 // WCAG asks this of a colour that alone shows a state, here which row is selected.
 const STATE_CONTRAST: f64 = 3.0;
 
-const NAMES: &str = "surface, text, quiet, line, mark, hover, marked, accent and on-accent";
+const NAMES: &str =
+    "surface, text, quiet, line, mark, hover, marked, found, found-on-marked, accent and on-accent";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colour {
@@ -34,6 +35,8 @@ pub struct Theme {
     pub mark: Colour,
     pub hover: Colour,
     pub marked: Colour,
+    pub found: Colour,
+    pub found_on_marked: Colour,
     pub accent: Colour,
     pub on_accent: Colour,
 }
@@ -57,10 +60,12 @@ pub const fn built_in(base: Base) -> Theme {
             text: solid(0x1f1e1c),
             quiet: solid(0x6b6862),
             line: solid(0xe0dcd4),
-            mark: solid(0xb5b1a8),
+            mark: solid(0x8f8b82),
             hover: solid(0xeceae4),
             marked: solid(0xecd8cb),
-            accent: solid(0xc0561a),
+            found: solid(0xebb088),
+            found_on_marked: solid(0xdd9a6c),
+            accent: solid(0xa84813),
             on_accent: solid(0xffffff),
         },
         Base::Dark => Theme {
@@ -69,9 +74,11 @@ pub const fn built_in(base: Base) -> Theme {
             text: solid(0xe9e7e1),
             quiet: solid(0x98948b),
             line: solid(0x34332f),
-            mark: solid(0x5c5a54),
+            mark: solid(0x6b6962),
             hover: solid(0x262624),
             marked: solid(0x543b29),
+            found: solid(0x543b29),
+            found_on_marked: solid(0x825a3b),
             accent: solid(0xe58a4e),
             on_accent: solid(0x1c1c1a),
         },
@@ -88,6 +95,8 @@ impl Theme {
             "mark" => &mut self.mark,
             "hover" => &mut self.hover,
             "marked" => &mut self.marked,
+            "found" => &mut self.found,
+            "found-on-marked" => &mut self.found_on_marked,
             "accent" => &mut self.accent,
             "on-accent" => &mut self.on_accent,
             _ => return None,
@@ -200,6 +209,14 @@ fn check(theme: &Theme) -> Result<(), String> {
         (TEXT_CONTRAST, "text", theme.text, "surface", theme.surface),
         (TEXT_CONTRAST, "text", theme.text, "hover", theme.hover),
         (TEXT_CONTRAST, "text", theme.text, "marked", theme.marked),
+        (TEXT_CONTRAST, "text", theme.text, "found", theme.found),
+        (
+            TEXT_CONTRAST,
+            "text",
+            theme.text,
+            "found-on-marked",
+            theme.found_on_marked,
+        ),
         (
             TEXT_CONTRAST,
             "quiet",
@@ -313,6 +330,8 @@ mod tests {
             ("text = \"#bbbbbb\"", "text", "surface"),
             ("hover = \"#777777\"", "text", "hover"),
             ("marked = \"#777777\"", "text", "marked"),
+            ("found = \"#777777\"", "text", "found"),
+            ("found-on-marked = \"#777777\"", "text", "found-on-marked"),
             ("quiet = \"#999999\"", "quiet", "surface"),
             ("hover = \"#d8d8d8\"", "quiet", "hover"),
             (

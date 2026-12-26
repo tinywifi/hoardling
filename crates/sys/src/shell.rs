@@ -1,3 +1,7 @@
+#[cfg(target_os = "macos")]
+use crate::macos::paste::remember_target;
+#[cfg(windows)]
+use crate::windows::paste::remember_target;
 use crate::{Error, Event, HotkeyProblem};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -291,13 +295,21 @@ fn on_menu(event: MenuEvent) {
 }
 
 fn on_tray(event: TrayIconEvent) {
-    if let TrayIconEvent::Click {
-        button: MouseButton::Left,
-        button_state: MouseButtonState::Up,
+    let TrayIconEvent::Click {
+        button,
+        button_state,
         ..
     } = event
-    {
-        dispatch(|_| Some(Event::TrayOpen));
+    else {
+        return;
+    };
+    match (button, button_state) {
+        // The menu is about to take the front, and an event that is posted comes after that.
+        (_, MouseButtonState::Down) => {
+            remember_target();
+        }
+        (MouseButton::Left, MouseButtonState::Up) => dispatch(|_| Some(Event::TrayOpen)),
+        _ => {}
     }
 }
 

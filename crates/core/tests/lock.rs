@@ -672,3 +672,277 @@ fn errors_hold_no_key_and_no_password() {
         assert!(!text.contains(&hex) && !text.contains(PASSWORD), "{e}");
     }
 }
+
+#[test]
+fn a_readable_copy_from_before_an_update_goes_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = |made: &str| {
+        dir.path()
+            .join(format!("h.db.before-update-000000000000{made}"))
+    };
+    let place_readable = || {
+        let other = tempfile::tempdir().unwrap();
+        fs::copy(plain(other.path()), copy("1")).unwrap();
+        fs::write(copy("1-wal"), "the last clips").unwrap();
+    };
+    place_readable();
+    encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+
+    // One that could not be deleted then, beside one from after the encryption. It
+    // goes once the key has opened the history, see `before_update`.
+    place_readable();
+    fs::copy(&db, copy("2")).unwrap();
+    fs::copy(dir.path().join("h.db.key"), copy("2.key")).unwrap();
+    assert_eq!(plain_copy(&db), Some(copy("1")));
+}
+
+// A second name of a file shows what is left on the drive when the first is deleted.
+#[test]
+fn a_readable_copy_is_overwritten_with_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = dir.path().join("h.db.before-update-0000000000001");
+    let log = dir.path().join("h.db.before-update-0000000000001-wal");
+    fs::copy(&db, &copy).unwrap();
+    fs::write(&log, format!("the log with {MARKER}")).unwrap();
+    let left = [(&copy, "left"), (&log, "left-log")].map(|(file, name)| {
+        let left = dir.path().join(name);
+        fs::hard_link(file, &left).unwrap();
+        left
+    });
+    let holds_text = |file: &PathBuf| {
+        let bytes = fs::read(file).unwrap();
+        bytes.windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+    };
+    assert!(left.iter().all(holds_text));
+    encrypt(&db, PASSWORD).unwrap();
+    assert!(!copy.exists() && !log.exists());
+    assert!(!left.iter().any(holds_text));
+}
+
+// The log cannot be deleted, because a folder has its name.
+#[test]
+fn a_readable_copy_that_is_stuck_does_not_keep_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = |made: &str| {
+        dir.path()
+            .join(format!("h.db.before-update-000000000000{made}"))
+    };
+    for made in ["1", "2"] {
+        fs::copy(&db, copy(made)).unwrap();
+    }
+    fs::create_dir(copy("1-wal")).unwrap();
+    encrypt(&db, PASSWORD).unwrap();
+    assert!(!copy("2").exists());
+}
+
+#[test]
+fn a_readable_copy_stays_beside_a_history_that_was_set_aside_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = dir.path().join("h.db.before-update-0000000000001");
+    fs::copy(&db, &copy).unwrap();
+    fs::copy(&db, dir.path().join("h.db.damaged-2")).unwrap();
+    encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(plain_copy(&db), Some(copy));
+}
+
+#[test]
+fn a_readable_history_that_was_set_aside_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let aside = dir.path().join("h.db.damaged-2");
+    fs::copy(&db, &aside).unwrap();
+    assert_eq!(plain_copy(&db), None);
+    encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(plain_copy(&db), Some(aside.clone()));
+
+    // One that was encrypted already is not readable.
+    fs::copy(&db, &aside).unwrap();
+    assert_eq!(plain_copy(&db), None);
+}
+
+#[test]
+fn a_readable_copy_stays_while_clips_are_copied_back_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = dir.path().join("h.db.before-update-0000000000001");
+    fs::copy(&db, &copy).unwrap();
+    let note = "INSERT INTO meta VALUES ('recovered', 'h.db.before-update-0000000000001')";
+    open(&db, None).execute_batch(note).unwrap();
+    encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(plain_copy(&db), Some(copy));
+}
+
+#[test]
+fn encrypting_deletes_what_a_crash_has_left_of_a_copy_but_none_that_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = |made: &str| {
+        dir.path()
+            .join(format!("h.db.before-update-000000000000{made}"))
+    };
+    let unfinished =
+        ["new", "new-wal"].map(|end| dir.path().join(format!("h.db.before-update-{end}")));
+    for left in unfinished.into_iter().chain([copy("1-wal")]) {
+        fs::write(left, "SQLite format 3\0 and clips").unwrap();
+    }
+    fs::create_dir(copy("2")).unwrap();
+    fs::write(copy("2-wal"), "may be encrypted").unwrap();
+    encrypt(&db, PASSWORD).unwrap();
+    let left = [
+        "h.db",
+        "h.db.before-update-0000000000002",
+        "h.db.before-update-0000000000002-wal",
+        "h.db.key",
+    ];
+    assert_eq!(files(dir.path()), left);
+    assert_eq!(plain_copy(&db), Some(copy("2")));
+}
+
+#[test]
+fn a_history_with_a_damaged_beginning_keeps_its_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = dir.path().join("h.db.before-update-0000000000001");
+    fs::copy(&db, &copy).unwrap();
+    let mut bytes = fs::read(&db).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&db, bytes).unwrap();
+    // It looks like an encrypted one, only without a key file.
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert!(copy.exists());
+    assert_eq!(plain_copy(&db).as_ref(), Some(&copy));
+
+    // One can be left from an encryption that was cut short, or from another history.
+    let other = tempfile::tempdir().unwrap();
+    encrypted(other.path());
+    fs::copy(other.path().join("h.db.key"), dir.path().join("h.db.key")).unwrap();
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert_eq!(plain_copy(&db), Some(copy));
+}
+
+// The key of the copy opens the history of today as well.
+#[test]
+fn a_new_password_counts_for_the_copies_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    set_login_blob(&db, Some(b"from the login")).unwrap();
+    let copy = dir.path().join("h.db.before-update-0000000000001");
+    let key_of = |db: &Path| dir.path().join(format!("{}.key", db.display()));
+    fs::copy(&db, &copy).unwrap();
+    fs::copy(key_of(&db), key_of(&copy)).unwrap();
+    // There is no history to this one, and its key opens the one of today all the same.
+    let left = dir.path().join("h.db.left-1");
+    fs::copy(key_of(&db), key_of(&left)).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let of_another = dir.path().join("h.db.before-update-0000000000002");
+    encrypted(other.path());
+    fs::copy(other.path().join("h.db"), &of_another).unwrap();
+    fs::copy(other.path().join("h.db.key"), key_of(&of_another)).unwrap();
+
+    // Refused as a whole if one of them cannot be read or written.
+    for in_the_way in ["1.key-new", "3.key"] {
+        let in_the_way = dir
+            .path()
+            .join(format!("h.db.before-update-000000000000{in_the_way}"));
+        fs::create_dir(&in_the_way).unwrap();
+        assert!(change_password(&db, &key, "a new one").is_err());
+        assert!(set_login_blob(&db, None).is_err());
+        assert!(unlock(&db, PASSWORD).is_ok() && login_blob(&db).unwrap().is_some());
+        fs::remove_dir(&in_the_way).unwrap();
+    }
+
+    // The copy comes first, so the login that was refused has gone there already.
+    set_login_blob(&db, Some(b"from the login")).unwrap();
+    change_password(&db, &key, "a new one").unwrap();
+    for file in [&db, &copy] {
+        assert!(matches!(
+            unlock(file, PASSWORD),
+            Err(LockError::WrongPassword)
+        ));
+        assert_whole(file, Some(&unlock(file, "a new one").unwrap()));
+        assert!(login_blob(file).unwrap().is_some());
+    }
+    assert!(matches!(
+        unlock(&left, PASSWORD),
+        Err(LockError::WrongPassword)
+    ));
+    set_login_blob(&db, None).unwrap();
+    assert_eq!(login_blob(&copy).unwrap(), None);
+    assert!(unlock(&of_another, PASSWORD).is_ok());
+}
+
+#[test]
+fn a_damaged_password_does_not_go_to_the_copies_with_another_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let copy = dir.path().join("h.db.before-update-0000000000001");
+    let key_of = |db: &Path| dir.path().join(format!("{}.key", db.display()));
+    fs::copy(&db, &copy).unwrap();
+    fs::copy(key_of(&db), key_of(&copy)).unwrap();
+    let text = fs::read_to_string(key_of(&db)).unwrap();
+    let damaged = text.replacen("password 65536", "password 65537", 1);
+    fs::write(key_of(&db), damaged).unwrap();
+    assert!(unlock(&db, PASSWORD).is_err());
+
+    set_login_blob(&db, Some(b"from the login")).unwrap();
+    assert!(login_blob(&copy).unwrap().is_some());
+    set_login_blob(&db, None).unwrap();
+    assert_eq!(login_blob(&copy).unwrap(), None);
+    // Its key opens the history as well.
+    assert!(unlock(&copy, PASSWORD).unwrap().bytes() == key.bytes());
+}
+
+#[test]
+fn a_new_password_that_is_cut_short_leaves_one_that_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let file = |name: &str| dir.path().join(name);
+    // In the order in which they get the new password.
+    let all = ["h.db.before-update-0000000000001", "h.db.kept-2", "h.db"];
+    for copy in &all[..2] {
+        fs::copy(&db, file(copy)).unwrap();
+        fs::copy(file("h.db.key"), file(&format!("{copy}.key"))).unwrap();
+    }
+    let opens = |name: &str, password: &str| {
+        unlock(&file(name), password).is_ok_and(|its| its.bytes() == key.bytes())
+    };
+    for (written, stopped) in all.iter().enumerate() {
+        let next = format!("password {written}");
+        // A folder in the place of the new key file stops it where a crash could.
+        let in_the_way = file(&format!("{stopped}.key-new"));
+        fs::create_dir(&in_the_way).unwrap();
+        assert!(change_password(&db, &key, &next).is_err());
+        assert!(opens("h.db", PASSWORD) && !opens("h.db", &next));
+        assert!(all[..written].iter().all(|name| opens(name, &next)));
+        fs::remove_dir(&in_the_way).unwrap();
+        fs::write(&in_the_way, "hoardling-key 1\npassw").unwrap();
+    }
+    change_password(&db, &key, "the last one").unwrap();
+    for name in all {
+        assert!(opens(name, "the last one") && !opens(name, PASSWORD));
+        assert!(!file(&format!("{name}.key-new")).exists());
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn asking_for_a_readable_copy_keeps_the_locks_of_the_history() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let store = open(&db, Some(&key));
+    store
+        .execute_batch("PRAGMA journal_mode = WAL; UPDATE clips SET data = x'00' WHERE id = 1")
+        .unwrap();
+    let inode = format!(":{} ", fs::metadata(&db).unwrap().ino());
+    // Under load a line can be missing from one reading of it.
+    let locked = || (0..20).any(|_| fs::read_to_string("/proc/locks").unwrap().contains(&inode));
+    assert!(locked());
+    assert_eq!(plain_copy(&db), None);
+    assert!(locked());
+}

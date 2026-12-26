@@ -1,11 +1,14 @@
+use crate::before_update;
 use crate::conn::Conn;
+use crate::expire::Picked;
 use crate::lock::{self, DbKey, Found, LockError};
-use crate::search::{one_i, read_head};
+use crate::search::{one_i, read_head, searched_texts};
+use crate::seen::one_space;
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
 use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension, ToSql, Transaction, TransactionBehavior,
-    params,
+    Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension, ToSql, Transaction,
+    TransactionBehavior, ffi, params,
 };
 use std::cell::Cell;
 use std::fmt;
@@ -19,12 +22,18 @@ pub(crate) const INDEXED_TEXT_BYTES: usize = 256 * 1024;
 const INDEXED_FORMATS: [&str; 2] = ["text/plain", "text/uri-list"];
 const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const WAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
-// Set while there is something to clean up, to the number of clips that were
-// deleted since the last clean-up was done.
+// Set while deleted text can be in the search index, to the number of clips that
+// were deleted since the last clean-up of the index was done.
 const SCRUB_KEY: &str = "scrub";
+// Set while something that was replaced or deleted can be on free pages or in the
+// log. Counts up, so that a clean-up sees what has come since it began.
+const REPLACED_KEY: &str = "replaced";
+// How many texts were taken out of the search index since the last merge of all
+// of it began, mostly of clips that moved. Their marks slow every search down.
+const MARKS_KEY: &str = "marks";
 // Where a search index that is made again is on its way back. It is out of use
 // while it is being emptied. While it is being filled it is used, and this is
-// the lowest clip id that is back in it, or INDEX_FILLED once all are.
+// the lowest `seq` that is back in it, or INDEX_FILLED once all are.
 const REINDEX_KEY: &str = "reindex";
 // Found damaged, or hardly any of the clips in it are left.
 const INDEX_DAMAGED: i64 = i64::MAX;
@@ -32,7 +41,8 @@ const INDEX_DAMAGED: i64 = i64::MAX;
 // clean-up might never end, so it is emptied and then out of use for good.
 const INDEX_DAMAGED_AGAIN: i64 = i64::MAX - 1;
 const INDEX_GIVEN_UP: i64 = i64::MAX - 2;
-const INDEX_FILLED: i64 = 0;
+// No clip has this `seq`. A rescued one can have any other below zero.
+const INDEX_FILLED: i64 = i64::MIN;
 // The value of SCRUB_KEY for which the whole index was last rewritten.
 const REWRITTEN_KEY: &str = "rewritten";
 // Set when the index was filled again without clips that could not be read.
@@ -64,8 +74,17 @@ const EMPTIED_PER_STEP: u32 = 64;
 // with hardly any clips left in it one merge could go through the whole index.
 // With more clips deleted than this for each one left, it is made again.
 const DELETED_PER_CLIP: i64 = 16;
-// Text that is read for one step of filling the index again.
-const REFILL_BYTES: usize = 64 * 1024;
+// Text that is read for one step of filling the index again. A step makes one
+// segment, and the larger they are, and the more are merged at once, the less often
+// a clip is written again. With smaller numbers it took twice as long.
+const REFILL_BYTES: usize = 128 * 1024;
+const REFILL_MERGE_PAGES: i32 = 64;
+// FTS5 would merge 16 of them within one commit.
+const REFILL_FEWEST_TO_MERGE: i32 = 12;
+// With this many marks, and at least one for so many clips, all of the index is
+// merged when the app is idle.
+const MARKS_TO_MERGE: i64 = 500;
+const CLIPS_PER_MARK: i64 = 20;
 const MERGE_PAGES_PER_ADD: i32 = 32;
 // `compact` does most of it then, so an `add` need not take as long.
 const MERGE_PAGES_PER_ADD_IN_CLEAN_UP: i32 = 16;
@@ -75,6 +94,10 @@ const FIRST_TOMBSTONE_ROWID: i64 = 1 << 53;
 
 // One entry per schema version. Databases made with version 1 are in use, so an
 // entry is never edited; changes go in a new one.
+//
+// Since version 3 the rowid of a clip in clip_text is its `seq`, so that the index
+// gives its hits in the order of the list. Whatever changes a `seq` has to call
+// `unindex` for the old one and `index_clip` afterwards, in the same transaction.
 pub(crate) const MIGRATIONS: &[&str] = &[
     "CREATE TABLE clips (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -147,11 +170,30 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     );
     CREATE UNIQUE INDEX buffers_slot ON buffers(slot, name);
     INSERT INTO clip_text (clip_text, rank) VALUES ('automerge', 0);",
+    // The clips stay as they are. The numbers are INDEX_DAMAGED, with which
+    // `compact` makes the index again in small steps, and INDEX_GIVEN_UP.
+    "CREATE INDEX clips_used ON clips(used_at, seq) WHERE deleted_at IS NULL;
+    CREATE TABLE apps (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL
+    ) WITHOUT ROWID;
+    INSERT INTO meta (key, value)
+        SELECT 'reindex', 9223372036854775807 WHERE EXISTS (SELECT 1 FROM clips)
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value
+        WHERE value < 9223372036854775805;
+    INSERT INTO meta (key, value)
+        SELECT 'scrub', 1 WHERE EXISTS (SELECT 1 FROM clips)
+        ON CONFLICT (key) DO UPDATE SET value = value + 1;",
 ];
 
 const PLAIN_START: &[u8] = b"SQLite format 3\0";
+// The milliseconds since 1970 have so many digits since the year 2001. In a name an
+// earlier time gets zeros in front.
+const TIME_DIGITS: usize = 13;
 // The files of one history, in the order in which they are renamed.
-const ENDINGS: [&str; 5] = ["", "-wal", "-shm", ".key", "-journal"];
+pub(crate) const ENDINGS: [&str; 5] = ["", "-wal", "-shm", ".key", "-journal"];
+// What the name of a readable copy has behind that of the history it went along with.
+pub(crate) const READABLE: &str = ".readable";
 
 #[derive(Debug)]
 pub enum Error {
@@ -185,7 +227,8 @@ pub enum Error {
         /// `KeyOnly` if the history is gone, or its beginning is. A backup can be
         /// put in its place then, or `open_with` starts a new one.
         found: Found,
-        /// With `KeyOnly`, where the damaged history is now, if there was one.
+        /// With `KeyOnly`, where the damaged history is now, if there was one, or
+        /// the last copy from before an update.
         recovered_from: Option<PathBuf>,
         /// A readable copy of the history. It goes once the history was opened with
         /// its key, because until then it can be the last one that anybody can
@@ -212,6 +255,28 @@ pub enum Error {
     /// moved, because another program holds its log. The next try goes on from
     /// there.
     Lock(LockError),
+    /// An update has to change the layout of the file, and the copy that is made
+    /// before that failed, for example on a full disk. Nothing was changed, so an
+    /// older Hoardling still opens the history, and this one tries again.
+    NotCopied(std::io::Error),
+}
+
+impl Error {
+    /// Whether a later try can work, because another program had the file locked or open for
+    /// itself. A disk that fails looks the same for a while.
+    pub fn may_pass(&self) -> bool {
+        use ErrorCode::{CannotOpen, DatabaseBusy, ReadOnly, SystemIoFailure};
+        match self {
+            // `open` looks at the file itself before SQLite does.
+            Error::Io(_) => true,
+            Error::Lock(LockError::Io(_) | LockError::Busy | LockError::InUse) => true,
+            Error::Db(e) | Error::Lock(LockError::Db(e)) => matches!(
+                e.sqlite_error_code(),
+                Some(CannotOpen | DatabaseBusy | ReadOnly | SystemIoFailure)
+            ),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -238,6 +303,10 @@ impl fmt::Display for Error {
             Error::NeedsPassword { .. } => write!(f, "the history needs its password"),
             Error::NotEncrypted { .. } => write!(f, "the history is not encrypted any more"),
             Error::Lock(e) => write!(f, "{e}"),
+            Error::NotCopied(e) => write!(
+                f,
+                "the history was not updated, because the copy that is made before that failed: {e}"
+            ),
         }
     }
 }
@@ -246,7 +315,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Db(e) => Some(e),
-            Error::Io(e) => Some(e),
+            Error::Io(e) | Error::NotCopied(e) => Some(e),
             Error::Query(e) => Some(e),
             Error::Lock(e) => Some(e),
             _ => None,
@@ -314,6 +383,8 @@ pub struct Details {
 pub enum Added {
     New(ClipId),
     Moved(ClipId),
+    /// The clip was deleted and is there again.
+    Restored(ClipId),
     TooLarge,
 }
 
@@ -338,6 +409,16 @@ pub struct Opened {
     /// set aside with a history, see [`plain_copy`](crate::lock::plain_copy). The
     /// person has to be told. The next opening tries again to delete the first kind.
     pub plain_copy: Option<PathBuf>,
+    /// There was no history, or only a damaged one, so this one is new and empty.
+    pub created: bool,
+    /// The copy from before an update that has just changed the layout of the
+    /// history. [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
+    /// It goes after 7 days or after the next such update, once [`Store::check`] has
+    /// found no damage, and at once with [`Store::forget_deleted`], but not while a
+    /// history that was set aside later lies beside it or a `Rescue` from it is not
+    /// done. Warn the person if a `Rescue` from it ends with an `unreadable` that is
+    /// not 0, because the copy goes all the same.
+    pub saved_before_update: Option<PathBuf>,
 }
 
 /// What became of [`Store::encrypt`] or [`Store::decrypt`].
@@ -359,6 +440,7 @@ pub struct Store {
     pub(crate) search_budget: Duration,
     // The last delete that `end_undo` gave up.
     pub(crate) undo_ended: i64,
+    pub(crate) picked: Option<Picked>,
 }
 
 pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey";
@@ -389,7 +471,7 @@ pub(crate) fn format_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Format> {
     })
 }
 
-fn kind_from(n: i64) -> Kind {
+pub(crate) fn kind_from(n: i64) -> Kind {
     match n {
         0 => Kind::Text,
         1 => Kind::Image,
@@ -411,7 +493,8 @@ impl Store {
     ///
     /// `recovered_from` is a history that was set aside and may still hold clips
     /// that are not in this one: a damaged one, or any that a
-    /// [`Rescue`](crate::Rescue) has begun to copy. It is the same at every start
+    /// [`Rescue`](crate::Rescue) has begun to copy. If the history itself was gone,
+    /// it is the last copy from before an update. It is the same at every start
     /// until a `Rescue` from it has come to its end, its files are deleted, or
     /// [`Store::forget_recovered`] was called. So go on with the `Rescue` then.
     ///
@@ -437,25 +520,23 @@ impl Store {
 
     fn open_readable(path: &Path) -> Result<Opened, Error> {
         let (found, _alone) = clean_up(path)?;
-        // For when the last start ended before it had made a new history.
-        let damaged = last_damaged(path);
         if found != Found::Plain {
             return Err(Error::NeedsPassword {
                 found,
-                recovered_from: damaged.filter(|_| found == Found::KeyOnly),
+                recovered_from: last_left(path).filter(|_| found == Found::KeyOnly),
                 plain_copy: lock::plain_copy(path),
             });
         }
         if with_ending(path, ".key").try_exists()? {
             return Err(Error::NotEncrypted {
-                recovered_from: damaged,
+                recovered_from: last_damaged(path),
             });
         }
         if !is_plain(path)? {
             return Err(Error::NotPlain);
         }
         keep_leftovers(path)?;
-        let store = match Self::open_file(path, None, true, damaged) {
+        let store = match Self::open_file(path, None, true, last_left(path)) {
             Err(Error::Db(e)) if is_damage(&e) => {
                 // It may have been replaced since the first look.
                 if !is_plain(path)? {
@@ -464,14 +545,28 @@ impl Store {
                 let kept = set_aside(path, "damaged")?;
                 Self::open_file(path, None, true, Some(kept))?
             }
-            store => store?,
+            opened => opened?,
         };
         store.opened(path)
     }
 
     fn opened(self, path: &Path) -> Result<Opened, Error> {
+        let created = self.conn.created.get();
+        // The copies whose time is over go in `check`, because nobody knows here
+        // whether the history has damage. They stay longer if no check comes to its
+        // end, for somebody who copies all the time.
+        let _ = self.conn.run(|conn| {
+            before_update::delete_leftovers(conn);
+            Ok(())
+        });
         if let Some(key) = self.conn.key() {
             lock::delete_copies(path, key);
+            // A new history says nothing about the damage in the one that was lost, for
+            // which the readable copy can be all that is left.
+            if !created {
+                // What cannot be deleted is for `plain_copy` to tell.
+                let _ = self.conn.run(lock::delete_readable_copies);
+            }
         }
         // Damage to the notes is for `is_damaged` to say.
         let noted = self.conn.run(|conn| Ok(recovered(conn)?));
@@ -482,6 +577,8 @@ impl Store {
         Ok(Opened {
             recovered_from,
             plain_copy: self.conn.key().and_then(|_| lock::plain_copy(path)),
+            created,
+            saved_before_update: self.conn.saved_before_update.take(),
             store: self,
         })
     }
@@ -547,7 +644,7 @@ impl Store {
             let name = kept.clone().unwrap_or_else(|| free_name(path, "kept"));
             take_along(&copy, &name)?;
         }
-        let aside = kept.or_else(|| last_damaged(path));
+        let aside = kept.or_else(|| last_left(path));
         Self::open_file(path, Some(key), true, aside)?.opened(path)
     }
 
@@ -644,8 +741,12 @@ impl Store {
 
     /// Ends what [`Store::open`] says in `recovered_from`, for when the person
     /// does not want the rest of that history, or [`Rescue`](crate::Rescue)
-    /// cannot open it. Its files stay. If it was itself waiting for the rest of an
-    /// older one, the next start names that one, unless this one cannot be read.
+    /// cannot open it. If it was itself waiting for the rest of an older one, the
+    /// next start names that one, unless this one cannot be read.
+    ///
+    /// The files of a history that was set aside stay. A copy from before an update
+    /// goes from then on like any other, see [`Opened::saved_before_update`]. So ask
+    /// [`Store::copies_before_update`] first, and tell the person that a copy exists.
     pub fn forget_recovered(&self) -> Result<(), Error> {
         let next = || {
             let name = self.conn.run(|conn| Ok(recovered(conn)?)).ok()??;
@@ -684,7 +785,7 @@ impl Store {
         let _alone = clean_up(path)?;
         let copy = lock::readable_copy(path)?;
         let kept = free_name(path, "kept");
-        let along = with_ending(&kept, ".readable");
+        let along = with_ending(&kept, READABLE);
         lock::step(16);
         // Before the history: after a crash in between, that is still in its place. The other way
         // round the copy would take the place, and be opened without a word.
@@ -704,34 +805,37 @@ impl Store {
 
     /// Deletes the files of a history that was set aside, for a person who has no
     /// more use for it: they hold every clip, also those that were deleted there.
-    /// `kept` is what [`Store::set_aside`] returned, or `recovered_from`. Refused
-    /// with [`Error::NotSetAside`] are any other name, a link, because the history
-    /// itself would stay, and a file that neither starts like a plain SQLite file
-    /// nor has a key file. No [`Rescue`](crate::Rescue) may be open on it.
+    /// `kept` is what [`Store::set_aside`] returned, or `recovered_from`, or a path
+    /// from [`Store::copies_before_update`]. Refused with [`Error::NotSetAside`]
+    /// are any other name, and a link, because the history itself would stay. The
+    /// name is all that tells: without its key file, nobody can see that an
+    /// encrypted history is one. No [`Rescue`](crate::Rescue) may be open on it.
+    ///
+    /// The readable copy that has gone along goes too, after the history. It is
+    /// called `kept` with `.readable` behind it, and it can be the last one that
+    /// anybody can read. So look for it first, and name it in the question. If
+    /// `kept` is its own name, only the copy goes.
+    ///
+    /// As long as this one is there, no earlier copy from before an update goes. From
+    /// then on it goes like any other, see [`Opened::saved_before_update`]. So ask
+    /// [`Store::copies_before_update`] first, and tell the person that a copy exists.
     ///
     /// After an error some of the files can be gone, and this can be called again.
-    ///
-    /// The readable copy that [`Store::set_aside`] has taken along stays, because it
-    /// can be the last one. It goes if `kept` is its own name.
     pub fn delete_set_aside(kept: &Path) -> Result<(), Error> {
-        let is_copy = kept.extension().is_some_and(|ending| ending == "readable");
-        let name = if is_copy {
-            &kept.with_extension("")
-        } else {
-            kept
-        };
-        if aside_name(name).is_none() || !is_history(kept)? {
+        let copy_of = readable_copy_of(kept);
+        let name = aside_name(copy_of.as_deref().unwrap_or(kept));
+        // Beside `left` there never was a history.
+        if name.is_none_or(|(_, why, _)| why == "left") || !is_file_or_gone(kept)? {
             return Err(Error::NotSetAside);
         }
-        // The key goes last, because the history is only known by it.
-        for ending in ["-journal", "-shm", "-wal", "", ".key"] {
-            #[cfg(unix)]
-            if ending.is_empty() {
-                free_space(kept);
-            }
-            match std::fs::remove_file(with_ending(kept, ending)) {
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                removed => removed?,
+        let along = copy_of.is_none().then(|| with_ending(kept, READABLE));
+        for history in [Some(kept), along.as_deref()].into_iter().flatten() {
+            for ending in ["-journal", "-shm", "-wal", "", ".key-new", ".key"] {
+                #[cfg(unix)]
+                if ending.is_empty() {
+                    free_space(history);
+                }
+                remove(&with_ending(history, ending))?;
             }
         }
         Ok(())
@@ -761,6 +865,7 @@ impl Store {
             max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
             search_budget: crate::search::DEFAULT_SEARCH_BUDGET,
             undo_ended: i64::MIN,
+            picked: None,
         }
     }
 
@@ -769,10 +874,27 @@ impl Store {
     }
 
     /// A clip that is already stored moves to the top, and one that was deleted
-    /// comes back. Both count as `Moved`. What is known about its origin is
-    /// replaced by that of the new copy.
+    /// comes back. What is known about its origin is replaced by that of the new
+    /// copy.
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
-        self.put(c, &[], None)
+        self.put(c, &c.hash(), &[], None)
+    }
+
+    /// Like `add`, which waits up to two seconds while another program writes. This one fails at
+    /// once. It takes the hash of `c`, so that another try with a large clip does not make it again.
+    pub fn try_add(&mut self, c: &Capture, hash: &[u8; 32]) -> Result<Added, Error> {
+        self.at_once(|store| store.put(c, hash, &[], None))
+    }
+
+    fn at_once<T>(
+        &mut self,
+        work: impl FnOnce(&mut Store) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.conn
+            .run(|conn| Ok(conn.busy_timeout(Duration::ZERO)?))?;
+        let done = work(self);
+        let restored = self.conn.set_in_step(false);
+        done.and_then(|done| restored.map(|()| done))
     }
 
     /// Stores a clip that another computer sent, with the name or key of that one
@@ -780,7 +902,7 @@ impl Store {
     /// if it was deleted. Everything else about it stays, above all the app it was
     /// copied from, because a rule may forbid to send what that app copies.
     pub fn add_received(&mut self, c: &Capture, from: &str) -> Result<Added, Error> {
-        self.put(c, &[], Some(from))
+        self.put(c, &c.hash(), &[], Some(from))
     }
 
     /// Stores the cleaned text as the content of the clip and keeps the formats
@@ -801,20 +923,21 @@ impl Store {
             at: copied.at,
             origin: copied.origin.clone(),
         };
-        self.put(&shown, &copied.formats, None)
+        self.put(&shown, &shown.hash(), &copied.formats, None)
     }
 
     fn put(
         &mut self,
         c: &Capture,
+        hash: &[u8; 32],
         original: &[Format],
         from: Option<&str>,
     ) -> Result<Added, Error> {
         if total_size(&c.formats) + total_size(original) > self.max_clip_bytes {
             return Ok(Added::TooLarge);
         }
-        let (hash, kind, preview) = (c.hash(), c.kind(), c.preview());
-        let added = self.write(|tx| Ok(add_in(tx, c, original, from, &hash, kind, &preview)?))?;
+        let (kind, preview) = (c.kind(), c.preview());
+        let added = self.write(|tx| Ok(add_in(tx, c, original, from, hash, kind, &preview)?))?;
         self.merge_a_little();
         Ok(added)
     }
@@ -877,7 +1000,7 @@ impl Store {
         self.conn.run(|conn| Ok(index_works(conn)?))
     }
 
-    fn note_damage(&self) -> Result<(), Error> {
+    pub(crate) fn note_damage(&self) -> Result<(), Error> {
         if !self.is_damaged()? {
             self.conn.run(|conn| Ok(set_meta(conn, DAMAGED_KEY, 1)?))?;
         }
@@ -1001,14 +1124,29 @@ impl Store {
     }
 
     pub fn touch(&mut self, id: ClipId, at: i64) -> Result<(), Error> {
-        self.change(|tx| {
-            let seq = next_seq(tx)?;
-            tx.prepare_cached(
-                "UPDATE clips SET seq = ?2, used_at = ?3 WHERE id = ?1 AND deleted_at IS NULL",
-            )?
-            .execute(params![id.0, seq, at])?;
-            Ok(())
-        })
+        let moved = self.write(|tx| {
+            let old: Option<i64> = tx
+                .prepare_cached("SELECT seq FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
+                .query_row([id.0], |r| r.get(0))
+                .optional()?;
+            let Some(old) = old else { return Ok(false) };
+            let next = next_seq(tx)?;
+            if old + 1 == next {
+                // On top already it keeps its place, so the index need not change.
+                tx.prepare_cached("UPDATE clips SET used_at = ?2 WHERE id = ?1")?
+                    .execute(params![id.0, at])?;
+                return Ok(false);
+            }
+            unindex(tx, old)?;
+            tx.prepare_cached("UPDATE clips SET seq = ?2, used_at = ?3 WHERE id = ?1")?
+                .execute(params![id.0, next, at])?;
+            index_clip(tx, id.0)?;
+            Ok(true)
+        })?;
+        if moved {
+            self.merge_a_little();
+        }
+        Ok(())
     }
 
     /// Removes clips for good and returns how many of them there were. `delete`
@@ -1028,6 +1166,16 @@ impl Store {
             let _ = self.release_pages(FREE_PAGES_PER_DELETE);
         }
         Ok(removed)
+    }
+
+    /// Like `delete_now`, but fails at once while another program writes, as `try_add` does.
+    pub fn try_delete_now(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+        self.at_once(|store| store.delete_now(ids))
+    }
+
+    /// Like `delete`, but fails at once while another program writes, as `try_add` does.
+    pub fn try_delete(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+        self.at_once(|store| store.delete(ids))
     }
 
     /// Does one short step of the clean-up that `delete_now`, `purge_deleted`,
@@ -1054,7 +1202,7 @@ impl Store {
     ///   often secrets. For the usual limits at most once an hour, because
     ///   removing one clip rewrites the whole search index. Do not call `expire`
     ///   until it is finished.
-    /// - When idle after `add` returned `Moved`. That is quick: a copy of a text
+    /// - When idle after `add` returned `Moved` or `Restored`. That is quick: a copy of a text
     ///   that is already stored leaves nothing to do in the search index.
     ///
     /// Pause 5 ms after [`CleanUp::More`], so that a waiting `add` on another
@@ -1072,11 +1220,19 @@ impl Store {
     pub fn compact(&mut self, pages: u32) -> Result<CleanUp, Error> {
         let pages = pages.min(FREE_PAGES_PER_DELETE);
         let step = self.background_step(|store| {
-            let pending = store.meta(SCRUB_KEY)?;
-            if pending.is_none() && (store.free_pages()? == 0 || store.is_damaged()?) {
+            if let Some(pending) = store.meta(SCRUB_KEY)? {
+                return store.scrub_step(pending);
+            }
+            let replaced = store.meta(REPLACED_KEY)?;
+            if replaced.is_some() || (store.free_pages()? > 0 && !store.is_damaged()?) {
+                return store.compact_step(replaced, pages);
+            }
+            if !store.index_has_many_marks()? {
                 return store.all_done();
             }
-            store.compact_step(pending, pages)
+            // As if a clip was deleted, which merges all of the index.
+            store.conn.run(|conn| Ok(count_deleted(conn, 1)?))?;
+            Ok(CleanUp::More)
         })?;
         Ok(step.unwrap_or(CleanUp::Locked))
     }
@@ -1130,45 +1286,38 @@ impl Store {
     }
 
     fn all_done(&self) -> Result<CleanUp, Error> {
-        Ok(if self.is_damaged()? {
+        Ok(if self.index_has_many_marks()? {
+            CleanUp::More
+        } else if self.is_damaged()? {
             CleanUp::Damaged
         } else {
             CleanUp::Done
         })
     }
 
-    fn compact_step(&mut self, pending: Option<i64>, pages: u32) -> Result<CleanUp, Error> {
-        if let Some(pending) = pending {
-            match self.index_step(pending) {
-                Ok(false) => {}
-                Ok(true) => return Ok(CleanUp::More),
-                Err(e) => {
-                    self.note_index_damage(e)?;
-                    return Ok(CleanUp::More);
-                }
-            }
-        }
+    // Gives free pages back and empties the log.
+    fn compact_step(&mut self, replaced: Option<i64>, pages: u32) -> Result<CleanUp, Error> {
         if self.free_pages()? > 0 && self.release_pages(pages)? {
-            return if pending.is_none() && self.free_pages()? == 0 {
+            return if replaced.is_none() && self.free_pages()? == 0 {
                 self.all_done()
             } else {
                 Ok(CleanUp::More)
             };
         }
-        let Some(deletes) = pending else {
+        let Some(replaced) = replaced else {
             return self.all_done();
         };
         if !self.empty_log()? {
             return Ok(CleanUp::Locked);
         }
         let over = self.change(|tx| {
-            // A delete since the start of this step has changed the count.
-            if meta(tx, SCRUB_KEY)? != Some(deletes) {
+            // Something was deleted or replaced since the start of this step.
+            if meta(tx, REPLACED_KEY)? != Some(replaced) || meta(tx, SCRUB_KEY)?.is_some() {
                 return Ok(false);
             }
             tx.execute(
-                "DELETE FROM meta WHERE key IN (?1, ?2) OR (key = ?3 AND value = ?4)",
-                params![SCRUB_KEY, REWRITTEN_KEY, REINDEX_KEY, INDEX_FILLED],
+                "DELETE FROM meta WHERE key = ?1 OR (key = ?2 AND value = ?3)",
+                params![REPLACED_KEY, REINDEX_KEY, INDEX_FILLED],
             )?;
             Ok(true)
         })?;
@@ -1203,38 +1352,91 @@ impl Store {
         Ok(state.is_none_or(|state| state == INDEX_FILLED))
     }
 
-    // Returns whether there was anything to do. Errors come from the index and
-    // never from the tables of the clips.
-    fn index_step(&self, pending: i64) -> Result<bool, Error> {
+    fn index_has_many_marks(&self) -> Result<bool, Error> {
+        let marks = self.meta(MARKS_KEY)?.unwrap_or(0);
+        Ok(marks >= MARKS_TO_MERGE
+            && self.index_is_whole()?
+            && !self.has_rows("clips", marks.saturating_mul(CLIPS_PER_MARK))?)
+    }
+
+    // Drives deleted text out of the search index.
+    fn scrub_step(&self, pending: i64) -> Result<CleanUp, Error> {
+        if let Err(e) = self.index_step(pending) {
+            self.note_index_damage(e)?;
+        }
+        Ok(CleanUp::More)
+    }
+
+    // Errors come from the index and never from the tables of the clips.
+    fn index_step(&self, pending: i64) -> Result<(), Error> {
         let state = self.meta(REINDEX_KEY)?;
         match state.unwrap_or(INDEX_FILLED) {
-            INDEX_GIVEN_UP => return Ok(false),
-            state @ (INDEX_DAMAGED | INDEX_DAMAGED_AGAIN) => self.empty_index(state)?,
-            INDEX_FILLED if !self.index_has_deleted_text()? => return self.end_rewrite(),
-            // Only once in a clean-up, or it might never end.
-            INDEX_FILLED if state.is_none() && self.hardly_any_clip_is_left(pending)? => {
-                self.conn
-                    .run(|conn| Ok(set_meta(conn, REINDEX_KEY, INDEX_DAMAGED)?))?;
+            INDEX_GIVEN_UP => self.end_scrub(pending),
+            state @ (INDEX_DAMAGED | INDEX_DAMAGED_AGAIN) => self.empty_index(state),
+            INDEX_FILLED if !self.index_has_deleted_text()? => {
+                // A new index is in many segments, which slow down each search.
+                if state.is_some() && self.merge(REFILL_MERGE_PAGES)? {
+                    return Ok(());
+                }
+                self.end_scrub(pending)
             }
-            INDEX_FILLED => self.merge_index(pending)?,
-            from => self.refill_index(from)?,
+            // Only once in a clean-up, or it might never end.
+            INDEX_FILLED if state.is_none() && self.hardly_any_clip_is_left(pending)? => self
+                .conn
+                .run(|conn| Ok(set_meta(conn, REINDEX_KEY, INDEX_DAMAGED)?)),
+            INDEX_FILLED => self.merge_index(pending),
+            from => self.refill_index(from),
         }
-        Ok(true)
+    }
+
+    // The index is clean, so what is left lies on free pages and in the log.
+    fn end_scrub(&self, pending: i64) -> Result<(), Error> {
+        let unused = self.conn.run(|conn| {
+            Ok(conn.execute(
+                "DELETE FROM apps WHERE id NOT IN
+                     (SELECT source_app FROM clips WHERE source_app IS NOT NULL)",
+                [],
+            )?)
+        });
+        past(is_damage, unused)?;
+        self.change(|tx| {
+            // A delete since the start of this step has changed the count.
+            if meta(tx, SCRUB_KEY)? != Some(pending) {
+                return Ok(());
+            }
+            if index_works(tx)? {
+                if meta(tx, REWRITTEN_KEY)?.is_some() {
+                    set_fewest_to_merge(tx, FEWEST_TO_MERGE)?;
+                }
+                if !self.index_has_deleted_text()? {
+                    tx.execute("DELETE FROM meta WHERE key = ?1", [MARKS_KEY])?;
+                }
+            }
+            tx.execute(
+                "DELETE FROM meta WHERE key IN (?1, ?2)",
+                [SCRUB_KEY, REWRITTEN_KEY],
+            )?;
+            Ok(count_replaced(tx)?)
+        })
     }
 
     fn hardly_any_clip_is_left(&self, deleted: i64) -> Result<bool, Error> {
-        // Neither counts further than it has to. Clips that wait for an undo are
-        // in the index too.
-        let at_least = |table: &str, rows: i64| {
-            let sql = format!("SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT ?1)");
-            self.conn.run(|conn| {
-                let count: i64 = conn.prepare_cached(&sql)?.query_row([rows], |r| r.get(0))?;
-                Ok(count >= rows)
-            })
-        };
-        let enough = past(is_damage, at_least("clips", deleted / DELETED_PER_CLIP))?;
+        // Clips that wait for an undo are in the index too.
+        let enough = past(
+            is_damage,
+            self.has_rows("clips", deleted / DELETED_PER_CLIP),
+        )?;
         // Taking a small index apart is no faster than merging it.
-        Ok(enough == Some(false) && at_least("clip_text_idx", EMPTIED_PER_STEP.into())?)
+        Ok(enough == Some(false) && self.has_rows("clip_text_idx", EMPTIED_PER_STEP.into())?)
+    }
+
+    // Whether there are at least so many. Does not count further than it has to.
+    fn has_rows(&self, table: &str, rows: i64) -> Result<bool, Error> {
+        let sql = format!("SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT ?1)");
+        self.conn.run(|conn| {
+            let count: i64 = conn.prepare_cached(&sql)?.query_row([rows], |r| r.get(0))?;
+            Ok(count >= rows)
+        })
     }
 
     // Empties a damaged index a little in each step, and then resets it. The
@@ -1278,11 +1480,12 @@ impl Store {
                 "INSERT INTO clip_text (clip_text) VALUES ('delete-all')",
                 [],
             )?;
-            // The highest id ever used, read without the table of the clips.
-            let last = "SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = 'clips'";
-            let last: i64 = tx.query_row(last, [], |r| r.get(0))?;
-            set_meta(tx, REINDEX_KEY, last)?;
-            tx.execute("DELETE FROM meta WHERE key = ?1", [GAPS_KEY])?;
+            set_fewest_to_merge(tx, REFILL_FEWEST_TO_MERGE)?;
+            set_meta(tx, REINDEX_KEY, next_seq(tx)?)?;
+            tx.execute(
+                "DELETE FROM meta WHERE key IN (?1, ?2)",
+                [GAPS_KEY, MARKS_KEY],
+            )?;
             Ok(())
         })
     }
@@ -1291,7 +1494,7 @@ impl Store {
     // in each step.
     fn refill_index(&self, from: i64) -> Result<(), Error> {
         // Each step adds a segment, so they are merged before there are many.
-        if self.merge(MERGE_PAGES)? {
+        if self.merge(REFILL_MERGE_PAGES)? {
             return Ok(());
         }
         // The clips are read before the transaction starts. Once a read has met
@@ -1305,26 +1508,35 @@ impl Store {
         let mut left_out = false;
         while from > INDEX_FILLED && bytes < REFILL_BYTES && started.elapsed() < STEP_TIME {
             let next = self.conn.run(|conn| {
-                // With `id < from` the search starts on the page of `from`, and
+                // With `seq < from` the search starts on the page of `from`, and
                 // fails for the last clip before a damaged page.
-                let mut stmt = conn.prepare_cached("SELECT MAX(id) FROM clips WHERE id <= ?1")?;
-                Ok(stmt.query_row([from - 1], |r| r.get::<_, Option<i64>>(0))?)
+                Ok(conn
+                    .prepare_cached(
+                        "SELECT * FROM (SELECT id, seq FROM clips
+                             WHERE deleted_at IS NULL AND seq <= ?1 ORDER BY seq DESC LIMIT 1)
+                         UNION ALL SELECT * FROM (SELECT id, seq FROM clips
+                             WHERE deleted_at IS NOT NULL AND seq <= ?1 ORDER BY seq DESC LIMIT 1)
+                         ORDER BY seq DESC LIMIT 1",
+                    )?
+                    .query_row([from - 1], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?)
             });
             let Some(next) = past(is_damage, next)? else {
-                // Every id on a damaged page fails. No list shows those clips.
+                // Every place on a damaged page fails. No list shows those clips.
                 from -= 1;
                 left_out = true;
                 continue;
             };
-            from = next.unwrap_or(INDEX_FILLED);
-            if from == INDEX_FILLED {
+            let Some((id, seq)) = next else {
+                from = INDEX_FILLED;
                 break;
-            }
+            };
+            from = seq;
             // Damage can also look like a name that is no text.
-            let text = self.conn.run(|conn| Ok(searched_text(conn, from)?));
+            let text = self.conn.run(|conn| Ok(searched_text(conn, id)?));
             if let Some(text) = past(|_| true, text)? {
                 bytes += text.len();
-                texts.push((from, text));
+                texts.push((id, seq, text));
             } else {
                 left_out = true;
             }
@@ -1338,25 +1550,30 @@ impl Store {
                 // Another connection has changed something. Read it again.
                 return Ok(());
             }
-            let started = Instant::now();
-            for (i, (id, text)) in texts.iter().enumerate() {
-                if i > 0 && started.elapsed() >= STEP_TIME {
-                    from = id + 1;
-                    break;
-                }
+            // Upwards, because FTS5 starts a segment for every rowid that is lower than
+            // the one before.
+            for (id, seq, text) in texts.iter().rev() {
                 if read_again {
-                    if let Some(text) = searched_text(tx, *id).optional()? {
-                        index_text(tx, *id, &text)?;
-                    }
+                    // It can be gone by now, or have moved.
+                    index_clip(tx, *id).optional()?;
                 } else {
-                    index_text(tx, *id, text)?;
+                    index_text(tx, *seq, text)?;
                 }
             }
             if left_out {
                 set_meta(tx, GAPS_KEY, 1)?;
             }
+            if from == INDEX_FILLED {
+                set_fewest_to_merge(tx, FEWEST_TO_MERGE)?;
+            }
             Ok(set_meta(tx, REINDEX_KEY, from)?)
         })
+    }
+
+    // Changes whenever another connection has written something. One of these says
+    // nothing about a history that was opened again since the last.
+    pub(crate) fn data_version(&self) -> Result<i64, Error> {
+        self.conn.run(|conn| Ok(data_version(conn)?))
     }
 
     // A delete only marks the clip in the index. FTS5 keeps those marks beside
@@ -1376,16 +1593,22 @@ impl Store {
         if self.merge(MERGE_PAGES)? {
             return Ok(());
         }
-        self.change(|tx| {
+        let only_marks_of_moves = self.change(|tx| {
             if meta(tx, SCRUB_KEY)? != Some(pending) {
-                return Ok(());
+                return Ok(false);
             }
             if meta(tx, REWRITTEN_KEY)? == Some(pending) {
                 // Nothing was deleted since the last rewrite, and still there are
-                // marks of deleted rows. No rewrite will ever drop those.
-                return Ok(mark_index_damaged(tx)?);
+                // marks of deleted rows. Clips that moved since can have left them.
+                if meta(tx, MARKS_KEY)?.is_some() {
+                    return Ok(true);
+                }
+                // No rewrite will ever drop those.
+                mark_index_damaged(tx)?;
+                return Ok(false);
             }
             set_meta(tx, REWRITTEN_KEY, pending)?;
+            tx.execute("DELETE FROM meta WHERE key = ?1", [MARKS_KEY])?;
             // FTS5 goes on with a merge only if it has at least this many segments,
             // and says that there is nothing to merge otherwise.
             set_fewest_to_merge(tx, 2)?;
@@ -1393,20 +1616,12 @@ impl Store {
             // Not after the commit: ending between the two would look like a
             // rewrite that is over and has dropped nothing.
             merge(tx, -MERGE_PAGES)?;
-            Ok(())
-        })
-    }
-
-    // Returns whether there was a rewrite to end.
-    fn end_rewrite(&self) -> Result<bool, Error> {
-        if self.meta(REWRITTEN_KEY)?.is_none() {
-            return Ok(false);
+            Ok(false)
+        })?;
+        if only_marks_of_moves {
+            return self.end_scrub(pending);
         }
-        self.change(|tx| {
-            set_fewest_to_merge(tx, FEWEST_TO_MERGE)?;
-            tx.execute("DELETE FROM meta WHERE key = ?1", [REWRITTEN_KEY])?;
-            Ok(true)
-        })
+        Ok(())
     }
 
     // Returns whether there was anything to merge.
@@ -1461,6 +1676,13 @@ impl Store {
 // All that a connection needs before it is used, also one that is opened again
 // after damage.
 fn set_up(conn: &mut Connection, of: &Conn) -> Result<(), Error> {
+    // SQLite opens a file only for reading when another program does not let it write, and
+    // then nothing could be saved until the next start.
+    if conn.is_readonly(MAIN_DB)? {
+        return Err(
+            rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_READONLY), None).into(),
+        );
+    }
     // First, because it is all that can be read of a layout with something
     // in it that this SQLite does not know. The rest would call it damage.
     schema_version(conn, MIGRATIONS)?;
@@ -1484,7 +1706,15 @@ fn set_up(conn: &mut Connection, of: &Conn) -> Result<(), Error> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     crate::search::add_functions(conn)?;
     of.stop_at.watch(conn)?;
-    migrate(conn, MIGRATIONS, of.aside.as_deref())
+    let (created, saved) = migrate(conn, MIGRATIONS, of.aside.as_deref())?;
+    // It can also be a history that is opened again.
+    if created {
+        of.created.set(true);
+    }
+    if saved.is_some() {
+        of.saved_before_update.replace(saved);
+    }
+    Ok(())
 }
 
 // A step of work that nobody waits for does not wait for a lock either, and
@@ -1545,23 +1775,60 @@ pub(crate) fn schema_version(conn: &Connection, migrations: &[&str]) -> Result<u
     Ok(found as usize)
 }
 
-// In one transaction, so that no crash can leave a new history without the note
-// about the damaged one.
-fn migrate(conn: &Connection, migrations: &[&str], aside: Option<&Path>) -> Result<(), Error> {
+// Returns whether the history is new, and the copy from before the change if it
+// is not. The change is made as a whole or not at all, so no crash can leave a new
+// history without the note about the damaged or lost one.
+fn migrate(
+    conn: &Connection,
+    migrations: &[&str],
+    aside: Option<&Path>,
+) -> Result<(bool, Option<PathBuf>), Error> {
     if schema_version(conn, migrations)? == migrations.len() {
-        return Ok(());
+        return Ok((false, None));
     }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     // Another process may have done it while this one waited for the lock.
     let found = schema_version(&tx, migrations)?;
-    for sql in &migrations[found..] {
-        tx.execute_batch(sql)?;
+    if found == migrations.len() {
+        return Ok((false, None));
     }
-    tx.pragma_update(None, "user_version", migrations.len() as i64)?;
-    if found == 0 && aside.is_some() {
-        set_recovered(&tx, aside)?;
+    let history = path_of(conn).filter(|_| found > 0);
+    let mut copy = None;
+    if found > 0 {
+        let no_text = std::io::Error::from(ErrorKind::InvalidFilename);
+        let copied = history
+            .ok_or(no_text)
+            .and_then(|history| before_update::copy(conn, history));
+        copy = Some(copied.map_err(Error::NotCopied)?);
     }
-    Ok(tx.commit()?)
+    let change = || {
+        for sql in &migrations[found..] {
+            tx.execute_batch(sql)?;
+        }
+        tx.pragma_update(None, "user_version", migrations.len() as i64)?;
+        if found == 0 && aside.is_some() {
+            set_recovered(&tx, aside)?;
+        }
+        if let (Some(copy), Some(history)) = (&mut copy, history) {
+            copy.keep(history).map_err(Error::NotCopied)?;
+        }
+        Ok(tx.commit()?)
+    };
+    if let Err(e) = change() {
+        // Or each start would leave a copy.
+        if let Some(copy) = copy
+            && schema_version(conn, migrations).is_ok_and(|now| now == found)
+        {
+            let _ = before_update::remove(&copy.path);
+        }
+        return Err(e);
+    }
+    Ok((found == 0, copy.map(|copy| copy.path)))
+}
+
+// None for a history in memory, and for one whose path is no valid Unicode.
+pub(crate) fn path_of(conn: &Connection) -> Option<&Path> {
+    conn.path().filter(|path| !path.is_empty()).map(Path::new)
 }
 
 pub(crate) fn plain_text(text: &str) -> Format {
@@ -1588,8 +1855,11 @@ pub(crate) fn format_set(
         .collect()
 }
 
-// Takes back that a clip was deleted, if it was.
+// Takes back that a clip was deleted, if it was. Without the mark "keep" the next expiry would
+// remove what a group protected that is still deleted.
 pub(crate) const BRING_BACK: &str = "deleted_at = NULL,
+    keep = keep OR EXISTS
+        (SELECT 1 FROM clip_groups g WHERE g.id = group_id AND g.deleted_at IS NOT NULL),
     group_id = (SELECT g.id FROM clip_groups g WHERE g.id = group_id AND g.deleted_at IS NULL)";
 
 pub(crate) fn add_in(
@@ -1602,20 +1872,29 @@ pub(crate) fn add_in(
     preview: &str,
 ) -> rusqlite::Result<Added> {
     let size = (total_size(&c.formats) + total_size(original)) as i64;
-    let existing: Option<i64> = conn
-        .prepare_cached("SELECT id FROM clips WHERE hash = ?1")?
-        .query_row([hash], |r| r.get(0))
+    let existing: Option<(i64, i64, bool)> = conn
+        .prepare_cached("SELECT id, seq, deleted_at IS NOT NULL FROM clips WHERE hash = ?1")?
+        .query_row([hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
+    let added = match existing {
+        None => Added::New,
+        Some((.., false)) => Added::Moved,
+        Some((.., true)) => Added::Restored,
+    };
     let seq = next_seq(conn)?;
-    let (id, moved, indexed) = match existing {
-        Some(id) if from.is_some() => {
+    if let Some((_, old, _)) = existing {
+        unindex(conn, old)?;
+    }
+    let id = match existing {
+        Some((id, ..)) if from.is_some() => {
             conn.prepare_cached(&format!(
                 "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK} WHERE id = ?1"
             ))?
             .execute(params![id, seq, c.at])?;
-            return Ok(Added::Moved(ClipId(id)));
+            index_clip(conn, id)?;
+            return Ok(added(ClipId(id)));
         }
-        Some(id) => {
+        Some((id, ..)) => {
             conn.prepare_cached(&format!(
                 "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK}, preview = ?4,
                     source_app = ?5, size = ?6, window_title = ?7, page_address = ?8,
@@ -1638,10 +1917,12 @@ pub(crate) fn add_in(
             let same_text = !beside || has_text_of(conn, id, c)?;
             delete_content(conn, "formats WHERE clip_id", id)?;
             // The same file list again leaves nothing that is worth a clean-up.
-            if kind != Kind::Files || !same_text {
+            if !same_text {
                 count_deleted(conn, 1)?;
+            } else if kind != Kind::Files {
+                count_replaced(conn)?;
             }
-            (id, true, same_text)
+            id
         }
         None => {
             conn.prepare_cached(
@@ -1661,20 +1942,13 @@ pub(crate) fn add_in(
                 c.origin.page_address,
                 from
             ])?;
-            (conn.last_insert_rowid(), false, false)
+            conn.last_insert_rowid()
         }
     };
     add_formats(conn, id, &c.formats, false)?;
     add_formats(conn, id, original, true)?;
-    if !indexed {
-        index_clip(conn, id)?;
-    }
-    let id = ClipId(id);
-    Ok(if moved {
-        Added::Moved(id)
-    } else {
-        Added::New(id)
-    })
+    index_clip(conn, id)?;
+    Ok(added(ClipId(id)))
 }
 
 // Whether the clip has the same text in the search index as `c` would have.
@@ -1739,19 +2013,13 @@ pub(crate) fn delete_content(conn: &Connection, of: &str, id: i64) -> rusqlite::
 }
 
 pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<usize> {
-    let mut stmt = conn.prepare_cached("DELETE FROM clips WHERE id = ?1")?;
-    // With a damaged index even preparing this can fail.
-    let mut unindex = if index_works(conn)? {
-        Some(conn.prepare_cached("DELETE FROM clip_text WHERE rowid = ?1")?)
-    } else {
-        None
-    };
+    let mut stmt = conn.prepare_cached("DELETE FROM clips WHERE id = ?1 RETURNING seq")?;
     let mut removed = 0;
     for id in ids {
         delete_content(conn, "formats WHERE clip_id", id.0)?;
-        removed += stmt.execute([id.0])?;
-        if let Some(unindex) = &mut unindex {
-            unindex.execute([id.0])?;
+        if let Some(seq) = stmt.query_row([id.0], |r| r.get(0)).optional()? {
+            unindex(conn, seq)?;
+            removed += 1;
         }
     }
     if removed > 0 {
@@ -1762,11 +2030,14 @@ pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<u
 
 // Rewriting an index of one segment puts it one level higher each time, and
 // FTS5 calls an index of more than 2,000 levels corrupt. With a second segment
-// at the bottom it starts again from level 64 at most. No clip has this id, and
+// at the bottom it starts again from level 64 at most. No clip has this `seq`, and
 // the rewrite drops the row.
 fn add_passing_segment(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute("INSERT INTO clip_text (rowid, text) VALUES (-1, 'aaa')", [])?;
-    conn.execute("DELETE FROM clip_text WHERE rowid = -1", [])?;
+    conn.execute(
+        "INSERT INTO clip_text (rowid, text) VALUES (?1, 'aaa')",
+        [i64::MIN],
+    )?;
+    conn.execute("DELETE FROM clip_text WHERE rowid = ?1", [i64::MIN])?;
     Ok(())
 }
 
@@ -1807,11 +2078,20 @@ pub(crate) fn may_be_the_index(e: &rusqlite::Error) -> bool {
 // deleted clip: what was replaced is still in the log, and in the index if it
 // was there.
 pub(crate) fn count_deleted(conn: &Connection, clips: usize) -> rusqlite::Result<()> {
-    conn.execute(
+    count(conn, SCRUB_KEY, clips as i64)
+}
+
+// The same where nothing that was replaced is in the search index.
+pub(crate) fn count_replaced(conn: &Connection) -> rusqlite::Result<()> {
+    count(conn, REPLACED_KEY, 1)
+}
+
+fn count(conn: &Connection, key: &str, more: i64) -> rusqlite::Result<()> {
+    conn.prepare_cached(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = value + excluded.value",
-        params![SCRUB_KEY, clips as i64],
-    )?;
+    )?
+    .execute(params![key, more])?;
     Ok(())
 }
 
@@ -1847,18 +2127,39 @@ pub(crate) fn set_meta(conn: &Connection, key: &str, value: impl ToSql) -> rusql
 }
 
 pub(crate) fn index_clip(conn: &Connection, id: i64) -> rusqlite::Result<()> {
-    index_text(conn, id, &searched_text(conn, id)?)
+    let seq = conn
+        .prepare_cached("SELECT seq FROM clips WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))?;
+    index_text(conn, seq, &searched_text(conn, id)?)
+}
+
+// Takes the text at a place in the list out of the search index. A clean-up is up
+// to the caller, if the text is not to be found at another place.
+pub(crate) fn unindex(conn: &Connection, seq: i64) -> rusqlite::Result<()> {
+    // With a damaged index even preparing this can fail.
+    if index_works(conn)?
+        && conn
+            .prepare_cached("DELETE FROM clip_text WHERE rowid = ?1")?
+            .execute([seq])?
+            > 0
+    {
+        count(conn, MARKS_KEY, 1)?;
+    }
+    Ok(())
 }
 
 // What searches find in a clip, read back from the tables, so that the index
-// always holds what is stored. The title comes first and leaves the text its
-// full length.
+// always holds what is stored. No search has the line break between two texts.
 fn searched_text(conn: &Connection, id: i64) -> rusqlite::Result<String> {
     let title: Option<String> = conn
         .prepare_cached("SELECT title FROM clips WHERE id = ?1")?
         .query_row([id], |r| r.get(0))?;
-    let mut text = title.unwrap_or_default();
-    let mut room = INDEXED_TEXT_BYTES;
+    let mut texts = Vec::new();
+    let mut add = |head: &[u8], is_files| {
+        let seen = searched_texts(head, is_files).into_iter();
+        texts.extend(seen.map(|(text, end)| one_space(&one_i(&text[..end]))));
+    };
+    add(title.unwrap_or_default().as_bytes(), false);
     let mut head = Vec::new();
     let mut blob = None;
     for name in INDEXED_FORMATS {
@@ -1871,50 +2172,20 @@ fn searched_text(conn: &Connection, id: i64) -> rusqlite::Result<String> {
         let Some(format) = format else {
             continue;
         };
-        read_head(conn, &mut blob, format, room, &mut head)?;
-        room -= head.len();
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&String::from_utf8_lossy(&head));
+        read_head(conn, &mut blob, format, &mut head)?;
+        add(&head, name == "text/uri-list");
     }
-    Ok(text)
+    Ok(texts.join("\n"))
 }
 
-fn index_text(conn: &Connection, id: i64, text: &str) -> rusqlite::Result<()> {
-    if !index_works(conn)? {
-        return Ok(());
-    }
-    let replaced = conn
-        .prepare_cached("DELETE FROM clip_text WHERE rowid = ?1")?
-        .execute([id])?;
-    if replaced > 0 {
-        // A clean-up that is under way has one more mark to drop. This does not
-        // start one: a caller that has replaced old text does that itself.
-        conn.execute(
-            "UPDATE meta SET value = value + 1 WHERE key = ?1",
-            [SCRUB_KEY],
-        )?;
-    }
-    if text.trim().is_empty() {
+fn index_text(conn: &Connection, seq: i64, text: &str) -> rusqlite::Result<()> {
+    unindex(conn, seq)?;
+    if text.trim().is_empty() || !index_works(conn)? {
         return Ok(());
     }
     conn.prepare_cached("INSERT INTO clip_text (rowid, text) VALUES (?1, ?2)")?
-        .execute(params![id, one_i(&shorten_gaps(text))])?;
+        .execute(params![seq, text])?;
     Ok(())
-}
-
-// Cuts runs of whitespace to two characters. A query has at most one in a row,
-// so it finds the same clips, but three spaces would be by far the most common
-// trigram in source code, and `compact` cannot stop inside a trigram.
-fn shorten_gaps(text: &str) -> String {
-    let mut run = 0;
-    text.chars()
-        .filter(|c| {
-            run = if c.is_whitespace() { run + 1 } else { 0 };
-            run <= 2
-        })
-        .collect()
 }
 
 // Changes whenever another connection has written something.
@@ -2012,65 +2283,78 @@ fn move_aside(path: &Path, kept: &Path) -> std::io::Result<()> {
 // start asks: `NotEncrypted`.
 fn take_along(copy: &Path, kept: &Path) -> std::io::Result<()> {
     lock::step(15);
-    std::fs::rename(copy, with_ending(kept, ".readable"))
+    std::fs::rename(copy, with_ending(kept, READABLE))
 }
 
 // Takes the name that `set_aside` has given a history apart: that of the history,
-// why it was set aside, and when.
-fn aside_name(kept: &Path) -> Option<(&str, &str, u128)> {
+// why it was set aside, and when. With `left` there are only files from beside it.
+pub(crate) fn aside_name(kept: &Path) -> Option<(&str, &str, u128)> {
     let (rest, ms) = kept.file_name()?.to_str()?.rsplit_once('-')?;
     let (history, why) = rest.rsplit_once('.')?;
-    let known = !history.is_empty()
-        && matches!(why, "damaged" | "kept")
-        && ms.bytes().all(|b| b.is_ascii_digit());
+    let known = match why {
+        // `free_name` goes on from the last time, so a number that is too long for one
+        // must not count.
+        "damaged" | "kept" | "left" => ms.len() <= TIME_DIGITS,
+        // A person can have named a file of their own `before-update-20261226`.
+        why => before_update::is_copy(why) && ms.len() == TIME_DIGITS,
+    };
+    let known = known && !history.is_empty() && ms.bytes().all(|b| b.is_ascii_digit());
     Some((history, why, ms.parse().ok().filter(|_| known)?))
 }
 
-// True as well if the file is gone, and only those beside it may be left.
-fn is_history(path: &Path) -> std::io::Result<bool> {
+// The name of the history that a readable copy has gone along with. None for any other
+// file. A second copy has a name of its own, and then there is no such history.
+pub(crate) fn readable_copy_of(path: &Path) -> Option<PathBuf> {
+    let is_copy = path.extension() == Some(READABLE[1..].as_ref());
+    is_copy.then(|| path.with_extension(""))
+}
+
+// If it is gone, those beside it may be left.
+fn is_file_or_gone(path: &Path) -> std::io::Result<bool> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
-        file => Ok(file?.is_file() && (with_ending(path, ".key").exists() || is_plain(path)?)),
+        file => Ok(file?.is_file()),
     }
 }
 
 struct Aside {
     ms: u128,
-    damaged: bool,
+    on_request: bool,
     path: PathBuf,
 }
 
-// Of the histories that were at `path`, the one that was set aside last. One with
-// a time that is still to come is from a clock that was wrong, and it counts only
-// if there is no other.
-fn last_aside(path: &Path) -> Option<Aside> {
+// Of the histories that were at `path`, the one that was set aside or copied last, if
+// `counts` says yes to the reason.
+fn last_aside(path: &Path, counts: fn(&str) -> bool) -> Option<Aside> {
     let history = path.file_name()?.to_str()?;
     let aside = files_beside(path)?.filter_map(|path| {
         let (of, why, ms) = aside_name(&path)?;
-        let damaged = why == "damaged";
-        (of == history).then(|| Aside {
+        let on_request = why == "kept";
+        (of == history && counts(why)).then(|| Aside {
             ms,
-            damaged,
+            on_request,
             path: path.clone(),
         })
     });
-    let now = now_ms() as u128;
-    aside.max_by_key(|aside| (aside.ms <= now, aside.ms, aside.damaged))
+    aside.max_by_key(|aside| (aside.ms, !aside.on_request))
 }
 
-// None as well if the last one was not damaged.
+// Only this one can own what a crash has left at `path`. A copy has all its files.
+fn last_set_aside(path: &Path) -> Option<Aside> {
+    last_aside(path, |why| !before_update::is_copy(why))
+}
+
+// None as well if the last one was set aside on request.
 fn last_damaged(path: &Path) -> Option<PathBuf> {
-    let last = last_aside(path).filter(|last| last.damaged);
+    let last = last_set_aside(path).filter(|last| !last.on_request);
     last.map(|last| last.path)
 }
 
-// A readable copy that went along with a history from `path`.
-pub(crate) fn readable_aside(path: &Path) -> Option<PathBuf> {
-    let history = path.file_name()?.to_str()?;
-    files_beside(path)?.find(|copy| {
-        copy.extension().is_some_and(|ending| ending == "readable")
-            && aside_name(&copy.with_extension("")).is_some_and(|(of, ..)| of == history)
-    })
+// What a new history has to name: for when the last start ended before it had made
+// one, or when something else has removed the history and only a copy is left of it.
+fn last_left(path: &Path) -> Option<PathBuf> {
+    let last = last_aside(path, |_| true).filter(|last| !last.on_request);
+    last.map(|last| last.path)
 }
 
 fn files_beside(path: &Path) -> Option<impl Iterator<Item = PathBuf>> {
@@ -2094,9 +2378,8 @@ fn keep_leftovers(path: &Path) -> std::io::Result<()> {
             left.retain(|ending| *ending != "-journal");
             None
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            last_aside(path).filter(|last| left.iter().all(|ending| belongs_to(last, path, ending)))
-        }
+        Err(e) if e.kind() == ErrorKind::NotFound => last_set_aside(path)
+            .filter(|last| left.iter().all(|ending| belongs_to(last, path, ending))),
         Err(e) => return Err(e),
     };
     let to = to.map_or_else(|| free_name(path, "left"), |last| last.path);
@@ -2126,7 +2409,7 @@ pub(crate) fn set_aside_with_key(path: &Path, why: &str) -> std::io::Result<Opti
     let mut beside = vec!["-wal", "-journal", ".key"];
     beside.retain(|ending| with_ending(path, ending).exists());
     // As in `keep_leftovers`.
-    let last = last_aside(path)
+    let last = last_set_aside(path)
         .filter(|last| !there && beside.iter().all(|ending| belongs_to(last, path, ending)));
     if !there && last.is_none() && beside.iter().all(|ending| *ending == ".key") {
         return Ok(None);
@@ -2177,11 +2460,15 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
+// The times tell in which order histories were set aside and copied, so none is before
+// one that lies there already. The clock can have been set back.
 pub(crate) fn free_name(path: &Path, why: &str) -> PathBuf {
-    let mut ms = now_ms();
+    let there = before_update::asides(path).unwrap_or_default();
+    let last = there.iter().filter_map(|aside| aside.made).max();
+    let mut ms = now_ms().max(last.map_or(0, |last| last as i64 + 1));
     loop {
-        let name = with_ending(path, &format!(".{why}-{ms}"));
-        let mut endings = ENDINGS.iter().chain(&[".readable"]);
+        let name = with_ending(path, &format!(".{why}-{ms:0TIME_DIGITS$}"));
+        let mut endings = ENDINGS.iter().chain(&[READABLE]);
         if endings.all(|e| !with_ending(&name, e).exists()) {
             return name;
         }
@@ -2192,7 +2479,7 @@ pub(crate) fn free_name(path: &Path, why: &str) -> PathBuf {
 // The files beside the history go with it. The new database would throw away or
 // replay a log that belongs to the old one, and without its key file an encrypted
 // history is lost. Returns how many files there were.
-fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<usize> {
+pub(crate) fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<usize> {
     let mut moved = Vec::new();
     for ending in endings {
         let (old, new) = (with_ending(from, ending), with_ending(to, ending));
@@ -2210,7 +2497,7 @@ fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<usi
     Ok(moved.len())
 }
 
-fn with_ending(path: &Path, ending: &str) -> PathBuf {
+pub(crate) fn with_ending(path: &Path, ending: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(ending);
     name.into()
@@ -2219,6 +2506,7 @@ fn with_ending(path: &Path, ending: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::functions::FunctionFlags;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -2226,6 +2514,79 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::rc::Rc;
     use std::{env, fs, thread};
+
+    #[test]
+    fn the_copy_gets_its_name_when_the_layout_is_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let conn = Connection::open(&path).unwrap();
+        let folder = dir.path().to_owned();
+        conn.create_scalar_function("look", 0, FunctionFlags::empty(), move |_| {
+            let names = std::fs::read_dir(&folder).unwrap();
+            let mut names: Vec<_> = names.map(|f| f.unwrap().file_name()).collect();
+            names.sort();
+            Ok(format!("{names:?}"))
+        })
+        .unwrap();
+        let changes = [
+            "CREATE TABLE meta (key, value); CREATE TABLE seen (files)",
+            "INSERT INTO seen SELECT look()",
+        ];
+        migrate(&conn, &changes[..1], None).unwrap();
+        let (_, copy) = migrate(&conn, &changes, None).unwrap();
+        assert!(copy.unwrap().exists());
+        let seen: String = conn
+            .query_row("SELECT files FROM seen", [], |r| r.get(0))
+            .unwrap();
+        // The other is the journal, which this history has in place of a log.
+        assert_eq!(seen.matches("before-").count(), 1, "{seen}");
+        assert!(seen.contains("before-unfinished-update-"), "{seen}");
+    }
+
+    #[test]
+    fn an_update_leaves_the_copy_of_a_history_that_was_damaged_in_an_earlier_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let conn = Connection::open(&path).unwrap();
+        let changes = ["CREATE TABLE meta (key, value)", "CREATE TABLE more (x)"];
+        migrate(&conn, &changes[..1], None).unwrap();
+        let [only_good_one, of_this_one] = [5, 7].map(|made| {
+            let copy = with_ending(&path, &format!(".before-unfinished-update-{made:013}"));
+            std::fs::write(&copy, "").unwrap();
+            copy
+        });
+        std::fs::write(with_ending(&path, ".damaged-6"), "").unwrap();
+        migrate(&conn, &changes, None).unwrap();
+        assert!(only_good_one.exists() && of_this_one.exists());
+    }
+
+    // As a virus scanner does.
+    #[test]
+    fn a_copy_of_which_a_file_was_taken_away_stops_the_update() {
+        for taken in ["", "-wal", ".key"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("clips.db");
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            std::fs::write(with_ending(&path, ".key"), "").unwrap();
+            let history = path.clone();
+            conn.create_scalar_function("take_away", 0, FunctionFlags::empty(), move |_| {
+                let copy = before_update::asides(&history).unwrap().remove(0);
+                std::fs::remove_file(with_ending(&copy.path, taken)).unwrap();
+                Ok(0)
+            })
+            .unwrap();
+            let changes = [
+                "CREATE TABLE seen (files)",
+                "INSERT INTO seen SELECT take_away()",
+            ];
+            migrate(&conn, &changes[..1], None).unwrap();
+            let changed = migrate(&conn, &changes, None);
+            assert!(matches!(changed, Err(Error::NotCopied(_))), "{taken}");
+            assert_eq!(schema_version(&conn, &changes).unwrap(), 1);
+            assert!(before_update::asides(&path).unwrap().is_empty(), "{taken}");
+        }
+    }
 
     #[test]
     fn a_history_that_cannot_be_moved_whole_stays_where_it_is() {
@@ -3185,7 +3546,7 @@ mod tests {
         assert_eq!(meta(store.conn.raw(), REWRITTEN_KEY).unwrap(), pending);
         // Another connection can do this once a step has read the count.
         store.delete_now(&[ClipId(300)]).unwrap();
-        store.compact_step(pending, 200).unwrap();
+        store.scrub_step(pending.unwrap()).unwrap();
         clean_up_without_a_rebuild(&mut store);
     }
 

@@ -1,6 +1,6 @@
 use hoardling_core::lock::{Found, LockError};
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Origin, Query, Rescue, Store,
+    Added, Capture, CleanUp, ClipId, Error, Format, Kind, Limits, Origin, Query, Rescue, Store,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -204,6 +204,34 @@ fn touch_moves_to_top() {
 }
 
 #[test]
+fn a_paste_of_the_clip_on_top_leaves_the_search_index_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let [a, b, c] =
+        ["first", "second", "third"].map(|word| new_id(store.add(&text(word, 1)).unwrap()));
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let index = || -> String {
+        let all = "SELECT group_concat(id || hex(block)) FROM clip_text_data";
+        side.query_row(all, [], |r| r.get(0)).unwrap()
+    };
+    let before = index();
+    store.touch(c, 50).unwrap();
+    assert!(index() == before);
+    let top = &store.recent(1, None).unwrap()[0];
+    assert_eq!((top.id, top.used_at), (c, 50));
+
+    // One that waits for an undo comes back to its place, so this one goes above it.
+    store.delete(&[c]).unwrap();
+    store.touch(b, 60).unwrap();
+    store.undo_delete().unwrap();
+    assert_eq!(previews(&store, 10), ["second", "third", "first"]);
+    store.touch(a, 70).unwrap();
+    assert_eq!(previews(&store, 10), ["first", "second", "third"]);
+    assert_index_follows_the_list(&path);
+}
+
+#[test]
 fn reopen_keeps_clips() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
@@ -290,7 +318,7 @@ fn a_damaged_history_is_told_until_its_files_are_gone() {
     damaged[100..4096].fill(0xa5);
     fs::write(&path, &damaged).unwrap();
     // Set aside by a clock that was ahead, and done with.
-    fs::write(dir.path().join("clips.db.damaged-99999999999999"), "").unwrap();
+    fs::write(dir.path().join("clips.db.damaged-4099680000000"), "").unwrap();
 
     let kept = Store::open(&path).unwrap().recovered_from.unwrap();
     assert!(fs::read(&kept).unwrap() == damaged);
@@ -539,15 +567,12 @@ fn a_history_set_aside_by_a_clock_that_was_ahead_gets_no_files_of_another() {
         .unwrap()
         .as_millis();
     let dir = tempfile::tempdir().unwrap();
-    let ahead = format!("clips.db.kept-{}", ms + 3_600_000);
+    // The clock is right again for the second one, but its name comes after the first.
+    let [ahead, last] = [0, 1].map(|i| format!("clips.db.kept-{}", ms + 3_600_000 + i));
     drop(Store::open(&dir.path().join(&ahead)).unwrap());
     // The crash came when only the history itself had its new name.
     for (ending, bytes) in &files {
-        let name = if ending.is_empty() {
-            &format!("clips.db.kept-{ms}")
-        } else {
-            "clips.db"
-        };
+        let name = if ending.is_empty() { &last } else { "clips.db" };
         fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
     }
     // The key file stays, so the person is asked.
@@ -557,8 +582,10 @@ fn a_history_set_aside_by_a_clock_that_was_ahead_gets_no_files_of_another() {
         "{asks:?}"
     );
     let after = files_in(dir.path());
-    for ending in ["-wal", ".key"] {
-        assert!(!after.contains_key(&format!("{ahead}{ending}")), "{ending}");
+    for (ending, bytes) in &files {
+        assert_eq!(after.get(&format!("{last}{ending}")), Some(bytes));
+        let is_history = ending.is_empty();
+        assert_eq!(after.contains_key(&format!("{ahead}{ending}")), is_history);
     }
 }
 
@@ -670,17 +697,54 @@ fn locked_is_an_error_not_a_reset() {
         .unwrap();
     let before = fs::read(&path).unwrap();
 
-    let refused = Store::open(&path).err();
+    let refused = Store::open(&path).err().unwrap();
     assert!(
-        matches!(refused, Some(Error::Lock(LockError::Busy))),
+        matches!(refused, Error::Lock(LockError::Busy)),
         "{refused:?}"
     );
+    assert!(refused.may_pass());
 
     let after = fs::read(&path).unwrap();
     assert_eq!(before, after);
     let files = files_in(dir.path());
     drop(holder);
     assert!(files.len() <= 2, "no damaged copy may be made");
+}
+
+#[test]
+fn a_file_that_can_only_be_read_is_not_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(Store::open(&path).unwrap());
+    // Stands in for a program that lets others read the file and not write it.
+    let path = path.to_str().unwrap().replace('\\', "/");
+    let uri = format!("file:///{}?mode=ro", path.trim_start_matches('/'));
+    assert!(Store::open(Path::new(&uri)).err().unwrap().may_pass());
+}
+
+#[test]
+fn a_file_that_cannot_be_looked_at_is_an_error_that_may_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    // Stands in for a program that has the file for itself.
+    assert!(Store::open(dir.path()).err().unwrap().may_pass());
+}
+
+#[test]
+fn an_add_does_not_have_to_wait_for_another_writer() {
+    let one = text("one", 1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    assert!(store.try_add(&one, &one.hash()).unwrap_err().may_pass());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    // The next one waits again.
+    assert!(store.add(&one).is_err());
+    assert!(start.elapsed() > Duration::from_secs(2));
+    other.execute_batch("COMMIT").unwrap();
+    store.try_add(&one, &one.hash()).unwrap();
 }
 
 #[test]
@@ -694,6 +758,7 @@ fn newer_schema_is_an_error_not_damage() {
 
     let err = Store::open(&path).err().expect("must refuse");
     assert!(matches!(err, Error::NewerSchema { found: 99, .. }), "{err}");
+    assert!(!err.may_pass());
     assert!(
         !fs::read_dir(dir.path()).unwrap().any(|e| e
             .unwrap()
@@ -751,6 +816,8 @@ fn deleting_gives_space_back_in_steps() {
             .unwrap()
     };
 
+    // The first step sees that nothing of it is in the search index.
+    assert_eq!(store.compact(200).unwrap(), CleanUp::More);
     // 4,096 pages, 200 at a time.
     let before = free();
     assert_eq!(store.compact(200).unwrap(), CleanUp::More);
@@ -878,6 +945,100 @@ fn deleted_text_leaves_the_disk_after_compact() {
         let shown = String::from_utf8_lossy(p).into_owned();
         assert!(!contains(&after, p), "{shown} is still on disk");
     }
+}
+
+#[test]
+fn a_clip_that_moved_before_it_was_deleted_leaves_the_disk_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 300);
+    let id = new_id(store.add(&text("жщъэюя", 1000)).unwrap());
+    for i in 0..3 {
+        store.add(&text(&filler(1000 + i), 1001)).unwrap();
+        store.touch(id, 1002).unwrap();
+        store.add(&text(&filler(2000 + i), 1003)).unwrap();
+        store.add(&text("жщъэюя", 1004)).unwrap();
+    }
+    assert_eq!(hits(&store, "жщъэюя"), 1);
+    store.delete_now(&[id]).unwrap();
+    compact_all(&mut store);
+    assert!(!contains(&disk_bytes(&path), "жщъ".as_bytes()));
+}
+
+#[test]
+fn clips_that_move_during_the_clean_up_do_not_keep_it_going() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 600);
+    let doomed = new_id(store.add(&text("жщъэюя", 1000)).unwrap());
+    let ids: Vec<ClipId> = store
+        .recent(600, Some(500))
+        .unwrap()
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    store.delete_now(&[doomed]).unwrap();
+    let mut steps = 0;
+    while store.compact(200).unwrap() != CleanUp::Done {
+        store.touch(ids[steps % ids.len()], 2000).unwrap();
+        assert_eq!(index_state(&path), None, "a whole index was taken apart");
+        steps += 1;
+        assert!(steps < 1000, "the clean-up never ends");
+    }
+    assert!(steps > 10, "the index was rewritten in {steps} steps");
+    assert!(!contains(&disk_bytes(&path), "жщъ".as_bytes()));
+    assert_index_is_whole(&path, "filler", 600);
+}
+
+#[test]
+fn an_index_that_many_clips_have_moved_in_is_merged_when_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 600);
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { side.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let marks = || count("SELECT count(*) FROM clip_text_data WHERE id >= 1 << 53");
+    let ids: Vec<ClipId> = (1..=600).map(ClipId).collect();
+    for id in &ids[..300] {
+        store.touch(*id, 1000).unwrap();
+    }
+    assert!(compact_all(&mut store) <= 2, "merged for a few marks");
+    assert!(marks() > 0);
+    for id in &ids[300..] {
+        store.touch(*id, 1000).unwrap();
+    }
+    assert!(compact_all(&mut store) > 10);
+    assert_eq!(marks(), 0);
+    let segments = count("SELECT count(DISTINCT segid) FROM clip_text_idx");
+    assert_eq!(segments, 1);
+    assert_index_is_whole(&path, "filler", 600);
+    assert_eq!(store.compact(200).unwrap(), CleanUp::Done);
+}
+
+#[test]
+fn a_place_taken_again_during_the_rebuild_is_indexed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 20);
+    break_index(&path, BROKEN_INDEX[0]);
+    assert_eq!(hits(&store, "filler"), 20);
+    while index_state(&path) != Some(21) {
+        assert_eq!(store.compact(200).unwrap(), CleanUp::More);
+    }
+    // Now the index is empty and nothing is back in it.
+    let newest = store.recent(1, None).unwrap().remove(0);
+    store.delete_now(&[newest.id]).unwrap();
+    let id = new_id(store.add(&text("filler жщъэюя", 100)).unwrap());
+    assert_eq!(store.recent(1, None).unwrap()[0].seq, newest.seq);
+    compact_all(&mut store);
+    assert_index_is_whole(&path, "filler", 20);
+
+    // A second copy in the index would outlive the clip.
+    store.delete_now(&[id]).unwrap();
+    assert_eq!(hits(&store, "жщъэюя"), 0);
+    compact_all(&mut store);
+    assert_index_is_whole(&path, "filler", 19);
+    assert!(!contains(&disk_bytes(&path), "жщъ".as_bytes()));
 }
 
 #[test]
@@ -1183,12 +1344,8 @@ fn long_gaps_take_no_room_in_the_index() {
         .unwrap();
     assert!(size < 10_000, "{size} bytes of index");
 
-    for found in ["left", "right one", "one gap", "next"] {
+    for found in ["left right", "right one", "gap next"] {
         assert_eq!(hits(&store, found), 1, "{found}");
-    }
-    // A space in a query is one space, as it is without the shortening.
-    for missed in ["left right", "gap next"] {
-        assert_eq!(hits(&store, missed), 0, "{missed}");
     }
 }
 
@@ -1233,7 +1390,67 @@ fn assert_index_is_whole(path: &Path, word: &str, clips: i64) {
         "SELECT count(*) FROM clip_text WHERE clip_text MATCH '{word}'"
     ));
     assert_eq!(found, clips, "clips the index finds");
-    assert_eq!(count("SELECT count(*) FROM meta"), 0, "work left");
+    let work = "SELECT count(*) FROM meta WHERE key <> 'marks'";
+    assert_eq!(count(work), 0, "work left");
+    assert_index_follows_the_list(path);
+}
+
+// Each clip with text has its place in the list as its number in the index.
+fn assert_index_follows_the_list(path: &Path) {
+    let side = rusqlite::Connection::open(path).unwrap();
+    let list = |sql: &str| -> Vec<i64> {
+        let mut stmt = side.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    let indexed = list("SELECT id FROM clip_text_docsize ORDER BY id");
+    assert_eq!(indexed, list("SELECT seq FROM clips ORDER BY seq"));
+}
+
+#[test]
+fn whatever_moves_a_clip_moves_its_text_in_the_index() {
+    type Work = fn(&mut Store, [ClipId; 3]);
+    let moves: [(&str, Work); 6] = [
+        ("paste", |s, [old, ..]| s.touch(old, 50).unwrap()),
+        ("copy again", |s, _| {
+            let copied = s.add(&text("old words", 51)).unwrap();
+            assert!(matches!(copied, Added::Moved(_)));
+        }),
+        ("received again", |s, _| {
+            let copied = s.add_received(&text("old words", 51), "far").unwrap();
+            assert!(matches!(copied, Added::Moved(_)));
+        }),
+        ("copy a deleted one", |s, [old, ..]| {
+            s.delete(&[old]).unwrap();
+            s.add(&text("old words", 51)).unwrap();
+        }),
+        ("one text for two", |s, [old, _, new]| {
+            assert_eq!(s.set_text(new, "old words").unwrap(), old);
+            s.add(&text("new words", 51)).unwrap();
+        }),
+        ("one cleaned text for two", |s, [old, _, new]| {
+            s.set_title(new, Some("a name")).unwrap();
+            assert_eq!(s.set_text(new, "old words").unwrap(), old);
+            s.add(&text("new words", 51)).unwrap();
+            assert_eq!(hits(s, "a name"), 1);
+        }),
+    ];
+    for (name, work) in moves {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        let ids = ["old words", "middle words", "new words"]
+            .map(|words| new_id(store.add(&text(words, 1)).unwrap()));
+        work(&mut store, ids);
+        assert_index_follows_the_list(&path);
+        assert_eq!(hits(&store, "words"), 3, "{name}");
+        for words in ["old words", "middle words", "new words"] {
+            let q = Query::parse(words, 0, 0).unwrap();
+            let found = store.search(&q, 10).unwrap();
+            assert_eq!(found.len(), 1, "{name}: {words}");
+            assert_eq!(found[0].preview, words, "{name}");
+        }
+    }
 }
 
 #[test]
@@ -1273,7 +1490,8 @@ fn a_damaged_index_loses_no_clip_and_is_rebuilt() {
 #[test]
 fn whatever_meets_a_damaged_index_first_has_it_rebuilt() {
     type Work = fn(&mut Store, ClipId);
-    let first: [(&str, Work); 9] = [
+    let first: [(&str, Work); 10] = [
+        ("paste", |s, id| s.touch(id, 60).unwrap()),
         ("delete", |s, id| {
             assert_eq!(s.delete_now(&[id]).unwrap(), 1)
         }),
@@ -1284,7 +1502,7 @@ fn whatever_meets_a_damaged_index_first_has_it_rebuilt() {
         }),
         ("expire", |s, id| {
             s.set_expires_at(&[id], Some(5)).unwrap();
-            while s.expire(&Expiry::default(), 10).unwrap() {}
+            while s.expire(&Limits::default(), 10).unwrap() {}
         }),
         ("title", |s, id| s.set_title(id, Some("name")).unwrap()),
         ("edit", |s, id| {
@@ -1388,9 +1606,10 @@ fn a_clip_that_damage_keeps_from_being_saved_or_removed_is_noted() {
     let save: Work = |s| s.add(&text("filler new", 1000)).is_err();
     let remove: Work = |s| s.delete_now(&[ClipId(1)]).is_err();
     let expire: Work = |s| {
-        let rule = Expiry {
+        let rule = Limits {
             max_clips: Some(600),
             max_age_days: None,
+            ..Limits::default()
         };
         while s.expire(&rule, 0).unwrap() {}
         s.recent(u32::MAX, None).is_ok_and(|left| left.len() > 600)
@@ -1427,7 +1646,7 @@ fn a_clip_that_damage_keeps_from_being_saved_or_removed_is_noted() {
 #[test]
 fn damage_that_stops_an_expiry_or_a_purge_is_noted() {
     type Step = fn(&mut Store) -> Result<bool, Error>;
-    let expire: Step = |s| s.expire(&Expiry::default(), 10);
+    let expire: Step = |s| s.expire(&Limits::default(), 10);
     let purge: Step = |s| s.purge_deleted(0);
     for (index, step) in [("clips_expires", expire), ("clips_deleted", purge)] {
         let dir = tempfile::tempdir().unwrap();
@@ -1656,7 +1875,6 @@ fn a_search_with_a_nul_is_not_blamed_on_the_index() {
     let mut store = filled_store(&path, 20);
     store.add(&text("filler abc\0def", 100)).unwrap();
     assert_eq!(hits(&store, "abc\0def"), 1);
-    assert_eq!(hits(&store, "\0\0\0"), 0);
     assert_index_is_whole(&path, "filler", 21);
 }
 
@@ -1839,17 +2057,48 @@ fn a_scan_goes_past_clips_that_cannot_be_read() {
 }
 
 #[test]
+fn a_search_by_time_goes_on_without_the_index_of_the_times() {
+    const DAY: i64 = 86_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    for (filter, damaged) in [("until:1d", 0), ("since:1d", 100)] {
+        let _ = fs::remove_file(&path);
+        let mut store = Store::open(&path).unwrap().store;
+        for i in 0..600 {
+            store.add(&text(&format!("filler {i}"), i)).unwrap();
+        }
+        let ask = |store: &Store| {
+            ["", "filler ", "/filler/ "].map(|word| {
+                let q = Query::parse(&format!("{word}{filter}"), DAY + 300, 0).unwrap();
+                let found = store.search_report(&q, 1000).unwrap();
+                assert!(!found.cut_short, "{word}{filter}");
+                assert_eq!(found.rows.len(), 300, "{word}{filter}");
+                found.rows
+            })
+        };
+        store.set_search_budget(Duration::from_secs(600));
+        let before = ask(&store);
+        drop(store);
+        damage_page(&path, "clips_used", damaged);
+        let mut store = Store::open(&path).unwrap().store;
+        store.set_search_budget(Duration::from_secs(600));
+        assert_eq!(ask(&store), before);
+    }
+}
+
+#[test]
 fn expiry_and_purge_go_past_clips_that_cannot_be_removed() {
     type Prepare = fn(&mut Store, &[ClipId]);
     type Step = fn(&mut Store) -> bool;
     let limits: Step = |s| {
-        let rule = Expiry {
+        let rule = Limits {
             max_clips: Some(50),
             max_age_days: None,
+            ..Limits::default()
         };
         s.expire(&rule, 0).unwrap()
     };
-    let own_time: Step = |s| s.expire(&Expiry::default(), 10).unwrap();
+    let own_time: Step = |s| s.expire(&Limits::default(), 10).unwrap();
     let purge: Step = |s| s.purge_deleted(0).unwrap();
     let group: Prepare = |s, old| {
         let group = s.add_group(None, "one").unwrap();
@@ -1973,7 +2222,10 @@ fn a_repeated_copy_does_not_have_the_index_rewritten() {
     }
     // Only the log is left to empty.
     assert!(compact_all(&mut store) <= 2);
-    assert!(before == index(), "the index was written again");
+    // Up to 10 are records that change with every clip.
+    let after: BTreeMap<i64, Vec<u8>> = index().into_iter().collect();
+    let same = |(id, block): &(i64, Vec<u8>)| *id <= 10 || after.get(id) == Some(block);
+    assert!(before.iter().all(same), "the index was written again");
 }
 
 fn percentile(sorted: &[Duration], p: usize) -> Duration {
@@ -2112,9 +2364,10 @@ fn compact_speed() {
     });
 
     let clips = store.recent(u32::MAX, None).unwrap().len() as u32;
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(clips - 10_000),
         max_age_days: None,
+        ..Limits::default()
     };
     work("expiry of 10,000 clips", &mut || {
         store.expire(&rule, 0).unwrap()

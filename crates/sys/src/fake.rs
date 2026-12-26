@@ -1,20 +1,72 @@
 //! In-memory platform for tests and for working on the interface under Linux.
 
-use crate::clipboard::{Taken, assemble, reads_for_all};
-use crate::{Blocked, Copied, Error, Fields, Pasted, Platform, TooLarge};
+#[cfg(any(windows, target_os = "macos"))]
+use crate::Target;
+use crate::clipboard::{Taken, assemble, reads_for_all, tell_private};
+use crate::{
+    Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
+};
 use hoardling_core::{Capture, Format, Seen, Source, Wanted};
-use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::mem;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// What was in front, as a number.
+#[cfg(not(any(windows, target_os = "macos")))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target(u32);
+
+#[cfg(not(any(windows, target_os = "macos")))]
+impl Target {
+    fn made_up(number: u32) -> Target {
+        Target(number)
+    }
+}
+
+/// Clones share one clipboard.
+#[derive(Clone)]
+pub struct Fake {
+    state: Arc<Mutex<State>>,
+    reading: Arc<Mutex<()>>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        let state = State {
+            front: Some(1),
+            ..State::default()
+        };
+        Fake {
+            state: Arc::new(Mutex::new(state)),
+            reading: Arc::default(),
+        }
+    }
+}
 
 #[derive(Default)]
-pub struct Fake {
+struct State {
     /// With the apps that can have made the copy.
-    copied: RefCell<Option<(Capture, Vec<Source>)>>,
-    written: RefCell<Vec<Format>>,
-    has_target: Cell<bool>,
-    number: Cell<i64>,
+    copied: Option<(Capture, Vec<Source>)>,
+    /// The apps that can have made a copy that is marked private.
+    private: Vec<Source>,
+    written: Vec<Format>,
+    number: i64,
     /// The number after our own last write.
-    own: Cell<Option<i64>>,
+    own: Option<i64>,
+    front: Option<u32>,
+    target: Option<Target>,
+    reads: u32,
+    unfinished: bool,
+    blocked: Option<Blocked>,
+    busy: u32,
+    refused: Option<&'static str>,
+    hotkeys: BTreeMap<u32, String>,
+    calls: Vec<&'static str>,
+}
+
+/// Nothing ever happens on this one, but the window can be tried.
+pub fn start(_on_event: impl Fn(Event) + 'static) -> Result<Box<dyn Platform>, Error> {
+    Ok(Box::new(Fake::default()))
 }
 
 impl Fake {
@@ -22,31 +74,200 @@ impl Fake {
     /// first. Without any, the read fails: that nobody has said where a copy came
     /// from must not pass for a source that the system does not know.
     pub fn copy(&self, capture: Capture, sources: Vec<Source>) {
-        *self.copied.borrow_mut() = Some((capture, sources));
-        self.count_change();
+        let mut state = self.state();
+        state.copied = Some((capture, sources));
+        state.private.clear();
+        state.number += 1;
+    }
+
+    /// Stands in for one of these apps marking what is there as private, or copying something that
+    /// is marked from the start.
+    pub fn mark_private(&self, sources: Vec<Source>) {
+        let mut state = self.state();
+        state.copied = None;
+        state.private = sources;
+        state.number += 1;
+    }
+
+    /// The same for a mark that is only added, on macOS, where the number stays.
+    pub fn add_mark(&self, sources: Vec<Source>) {
+        self.mark_private(sources);
+        self.state().number -= 1;
     }
 
     /// Stands in for changes that nobody has told us about.
     pub fn set_clipboard_number(&self, number: i64) {
-        self.number.set(number);
-    }
-
-    fn count_change(&self) {
-        self.number.set(self.number.get() + 1);
+        self.state().number = number;
     }
 
     pub fn written(&self) -> Vec<Format> {
-        self.written.borrow().clone()
+        self.state().written.clone()
+    }
+
+    /// Puts this app in front, or none, as when only the desktop is there.
+    pub fn put_in_front(&self, app: Option<u32>) {
+        self.state().front = app;
+    }
+
+    /// Stands in for a program that is slow to hand over its copy. A read ends once this is
+    /// dropped.
+    pub fn hold_reads(&self) -> MutexGuard<'_, ()> {
+        self.reading.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many reads have begun.
+    pub fn reads(&self) -> u32 {
+        self.state().reads
+    }
+
+    /// Stands in for a program that has not put its whole copy there yet.
+    pub fn set_unfinished(&self, on: bool) {
+        self.state().unfinished = on;
+    }
+
+    /// Makes every paste end like this.
+    pub fn block(&self, why: Blocked) {
+        self.state().blocked = Some(why);
+    }
+
+    /// Makes that many writes find the clipboard in use.
+    pub fn keep_busy(&self, writes: u32) {
+        self.state().busy = writes;
+    }
+
+    /// Makes every call with this name fail.
+    pub fn refuse(&self, call: &'static str) {
+        self.state().refused = Some(call);
+    }
+
+    /// Makes every call work again.
+    pub fn refuse_nothing(&self) {
+        self.state().refused = None;
+    }
+
+    pub fn hotkeys(&self) -> BTreeMap<u32, String> {
+        self.state().hotkeys.clone()
+    }
+
+    /// The calls so far that change something outside, in order.
+    pub fn calls(&self) -> Vec<&'static str> {
+        self.state().calls.clone()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn note(&self, call: &'static str) {
+        self.state().calls.push(call);
+    }
+
+    fn try_to(&self, call: &'static str) -> Result<(), Error> {
+        self.note(call);
+        if self.state().refused == Some(call) {
+            return Err(Error::Os("refused for a test".into()));
+        }
+        Ok(())
     }
 }
 
 impl Platform for Fake {
-    fn read_clipboard(
+    fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(self.clone())
+    }
+
+    fn remember_target(&self) {
+        let mut state = self.state();
+        state.target = state.front.map(Target::made_up);
+        state.calls.push("remember_target");
+    }
+
+    fn target(&self) -> Option<Target> {
+        self.state().target.clone()
+    }
+
+    fn give_way(&self) {
+        self.note("give_way");
+    }
+
+    fn come_forward(&self) {
+        self.note("come_forward");
+    }
+
+    fn ask_to_paste(&self) {
+        self.note("ask_to_paste");
+    }
+
+    fn take_win_v(&self) -> Result<bool, Error> {
+        self.try_to("take_win_v")?;
+        Ok(true)
+    }
+
+    fn give_back_win_v(&self) -> Result<(), Error> {
+        self.try_to("give_back_win_v")
+    }
+
+    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
+        let taken = |_| Error::Hotkey(keys.into(), HotkeyProblem::Taken);
+        self.try_to("set_hotkey").map_err(taken)?;
+        self.state().hotkeys.insert(id, keys.into());
+        Ok(())
+    }
+
+    fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
+        self.try_to("clear_hotkey")?;
+        self.state().hotkeys.remove(&id);
+        Ok(())
+    }
+
+    fn register_again(&self) -> Vec<(u32, Error)> {
+        self.note("register_again");
+        let state = self.state();
+        if state.refused != Some("set_hotkey") {
+            return Vec::new();
+        }
+        let hotkeys = state.hotkeys.iter();
+        let taken = |keys: &String| Error::Hotkey(keys.clone(), HotkeyProblem::Taken);
+        hotkeys.map(|(id, keys)| (*id, taken(keys))).collect()
+    }
+
+    fn set_paused(&self, on: bool) -> Result<(), Error> {
+        self.try_to(if on { "pause" } else { "resume" })
+    }
+
+    fn set_autostart(&self, on: bool) -> Result<(), Error> {
+        self.try_to(if on {
+            "start at login"
+        } else {
+            "stay out of login"
+        })
+    }
+
+    fn release_memory(&self) {
+        self.note("release_memory");
+    }
+}
+
+impl Clipboard for Fake {
+    fn read(
         &self,
         want: &dyn Fn(&Source) -> Wanted,
         with: Fields,
     ) -> Result<Option<Copied>, Error> {
-        let Some((capture, mut sources)) = self.copied.borrow().clone() else {
+        self.state().reads += 1;
+        let _slow = self.hold_reads();
+        let state = self.state();
+        if state.refused == Some("read") {
+            return Err(Error::Os("refused for a test".into()));
+        }
+        let (copied, number) = (state.copied.clone(), state.number);
+        let private = state.private.clone();
+        // `want` may ask us something.
+        drop(state);
+        for source in private {
+            tell_private(want, source);
+        }
+        let Some((capture, mut sources)) = copied else {
             return Ok(None);
         };
         if sources.is_empty() {
@@ -95,7 +316,7 @@ impl Platform for Fake {
             reads,
             wants,
             too_large,
-            number: self.number.get(),
+            number,
         };
         let source = sources.remove(0);
         let mut copied = assemble(taken, with, source, sources)?;
@@ -105,49 +326,59 @@ impl Platform for Fake {
         Ok(copied)
     }
 
-    fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error> {
-        *self.written.borrow_mut() = formats.to_vec();
-        *self.copied.borrow_mut() = None;
-        self.count_change();
-        let own = (!formats.is_empty()).then(|| self.number.get());
-        self.own.set(own);
+    fn read_last(
+        &self,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Option<Copied>, Error> {
+        self.note("read_last");
+        self.read(want, with)
+    }
+
+    fn may_be_unfinished(&self) -> bool {
+        self.state().unfinished
+    }
+
+    fn write(&self, formats: &[Format]) -> Result<(), Error> {
+        self.note("write");
+        let mut state = self.state();
+        if state.busy > 0 {
+            state.busy -= 1;
+            return Err(Error::Busy);
+        }
+        state.written = formats.to_vec();
+        state.copied = None;
+        state.private.clear();
+        state.number += 1;
+        state.own = (!formats.is_empty()).then_some(state.number);
         Ok(())
     }
 
-    fn clipboard_number(&self) -> i64 {
-        self.number.get()
+    fn number(&self) -> i64 {
+        self.state().number
     }
 
-    fn clear_clipboard(&self, number: i64) -> Result<bool, Error> {
-        let is_same = number != 0 && number == self.number.get();
+    fn clear(&self, number: i64) -> Result<bool, Error> {
+        let is_same = number != 0 && number == self.state().number;
         if is_same {
-            self.write_clipboard(&[])?;
+            self.write(&[])?;
         }
         Ok(is_same)
     }
 
     fn holds_own_copy(&self) -> bool {
-        self.own.get() == Some(self.number.get())
+        let state = self.state();
+        state.own == Some(state.number)
     }
 
-    fn remember_target(&self) {
-        self.has_target.set(true);
+    fn target(&self) -> Option<Target> {
+        self.state().target.clone()
     }
 
-    fn paste(&self) -> Result<Pasted, Error> {
-        if self.has_target.get() {
-            Ok(Pasted::Sent)
-        } else {
-            Ok(Pasted::OnlyCopied(Blocked::NoTarget))
-        }
-    }
-
-    fn set_hotkey(&self, _id: u32, _keys: &str) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn set_autostart(&self, _on: bool) -> Result<(), Error> {
-        Ok(())
+    fn paste(&self, _target: &Target) -> Result<Pasted, Error> {
+        self.note("paste");
+        let blocked = self.state().blocked;
+        Ok(blocked.map_or(Pasted::Sent, Pasted::OnlyCopied))
     }
 }
 
@@ -155,6 +386,7 @@ impl Platform for Fake {
 mod tests {
     use super::*;
     use hoardling_core::{App, Origin};
+    use std::cell::RefCell;
 
     fn text() -> Format {
         Format {
@@ -172,6 +404,7 @@ mod tests {
             page_address: Seen::Text("https://example.com/".into()),
             guessed: false,
             remote: false,
+            private: false,
         }
     }
 
@@ -188,7 +421,7 @@ mod tests {
     }
 
     fn read(fake: &Fake) -> Result<Option<Copied>, Error> {
-        fake.read_clipboard(&|_| Wanted::All, Fields::default())
+        fake.read(&|_| Wanted::All, Fields::default())
     }
 
     fn capture() -> Capture {
@@ -204,31 +437,51 @@ mod tests {
     fn a_later_copy_is_neither_ours_nor_cleared() {
         let fake = Fake::default();
         assert!(!fake.holds_own_copy());
-        fake.write_clipboard(&[text()]).unwrap();
+        fake.write(&[text()]).unwrap();
         assert!(fake.holds_own_copy());
-        let ours = fake.clipboard_number();
+        let ours = fake.number();
 
         fake.copy(capture(), vec![source("Mail")]);
         assert!(!fake.holds_own_copy());
-        assert!(!fake.clear_clipboard(ours).unwrap());
+        assert!(!fake.clear(ours).unwrap());
         assert!(read(&fake).unwrap().is_some());
 
         fake.copy(capture(), vec![source("Mail")]);
         let theirs = read(&fake).unwrap().unwrap().number;
-        assert_eq!(theirs, fake.clipboard_number());
+        assert_eq!(theirs, fake.number());
         assert_ne!(theirs, ours);
         fake.copy(capture(), vec![source("Vault")]);
-        assert!(!fake.clear_clipboard(theirs).unwrap());
-        assert!(fake.clear_clipboard(fake.clipboard_number()).unwrap());
+        assert!(!fake.clear(theirs).unwrap());
+        assert!(fake.clear(fake.number()).unwrap());
         assert!(read(&fake).unwrap().is_none());
-        assert_ne!(fake.clipboard_number(), theirs);
+        assert_ne!(fake.number(), theirs);
 
-        fake.write_clipboard(&[text()]).unwrap();
+        fake.write(&[text()]).unwrap();
         fake.set_clipboard_number(100);
-        assert_eq!(fake.clipboard_number(), 100);
+        assert_eq!(fake.number(), 100);
         assert!(!fake.holds_own_copy());
-        fake.write_clipboard(&[]).unwrap();
+        fake.write(&[]).unwrap();
         assert!(!fake.holds_own_copy());
+    }
+
+    #[test]
+    fn of_a_private_copy_only_the_program_is_told() {
+        let fake = Fake::default();
+        fake.copy(capture(), vec![source("Vault")]);
+        fake.mark_private(vec![source("Vault"), source("Mail")]);
+        let heard = RefCell::new(Vec::new());
+        let want = |source: &Source| {
+            heard.borrow_mut().push(source.clone());
+            Wanted::All
+        };
+        assert_eq!(fake.read(&want, Fields::default()).unwrap(), None);
+        let expected = ["Vault", "Mail"].map(|program| Source {
+            window_title: Seen::Missing,
+            page_address: Seen::Missing,
+            private: true,
+            ..source(program)
+        });
+        assert!(heard.into_inner() == expected);
     }
 
     #[test]
@@ -258,7 +511,7 @@ mod tests {
             address: true,
             ..Fields::default()
         };
-        let copied = fake.read_clipboard(&text_only, with).unwrap().unwrap();
+        let copied = fake.read(&text_only, with).unwrap().unwrap();
         assert_eq!(copied.capture.formats, [text()]);
         assert_eq!(copied.capture.at, 1);
         assert_eq!(copied.capture.source_app.as_deref(), Some("Mail"));
@@ -279,7 +532,7 @@ mod tests {
             },
             _ => Wanted::All,
         };
-        let read = fake.read_clipboard(&but_vault, Fields::default());
+        let read = fake.read(&but_vault, Fields::default());
         assert_eq!(read.unwrap(), None);
     }
 
@@ -296,7 +549,7 @@ mod tests {
                 max_bytes,
                 ..Fields::default()
             };
-            let copied = fake.read_clipboard(&|_| Wanted::All, with);
+            let copied = fake.read(&|_| Wanted::All, with);
             copied.unwrap().unwrap().too_large
         };
         let too_large = |format: &str, bytes| TooLarge {
@@ -329,14 +582,14 @@ mod tests {
                 },
             }
         };
-        let copied = fake.read_clipboard(&want(false), Fields::default());
+        let copied = fake.read(&want(false), Fields::default());
         assert_eq!(names(&copied.unwrap().unwrap()), ["text/plain"]);
         // The patterns see all the texts, and the app drops what it may not keep.
         let with = Fields {
             judged: true,
             ..Fields::default()
         };
-        let copied = fake.read_clipboard(&want(true), with);
+        let copied = fake.read(&want(true), with);
         let texts = ["text/plain", "text/html"];
         assert_eq!(names(&copied.unwrap().unwrap()), texts);
     }
@@ -347,7 +600,7 @@ mod tests {
         let text = text();
         fake.copy(capture(), vec![source("Mail")]);
         assert!(read(&fake).unwrap().is_some());
-        fake.write_clipboard(std::slice::from_ref(&text)).unwrap();
+        fake.write(std::slice::from_ref(&text)).unwrap();
         assert!(read(&fake).unwrap().is_none());
         assert_eq!(fake.written(), vec![text]);
     }
