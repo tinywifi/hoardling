@@ -45,7 +45,7 @@ fn store_with<'t>(texts: impl IntoIterator<Item = &'t str>) -> (Store, Vec<ClipI
             origin: Origin::default(),
         };
         match store.add(&clip).unwrap() {
-            Added::New(id) | Added::Moved(id) => id,
+            Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
             Added::TooLarge => panic!("too large"),
         }
     };
