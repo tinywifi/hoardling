@@ -58,6 +58,7 @@ status = "Status anzeigen"
 settings = "Einstellungen"
 undo = "Rückgängig"
 cancel = "Abbrechen"
+dismiss = "Schließen"
 
 [say.notices.more]
 one = "{count} weiterer Hinweis"

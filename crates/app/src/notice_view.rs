@@ -16,7 +16,7 @@ pub fn notice(cause: Cause, text: &str) -> Notice {
     let kind = match cause {
         Paused => Kind::Pause,
         UnreadSettings | BrokenRule | RecordingNotResumed | NotSaved | SettingsNotSaved
-        | NewHistory | HistoryClosed | HistoryDamaged => Kind::Failure,
+        | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved => Kind::Failure,
         CopyNotSaved | HistoryTrouble | NotPasted | TooLate | Hotkey(_) | WinVNotChanged
         | LoginNotChecked | SearchFailed => Kind::FailedOperation,
         SearchCutShort => Kind::Standing,
@@ -28,6 +28,7 @@ pub fn notice(cause: Cause, text: &str) -> Notice {
         | NewHistory | NotPasted | Hotkey(_) | SessionNotWatched | SettingsProblem
         | CommandLine => Some("status"),
         LoginEntry => Some("settings"),
+        PrivateNotRemoved => Some("dismiss"),
         _ => None,
     };
     Notice {
@@ -144,6 +145,7 @@ impl NoticeView {
                 "pause" => lang.say("notices.resume", &[]),
                 "undo-delete" => lang.say("notices.undo", &[]),
                 "cancel" => lang.say("notices.cancel", &[]),
+                "dismiss" => lang.say("notices.dismiss", &[]),
                 id => help::entry(id).map_or(id, |entry| entry.label).to_string(),
             };
             let actions = notice.actions.iter().flatten();

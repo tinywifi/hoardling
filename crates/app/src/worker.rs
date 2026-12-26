@@ -131,6 +131,8 @@ pub enum Reply {
     Problem(Cause, String),
     /// A copy is saved again, after some were not.
     SavedAgain,
+    /// Every private copy that could not be removed is gone after all.
+    PrivateRemoved,
     /// The same, for copies that are lost.
     NotSaved(NotSaved, String),
     /// A copy is lost, because the history is closed and nothing is at work on it.
@@ -185,6 +187,7 @@ fn spawn_with(
         fresh: Vec::new(),
         unwanted: Vec::new(),
         returned: Vec::new(),
+        stuck: Vec::new(),
         at_closing: Vec::new(),
         try_at: None,
         rest: None,
@@ -238,6 +241,8 @@ struct Worker<F> {
     /// Those that were, but that the person had deleted before the copy brought them back. They are
     /// deleted again, so an undo still finds them.
     returned: Vec<ClipId>,
+    /// Private copies that could not be removed and are still stored.
+    stuck: Vec<ClipId>,
     /// When the new clips were last used, as the history was closed. In another history the same
     /// numbers stand for other clips.
     at_closing: Vec<(ClipId, i64)>,
@@ -293,6 +298,7 @@ impl<F: Fn(Reply)> Worker<F> {
     fn run(mut self, queue: &Receiver<Job>) {
         let mut waiting = VecDeque::new();
         loop {
+            self.look_for_stuck();
             waiting.extend(queue.try_iter());
             if self.at_work.as_ref().is_some_and(|w| w.done.is_finished()) {
                 self.end_work();
@@ -387,6 +393,8 @@ impl<F: Fn(Reply)> Worker<F> {
         self.fresh.retain(|one| is_same(one.id));
         self.unwanted.retain(|id| is_same(*id));
         self.returned.retain(|id| is_same(*id));
+        // In another history it stays said: the file that has the copy was not looked at.
+        self.stuck.retain(|id| is_same(*id));
         self.store = Some(store);
         self.told_of_damage = false;
         // What stopped the clean-up of the one before does not have to stop this one.
@@ -409,7 +417,12 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         if let Some(store) = &self.store {
             let new = self.fresh.iter().map(|one| one.id);
-            let marked = self.unwanted.iter().chain(&self.returned).copied();
+            let marked = self
+                .unwanted
+                .iter()
+                .chain(&self.returned)
+                .chain(&self.stuck);
+            let marked = marked.copied();
             let used_at = |id| Some((id, store.row(id).ok()??.used_at));
             self.at_closing = new.chain(marked).filter_map(used_at).collect();
         }
@@ -765,6 +778,10 @@ impl<F: Fn(Reply)> Worker<F> {
             self.try_at = Some(Instant::now() + TRY_AGAIN);
             return removed.err();
         }
+        if removed.is_err() {
+            self.stuck
+                .extend(self.unwanted.iter().chain(&self.returned));
+        }
         if !mem::take(&mut self.unwanted).is_empty() {
             self.tidy.clips_removed(Instant::now());
         }
@@ -776,6 +793,17 @@ impl<F: Fn(Reply)> Worker<F> {
             Err(e) => still_there(&e),
         });
         None
+    }
+
+    fn look_for_stuck(&mut self) {
+        let Some(store) = &self.store else { return };
+        if self.stuck.is_empty() {
+            return;
+        }
+        self.stuck.retain(|id| store.holds(*id).unwrap_or(true));
+        if self.stuck.is_empty() {
+            (self.reply)(Reply::PrivateRemoved);
+        }
     }
 
     // Nobody can be told any more.
@@ -913,7 +941,7 @@ fn still_there(e: &Error) -> Reply {
     let why = format!(
         "A copy that was marked as private could not be removed, so it is still in the history: {e}"
     );
-    Reply::Problem(Cause::HistoryTrouble, why)
+    Reply::Problem(Cause::PrivateNotRemoved, why)
 }
 
 fn not_done() -> String {

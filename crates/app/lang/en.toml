@@ -37,6 +37,7 @@ status = "Show status"
 settings = "Settings"
 undo = "Undo"
 cancel = "Cancel"
+dismiss = "Close"
 
 [say.notices.more]
 one = "{count} more notice"

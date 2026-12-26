@@ -35,6 +35,8 @@ pub enum Cause {
     HistoryDamaged,
     /// Some work on the history failed.
     HistoryTrouble,
+    /// A private copy is still stored. Ends when it is removed or the person closes it.
+    PrivateNotRemoved,
     NewHistory,
     NotPasted,
     CommandRefused,

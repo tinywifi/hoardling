@@ -1513,6 +1513,7 @@ impl View {
             "status" => self.go(Screen::Status, ""),
             "settings" => self.go(Screen::Settings, ""),
             "cancel" => {}
+            "dismiss" => self.notices.end(cause),
             id => drop(self.run_on(id, &self.marked())),
         }
         self.draw_notice();
@@ -1564,6 +1565,7 @@ impl View {
             Reply::NotPasted(why, chosen) => self.explain(&why, chosen, false),
             Reply::Problem(cause, text) => self.tell(cause, &sentence(&text)),
             Reply::SavedAgain => self.end_notice(Cause::NotSaved),
+            Reply::PrivateRemoved => self.end_notice(Cause::PrivateNotRemoved),
             Reply::NotSaved(why, text) => self.not_saved(why, &text),
             // A locked history says so in the window, for as long as it is locked.
             Reply::NoHistory if self.no_history.get() => {}
@@ -2617,6 +2619,22 @@ mod tests {
         view.on_clipboard(Done::Pasted(Pasted::Sent, Instant::now()));
         view.open();
         assert_eq!(view.window().unwrap().get_notice(), "");
+    }
+
+    #[test]
+    fn a_private_copy_that_stayed_is_told_until_the_person_closes_it() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.tell(Cause::PrivateNotRemoved, "Still stored.");
+        view.tell(Cause::HistoryTrouble, "Trouble.");
+        view.open();
+        let notice = || view.window().unwrap().get_notice();
+        assert_eq!(notice(), "Still stored.");
+        view.on_answered(0);
+        assert_eq!(notice(), "Trouble.");
     }
 
     #[test]

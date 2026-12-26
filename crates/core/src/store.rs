@@ -720,6 +720,14 @@ impl Store {
             .optional()?)
     }
 
+    /// Also while the clip is deleted and an undo could bring it back.
+    pub fn holds(&self, id: ClipId) -> Result<bool, Error> {
+        let mut find = self
+            .conn
+            .prepare_cached("SELECT 1 FROM clips WHERE id = ?1")?;
+        Ok(find.exists([id.0])?)
+    }
+
     pub fn details(&self, id: ClipId) -> Result<Option<Details>, Error> {
         Ok(self
             .conn

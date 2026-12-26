@@ -2,6 +2,7 @@ use hoardling::clipboard::Aim;
 use hoardling::lang::Lang;
 use hoardling::listing::Wanted;
 use hoardling::log;
+use hoardling::notice_queue::Cause;
 use hoardling::preview::Content;
 use hoardling::recording::Recording;
 use hoardling::settings::Settings;
@@ -936,9 +937,10 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
     let other = rusqlite::Connection::open(&path).unwrap();
     other.execute_batch(refuse).unwrap();
     worker.send(marked_by("Vault", start));
-    let Reply::Problem(why) = worker.next() else {
+    let Reply::Problem(cause, why) = worker.next() else {
         panic!("nothing was said");
     };
+    assert_eq!(cause, Cause::PrivateNotRemoved);
     let said =
         "A copy that was marked as private could not be removed, so it is still in the history: ";
     assert!(
@@ -946,6 +948,12 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
         "{why}"
     );
     assert_eq!(worker.lines(""), ["secret"]);
+
+    other
+        .execute_batch("DROP TRIGGER refuse; DELETE FROM clips")
+        .unwrap();
+    assert!(worker.lines("").is_empty());
+    assert!(matches!(worker.next(), Reply::PrivateRemoved));
 }
 
 /// Goes on with this history once the sender is gone.
@@ -1038,7 +1046,7 @@ fn work_on_the_history_does_not_begin_while_a_private_clip_is_in_it() {
     worker.send(Job::Reopen(Box::new(|| panic!("it would find the clip"))));
     // The window has taken its clips away for the work.
     assert!(matches!(worker.next(), Reply::Changed));
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("was not done")));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("was not done")));
     lock.execute_batch("COMMIT").unwrap();
     assert!(matches!(worker.next(), Reply::Changed));
     let (tell, seen) = mpsc::channel();
@@ -1076,7 +1084,7 @@ fn work_on_the_history_begins_if_only_a_fault_keeps_a_private_clip_in_it() {
         (Some(Store::open(&path).unwrap().store), nothing())
     })));
     let said = "could not be removed, so it is still in the history";
-    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains(said)));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains(said)));
     assert!(matches!(worker.next(), Reply::Then(_)));
     // The work is done, and then the clip is gone after all.
     for _ in 0..2 {
