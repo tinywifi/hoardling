@@ -692,7 +692,10 @@ pub fn check_for_update(
         return None;
     }
     let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let record = |date: &str, again: &str| fs::write(&file, format!("{secs}\n{date}\n{again}\n"));
+    // Not through a link: this copy may run as administrator, and what put the link there does not.
+    let record = |date: &str, again: &str| {
+        crate::settings::replace_private(&file, format!("{secs}\n{date}\n{again}\n").as_bytes())
+    };
     // Written first: without it, every idle moment would try again.
     if let Err(e) = record(seen, "") {
         return cannot_note(e);
