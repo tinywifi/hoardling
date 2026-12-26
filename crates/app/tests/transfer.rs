@@ -412,7 +412,11 @@ fn a_regular_backup_is_made_once_and_without_a_private_copy() {
     backups::look(&app.view);
     app.mark("notepad.exe");
     let last = |app: &App| app.view.backups.state.borrow().last.flatten();
-    app.until("the backup", |app| last(app).is_some());
+    app.until("the backup", |app| {
+        // Until the private copy is wiped, it would come back only after two minutes.
+        backups::look(&app.view);
+        last(app).is_some()
+    });
     assert_eq!(last(&app).unwrap().1, 1);
     let made = names(&folder);
     assert_eq!(made.len(), 1, "{made:?}");
