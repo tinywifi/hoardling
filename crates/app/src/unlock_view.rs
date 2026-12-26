@@ -153,8 +153,8 @@ pub enum Old {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Left {
     pub is_open: bool,
-    /// The key file is lost, so nothing but the store opens the history any more. While this is true
-    /// the store must not be dropped, and quitting has to be asked about.
+    /// The key file is lost, or its password is damaged and nothing else in it opens the history. While
+    /// this is true the store must not be dropped, and quitting has to be asked about.
     pub last_key: bool,
     /// The history itself is not there, as after its drive was pulled out.
     pub is_away: bool,
@@ -171,7 +171,13 @@ impl Left {
     /// nobody can tell, it counts as the last. To be asked again directly before a store is dropped,
     /// because the page can have been there for hours.
     pub fn of(history: &Path, key: Option<&DbKey>, is_open: bool) -> Self {
-        let opens = |key: &DbKey| lock::unlock_with_login(history, key.bytes()).is_ok();
+        let has_line = |line| matches!(line, Ok(Some(_)));
+        let opens = |key: &DbKey| {
+            lock::unlock_with_login(history, key.bytes()).is_ok()
+                && (lock::check_key_file(history).is_ok()
+                    || has_line(lock::login_blob(history))
+                    || has_line(lock::presence_blob(history)))
+        };
         Self {
             is_open,
             last_key: key.is_some_and(|key| !opens(key)),
@@ -455,7 +461,7 @@ pub fn after_failed_change(history: &Path, key: &DbKey, new: &str, error: &LockE
                 LockError::DriveFull => Failed::Full,
                 error => Failed::after(error, Old::Unknown),
             };
-            State::Failed(why, Left::OPEN)
+            State::Failed(why, Left::of(history, Some(key), true))
         }
         Err(_) => State::PasswordUnsure,
     }
@@ -799,11 +805,23 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
                 // Whatever went wrong, and nobody knows about the key file.
                 _ if left.is_away => Shut::Unreadable.key(),
                 // Without its key, the old history would be lost beside a new one.
+                Failed::Damaged(_) if left.last_key && facts.password_damaged => {
+                    "fail.damaged-last-password"
+                }
                 Failed::Damaged(_) if left.last_key => "fail.damaged-last-key",
                 why => why.key(),
             };
             let then: &[_] = match left {
                 Left { is_away: true, .. } => &["not-recording"],
+                Left {
+                    is_open, last_key, ..
+                } if last_key && facts.password_damaged => {
+                    if is_open {
+                        &["fail.still-damaged"]
+                    } else {
+                        &["fail.last-password", "not-recording"]
+                    }
+                }
                 Left {
                     is_open: true,
                     last_key: true,
@@ -1064,6 +1082,16 @@ mod tests {
             bytes[page..].fill(0xff);
             fs::write(history.path(), bytes).unwrap();
             history
+        }
+
+        /// Directly after the encryption, when the line of the password is the last one.
+        fn damage_password(&self) {
+            let whole = fs::read_to_string(self.key()).unwrap();
+            // One digit of its checksum, at the end.
+            let last = whole.trim_end().chars().next_back().unwrap();
+            let other = if last == '0' { "1\n" } else { "0\n" };
+            let damaged = whole.trim_end().strip_suffix(last).unwrap().to_owned() + other;
+            fs::write(self.key(), damaged).unwrap();
         }
 
         fn path(&self) -> PathBuf {
@@ -1499,6 +1527,49 @@ mod tests {
         }
     }
 
+    /// The key file is there and fits, so nothing may call it lost.
+    #[test]
+    fn a_damaged_password_leaves_the_last_key_unless_another_line_opens_the_history() {
+        let history = History::new();
+        let path = history.path();
+        let key = lock::encrypt(&path, PASSWORD).unwrap();
+        history.damage_password();
+        let left = || [true, false].map(|is_open| Left::of(&path, Some(&key), is_open));
+        let last_key = [true, false].map(|is_open| Left {
+            is_open,
+            ..LAST_KEY
+        });
+        for set_line in [lock::set_login_blob, lock::set_presence_blob] {
+            assert_eq!(left(), last_key);
+            set_line(&path, Some(b"what the system returned")).unwrap();
+            assert_eq!(left(), [Left::OPEN, CLOSED]);
+            set_line(&path, None).unwrap();
+        }
+
+        let facts = Facts {
+            password_damaged: true,
+            ..facts()
+        };
+        for left in last_key {
+            for why in [Failed::InUse, Failed::NoRoom, Failed::Damaged(Old::Unknown)] {
+                let lines = english(State::Failed(why, left), &facts).lines;
+                let warning = if left.is_open {
+                    "“Change the password” before you quit"
+                } else {
+                    "Do not quit this one"
+                };
+                assert!(lines[1].contains(warning), "{lines:?}");
+                assert!(lines[1].contains("damaged"), "{lines:?}");
+                let said = lines.join(" ");
+                // The button to start one is not there.
+                assert!(
+                    !said.contains("lost") && !said.contains("new one"),
+                    "{said}"
+                );
+            }
+        }
+    }
+
     /// With the history and the key file on it.
     #[test]
     fn a_drive_that_was_pulled_out_is_not_called_a_lost_key_file() {
@@ -1687,12 +1758,7 @@ mod tests {
         let history = History::new();
         let path = history.path();
         let key = lock::encrypt(&path, PASSWORD).unwrap();
-        let whole = fs::read_to_string(history.key()).unwrap();
-        // One digit of its checksum, at the end of the last line.
-        let last = whole.trim_end().chars().next_back().unwrap();
-        let other = if last == '0' { "1\n" } else { "0\n" };
-        let damaged = whole.trim_end().strip_suffix(last).unwrap().to_owned() + other;
-        fs::write(history.key(), damaged).unwrap();
+        history.damage_password();
         let refused = error(lock::unlock(&path, PASSWORD));
         assert!(matches!(refused, LockError::KeyFileDamaged));
         let password_damaged =
@@ -1704,7 +1770,11 @@ mod tests {
         assert_eq!(check(&path, &key, PASSWORD), Check::Right);
         // Damaged before and after, and the reason is another one.
         let after = after_failed_change(&path, &key, OTHER, &LockError::DriveFull);
-        assert_eq!(after, State::Failed(Failed::Full, Left::OPEN));
+        let last_key = Left {
+            is_open: true,
+            ..LAST_KEY
+        };
+        assert_eq!(after, State::Failed(Failed::Full, last_key));
         lock::change_password(&path, &key, OTHER).unwrap();
         assert!(!password_damaged());
         assert_eq!(check(&path, &key, OTHER), Check::Right);

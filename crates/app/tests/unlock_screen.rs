@@ -564,9 +564,13 @@ fn case(name: &str) -> (State, Facts<'static>) {
         "decrypted" => State::Decrypted { has_backups: true },
         "failed-full" => State::Failed(Failed::NoRoom, left(true, false)),
         "failed-damaged" => State::Failed(Failed::Damaged(Old::Readable), left(true, false)),
-        "failed-damaged-last-key" => State::Failed(Failed::Damaged(Old::Unknown), left(true, true)),
+        "failed-damaged-last-key" | "failed-damaged-password-damaged" => {
+            State::Failed(Failed::Damaged(Old::Unknown), left(true, true))
+        }
         "failed-closed" => State::Failed(Failed::InUse, left(false, false)),
-        "failed-last-key" => State::Failed(Failed::InUse, left(false, true)),
+        "failed-last-key" | "failed-closed-password-damaged" => {
+            State::Failed(Failed::InUse, left(false, true))
+        }
         "failed-still-lost" => {
             facts.plain_copy = copy;
             State::Failed(Failed::InUse, left(true, true))
@@ -2308,7 +2312,9 @@ const STATES: &[&str] = &[
     "failed-damaged",
     "failed-closed",
     "failed-damaged-last-key",
+    "failed-damaged-password-damaged",
     "failed-last-key",
+    "failed-closed-password-damaged",
     "failed-still-lost",
     "failed-away",
     "failed-copy",

@@ -579,6 +579,9 @@ unexpected = "It did not work. Try again, and check that Hoardling may write to 
 unchanged = "Nothing was changed. The history is as it was."
 still-lost = "The key file is still lost. Do not quit Hoardling."
 last-key = "The history is closed now and its key file is lost, so only Hoardling still has the key. Do not quit this one, or nobody can open the history again."
+still-damaged = "The password in the key file is still damaged. Set it again with “Change the password” before you quit Hoardling."
+last-password = "The history is closed now and the password in its key file is damaged, so only Hoardling still has the key. Do not quit this one, or nobody can open the history again."
+damaged-last-password = "A part of this history is damaged, so its encryption cannot be turned off."
 damaged-last-key = "A part of this history is damaged, so its encryption cannot be turned off, and its key file is lost. Put the right key file back, or export the clips before you quit Hoardling."
 password-unsure = "The password could not be saved. Try the new one at the next start, and the old one if that does not open the history."
 
