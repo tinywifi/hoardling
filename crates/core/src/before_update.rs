@@ -252,6 +252,11 @@ pub(crate) fn delete_leftovers(conn: &Connection) {
 /// history in which `check` has found nothing: with any damage a copy can be all that
 /// is left.
 pub(crate) fn delete_old(conn: &Connection, now: i64) {
+    // Something else has deleted the file of this history, and what is still open here
+    // is gone once it is closed.
+    if path_of(conn).is_none_or(|history| !history.exists()) {
+        return;
+    }
     let mut copies = deletable(conn).unwrap_or_default();
     // One from the future has the time of a clock that was wrong.
     let is_old = |copy: &Aside| {

@@ -164,6 +164,19 @@ fn a_copy_whose_time_is_over_goes_only_when_no_damage_is_found() {
     }
 }
 
+// Hoardling runs for weeks, and meanwhile something deletes the file. Windows forbids that.
+#[test]
+#[cfg(unix)]
+fn a_copy_stays_when_the_open_history_has_no_file_any_more() {
+    let (_dir, path) = filled();
+    let copy = path.with_file_name("clips.db.before-update-1000000000000");
+    std::fs::copy(&path, &copy).unwrap();
+    let store = open(&path);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(check(&store), Checked::Fine);
+    assert!(copy.exists());
+}
+
 // The power went once the copy was complete, and a page in the middle was damaged. Either
 // the next try meets that, or only the check.
 #[test]
