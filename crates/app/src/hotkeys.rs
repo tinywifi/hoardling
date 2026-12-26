@@ -716,8 +716,28 @@ fn window_chord_of(mut press: Press) -> Result<String, Refusal> {
     if press.code == "NumpadEnter" {
         press.code = "Enter";
     }
-    let chord = chord_of(press)?;
+    let chord = match printed_on(press) {
+        Some(sign) => with_held(press, &sign.to_string()),
+        None => chord_of(press)?,
+    };
     keymap::normalize(&chord).ok_or(Refusal::Unsupported)
+}
+
+/// What stands on a letter or punctuation key, where the system does not name the key by it. The place
+/// counts for a sign of another alphabet, since no command has one. Digits need Shift on some keyboards
+/// and go by their place too.
+fn printed_on(press: Press) -> Option<char> {
+    let writes =
+        press.code.starts_with("Key") || PUNCTUATION.iter().any(|(code, ..)| *code == press.code);
+    let sign = single(press.typed)?;
+    let is_latin = !sign.is_whitespace() && !sign.is_control() && sign < '\u{250}';
+    let names_it = writes && is_latin && !sign.is_ascii_digit() && press.virtual_key.is_none();
+    names_it.then_some(sign)
+}
+
+fn single(typed: &str) -> Option<char> {
+    let mut signs = typed.chars();
+    signs.next().filter(|_| signs.next().is_none())
 }
 
 /// The chord of a press, as a [`Keymap`] holds it. The window has to find its commands with this,
@@ -773,12 +793,7 @@ fn is_modifier(code: &str) -> bool {
 }
 
 fn name_of(chord: &str, typed: &str) -> String {
-    let mut typed = typed.chars();
-    let typed = match (typed.next(), typed.next()) {
-        (Some(c), None) => Some(c),
-        _ => None,
-    };
-    name(chord, |_| typed)
+    name(chord, |_| single(typed))
 }
 
 fn chord_of(press: Press) -> Result<String, Refusal> {
@@ -790,6 +805,10 @@ fn chord_of(press: Press) -> Result<String, Refusal> {
         return Err(Refusal::NumberPadEnter);
     }
     let key = key_name(press.code, press.virtual_key).ok_or(Refusal::Unsupported)?;
+    Ok(with_held(press, &key))
+}
+
+fn with_held(press: Press, key: &str) -> String {
     let held = [
         (press.ctrl, "Ctrl+"),
         (press.alt, "Alt+"),
@@ -797,8 +816,8 @@ fn chord_of(press: Press) -> Result<String, Refusal> {
         (press.meta, "Cmd+"),
     ];
     let mut chord: String = held.iter().filter(|(on, _)| *on).map(|(_, m)| *m).collect();
-    chord.push_str(&key);
-    Ok(chord)
+    chord.push_str(key);
+    chord
 }
 
 // The punctuation keys: W3C name, the name in the settings and the Windows virtual key.
@@ -1190,6 +1209,30 @@ mod tests {
             taken += 1;
         }
         assert!(taken >= 8, "{taken}");
+    }
+
+    #[test]
+    fn in_the_window_a_key_goes_by_what_is_printed_on_it() {
+        let on = |code, typed| {
+            let press = Press {
+                typed,
+                ..press(code)
+            };
+            let recorded = record_window("copy-only", press).unwrap().unwrap();
+            assert_eq!(window_chord(press).as_ref(), Some(&recorded.chord));
+            recorded.chord
+        };
+        // German, French, Dvorak.
+        assert_eq!(on("KeyZ", "y"), "Ctrl+Y");
+        assert_eq!(on("Semicolon", "m"), "Ctrl+M");
+        assert_eq!(on("Comma", "w"), "Ctrl+W");
+        assert_eq!(on("Slash", "-"), "Ctrl+-");
+        assert_eq!(on("BracketRight", "+"), "Ctrl++");
+        // A French digit, the number pad, a Russian letter, and nothing known.
+        assert_eq!(on("Digit1", "&"), "Ctrl+1");
+        assert_eq!(on("Numpad5", "5"), "Ctrl+Num5");
+        assert_eq!(on("KeyB", "и"), "Ctrl+B");
+        assert_eq!(on("KeyB", ""), "Ctrl+B");
     }
 
     #[test]

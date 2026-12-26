@@ -1458,6 +1458,17 @@ fn the_numbers_for_the_questions_before_a_clear_match_what_goes() {
     assert_eq!(store.deleted_waiting().unwrap(), 0);
 }
 
+#[test]
+fn a_deleted_group_without_clips_is_still_in_the_file_too() {
+    let mut store = Store::in_memory().unwrap();
+    let group = store.add_group(None, "Divorce").unwrap();
+    store.remove_group(group, true).unwrap();
+    assert_eq!(store.deleted_waiting().unwrap(), 1);
+    store.end_undo().unwrap();
+    purge(&mut store);
+    assert_eq!(store.deleted_waiting().unwrap(), 0);
+}
+
 // Marks look like ZQ00000042, so every one left in the file can be found.
 fn marks_in(bytes: &[u8]) -> BTreeSet<String> {
     bytes
