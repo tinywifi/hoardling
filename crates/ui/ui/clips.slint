@@ -119,7 +119,7 @@ export global Clips {
     in-out property <[ClipRow]> rows;
     // With several clips marked, this is the one that was picked last, and it is one of them.
     in-out property <int> selected;
-    // "12 / 140" for a search and "140" otherwise, or empty. The app writes it, because a search may
+    // "12 / 140" for a search, and empty otherwise. The app writes it, because a search may
     // stop counting: "200+ / 14,000".
     in-out property <string> count;
     // What a screen reader is told instead of the selected clip while it is not empty: "12 matches" half
@@ -150,6 +150,8 @@ export global Clips {
     in-out property <string> place-marked;
     callback visit(id: string);
     in-out property <KeysGoTo> keys-go-to;
+    // Glide, Still and Inset show the places only then. The model is always there.
+    out property <bool> places-open: root.keys-go-to == KeysGoTo.places || root.place != "all";
     // In `keys`, while the arrow keys move in the actions.
     in-out property <int> action: -1;
     // A right click on a row, for what Tab opens too.

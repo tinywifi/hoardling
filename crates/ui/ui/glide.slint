@@ -102,7 +102,7 @@ component GlideRow inherits Rectangle {
             height: 39px * root.s;
             text: root.data.line;
             font-family: root.code ? Theme.code-font : "";
-            font-size: root.code ? (Clips.places.length > 0 ? 12.5px * root.s : Theme.body) : (root.selected ? 17px : 16px) * root.s;
+            font-size: root.code ? (Clips.places-open ? 12.5px * root.s : Theme.body) : (root.selected ? 17px : 16px) * root.s;
             font-weight: root.selected && !root.code ? 600 : 400;
             color: root.ink;
             changed text => { }
@@ -420,7 +420,7 @@ component Body inherits Rectangle {
     }
     if root.previewing: FullPreview { }
     if !root.previewing: HorizontalLayout {
-        if Clips.places.length > 0: Flickable {
+        if Clips.places-open: Flickable {
             width: min(160px * Theme.scale, root.width / 3);
             content-height: max(self.height, (40px + 39px * Clips.places.length) * Theme.scale);
             Rectangle {
