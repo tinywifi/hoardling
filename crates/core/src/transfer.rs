@@ -735,26 +735,44 @@ fn fetch(backup: &Path, unlock: Option<Unlock<'_>>, history: &Path) -> Result<()
 
 // The history whose clips `Store::open` would say are still to come into the present
 // one.
-fn still_to_rescue(history: &Path, key: Option<&DbKey>) -> io::Result<Option<PathBuf>> {
-    let there = fs::metadata(history).is_ok_and(|file| file.len() > 0);
+fn still_to_rescue(history: &Path, key: Option<&DbKey>) -> Result<Option<PathBuf>, Error> {
+    let there = match fs::metadata(history) {
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        file => file?.len() > 0,
+    };
     let from = if there {
         let noted = || {
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
             let conn = Connection::open_with_flags(history, flags)?;
-            if let Some(key) = key.filter(|_| lock::is_encrypted(history).unwrap_or(false)) {
+            if let Some(key) = key
+                && lock::is_encrypted(history)?
+            {
                 key.apply(&conn)?;
             }
             Ok::<_, Error>(recovered(&conn)?)
         };
-        // Damage must not stop the restore that is there to mend it.
-        let noted = noted().ok().flatten();
+        let noted = match noted() {
+            // Damage must not stop the restore that is there to mend it. Any other error
+            // can pass, and without the note nobody would name the damaged history again.
+            Err(Error::Db(e) | Error::Lock(LockError::Db(e))) if is_broken(&e) => None,
+            Err(Error::Lock(LockError::KeyDoesNotFit)) => None,
+            noted => noted?,
+        };
         noted.map(|name| history.with_file_name(name))
     } else {
         last_aside(history)?
             .filter(|last| last.damaged)
             .map(|last| last.path)
     };
-    Ok(from.filter(|from| from.exists()))
+    Ok(match from {
+        Some(from) if from.try_exists()? => Some(from),
+        _ => None,
+    })
+}
+
+// Also without the table of the notes, or with a note of the wrong kind.
+fn is_broken(e: &rusqlite::Error) -> bool {
+    store::is_damage(e) || matches!(e.sqlite_error_code(), None | Some(ErrorCode::Unknown))
 }
 
 fn note(copy: &Path, key: Option<&DbKey>, damaged: &Path) -> Result<(), Error> {

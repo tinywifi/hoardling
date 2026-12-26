@@ -1651,6 +1651,41 @@ fn a_history_that_was_only_just_set_aside_is_rescued_after_a_restore_too() {
     assert_eq!(to_rescue(&path), Some(damaged));
 }
 
+// SQLite cannot open its log while a folder has that name.
+#[test]
+fn a_restore_waits_while_nobody_can_read_what_is_still_to_be_rescued() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    let damaged = damage(&path);
+    let before = fs::read(&path).unwrap();
+    let in_the_way = dir.path().join("clips.db-wal");
+    let _ = fs::remove_file(&in_the_way);
+    fs::create_dir(&in_the_way).unwrap();
+    let refused = restore(&to, None, &path);
+    assert!(matches!(refused, Err(Error::Db(_))), "{refused:?}");
+    assert!(fs::read(&path).unwrap() == before);
+    fs::remove_dir(&in_the_way).unwrap();
+    restore(&to, None, &path).unwrap();
+    assert_eq!(to_rescue(&path), Some(damaged));
+}
+
+#[test]
+fn a_restore_mends_a_history_whose_notes_are_broken() {
+    for broken in [
+        "DROP TABLE meta",
+        "INSERT INTO meta VALUES ('recovered', x'ff')",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, to) = two_times(dir.path());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(broken)
+            .unwrap();
+        assert!(restore(&to, None, &path).unwrap().is_some(), "{broken}");
+        assert_eq!(previews(&open(&path)), ["past"], "{broken}");
+    }
+}
+
 #[test]
 fn a_backup_cannot_name_a_file_elsewhere() {
     let dir = tempfile::tempdir().unwrap();
