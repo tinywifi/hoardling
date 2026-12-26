@@ -836,7 +836,8 @@ fn is_history(path: &Path) -> io::Result<bool> {
     Ok(is_plain(path)? || is_encrypted(path)?)
 }
 
-// Whether this is a readable history that `write_copy` has finished: it sets the version last.
+// Whether this is a readable history that `write_copy` has finished: it sets the version last, when
+// all the rest was checked and is on the drive.
 fn is_complete(copy: &Path) -> Result<bool, LockError> {
     if !is_ordinary(copy) || !is_plain(copy)? {
         return Ok(false);
@@ -930,7 +931,7 @@ fn write_copy(conn: &Connection, db: &Path, to: Option<&DbKey>) -> Result<(), Lo
         conn.execute_batch("PRAGMA new.max_page_count = 20")?;
     }
     conn.query_row("SELECT sqlcipher_export('new')", [], |_| Ok(()))?;
-    conn.execute_batch(&format!("PRAGMA new.user_version = {version}; DETACH new;"))?;
+    conn.execute_batch("DETACH new")?;
     step(2);
 
     let copied = open(&new, to)?;
@@ -942,6 +943,12 @@ fn write_copy(conn: &Connection, db: &Path, to: Option<&DbKey>) -> Result<(), Lo
             LockError::Damaged
         });
     }
+    // The version says that the copy is finished, so everything else has to be on the drive first,
+    // or a power cut could leave a copy with this mark and without some of its pages.
+    settle(&new)?;
+    copied.execute_batch(&format!(
+        "PRAGMA journal_mode = OFF; PRAGMA user_version = {version};"
+    ))?;
     copied.close().map_err(|(_, e)| e)?;
     // Encrypted without its key file, the history would be lost.
     if let Some(key) = to {

@@ -2645,6 +2645,27 @@ mod tests {
         assert!(lost.is_empty(), "{lost:?}");
     }
 
+    // In a power cut, pages that were not flushed can be lost.
+    #[test]
+    fn a_copy_that_was_neither_checked_nor_flushed_does_not_count_as_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&after_a_crash(true), dir.path());
+        let mut store = open_any(&path);
+        fs::remove_file(with_ending(&path, ".key")).unwrap();
+        let steps = at_each_step(&path, || assert!(store.decrypt().refused.is_none()));
+        for (at, finished) in [(2, false), (3, true)] {
+            let (_, files) = steps.iter().find(|(step, _)| *step == at).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = lay_out(files, dir.path());
+            assert_eq!(lock::complete_copy(&path).is_some(), finished, "step {at}");
+            assert_eq!(
+                lock::use_readable_copy(&path).is_ok(),
+                finished,
+                "step {at}"
+            );
+        }
+    }
+
     #[test]
     fn a_crash_while_a_history_is_set_aside_with_its_readable_copy_loses_neither() {
         let readable = {
