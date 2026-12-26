@@ -5,7 +5,9 @@
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
-use crate::store::{copy as copy_file, free_name, has_content, readable_aside, set_aside_with_key};
+use crate::store::{
+    copy as copy_file, free_name, has_content, readable_aside, set_aside, set_aside_with_key,
+};
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -51,7 +53,8 @@ pub enum LockError {
     KeyDoesNotFit,
     KeyFileMissing,
     KeyFileDamaged,
-    /// The new file is not a full copy of the history. The history was left as it is.
+    /// The new file is not a full copy of the history, or there is none. The history was left as it
+    /// is.
     CopyFailed,
     /// Another Hoardling is changing the encryption or the key file, or cleans up. Nothing was
     /// done here.
@@ -528,6 +531,32 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
         let _ = remove(&copy);
     }
     done
+}
+
+/// Goes on with the readable copy that a change has left, for a person whose key file is lost. The
+/// encrypted history is set aside as with `Store::set_aside`, with what is there of a key file, and
+/// the copy becomes the history. Nothing is deleted. `Store::open` opens it then.
+///
+/// No store may be open on it. One that is still open has the key, and `Store::decrypt` is better
+/// there, because the copy lacks what came after it.
+///
+/// `CopyFailed` means that there is no copy, or that it was never finished, and `Damaged` that it
+/// cannot be read completely. Nothing was changed then. After any other error the history can have its
+/// new name already, and the next opening or another call finishes this.
+pub fn use_readable_copy(db: &Path) -> Result<(), LockError> {
+    let _alone = alone(db)?;
+    finish_or_undo(db)?;
+    // It can have the place already, after a crash.
+    if is_plain(db)? {
+        return Ok(());
+    }
+    let copy = readable_copy(db)?.ok_or(LockError::CopyFailed)?;
+    if !is_sound(&open(&copy, None)?)? {
+        return Err(LockError::Damaged);
+    }
+    set_aside(db, "kept")?;
+    step(7);
+    Ok(fs::rename(copy, db)?)
 }
 
 /// A readable copy beside the encrypted history. A change that was cut short leaves one, and it stays

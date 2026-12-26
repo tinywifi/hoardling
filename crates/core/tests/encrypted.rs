@@ -1219,6 +1219,63 @@ fn an_unfinished_copy_does_not_keep_the_encryption_from_being_turned_off() {
     assert_eq!(names(dir.path()), ["clips.db"]);
 }
 
+#[test]
+fn the_last_readable_copy_becomes_the_history_if_the_person_wants_that() {
+    for key_file in [None, Some(&b"rubbish"[..]), Some(&other_key().0[..])] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        let mut store = open(&path);
+        fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+        stopped_at_the_last_step(&mut store, &path);
+        drop(store);
+        if let Some(bytes) = key_file {
+            fs::write(dir.path().join("clips.db.key"), bytes).unwrap();
+        }
+        // A second call has nothing left to do.
+        for _ in 0..2 {
+            lock::use_readable_copy(&path).unwrap();
+        }
+        let opened = Store::open(&path).unwrap();
+        assert_eq!(opened.plain_copy, None);
+        let clips = opened.store.recent(1000, None).unwrap();
+        assert_eq!(clips.len() as i64, CLIPS);
+        drop(opened);
+        let kept = Store::set_aside(&path).unwrap();
+        fs::remove_file(kept).unwrap();
+        let left = files_in(dir.path());
+        assert!(
+            left.values()
+                .any(|file| !file.starts_with(b"SQLite") && file.len() > 4096)
+        );
+        if let Some(bytes) = key_file {
+            assert!(left.values().any(|file| file == bytes));
+        }
+    }
+}
+
+#[test]
+fn a_copy_that_is_missing_unfinished_or_damaged_does_not_take_the_place_of_the_history() {
+    let mut damaged = sample().plain.clone();
+    let middle = damaged.len() / 2 / 4096 * 4096;
+    damaged[middle..][..20 * 4096].fill(0xff);
+    for (copy, wanted) in [
+        (None, LockError::CopyFailed),
+        (Some(unfinished()), LockError::CopyFailed),
+        (Some(damaged), LockError::Damaged),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+        if let Some(copy) = copy {
+            fs::write(dir.path().join("clips.db.new"), copy).unwrap();
+        }
+        let before = files_in(dir.path());
+        let said = lock::use_readable_copy(&path).unwrap_err();
+        assert_eq!(said.to_string(), wanted.to_string());
+        assert!(files_in(dir.path()) == before);
+    }
+}
+
 // The key file is lost, turning the encryption off fails at its last step, and the person quits and
 // chooses "Start a new history".
 #[test]

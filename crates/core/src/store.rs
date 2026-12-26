@@ -1957,7 +1957,7 @@ fn free_space(path: &Path) {
     }
 }
 
-fn set_aside(path: &Path, why: &str) -> std::io::Result<PathBuf> {
+pub(crate) fn set_aside(path: &Path, why: &str) -> std::io::Result<PathBuf> {
     let kept = free_name(path, why);
     if move_history(path, &kept, &ENDINGS)? == 0 {
         return Err(ErrorKind::NotFound.into());
@@ -2665,6 +2665,47 @@ mod tests {
                     assert!(left.iter().any(is_encrypted), "{ending} {anew} {step}");
                 }
             }
+        }
+    }
+
+    // The first try to turn the encryption off has failed at its last step.
+    #[test]
+    fn a_readable_copy_is_there_after_a_crash_in_a_second_try_or_while_it_takes_the_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&after_a_crash(true), dir.path());
+        let mut store = open_any(&path);
+        let key_file = fs::read(with_ending(&path, ".key")).unwrap();
+        fs::remove_file(with_ending(&path, ".key")).unwrap();
+        let in_the_way = with_ending(&path, ".old");
+        fs::create_dir_all(in_the_way.join("x")).unwrap();
+        assert!(store.decrypt().refused.is_some());
+        fs::remove_dir_all(in_the_way).unwrap();
+        drop(store);
+        let files = files_in(dir.path());
+        assert!(files.contains_key("clips.db.new"));
+
+        let go_on = |files: &BTreeMap<String, Vec<u8>>, step: u8| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = lay_out(files, dir.path());
+            lock::use_readable_copy(&path).unwrap();
+            let store = Store::open(&path).unwrap().store;
+            assert_eq!(previews(&store).len(), CLIPS, "step {step}");
+        };
+        let used = at_each_step(&path, || lock::use_readable_copy(&path).unwrap());
+        assert!(used.iter().any(|(step, _)| *step == 7));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = files;
+        files.insert("clips.db.key".into(), key_file);
+        let copy = files.remove("clips.db.new").unwrap();
+        let path = lay_out(&files, dir.path());
+        let mut store = open_any(&path);
+        fs::remove_file(with_ending(&path, ".key")).unwrap();
+        fs::write(with_ending(&path, ".new"), copy).unwrap();
+        let again = at_each_step(&path, || assert!(store.decrypt().refused.is_none()));
+        assert!(again.iter().any(|(step, _)| *step == 1));
+        for (step, files) in used.into_iter().chain(again) {
+            go_on(&files, step);
         }
     }
 
