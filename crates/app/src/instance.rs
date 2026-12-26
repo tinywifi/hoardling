@@ -37,6 +37,14 @@ pub struct Server(os::Server);
 
 pub struct Client(os::Client);
 
+/// What the callback of `listen` does after `quit`: whoever sent it learns that this process has
+/// ended when the channel closes, and a start that comes meanwhile waits for that too.
+pub fn wait_for_the_end() -> ! {
+    loop {
+        thread::park();
+    }
+}
+
 /// Whether this process has more rights than the person's other programs.
 pub(crate) fn elevated() -> bool {
     os::elevated()

@@ -5,10 +5,11 @@
 use std::fmt;
 use std::iter;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hoardling_core::{Capture, Format, Origin, Source, Wanted, is_blank_text};
+use hoardling_core::{Capture, Format, Origin, Seen, Source, Wanted, is_blank_text};
 
 use crate::Error;
 
@@ -86,7 +87,7 @@ pub struct Copied {
     /// macOS tells of a copy only a moment later. If other apps were in front in
     /// that time, these are the sources it would have as a copy of theirs.
     pub others: Vec<Source>,
-    /// For `Platform::clear_clipboard`. Asking for the number after the read could
+    /// For `Clipboard::clear`. Asking for the number after the read could
     /// give that of a newer copy.
     pub number: i64,
     pub too_large: Vec<TooLarge>,
@@ -144,6 +145,8 @@ pub(crate) struct Taken {
     pub(crate) number: i64,
 }
 
+pub(crate) type Read = Result<Option<Copied>, NotSaved>;
+
 /// Why a copy that is wanted is not saved.
 #[derive(Debug)]
 pub(crate) enum NotSaved {
@@ -162,6 +165,16 @@ impl From<NotSaved> for Error {
         let (NotSaved::TooLarge(error) | NotSaved::Other(error)) = not_saved;
         error
     }
+}
+
+/// Only names the program that the copy came from.
+pub(crate) fn tell_private(want: &dyn Fn(&Source) -> Wanted, source: Source) {
+    want(&Source {
+        window_title: Seen::Missing,
+        page_address: Seen::Missing,
+        private: true,
+        ..source
+    });
 }
 
 pub(crate) fn assemble(
@@ -264,6 +277,60 @@ fn is_placeholder(capture: &Capture) -> bool {
         let text = text.trim().trim_end_matches('.');
         text.eq_ignore_ascii_case(FETCHING)
     })
+}
+
+/// Reads on a thread of its own, which is given up after this time: the program that a
+/// copy comes from can let us wait for its data for as long as it likes. `want` is
+/// still asked on the thread of the caller.
+// Windows has a limit for each of its calls.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn read_within(
+    limit: Duration,
+    want: &dyn Fn(&Source) -> Wanted,
+    read: impl FnOnce(&dyn Fn(&Source) -> Wanted) -> Read + Send + 'static,
+) -> Read {
+    enum Said {
+        Asks(Source),
+        Has(Read),
+    }
+    let (say, said) = mpsc::channel();
+    let (answer, answers) = mpsc::channel();
+    let ask = say.clone();
+    let reader = move || {
+        let want = |source: &Source| {
+            let _ = ask.send(Said::Asks(source.clone()));
+            // Nobody answers any more once it has been given up.
+            answers.recv().unwrap_or_else(|_| Wanted::Nothing {
+                rule: String::new(),
+            })
+        };
+        let result = read(&want);
+        let _ = say.send(Said::Has(result));
+    };
+    let spawned = thread::Builder::new().name("clipboard-read".into());
+    if let Err(error) = spawned.spawn(reader) {
+        let error = format!("cannot start clipboard-read: {error}");
+        return Err(Error::Os(error).into());
+    }
+    let until = Instant::now() + limit;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match said.recv_timeout(left) {
+            Ok(Said::Asks(source)) => {
+                let _ = answer.send(want(&source));
+            }
+            Ok(Said::Has(result)) => return result,
+            Err(error) => {
+                let why = match error {
+                    RecvTimeoutError::Timeout => {
+                        "the program you copied from did not answer, so the copy was not saved"
+                    }
+                    RecvTimeoutError::Disconnected => "clipboard-read stopped unexpectedly",
+                };
+                return Err(Error::Os(why.into()).into());
+            }
+        }
+    }
 }
 
 /// What the types of macOS are called in a clip. A copy there can have several items,
@@ -446,6 +513,59 @@ mod tests {
         let go_on = || started.elapsed() < time;
         assert!(!wait(Duration::from_secs(20), go_on));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_read_that_takes_too_long_is_given_up() {
+        let limit = Duration::from_secs(20);
+        let read = |want: &dyn Fn(&Source) -> Wanted| {
+            let source = Source {
+                program: Some("Mail".into()),
+                ..Source::default()
+            };
+            assert!(want(&source) == Wanted::All);
+            assert!(matches!(want(&Source::default()), Wanted::Nothing { .. }));
+            copied(&[("text/plain", "hi")])
+        };
+        let here = thread::current().id();
+        let want = |source: &Source| {
+            assert_eq!(thread::current().id(), here);
+            match source.program {
+                Some(_) => Wanted::All,
+                None => Wanted::Nothing { rule: "x".into() },
+            }
+        };
+        let found = read_within(limit, &want, read).unwrap().unwrap();
+        assert_eq!(found.capture.text(), Some("hi"));
+
+        let (tell, late) = mpsc::channel();
+        let slow = move |want: &dyn Fn(&Source) -> Wanted| {
+            thread::sleep(Duration::from_millis(300));
+            let _ = tell.send(want(&Source::default()));
+            Ok(None)
+        };
+        let result = read_within(Duration::from_millis(50), &|_| Wanted::All, slow);
+        let Err(Error::Os(why)) = result.map_err(Error::from) else {
+            panic!("it was not given up");
+        };
+        assert!(why.contains("did not answer"), "{why}");
+        // By then the copy can be another one, which nobody has allowed.
+        let wanted = late.recv_timeout(limit).unwrap();
+        assert!(matches!(wanted, Wanted::Nothing { .. }));
+
+        // The limit is for all of it, however often it asks.
+        let asks_on = |want: &dyn Fn(&Source) -> Wanted| {
+            for _ in 0..8 {
+                thread::sleep(Duration::from_millis(100));
+                want(&Source::default());
+            }
+            Ok(None)
+        };
+        let result = read_within(Duration::from_millis(400), &|_| Wanted::All, asks_on);
+        assert!(result.is_err());
+
+        let ends = read_within(limit, &|_| Wanted::All, |_| panic!("for a test"));
+        assert!(matches!(ends.map_err(Error::from), Err(Error::Os(_))));
     }
 
     #[test]

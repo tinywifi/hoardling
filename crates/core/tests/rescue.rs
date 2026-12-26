@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, HotkeyTarget, Incoming, Origin, Pin,
+    Added, Capture, CleanUp, ClipId, Error, Format, HotkeyTarget, Incoming, Limits, Origin, Pin,
     Query, Rescue, Store,
 };
 use rusqlite::Connection;
@@ -29,7 +29,7 @@ fn text(s: &str, at: i64) -> Capture {
 
 fn add(store: &mut Store, c: &Capture) -> ClipId {
     match store.add(c).unwrap() {
-        Added::New(id) | Added::Moved(id) => id,
+        Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
         Added::TooLarge => panic!("too large"),
     }
 }
@@ -430,9 +430,9 @@ fn a_value_of_the_wrong_kind_is_left_out_and_the_clip_comes_back() {
 
     // The limits spare what could have been protected, and a clip is not old
     // because its time is lost.
-    let rule = Expiry {
-        max_clips: None,
+    let rule = Limits {
         max_age_days: Some(1),
+        ..Limits::default()
     };
     while store.expire(&rule, 86_400_000 + 100).unwrap() {}
     assert_eq!(
@@ -801,9 +801,10 @@ fn a_clip_whose_hotkey_is_taken_is_kept_instead() {
     assert_eq!(rescue_all(&old, &mut store), (7, 0));
 
     // The limit takes every clip that nothing protects.
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(0),
         max_age_days: None,
+        ..Limits::default()
     };
     while store.expire(&rule, 0).unwrap() {}
     drop(store);
@@ -999,7 +1000,7 @@ fn only_the_files_of_a_history_set_aside_are_deleted() {
     let kept = kept.file_name().unwrap().to_str().unwrap().to_owned();
     let damaged = "clips.db.damaged-12".to_string();
     for aside in [&kept, &damaged] {
-        for ending in ["", "-wal", "-shm", "-journal", ".key"] {
+        for ending in ["", "-wal", "-shm", "-journal", ".key", ".key-new"] {
             fs::write(file(&format!("{aside}{ending}")), "x").unwrap();
         }
     }

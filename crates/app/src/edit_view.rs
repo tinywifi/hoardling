@@ -5,6 +5,8 @@ use hoardling_core::qr::qr;
 use regex::{Regex, RegexBuilder};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use crate::lang::Lang;
+
 /// The most places one search looks at, so that a key press reads the text once and
 /// stores a bounded number of matches.
 const MATCH_LIMIT: usize = 1_000_000;
@@ -90,24 +92,6 @@ fn whole(text: &str, at: usize) -> bool {
         .unwrap_or(false)
 }
 
-/// 1234567 as "1,234,567".
-fn grouped(number: usize) -> String {
-    let digits = number.to_string();
-    let mut out = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
-fn counted(number: usize, one: &str, more: &str) -> String {
-    let noun = if number == 1 { one } else { more };
-    format!("{} {noun}", grouped(number))
-}
-
 impl Find {
     pub fn len(&self) -> usize {
         self.hits.len()
@@ -133,23 +117,31 @@ impl Find {
             .ok()?;
         (self.hits[index] == selection).then_some(index)
     }
-    pub fn status(&self, current: Option<usize>) -> String {
+    pub fn status(&self, current: Option<usize>, lang: &Lang) -> String {
         if self.too_long {
-            return ReplaceError::SearchTooLong.sentence().into();
+            return ReplaceError::SearchTooLong.sentence(lang);
         }
-        let count = grouped(self.len());
-        let place = match current {
-            Some(i) => format!("{} of {count}", grouped(i + 1)),
-            None => format!("{count} found"),
-        };
-        match (self.is_empty(), self.more) {
-            (true, true) => "Too many places to search. Type more of what you look for.".into(),
-            (true, false) => "Not found".into(),
-            (false, false) => place,
-            (false, true) if current.is_some() => {
-                format!("{place} found, not all of the text was searched")
+        let count = self.len() as u64;
+        match (self.is_empty(), self.more, current) {
+            (true, true, _) => lang.say("edit.too-many-places", &[]),
+            (true, false, _) => lang.say("edit.not-found", &[]),
+            (false, more, Some(index)) => {
+                let key = if more {
+                    "edit.place-more"
+                } else {
+                    "edit.place"
+                };
+                let number = lang.number(index as u64 + 1);
+                lang.say(key, &[("number", &number), ("count", &lang.number(count))])
             }
-            (false, true) => format!("{place}, not all of the text was searched"),
+            (false, more, None) => {
+                let key = if more {
+                    "edit.found-more"
+                } else {
+                    "edit.found"
+                };
+                lang.count(key, count, &[])
+            }
         }
     }
 }
@@ -161,15 +153,12 @@ pub enum ReplaceError {
 }
 
 impl ReplaceError {
-    pub fn sentence(self) -> &'static str {
-        match self {
-            ReplaceError::ResultTooLong => {
-                "The result would be longer than 64 MB. Nothing was replaced."
-            }
-            ReplaceError::SearchTooLong => {
-                "The search text is too long. Search for a shorter part of it."
-            }
-        }
+    pub fn sentence(self, lang: &Lang) -> String {
+        let key = match self {
+            ReplaceError::ResultTooLong => "edit.result-too-long",
+            ReplaceError::SearchTooLong => "edit.search-too-long",
+        };
+        lang.say(key, &[])
     }
 }
 
@@ -231,10 +220,10 @@ pub fn replace_all(
     Ok((out, count))
 }
 
-pub fn replaced_sentence(count: usize) -> String {
+pub fn replaced_sentence(count: usize, lang: &Lang) -> String {
     match count {
-        0 => "Nothing to replace.".into(),
-        _ => format!("{} replaced.", counted(count, "match", "matches")),
+        0 => lang.say("edit.nothing-replaced", &[]),
+        _ => lang.count("edit.replaced", count as u64, &[]),
     }
 }
 
@@ -282,28 +271,45 @@ enum Item {
 }
 
 pub enum Comparison {
-    Sentence(&'static str),
+    NoRows(NoRows),
     Rows(Rows),
+}
+
+/// Why there are no lines to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoRows {
+    NoText,
+    SameText,
+    SameLines,
+    TooManyLines,
+}
+
+impl NoRows {
+    pub fn sentence(self, lang: &Lang) -> String {
+        let key = match self {
+            NoRows::NoText => "edit.no-text",
+            NoRows::SameText => "edit.same-text",
+            NoRows::SameLines => "edit.same-lines",
+            NoRows::TooManyLines => "edit.too-many-lines",
+        };
+        lang.say(key, &[("most", &lang.number(MAX_LINES as u64))])
+    }
 }
 
 pub fn comparison(old: Option<&str>, new: Option<&str>) -> Comparison {
     let (Some(old), Some(new)) = (old, new) else {
-        return Comparison::Sentence(
-            "Only text can be compared, and at least one of the two clips has none.",
-        );
+        return Comparison::NoRows(NoRows::NoText);
     };
     if old == new {
-        return Comparison::Sentence("Both texts are the same.");
+        return Comparison::NoRows(NoRows::SameText);
     }
     let count = |text: &str| text.lines().take(MAX_LINES + 1).count();
     if count(old) + count(new) > MAX_LINES {
-        return Comparison::Sentence(
-            "These two texts have more than 200,000 lines together, which is too many to compare.",
-        );
+        return Comparison::NoRows(NoRows::TooManyLines);
     }
     let (lines, coarse) = compare(old, new);
     if lines.iter().all(|line| line.change == Change::Same) {
-        return Comparison::Sentence("The lines are the same. Only the line endings differ.");
+        return Comparison::NoRows(NoRows::SameLines);
     }
     let items = items(&lines);
     Comparison::Rows(Rows {
@@ -408,10 +414,8 @@ impl Rows {
         self.items.is_empty()
     }
     /// What to say above the rows, if the comparison is not the best one.
-    pub fn note(&self) -> Option<&'static str> {
-        self.coarse.then_some(
-            "The comparison took too long, so some equal lines may show as removed and added.",
-        )
+    pub fn note(&self, lang: &Lang) -> Option<String> {
+        self.coarse.then(|| lang.say("edit.rough", &[]))
     }
     pub fn row(&self, index: usize) -> Option<Row<'_>> {
         Some(match *self.items.get(index)? {
@@ -437,12 +441,14 @@ impl Rows {
     }
 }
 
-pub fn folded_sentence(count: usize) -> String {
-    format!("{} lines are the same", grouped(count))
+pub fn folded_sentence(count: usize, lang: &Lang) -> String {
+    lang.count("edit.folded", count as u64, &[])
 }
 
 /// The empty border around the code, in squares, as ISO/IEC 18004 asks.
 const QUIET: usize = 4;
+/// The bytes that fit into the largest code, whatever they are.
+const QR_BYTES: u64 = 2_953;
 
 /// Black squares on white, whatever the theme, so that a phone can read it.
 pub struct Picture {
@@ -451,15 +457,13 @@ pub struct Picture {
     pub pixels: Vec<u8>,
 }
 
-pub fn qr_picture(text: &str, room: u32) -> Result<Picture, String> {
+pub fn qr_picture(text: &str, room: u32, lang: &Lang) -> Result<Picture, String> {
     if text.is_empty() {
-        return Err("There is no text to show as a QR code.".into());
+        return Err(lang.say("edit.no-code", &[]));
     }
     let code = qr(text).map_err(|_| {
-        format!(
-            "This text is too long for a QR code. It has {}, and up to 2,953 always fit.",
-            counted(text.len(), "byte", "bytes")
-        )
+        let most = lang.number(QR_BYTES);
+        lang.count("edit.code-too-long", text.len() as u64, &[("most", &most)])
     })?;
     let modules = code.size + 2 * QUIET;
     let scale = (room as usize / modules).max(1);
@@ -491,14 +495,15 @@ fn unspaced(c: char) -> bool {
         | '\u{20000}'..='\u{3ffff}')
 }
 
-pub fn counts_line(text: &str) -> String {
+pub fn counts_line(text: &str, lang: &Lang) -> String {
     let counts = counts(text);
-    let mut parts = vec![counted(counts.chars, "character", "characters")];
+    let counted = |key, number: usize| lang.count(key, number as u64, &[]);
+    let mut parts = vec![counted("edit.characters", counts.chars)];
     if !text.chars().any(unspaced) {
-        parts.push(counted(counts.words, "word", "words"));
+        parts.push(counted("edit.words", counts.words));
     }
-    parts.push(counted(counts.lines, "line", "lines"));
-    parts.push(counted(counts.bytes, "byte", "bytes"));
+    parts.push(counted("edit.lines", counts.lines));
+    parts.push(counted("edit.bytes", counts.bytes));
     parts.join(", ")
 }
 
@@ -510,9 +515,8 @@ pub enum Save {
 }
 
 impl Save {
-    pub fn warning(self) -> Option<&'static str> {
-        (self == Save::LosesFormatting)
-            .then_some("Saving keeps only the plain text, so this clip loses its formatting.")
+    pub fn warning(self, lang: &Lang) -> Option<String> {
+        (self == Save::LosesFormatting).then(|| lang.say("edit.loses-formatting", &[]))
     }
 }
 
@@ -528,6 +532,14 @@ pub fn save(original: &str, edited: &str, formatted: bool) -> Save {
 mod tests {
     use super::*;
 
+    fn en() -> Lang {
+        Lang::new("en", &[])
+    }
+
+    fn de() -> Lang {
+        Lang::new("de", &[])
+    }
+
     fn found<'a>(text: &'a str, needle: &str, match_case: bool) -> Vec<&'a str> {
         let find = find(text, needle, match_case);
         (0..find.len())
@@ -538,9 +550,17 @@ mod tests {
     #[test]
     fn matches_are_counted_and_named_by_their_place() {
         let find = find("one two one two one", "one", true);
-        assert_eq!(find.status(Some(1)), "2 of 3");
-        assert_eq!(find.status(None), "3 found");
-        assert_eq!(self::find("abc", "x", true).status(None), "Not found");
+        assert_eq!(find.status(Some(1), &en()), "2 of 3");
+        assert_eq!(find.status(Some(1), &de()), "2 von 3");
+        assert_eq!(find.status(None, &en()), "3 found");
+        assert_eq!(find.status(None, &de()), "3 gefunden");
+        let none = self::find("abc", "x", true);
+        assert_eq!(none.status(None, &en()), "Not found");
+        assert_eq!(none.status(None, &de()), "Nicht gefunden");
+        let many = self::find(&"a".repeat(1234), "a", true);
+        assert_eq!(many.status(Some(1233), &en()), "1,234 of 1,234");
+        assert_eq!(many.status(Some(1233), &de()), "1.234 von 1.234");
+        assert_eq!(many.status(None, &de()), "1.234 gefunden");
     }
 
     #[test]
@@ -590,18 +610,30 @@ mod tests {
         let find = find_at_most("aaaaa", "a", true, 3);
         assert_eq!(find.len(), 3);
         assert_eq!(
-            find.status(Some(0)),
+            find.status(Some(0), &en()),
             "1 of 3 found, not all of the text was searched"
         );
         assert_eq!(
-            find.status(None),
+            find.status(None, &en()),
             "3 found, not all of the text was searched"
+        );
+        assert_eq!(
+            find.status(Some(0), &de()),
+            "1 von 3 gefundenen, nicht der ganze Text wurde durchsucht"
+        );
+        assert_eq!(
+            find.status(None, &de()),
+            "3 gefunden, nicht der ganze Text wurde durchsucht"
         );
         // Places that split a character count against the limit as well.
         let find = find_at_most("e\u{301}e\u{301}e", "e", true, 2);
         assert_eq!(
-            find.status(None),
+            find.status(None, &en()),
             "Too many places to search. Type more of what you look for."
+        );
+        assert_eq!(
+            find.status(None, &de()),
+            "Zu viele Stellen zum Durchsuchen. Geben Sie mehr von dem ein, was Sie suchen."
         );
     }
 
@@ -625,9 +657,15 @@ mod tests {
     fn replace_all_says_how_many_and_does_not_search_its_own_work() {
         let done = replace_all("a-a-a", "a", true, "aa");
         assert_eq!(done, Ok(("aa-aa-aa".into(), 3)));
-        assert_eq!(replaced_sentence(3), "3 matches replaced.");
-        assert_eq!(replaced_sentence(1), "1 match replaced.");
-        assert_eq!(replaced_sentence(0), "Nothing to replace.");
+        for (count, english, german) in [
+            (0, "Nothing to replace.", "Es gibt nichts zu ersetzen."),
+            (1, "1 match replaced.", "1 Stelle ersetzt."),
+            (3, "3 matches replaced.", "3 Stellen ersetzt."),
+            (1234, "1,234 matches replaced.", "1.234 Stellen ersetzt."),
+        ] {
+            assert_eq!(replaced_sentence(count, &en()), english);
+            assert_eq!(replaced_sentence(count, &de()), german);
+        }
     }
 
     #[test]
@@ -653,8 +691,12 @@ mod tests {
     fn a_search_text_too_long_to_search_for_is_said_to_be_so() {
         let long = "a".repeat(1 << 20);
         assert_eq!(
-            find(&long, &long, false).status(None),
+            find(&long, &long, false).status(None, &en()),
             "The search text is too long. Search for a shorter part of it."
+        );
+        assert_eq!(
+            find(&long, &long, false).status(None, &de()),
+            "Der gesuchte Text ist zu lang. Suchen Sie nach einem kürzeren Teil davon."
         );
         assert_eq!(
             replace_all(&long, &long, false, "b"),
@@ -669,14 +711,14 @@ mod tests {
     fn rows(old: &str, new: &str) -> Rows {
         match comparison(Some(old), Some(new)) {
             Comparison::Rows(rows) => rows,
-            Comparison::Sentence(s) => panic!("{s}"),
+            Comparison::NoRows(why) => panic!("{why:?}"),
         }
     }
 
     fn drawn(rows: &Rows) -> Vec<String> {
         (0..rows.len())
             .map(|i| match rows.row(i).unwrap() {
-                Row::Folded(n) => folded_sentence(n),
+                Row::Folded(n) => folded_sentence(n, &en()),
                 Row::Line {
                     change,
                     left,
@@ -715,6 +757,7 @@ mod tests {
                 "7 lines are the same",
             ]
         );
+        assert_eq!(folded_sentence(2098, &de()), "2.098 Zeilen sind gleich");
     }
 
     #[test]
@@ -743,46 +786,69 @@ mod tests {
         assert_eq!((text.chars().count(), cut_end), (LINE_CHARS, true));
     }
 
+    fn no_rows(old: Option<&str>, new: Option<&str>) -> NoRows {
+        match comparison(old, new) {
+            Comparison::NoRows(why) => why,
+            Comparison::Rows(_) => panic!("rows"),
+        }
+    }
+
     #[test]
     fn a_sentence_stands_for_equal_texts_and_for_what_is_no_text() {
-        let said = |old, new| match comparison(old, new) {
-            Comparison::Sentence(s) => s,
-            Comparison::Rows(_) => "rows",
-        };
-        assert_eq!(said(Some("a"), Some("a")), "Both texts are the same.");
-        assert_eq!(
-            said(Some("a\r\n"), Some("a")),
-            "The lines are the same. Only the line endings differ."
-        );
-        assert_eq!(
-            said(None, Some("a")),
-            "Only text can be compared, and at least one of the two clips has none."
-        );
-        assert_eq!(said(None, None), said(None, Some("a")));
+        assert_eq!(no_rows(Some("a"), Some("a")), NoRows::SameText);
+        assert_eq!(no_rows(Some("a\r\n"), Some("a")), NoRows::SameLines);
+        assert_eq!(no_rows(None, Some("a")), NoRows::NoText);
+        assert_eq!(no_rows(None, None), NoRows::NoText);
+        for (why, english, german) in [
+            (
+                NoRows::NoText,
+                "Only text can be compared, and at least one of the two clips has none.",
+                "Nur Text lässt sich vergleichen, und mindestens einer der beiden Clips hat keinen.",
+            ),
+            (
+                NoRows::SameText,
+                "Both texts are the same.",
+                "Beide Texte sind gleich.",
+            ),
+            (
+                NoRows::SameLines,
+                "The lines are the same. Only the line endings differ.",
+                "Die Zeilen sind gleich. Nur die Zeilenenden unterscheiden sich.",
+            ),
+        ] {
+            assert_eq!(why.sentence(&en()), english);
+            assert_eq!(why.sentence(&de()), german);
+        }
     }
 
     #[test]
     fn too_many_lines_get_a_sentence_instead_of_a_comparison() {
         let old = "a\n".repeat(MAX_LINES / 2);
         let new = "b\n".repeat(MAX_LINES / 2 + 1);
-        assert!(matches!(
-            comparison(Some(&old), Some(&new)),
-            Comparison::Sentence(
-                "These two texts have more than 200,000 lines together, which is too many to compare."
-            )
-        ));
+        let why = no_rows(Some(&old), Some(&new));
+        assert_eq!(why, NoRows::TooManyLines);
+        assert_eq!(
+            why.sentence(&en()),
+            "These two texts have more than 200,000 lines together, which is too many to compare."
+        );
+        assert_eq!(
+            why.sentence(&de()),
+            "Die beiden Texte haben zusammen mehr als 200.000 Zeilen. Das sind zu viele für einen Vergleich."
+        );
     }
 
     #[test]
     fn a_rough_comparison_says_that_it_is_one() {
         let mut rows = rows("a", "b");
-        assert_eq!(rows.note(), None);
+        assert_eq!(rows.note(&en()), None);
         rows.coarse = true;
         assert_eq!(
-            rows.note(),
-            Some(
-                "The comparison took too long, so some equal lines may show as removed and added."
-            )
+            rows.note(&en()).unwrap(),
+            "The comparison took too long, so some equal lines may show as removed and added."
+        );
+        assert_eq!(
+            rows.note(&de()).unwrap(),
+            "Der Vergleich hat zu lange gedauert. Deshalb können gleiche Zeilen als entfernt und hinzugefügt erscheinen."
         );
     }
 
@@ -824,7 +890,7 @@ mod tests {
     #[test]
     fn the_code_is_black_on_white_in_whole_squares_with_a_quiet_edge() {
         let modules = hoardling_core::qr::qr("hi").unwrap().size + 2 * QUIET;
-        let picture = qr_picture("hi", 300).unwrap();
+        let picture = qr_picture("hi", 300, &en()).unwrap();
         let scale = 300 / modules;
         assert_eq!(picture.side as usize, modules * scale);
         assert_eq!(picture.pixels.len(), (modules * scale).pow(2) * 4);
@@ -842,7 +908,7 @@ mod tests {
                 assert_eq!(at(centre(x), centre(y)), [shade, shade, shade, 255]);
             }
         }
-        assert_eq!(qr_picture("hi", 1).unwrap().side as usize, modules);
+        assert_eq!(qr_picture("hi", 1, &en()).unwrap().side as usize, modules);
     }
 
     /// What a scanner reads from the finished picture.
@@ -867,21 +933,30 @@ mod tests {
             "aABCDEFGHIJ".repeat(268),
             "a".repeat(2953),
         ] {
-            let picture = qr_picture(&text, 800).unwrap();
+            let picture = qr_picture(&text, 800, &en()).unwrap();
             assert_eq!(scanned(&picture), text.as_bytes());
         }
     }
 
     #[test]
     fn a_text_too_long_for_a_code_is_told_how_long_it_may_be() {
-        assert!(qr_picture(&"a".repeat(2953), 100).is_ok());
+        let refused = |bytes, lang: &Lang| qr_picture(&"a".repeat(bytes), 100, lang).err();
+        assert_eq!(refused(QR_BYTES as usize, &en()), None);
         assert_eq!(
-            qr_picture(&"a".repeat(2954), 100).err().unwrap(),
+            refused(2954, &en()).unwrap(),
             "This text is too long for a QR code. It has 2,954 bytes, and up to 2,953 always fit."
         );
         assert_eq!(
-            qr_picture("", 100).err().unwrap(),
+            refused(2954, &de()).unwrap(),
+            "Dieser Text ist zu lang für einen QR-Code. Er hat 2.954 Bytes, und bis zu 2.953 passen immer hinein."
+        );
+        assert_eq!(
+            refused(0, &en()).unwrap(),
             "There is no text to show as a QR code."
+        );
+        assert_eq!(
+            refused(0, &de()).unwrap(),
+            "Es gibt keinen Text, der sich als QR-Code zeigen lässt."
         );
     }
 
@@ -889,19 +964,39 @@ mod tests {
     fn counts_read_as_one_line() {
         let text = format!("{}ü", "word\n".repeat(1200));
         assert_eq!(
-            counts_line(&text),
+            counts_line(&text, &en()),
             "6,001 characters, 1,201 words, 1,201 lines, 6,002 bytes"
         );
-        assert_eq!(counts_line("a"), "1 character, 1 word, 1 line, 1 byte");
-        assert_eq!(counts_line(""), "0 characters, 0 words, 0 lines, 0 bytes");
+        assert_eq!(
+            counts_line(&text, &de()),
+            "6.001 Zeichen, 1.201 Wörter, 1.201 Zeilen, 6.002 Bytes"
+        );
+        for (text, english, german) in [
+            (
+                "a",
+                "1 character, 1 word, 1 line, 1 byte",
+                "1 Zeichen, 1 Wort, 1 Zeile, 1 Byte",
+            ),
+            (
+                "",
+                "0 characters, 0 words, 0 lines, 0 bytes",
+                "0 Zeichen, 0 Wörter, 0 Zeilen, 0 Bytes",
+            ),
+        ] {
+            assert_eq!(counts_line(text, &en()), english);
+            assert_eq!(counts_line(text, &de()), german);
+        }
     }
 
     #[test]
     fn words_are_left_out_where_spaces_do_not_part_them() {
-        assert_eq!(counts_line("中文很好"), "4 characters, 1 line, 12 bytes");
-        assert_eq!(counts_line("ひら"), "2 characters, 1 line, 6 bytes");
-        assert_eq!(counts_line("ไทย"), "3 characters, 1 line, 9 bytes");
-        assert!(counts_line("한국어 글").contains("2 words"));
+        assert_eq!(
+            counts_line("中文很好", &en()),
+            "4 characters, 1 line, 12 bytes"
+        );
+        assert_eq!(counts_line("ひら", &en()), "2 characters, 1 line, 6 bytes");
+        assert_eq!(counts_line("ไทย", &en()), "3 characters, 1 line, 9 bytes");
+        assert!(counts_line("한국어 글", &en()).contains("2 words"));
     }
 
     #[test]
@@ -909,10 +1004,14 @@ mod tests {
         assert_eq!(save("a", "a", true), Save::Nothing);
         assert_eq!(save("a", "b", false), Save::Text);
         assert_eq!(save("a", "b", true), Save::LosesFormatting);
-        assert_eq!(Save::Text.warning(), None);
+        assert_eq!(Save::Text.warning(&en()), None);
         assert_eq!(
-            Save::LosesFormatting.warning(),
-            Some("Saving keeps only the plain text, so this clip loses its formatting.")
+            Save::LosesFormatting.warning(&en()).unwrap(),
+            "Saving keeps only the plain text, so this clip loses its formatting."
+        );
+        assert_eq!(
+            Save::LosesFormatting.warning(&de()).unwrap(),
+            "Beim Speichern bleibt nur der reine Text, deshalb verliert dieser Clip seine Formatierung."
         );
     }
 }

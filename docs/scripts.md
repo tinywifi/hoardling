@@ -63,6 +63,9 @@ The script has one variable, `clip`:
 clears a field. Assigning any other type (a number, say) is an error that names the
 line.
 
+A script sees only the plain text. When it changes the text, the other formats of the clip,
+such as HTML and RTF, no longer fit and are removed.
+
 ## Functions
 
 - `skip()` drops the clip and stops the script.
@@ -92,6 +95,9 @@ the settings, so a script cannot change them. Without the switch, `run` is an er
 
 A listed program can do anything you can, including reading files and using the network, so list
 only what you trust.
+
+A script that you run on demand starts its programs at once. Hoardling asks only before it changes
+or drops the clip.
 
 - There is no shell. Each argument reaches the program as it is written, so `*`, `$HOME`, `%PATH%`,
   `|` and `>` have no special meaning. A Windows batch file is the exception, since Windows runs it

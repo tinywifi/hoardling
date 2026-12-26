@@ -299,6 +299,7 @@ pub(crate) mod tests {
     use crate::external::tests::link;
     #[cfg(windows)]
     use crate::peers::tests::icacls;
+    use std::io::Write;
     use tempfile::TempDir;
 
     /// Lets everyone in, also into what is made there later.
@@ -314,6 +315,12 @@ pub(crate) mod tests {
             icacls(path, &["/grant", &format!("*S-1-1-0:{inherited}F")]);
         }
         assert_eq!(of(path), Access::Open);
+    }
+
+    #[track_caller]
+    pub(crate) fn not_tested(why: &str) {
+        let at = std::panic::Location::caller();
+        let _ = writeln!(io::stderr(), "NOT TESTED, because {why}: {at}");
     }
 
     /// Hands a file to another account.

@@ -107,6 +107,24 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] On Windows, keep a small window set to stay on top, work in Notepad, click
   the tray icon (also from the hidden icons) and pick a clip. **Expected:** it
   arrives in Notepad, not in the window on top.
+- [ ] Do the same with "Open" in the menu of the tray icon. **Expected:** the
+  same.
+- [ ] Copy a very large range in the spreadsheet. Go to Notepad at once, press the
+  hotkey and Enter, click into another window and press the hotkey again.
+  **Expected:** nothing is pasted into the other window, and Hoardling says that
+  the clip was not pasted.
+- [ ] Copy a very large range in the spreadsheet, pause recording at once, copy a
+  password and end the pause. **Expected:** the password is not in the list, and
+  the next copy is.
+- [ ] Find out on Windows 10 and on Windows 11 whether the number of the clipboard rises when a
+  program delivers what it has only promised. Quit Hoardling and turn off the clipboard history of
+  Windows, since both would fetch the copy at once. In PowerShell run
+  `Add-Type -Name C -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();'`.
+  Copy a few cells in Excel, run `[W.C]::GetClipboardSequenceNumber()`, paste into Notepad and run
+  it again. **Expected:** the same number twice. Write down both numbers and the version of Windows.
+  If the number has risen, do the next check as well.
+- [ ] Pause recording, copy a few cells with a secret word in Excel, end the pause, paste them into
+  Notepad, and then paste any clip from Hoardling. **Expected:** the secret word is not in the list.
 - [ ] Press the paste key with an administrator window in front, with elevated
   mode off. **Expected:** the clip is on the clipboard and Hoardling says to press
   Ctrl+V.
@@ -273,6 +291,10 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   the right text.
 - [ ] Set a wait before pasting and switch apps during it. Then copy a password
   during it. **Expected:** nothing is pasted in either case.
+- [ ] Copy a very large range in the spreadsheet, choose a clip for one text
+  document at once, and click another document of the same app within two seconds.
+  **Known:** the clip can go into the second one, since only apps are told apart
+  here. Note whether it does.
 - [ ] Use a Dvorak, a French and a Japanese keyboard if you have them, and paste.
   **Expected:** it pastes and nothing else happens.
 - [ ] "Type the clip" into a password field, a remote console and Spotlight, with

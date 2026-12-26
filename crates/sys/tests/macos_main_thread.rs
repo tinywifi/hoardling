@@ -16,7 +16,7 @@ mod macos {
     use hoardling_sys::macos::clipboard::{self, Listener};
     use hoardling_sys::shell::Shell;
     use hoardling_sys::{
-        Copied, Error, Fields, HotkeyProblem, contrast, notice, session_end, wake,
+        Copied, Error, Event, Fields, HotkeyProblem, contrast, keep, notice, session_end, wake,
     };
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -24,8 +24,8 @@ mod macos {
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification,
         NSEventMask, NSEventTrackingRunLoopMode, NSPasteboard, NSPasteboardItem,
-        NSPasteboardItemDataProvider, NSPasteboardType, NSPasteboardWriting, NSRunningApplication,
-        NSStatusWindowLevel, NSWorkspace,
+        NSPasteboardItemDataProvider, NSPasteboardType, NSPasteboardTypeString,
+        NSPasteboardWriting, NSRunningApplication, NSStatusWindowLevel, NSWorkspace,
         NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceApplicationKey,
         NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidWakeNotification,
     };
@@ -45,6 +45,7 @@ mod macos {
     const PROMISE: &str = "HOARDLING_TEST_PROMISE";
     /// Instead of keeping the promise.
     const NEVER: &str = "never";
+    const HANGS: &str = "hangs";
     const COPY_ALWAYS: &str = "HOARDLING_TEST_COPY_ALWAYS";
     const COPY_SLOWLY: &str = "HOARDLING_TEST_COPY_SLOWLY";
     const TEXT: &str = "public.utf8-plain-text";
@@ -60,8 +61,8 @@ mod macos {
         if std::env::var_os(COPY_ALWAYS).is_some() {
             copy_always();
         }
-        if std::env::var_os(COPY_SLOWLY).is_some() {
-            copy_slowly();
+        if let Ok(pause) = std::env::var(COPY_SLOWLY) {
+            copy_slowly(pause.parse().unwrap());
         }
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
@@ -69,7 +70,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 13] = [
+        let tests: [(&str, Test); 16] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -92,12 +93,20 @@ mod macos {
                 a_write_that_somebody_gets_in_the_way_of_is_busy,
             ),
             (
+                "a_program_that_never_delivers_is_given_up",
+                a_program_that_never_delivers_is_given_up,
+            ),
+            (
                 "a_copy_that_is_still_being_written_is_waited_for",
                 a_copy_that_is_still_being_written_is_waited_for,
             ),
             (
                 "a_mark_that_comes_during_the_read_counts",
                 a_mark_that_comes_during_the_read_counts,
+            ),
+            (
+                "a_mark_that_comes_right_after_the_read_is_reported",
+                a_mark_that_comes_right_after_the_read_is_reported,
             ),
             (
                 "every_app_in_front_since_the_last_poll_is_judged",
@@ -119,6 +128,10 @@ mod macos {
                 "contrast_that_stayed_the_same_is_not_reported",
                 contrast_that_stayed_the_same_is_not_reported,
             ),
+            (
+                "a_change_during_a_pause_is_not_reported_after_it",
+                a_change_during_a_pause_is_not_reported_after_it,
+            ),
         ];
         let mut failed = false;
         for (name, test) in tests {
@@ -127,6 +140,34 @@ mod macos {
             failed |= !passed;
         }
         std::process::exit(failed.into());
+    }
+
+    fn a_change_during_a_pause_is_not_reported_after_it(app: &NSApplication) {
+        let count = Rc::new(Cell::new(0u32));
+        let seen = count.clone();
+        let platform = hoardling_sys::start(move |event| {
+            if event == Event::ClipboardChanged {
+                seen.set(seen.get() + 1);
+            }
+        })
+        .unwrap();
+        let copy = |text: &str| {
+            let board = NSPasteboard::generalPasteboard();
+            board.clearContents();
+            // SAFETY: the type is a constant.
+            let kind = unsafe { NSPasteboardTypeString };
+            assert!(board.setString_forType(&NSString::from_str(text), kind));
+        };
+
+        platform.set_paused(true).unwrap();
+        copy("secret");
+        platform.set_paused(false).unwrap();
+        run(app, Duration::from_secs(1));
+        assert_eq!(count.get(), 0);
+
+        copy("later");
+        run(app, Duration::from_secs(1));
+        assert!(count.get() > 0, "no change was reported");
     }
 
     fn run(app: &NSApplication, time: Duration) {
@@ -235,7 +276,11 @@ mod macos {
                 ty: &NSPasteboardType,
             ) {
                 println!("asked {ty}");
-                if std::env::var(PROMISE).is_ok_and(|how| how == NEVER) {
+                let how = std::env::var(PROMISE).unwrap_or_default();
+                if how == HANGS {
+                    thread::sleep(Duration::from_secs(120));
+                }
+                if how == NEVER {
                     // A program that hangs, without the wait for macOS to give up on it.
                     thread::sleep(Duration::from_secs(3));
                     return;
@@ -330,9 +375,9 @@ mod macos {
         assert!(!is_ours);
     }
 
-    /// Another program that empties the clipboard a while before it has the data, and
-    /// only says that the text is private once it is told to.
-    fn copy_slowly() -> ! {
+    /// Another program that empties the clipboard so many milliseconds before it has the
+    /// data, and only says that the text is private once it is told to.
+    fn copy_slowly(pause: u64) -> ! {
         let clipboard = NSPasteboard::generalPasteboard();
         let set = |text: &str, ty: &str| {
             let [text, ty] = [text, ty].map(NSString::from_str);
@@ -340,7 +385,7 @@ mod macos {
         };
         clipboard.clearContents();
         println!("cleared");
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(pause));
         set("late", TEXT);
         io::stdin().read_line(&mut String::new()).unwrap();
         set("", MARK);
@@ -354,10 +399,42 @@ mod macos {
         line.trim().to_string()
     }
 
-    /// The program of `copy_slowly`, which has just emptied the clipboard.
-    fn slow_copy() -> (Child, ChildStdin, BufReader<ChildStdout>) {
+    fn a_program_that_never_delivers_is_given_up(_: &NSApplication) {
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .env(COPY_SLOWLY, "1")
+            .env(PROMISE, HANGS)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        assert_eq!(next_line(&mut stdout), "ready");
+        let read = || clipboard::read(&|_| Wanted::All, Fields::default());
+        let start = Instant::now();
+        let result = read();
+        println!("given up after {:?}: {result:?}", start.elapsed());
+        let taken = keep::take(&|_| Wanted::All, Fields::default());
+        println!("for a buffer after {:?}: {taken:?}", start.elapsed());
+
+        // The next copy is not held up by it.
+        let format = NSString::from_str(TEXT);
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        assert!(pasteboard.setString_forType(&NSString::from_str("next"), &format));
+        let next = read();
+        println!("the next one after {:?}", start.elapsed());
+        let _ = child.kill();
+        let _ = child.wait();
+        // macOS may give up sooner than we do when it could be asking the person.
+        assert!(matches!(result, Err(Error::Os(_))));
+        assert!(matches!(taken, Err(Error::Os(_))));
+        assert!(start.elapsed() < Duration::from_secs(80));
+        let next = next.unwrap().expect("the next copy");
+        assert_eq!(next.capture.text(), Some("next"));
+    }
+
+    /// The program of `copy_slowly`, which has just emptied the clipboard.
+    fn slow_copy(pause: u64) -> (Child, ChildStdin, BufReader<ChildStdout>) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .env(COPY_SLOWLY, pause.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -369,7 +446,7 @@ mod macos {
     }
 
     fn a_copy_that_is_still_being_written_is_waited_for(_: &NSApplication) {
-        let (mut child, stdin, _stdout) = slow_copy();
+        let (mut child, stdin, _stdout) = slow_copy(250);
         let late = clipboard::read(&|_| Wanted::All, Fields::default());
         let number = clipboard::change_number();
         drop(stdin);
@@ -382,7 +459,7 @@ mod macos {
 
     fn a_mark_that_comes_during_the_read_counts(_: &NSApplication) {
         let is_left_out = || {
-            let (mut child, stdin, stdout) = slow_copy();
+            let (mut child, stdin, stdout) = slow_copy(250);
             let pipes = Cell::new(Some((stdin, stdout)));
             // Asked after the names were looked at and before any data is.
             let want = |_: &Source| {
@@ -400,6 +477,46 @@ mod macos {
         // macOS answered with old names in 1 of 200 tries.
         let left_out = (0..5).filter(|_| is_left_out()).count();
         assert!(left_out >= 4, "{left_out} of 5 were left out");
+    }
+
+    fn a_mark_that_comes_right_after_the_read_is_reported(app: &NSApplication) {
+        let count = Rc::new(Cell::new(0));
+        let counter = count.clone();
+        let _listener = Listener::new(Box::new(move || counter.set(counter.get() + 1))).unwrap();
+        let is_reported = |times| {
+            let until = Instant::now() + Duration::from_secs(3);
+            while count.get() < times && Instant::now() < until {
+                run(app, Duration::from_millis(20));
+            }
+            count.get() == times
+        };
+        let mut heard_after = Vec::new();
+        // The last look for it comes 1.0 to 1.4 s after the copy.
+        for wait in [0, 700].repeat(5) {
+            count.set(0);
+            let (mut child, mut stdin, mut stdout) = slow_copy(0);
+            assert!(is_reported(1));
+            let read = clipboard::read(&|_| Wanted::All, Fields::default()).unwrap();
+            assert_eq!(read.expect("the text").capture.text(), Some("late"));
+
+            let start = Instant::now();
+            run(app, Duration::from_millis(wait));
+            stdin.write_all(b"\n").unwrap();
+            assert_eq!(next_line(&mut stdout), "marked");
+            let _ = child.wait();
+            let again = is_reported(2);
+            let is_private = Cell::new(false);
+            let want = |source: &Source| {
+                is_private.set(source.private);
+                Wanted::All
+            };
+            let read = clipboard::read(&want, Fields::default()).unwrap();
+            if again && read.is_none() && is_private.get() {
+                heard_after.push(start.elapsed());
+            }
+        }
+        println!("marks were heard of this long after the copy: {heard_after:?}");
+        assert!(heard_after.len() >= 7);
     }
 
     /// What is read of a copy that is only promised, and what was asked of its app.
@@ -496,6 +613,24 @@ mod macos {
         let read = || clipboard::read(&|_| Wanted::All, Fields::default()).unwrap();
         write(text_item());
         assert_eq!(read(), None);
+        assert_eq!(count.get(), 1);
+
+        // At the end of the session this thread waits, and the rules about apps still count.
+        let asked = RefCell::new(Vec::new());
+        let all = |source: &Source| {
+            asked.borrow_mut().push(source.clone());
+            Wanted::All
+        };
+        let last = clipboard::read_last(&all, Fields::default()).unwrap();
+        println!("at the end these were asked about: {asked:?}");
+        assert_eq!(last.expect("the last copy").capture.text(), Some("hi"));
+        assert!(!asked.borrow().is_empty());
+        let rule = String::new();
+        let none = |_: &Source| Wanted::Nothing { rule: rule.clone() };
+        assert_eq!(
+            clipboard::read_last(&none, Fields::default()).unwrap(),
+            None
+        );
         assert_eq!(count.get(), 1);
 
         write(text_item());

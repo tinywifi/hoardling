@@ -1,6 +1,6 @@
 use hoardling_core::archive::{ArchiveError, Entry, Reader, Writer};
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, HotkeyTarget, ImportError, Incoming,
+    Added, Capture, CleanUp, ClipId, Error, Format, HotkeyTarget, ImportError, Incoming, Limits,
     Origin, Outcome, Pin, Query, Rescue, Skipped, Store, Unlock, check_backup,
     lock::{self, Found, LockError},
     restore,
@@ -52,7 +52,7 @@ fn organised(s: &str, at: i64, group: &[&str], title: &str) -> Incoming {
 
 fn add(store: &mut Store, s: &str, at: i64) -> ClipId {
     match store.add(&text(s, at)).unwrap() {
-        Added::New(id) | Added::Moved(id) => id,
+        Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
         Added::TooLarge => panic!("too large"),
     }
 }
@@ -517,9 +517,10 @@ fn the_limits_take_imported_clips_by_their_own_dates() {
     add(&mut store, "today", 1000);
     let clips = [incoming("long ago", 1), organised("kept", 2, &[], "t")];
     import(&mut store, &clips);
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(1),
         max_age_days: None,
+        ..Limits::default()
     };
     while store.expire(&rule, 1000).unwrap() {}
     assert_eq!(previews(&store), ["today", "kept"]);
@@ -1396,9 +1397,10 @@ fn an_export_file_with_any_values_does_no_harm() {
         assert_eq!(previews(&store)[0], "copied after");
         let ids: Vec<ClipId> = list.iter().map(|row| row.id).collect();
         store.export(&ids, io::sink()).unwrap();
-        let limits = Expiry {
+        let limits = Limits {
             max_clips: Some(3),
             max_age_days: Some(30),
+            ..Limits::default()
         };
         while store.expire(&limits, 1_700_000_000_000).unwrap() {}
         settle(&mut store);
@@ -1648,13 +1650,16 @@ fn a_restore_does_not_end_the_rescue_of_a_damaged_history() {
 
 #[test]
 fn a_history_that_was_only_just_set_aside_is_rescued_after_a_restore_too() {
-    let dir = tempfile::tempdir().unwrap();
-    let (path, to) = two_times(dir.path());
-    let damaged = dir.path().join("clips.db.damaged-1");
-    // As if the program had ended before it could start a new history.
-    fs::rename(&path, &damaged).unwrap();
-    assert_eq!(restore(&to, None, &path).unwrap(), None);
-    assert_eq!(to_rescue(&path), Some(damaged));
+    // The second one is a copy from before an update, when the history itself is lost.
+    for name in ["damaged-1", "before-update-0000000000001"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, to) = two_times(dir.path());
+        let left = dir.path().join(format!("clips.db.{name}"));
+        // As if the program had ended before it could start a new history.
+        fs::rename(&path, &left).unwrap();
+        assert_eq!(restore(&to, None, &path).unwrap(), None);
+        assert_eq!(to_rescue(&path), Some(left));
+    }
 }
 
 // SQLite cannot open its log while a folder has that name.

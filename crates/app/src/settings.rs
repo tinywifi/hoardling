@@ -409,6 +409,8 @@ parts! {
         win_v: bool = false,
 
         scripts: bool = false,
+        /// Names of the scripts that are switched off. The screen for the scripts sets it.
+        scripts_off: Vec<String> = Vec::new(),
         outside_programs: bool = false,
         programs: Vec<Program> = Vec::new(),
         scheduled_backup: ScheduledBackup = ScheduledBackup::default(),
@@ -668,6 +670,8 @@ impl Settings {
                     };
                 }
             }
+            // Empty means no hotkey, so that taking it away outlasts a restart.
+            Some(Control::Key) if value.as_str() == Some("") => {}
             Some(Control::Key) => match global_hotkey(value.as_str().unwrap_or("")) {
                 Ok(hotkey) => value = Value::from(hotkey.chord),
                 Err(why) => {
@@ -1869,6 +1873,10 @@ mod tests {
     fn every_setting_has_an_entry() {
         for key in Settings::KEYS {
             let id = key.replace('_', "-");
+            // Set beside each script, so the settings screen does not list it.
+            if *key == "scripts_off" {
+                continue;
+            }
             let control = help::entry(&id).map(|e| e.control);
             assert!(
                 control.is_some_and(|c| c != Control::None),
@@ -2000,6 +2008,7 @@ mod tests {
             hotkeys_off_in: texts(&["mstsc.exe"]),
             win_v: true,
             scripts: true,
+            scripts_off: texts(&["sort lines"]),
             outside_programs: true,
             programs: vec![Program {
                 name: "jq".to_string(),
@@ -2049,6 +2058,18 @@ mod tests {
             to.set(&id, from.get(&id).unwrap()).unwrap();
         }
         assert_eq!(to, from);
+    }
+
+    #[test]
+    fn a_window_without_a_hotkey_stays_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        change(dir.path(), |s| s.hotkey.clear());
+        for _ in 0..2 {
+            let mut loaded = Settings::load(dir.path());
+            assert_eq!(loaded.problem, None);
+            assert_eq!(loaded.settings.hotkey, "");
+            loaded.save(dir.path()).unwrap();
+        }
     }
 
     #[test]

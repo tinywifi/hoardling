@@ -762,13 +762,13 @@ fn still_to_rescue(history: &Path, key: Option<&DbKey>) -> Result<Option<PathBuf
             // Damage must not stop the restore that is there to mend it. Any other error
             // can pass, and without the note nobody would name the damaged history again.
             Err(Error::Db(e) | Error::Lock(LockError::Db(e))) if is_broken(&e) => None,
-            Err(Error::Lock(LockError::KeyDoesNotFit)) => None,
+            Err(Error::Lock(LockError::Damaged | LockError::KeyDoesNotFit)) => None,
             noted => noted?,
         };
         noted.map(|name| history.with_file_name(name))
     } else {
-        last_aside(history)?
-            .filter(|last| last.damaged)
+        last_aside(history, |_| true)?
+            .filter(|last| !last.on_request)
             .map(|last| last.path)
     };
     Ok(match from {
@@ -819,7 +819,7 @@ pub(crate) fn finish_restore(history: &Path) -> Result<(), LockError> {
 pub(crate) fn finish(history: &Path) -> io::Result<()> {
     let [ready, key] = [READY, READY_KEY].map(|ending| with_ending(history, ending));
     if ready.try_exists()? && !history.try_exists()? {
-        keep_leftovers(history, last_aside(history)?.as_ref())?;
+        keep_leftovers(history)?;
         // A copy, because this can end before the history itself is in its place.
         if key.try_exists()? {
             copy(&key, &with_ending(history, ".key"))?;
@@ -1014,7 +1014,7 @@ mod tests {
     fn open_encrypted(path: &Path, key: &DbKey) -> Store {
         let conn = Connection::open(path).unwrap();
         key.apply(&conn).unwrap();
-        Store::setup(conn, None).unwrap()
+        Store::setup(conn, None).unwrap().store
     }
 
     #[test]
@@ -1150,7 +1150,7 @@ mod tests {
                 lock::clean_up(&path).map(drop).map_err(Error::from),
             ] {
                 assert!(
-                    matches!(refused, Err(Error::Lock(LockError::InUse))),
+                    matches!(&refused, Err(e @ Error::Lock(LockError::InUse)) if e.may_pass()),
                     "{step}: {refused:?}"
                 );
             }

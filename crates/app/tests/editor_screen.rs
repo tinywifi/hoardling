@@ -1,0 +1,1053 @@
+// The app is built without an edition of the Slint language, and so is this. Slint warns about that
+// with a deprecated constant.
+#![allow(deprecated)]
+
+mod clip_screens;
+#[path = "clip_screens/draft.rs"]
+mod draft;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use clip_screens::*;
+use draft::Draft;
+use hoardling::edit_view::{self, Find};
+use hoardling::lang::Lang;
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use slint::language::ColorScheme;
+use slint::platform::Key;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+
+slint::slint! {
+    import { Theme } from "../ui/theme.slint";
+    import { Describe, Help } from "../ui/describe.slint";
+    import { Keys } from "../ui/parts.slint";
+    import { Editor, EditorAct, EditorPart, EditorScreen, EditorWords } from "../ui/editor.slint";
+    import { Around, FooterKey, Frame } from "clip_screens/frame.slint";
+
+    export { Around, Describe, Editor, EditorAct, EditorPart, EditorWords, FooterKey, Help, Keys, Theme }
+
+    export component Stage inherits Frame {
+        public function open() { screen.open(); }
+        public function find() { screen.find(); }
+
+        screen := EditorScreen { }
+    }
+}
+
+impl Used for Stage {
+    fn all(&self, role: AccessibleRole) -> Vec<ElementHandle> {
+        all(self, role)
+    }
+}
+
+const TEXT: &str = "Text of the clip";
+const FIND: &str = "Find";
+const REPLACE: &str = "Replace with";
+
+fn help([label, description, cost]: [SharedString; 3]) -> Help {
+    Help {
+        label,
+        description,
+        cost,
+    }
+}
+
+fn words(lang: &Lang, program: &str) -> EditorWords {
+    let say = |key: &str| {
+        let key = format!("editor.{key}");
+        help(control(lang, &key, &[("program", program)]))
+    };
+    EditorWords {
+        text: say("text"),
+        title: help(feature(lang, "set-title")),
+        find: help(feature(lang, "find-replace")),
+        wanted: say("wanted"),
+        match_case: say("match-case"),
+        previous: say("previous"),
+        next: say("next"),
+        replacement: say("replacement"),
+        replace: say("replace"),
+        replace_all: say("replace-all"),
+        finish: say("finish"),
+        keep: say("keep"),
+        open: say("open"),
+    }
+}
+
+/// The clip that is being edited. The feature needs the same.
+struct Edited {
+    lang: Lang,
+    draft: Draft,
+    original: String,
+    formatted: bool,
+    found: Find,
+    /// The cursor when the screen wanted something last.
+    cursor: i32,
+}
+
+impl Edited {
+    fn new(text: &str, lang: &Lang) -> Edited {
+        Edited {
+            lang: Lang::new(lang.code(), &[]),
+            draft: Draft::new(text.into()),
+            original: text.into(),
+            formatted: false,
+            found: Find::default(),
+            cursor: 0,
+        }
+    }
+
+    fn act(
+        &mut self,
+        editor: &Editor,
+        what: EditorAct,
+        at: i32,
+        from: i32,
+        to: i32,
+        page: i32,
+    ) -> EditorPart {
+        self.cursor = to;
+        let count = |number: i32| usize::try_from(number).unwrap_or(0);
+        let (mut at, mut anchor, mut cursor) = (count(at), count(from), count(to));
+        let selection = anchor.min(cursor)..anchor.max(cursor);
+        let wanted = editor.get_wanted();
+        let mut go_from = None;
+        match what {
+            EditorAct::Show => {}
+            EditorAct::Undo | EditorAct::Redo => {
+                let undo = what == EditorAct::Undo;
+                let done = if undo {
+                    self.draft.undo()
+                } else {
+                    self.draft.redo()
+                };
+                (anchor, cursor) = done.map_or((anchor, cursor), |to| (to, to));
+                self.tell(editor);
+            }
+            EditorAct::Erase => {
+                (anchor, cursor) = (selection.start, selection.start);
+                self.draft.change(selection, "");
+                self.tell(editor);
+            }
+            EditorAct::Previous => {
+                self.look(editor);
+                go_from = self.found.previous(selection.start);
+            }
+            EditorAct::Next => {
+                self.look(editor);
+                go_from = self.found.next(selection.end);
+            }
+            EditorAct::Replace => {
+                let (text, case) = (self.draft.text(), editor.get_match_case());
+                let replacement = editor.get_replacement();
+                let place = selection.clone();
+                match edit_view::replace_one(text, place, &wanted, case, &replacement) {
+                    Ok(Some((_, to))) => {
+                        self.draft.change(selection, &replacement);
+                        self.tell(editor);
+                        (anchor, cursor) = (to, to);
+                        go_from = self.found.next(to);
+                    }
+                    Ok(None) => {
+                        self.look(editor);
+                        go_from = self.found.next(selection.start);
+                    }
+                    Err(error) => editor.set_status(error.sentence(&self.lang).into()),
+                }
+            }
+            EditorAct::ReplaceAll => {
+                let (text, case) = (self.draft.text(), editor.get_match_case());
+                match edit_view::replace_all(text, &wanted, case, &editor.get_replacement()) {
+                    Ok((new, count)) => {
+                        self.draft.change(0..self.draft.text().len(), &new);
+                        self.tell(editor);
+                        let end = self.draft.text().floor_char_boundary(cursor);
+                        (anchor, cursor) = (end, end);
+                        editor.set_status(edit_view::replaced_sentence(count, &self.lang).into());
+                    }
+                    Err(error) => editor.set_status(error.sentence(&self.lang).into()),
+                }
+            }
+        }
+        if let Some(index) = go_from {
+            let place = self.found.get(index).unwrap();
+            (anchor, cursor) = (place.start, place.end);
+            editor.set_status(self.found.status(Some(index), &self.lang).into());
+        }
+        if what != EditorAct::Show {
+            at = cursor;
+        }
+        self.draft.show(at, count(page));
+        self.part(anchor, cursor)
+    }
+
+    fn part(&self, anchor: usize, cursor: usize) -> EditorPart {
+        let part = self.draft.part();
+        EditorPart {
+            text: self.draft.text()[part.clone()].into(),
+            start: part.start as i32,
+            end: part.end as i32,
+            total: self.draft.text().len() as i32,
+            anchor: anchor as i32,
+            cursor: cursor as i32,
+        }
+    }
+
+    /// Looks through the text again. A text of 1 MB takes a few milliseconds.
+    fn look(&mut self, editor: &Editor) {
+        self.found = edit_view::find(
+            self.draft.text(),
+            &editor.get_wanted(),
+            editor.get_match_case(),
+        );
+        let nothing = editor.get_wanted().is_empty();
+        let status = if nothing {
+            String::new()
+        } else {
+            self.found.status(None, &self.lang)
+        };
+        editor.set_status(status.into());
+    }
+
+    /// Everything that is said about the text.
+    fn tell(&mut self, editor: &Editor) {
+        editor.set_counts(edit_view::counts_line(self.draft.text(), &self.lang).into());
+        let save = edit_view::save(&self.original, self.draft.text(), self.formatted);
+        editor.set_note(save.warning(&self.lang).unwrap_or_default().into());
+        if editor.get_finding() {
+            self.look(editor);
+        }
+    }
+}
+
+struct Fixture {
+    stage: Stage,
+    edited: Rc<RefCell<Edited>>,
+    calls: Rc<RefCell<Vec<String>>>,
+}
+
+impl Fixture {
+    fn new(text: &str) -> Fixture {
+        i_slint_backend_testing::init_no_event_loop();
+        Fixture::on_this_platform(text, &Lang::new("en", &[]))
+    }
+
+    fn on_this_platform(text: &str, lang: &Lang) -> Fixture {
+        let stage = Stage::new().unwrap();
+        let edited = Rc::new(RefCell::new(Edited::new(text, lang)));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let editor = stage.global::<Editor>();
+        editor.set_words(words(lang, "Visual Studio Code"));
+        edited.borrow_mut().tell(&editor);
+
+        let with = |weak: Weak<Stage>, edited: &Rc<RefCell<Edited>>| {
+            let edited = edited.clone();
+            move |act: &mut dyn FnMut(&Editor, &mut Edited)| {
+                let stage = weak.unwrap();
+                act(&stage.global::<Editor>(), &mut edited.borrow_mut());
+            }
+        };
+        let run = with(stage.as_weak(), &edited);
+        editor.on_act(move |what, at, anchor, cursor, page| {
+            let mut part = EditorPart::default();
+            run(&mut |editor, edited| part = edited.act(editor, what, at, anchor, cursor, page));
+            part
+        });
+        let shared = edited.clone();
+        editor.on_typed(move |text| {
+            let draft = &mut shared.borrow_mut().draft;
+            draft.typed(&text);
+            draft.text().len() as i32
+        });
+        let run = with(stage.as_weak(), &edited);
+        editor.on_rested(move || run(&mut |editor, edited| edited.tell(editor)));
+        let run = with(stage.as_weak(), &edited);
+        editor.on_searched(move || run(&mut |editor, edited| edited.look(editor)));
+        let log = calls.clone();
+        editor.on_copied(move |from, to| log.borrow_mut().push(format!("copied {from} {to}")));
+        let log = calls.clone();
+        editor.on_finished(move || log.borrow_mut().push("finished".into()));
+        let log = calls.clone();
+        editor.on_answered(move |open| log.borrow_mut().push(format!("answered {open}")));
+        let log = calls.clone();
+        stage
+            .global::<Around>()
+            .on_left(move || log.borrow_mut().push("left".into()));
+
+        editor.set_loads(1);
+        stage.show().unwrap();
+        stage.send(slint::platform::WindowEvent::WindowActiveChanged(true));
+        stage.invoke_open();
+        wait(1);
+        Fixture {
+            stage,
+            edited,
+            calls,
+        }
+    }
+
+    fn editor(&self) -> Editor<'_> {
+        self.stage.global::<Editor>()
+    }
+
+    fn text(&self) -> String {
+        self.edited.borrow().draft.text().to_string()
+    }
+
+    /// Another text, as after a save in the other program.
+    fn load(&self, text: &str) {
+        let edited = Edited::new(text, &self.edited.borrow().lang);
+        *self.edited.borrow_mut() = edited;
+        let editor = self.editor();
+        self.edited.borrow_mut().tell(&editor);
+        editor.set_loads(editor.get_loads() + 1);
+        wait(1);
+    }
+
+    fn field(&self) -> ElementHandle {
+        self.stage.part(AccessibleRole::TextInput, TEXT)
+    }
+
+    /// What the field holds.
+    fn held(&self) -> String {
+        self.field().accessible_value().unwrap().into()
+    }
+
+    fn described(&self) -> SharedString {
+        self.stage.global::<Describe>().get_subject().help.label
+    }
+
+    fn tab_to(&self, label: &str) {
+        for _ in 0..12 {
+            self.stage.press(Key::Tab);
+            if self.described() == label {
+                return;
+            }
+        }
+        panic!("no {label}");
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.take()
+    }
+}
+
+/// So long that the field holds only a part of it. Every line can be told from the others.
+fn long_text() -> String {
+    let line = |n: usize| format!("{n:05} INFO request served in {} ms\n", n * 7 % 400);
+    (0..2_000).map(line).collect()
+}
+
+#[test]
+fn everything_can_be_reached_and_is_described() {
+    let fixture = Fixture::new("Dear Ms Okafor,\n\nthank you for the offer.");
+    fixture.editor().set_title("Reply to the offer".into());
+    let stage = &fixture.stage;
+    stage.invoke_find();
+    stage.press(Key::Escape);
+    stage.invoke_find();
+    wait(1);
+
+    let order = [
+        (AccessibleRole::TextInput, FIND),
+        (AccessibleRole::Switch, "Match case"),
+        (AccessibleRole::Button, "Previous"),
+        (AccessibleRole::Button, "Next"),
+        (AccessibleRole::TextInput, REPLACE),
+        (AccessibleRole::Button, "Replace"),
+        (AccessibleRole::Button, "Replace all"),
+        (AccessibleRole::TextInput, TEXT),
+        (AccessibleRole::TextInput, "Set a title"),
+        (AccessibleRole::Button, "Find and replace"),
+    ];
+    for (role, label) in order {
+        assert_eq!(fixture.described(), label);
+        let part = stage.part(role, label);
+        assert!(
+            !part.accessible_description().unwrap().is_empty(),
+            "{label}"
+        );
+        stage.press(Key::Tab);
+    }
+    assert_eq!(fixture.described(), FIND);
+    for (_, label) in order.iter().rev() {
+        stage.press(Key::Backtab);
+        assert_eq!(fixture.described(), *label);
+    }
+}
+
+#[test]
+fn what_is_typed_is_there_and_can_be_undone() {
+    let fixture = Fixture::new("Room 214 is free");
+    let stage = &fixture.stage;
+    stage.press(Key::End);
+    stage.write(" on Friday");
+    assert_eq!(fixture.text(), "Room 214 is free on Friday");
+    assert_eq!(fixture.held(), fixture.text());
+    wait(400);
+    assert!(
+        stage.says("26 characters, 6 words, 1 line, 26 bytes"),
+        "{:?}",
+        stage.sentences()
+    );
+
+    stage.with(&[Key::Control], "z");
+    assert_eq!(fixture.held(), "Room 214 is free");
+    assert_eq!(fixture.text(), fixture.held());
+    stage.with(&[Key::Control], "z");
+    assert_eq!(fixture.text(), "Room 214 is free");
+    stage.with(&[Key::Control], "y");
+    assert_eq!(fixture.held(), "Room 214 is free on Friday");
+    stage.with(&[Key::Control], "z");
+    stage.with(&[Key::Control, Key::Shift], "Z");
+    assert_eq!(fixture.text(), "Room 214 is free on Friday");
+    // The cursor is where the last step ended.
+    stage.write("!");
+    assert_eq!(fixture.text(), "Room 214 is free on Friday!");
+}
+
+#[test]
+fn the_title_is_changed_beside_the_text() {
+    let fixture = Fixture::new("ssh deploy@10.0.4.17");
+    let stage = &fixture.stage;
+    fixture.tab_to("Set a title");
+    stage.write("Build server");
+    assert_eq!(fixture.editor().get_title(), "Build server");
+    stage.press(Key::Return);
+    assert_eq!(fixture.described(), TEXT);
+    assert_eq!(fixture.text(), "ssh deploy@10.0.4.17");
+}
+
+#[test]
+fn searching_marks_the_place_and_keeps_the_focus() {
+    let fixture = Fixture::new("Tea, tea and more tea. Coffee.");
+    let stage = &fixture.stage;
+    stage.with(&[Key::Control], "f");
+    assert_eq!(fixture.described(), FIND);
+    stage.write("tea");
+    assert!(stage.says("3 found"), "{:?}", stage.sentences());
+    for place in ["1 of 3", "2 of 3", "3 of 3", "1 of 3"] {
+        stage.press(Key::Return);
+        assert!(stage.says(place), "{place} {:?}", stage.sentences());
+        assert_eq!(fixture.described(), FIND);
+    }
+    stage.with(&[Key::Shift], Key::Return);
+    assert!(stage.says("3 of 3"));
+
+    fixture.tab_to("Match case");
+    stage.press(" ");
+    let switch = stage.part(AccessibleRole::Switch, "Match case");
+    assert_eq!(switch.accessible_checked(), Some(true));
+    assert!(stage.says("2 found"));
+    stage.click_on("Previous");
+    assert!(stage.says("1 of 2"), "{:?}", stage.sentences());
+
+    // The place is still selected in the text, so what is typed there takes its place.
+    fixture.tab_to(TEXT);
+    stage.write("juice");
+    assert_eq!(fixture.text(), "Tea, juice and more tea. Coffee.");
+}
+
+#[test]
+fn escape_closes_the_search_and_then_leaves() {
+    let fixture = Fixture::new("one two");
+    let stage = &fixture.stage;
+    stage.invoke_find();
+    stage.write("two");
+    stage.press(Key::Return);
+    stage.press(Key::Escape);
+    assert!(!fixture.editor().get_finding());
+    assert_eq!(fixture.described(), TEXT);
+    assert!(fixture.calls().is_empty());
+    stage.write("three");
+    assert_eq!(fixture.text(), "one three");
+    stage.press(Key::Escape);
+    assert_eq!(fixture.calls(), ["left"]);
+}
+
+#[test]
+fn places_are_replaced_one_by_one_or_all_at_once() {
+    let fixture = Fixture::new("port 80, port 81, port 82");
+    let stage = &fixture.stage;
+    stage.invoke_find();
+    stage.write("port");
+    fixture.tab_to(REPLACE);
+    stage.write("Port");
+    // The first time it only goes to a place, so that nothing is replaced unseen.
+    stage.press(Key::Return);
+    assert_eq!(fixture.text(), "port 80, port 81, port 82");
+    stage.press(Key::Return);
+    assert_eq!(fixture.text(), "Port 80, port 81, port 82");
+    assert!(stage.says("2 of 3"), "{:?}", stage.sentences());
+    stage.click_on("Replace all");
+    assert_eq!(fixture.text(), "Port 80, Port 81, Port 82");
+    assert!(stage.says("3 matches replaced."), "{:?}", stage.sentences());
+
+    fixture.tab_to(TEXT);
+    stage.with(&[Key::Control], "z");
+    assert_eq!(fixture.held(), "Port 80, port 81, port 82");
+    stage.with(&[Key::Control], "z");
+    assert_eq!(fixture.held(), "port 80, port 81, port 82");
+}
+
+#[test]
+fn a_long_text_is_there_from_end_to_end() {
+    let text = long_text();
+    let fixture = Fixture::new(&text);
+    let stage = &fixture.stage;
+    let is_part = |held: &str| held.len() < text.len() / 2 && text.contains(held);
+    assert!(is_part(&fixture.held()));
+
+    // Rolls down through all of it. What is in view must be lines that follow on each other.
+    let mut last = 0;
+    let mut turns = 0;
+    while !fixture
+        .held()
+        .ends_with("01999 INFO request served in 393 ms\n")
+    {
+        stage.roll(-2_000.0);
+        let held = fixture.held();
+        assert!(is_part(&held));
+        let start = text.find(&held).unwrap();
+        assert!(start >= last, "{start} {last}");
+        last = start;
+        turns += 1;
+        assert!(turns < 100);
+    }
+    // A line is about 16 points high, so 2,000 of them take about 16 turns.
+    assert!(turns > 12, "{turns}");
+
+    stage.with(&[Key::Control], Key::Home);
+    assert!(fixture.held().starts_with("00000 "));
+    stage.with(&[Key::Control], Key::End);
+    assert!(fixture.held().ends_with("393 ms\n"));
+    stage.write("end");
+    assert_eq!(fixture.text(), format!("{text}end"));
+    stage.with(&[Key::Control], "z");
+    assert_eq!(fixture.text(), text);
+}
+
+#[test]
+fn a_far_place_is_found_and_changed_in_a_long_text() {
+    let text = long_text();
+    let fixture = Fixture::new(&text);
+    let stage = &fixture.stage;
+    stage.invoke_find();
+    stage.write("01234");
+    stage.press(Key::Return);
+    assert!(fixture.held().contains("01234 "));
+    stage.press(Key::Escape);
+    stage.write("here");
+    assert_eq!(fixture.text(), text.replace("01234", "here"));
+
+    // The view has gone on, but the letters still go to the cursor.
+    stage.with(&[Key::Control], Key::Home);
+    stage.write("a");
+    for _ in 0..12 {
+        stage.roll(-2_000.0);
+    }
+    assert!(!fixture.held().contains("00000 "));
+    stage.write("b");
+    assert!(
+        fixture.text().starts_with("ab00000 "),
+        "{}",
+        &fixture.text()[..20]
+    );
+    assert!(fixture.held().starts_with("ab00000 "));
+}
+
+#[test]
+fn a_selection_may_be_larger_than_the_field() {
+    let text = long_text();
+    let fixture = Fixture::new(&text);
+    let stage = &fixture.stage;
+    stage.with(&[Key::Control], "a");
+    stage.with(&[Key::Control], "c");
+    assert_eq!(fixture.calls(), [format!("copied 0 {}", text.len())]);
+    // Rolling must not lose it.
+    stage.roll(-3000.0);
+    stage.with(&[Key::Control], "c");
+    assert_eq!(fixture.calls(), [format!("copied 0 {}", text.len())]);
+    stage.write("x");
+    assert_eq!(fixture.text(), "x");
+    stage.with(&[Key::Control], "z");
+    stage.with(&[Key::Control], "z");
+    assert_eq!(fixture.text(), text);
+
+    stage.with(&[Key::Control], Key::Home);
+    stage.with(&[Key::Control, Key::Shift], Key::End);
+    stage.with(&[Key::Shift], Key::LeftArrow);
+    stage.press(Key::Delete);
+    assert_eq!(fixture.text(), "\n");
+}
+
+#[test]
+fn a_short_text_may_grow_long_by_pasting() {
+    let text = &long_text()[..30_000];
+    let fixture = Fixture::new(text);
+    let stage = &fixture.stage;
+    for times in [2, 4] {
+        stage.with(&[Key::Control], "a");
+        stage.with(&[Key::Control], "c");
+        stage.press(Key::RightArrow);
+        stage.with(&[Key::Control], "v");
+        assert_eq!(fixture.text().len(), times * text.len());
+    }
+    stage.write("end");
+    assert!(fixture.held().len() < 60_000);
+    assert_eq!(fixture.text(), text.repeat(4) + "end");
+    stage.with(&[Key::Control], "z");
+    stage.with(&[Key::Control], "z");
+    assert_eq!(fixture.text(), text.repeat(2));
+}
+
+#[test]
+fn the_mark_beside_a_long_text_reaches_every_part() {
+    let text = long_text();
+    let fixture = Fixture::new(&text);
+    let stage = &fixture.stage;
+    let field = fixture.field().absolute_position();
+    // The window is 440 high, and the footer and the counts are below the text.
+    let bottom = 440.0 - 33.0 - 30.0;
+    stage.drag((712.0, field.y + 4.0), (712.0, bottom + 40.0));
+    assert!(fixture.held().ends_with("393 ms\n"));
+    stage.drag(
+        (712.0, bottom - 4.0),
+        (712.0, field.y + (bottom - field.y) / 2.0),
+    );
+    assert!(
+        fixture.held().contains("01000 "),
+        "{}",
+        &fixture.held()[..40]
+    );
+    stage.drag((712.0, field.y + (bottom - field.y) / 2.0), (712.0, 0.0));
+    assert!(fixture.held().starts_with("00000 "));
+    assert_eq!(fixture.text(), text);
+}
+
+#[test]
+fn a_text_in_another_program_is_only_shown() {
+    let fixture = Fixture::new(&long_text());
+    let stage = &fixture.stage;
+    let lang = Lang::new("en", &[]);
+    let sentence = lang.say("editor.outside", &[("program", "Visual Studio Code")]);
+    fixture.editor().set_outside(sentence.as_str().into());
+    wait(1);
+    assert!(stage.says(&sentence));
+    assert_eq!(fixture.field().accessible_read_only(), Some(true));
+    let before = fixture.text();
+    stage.write("x");
+    stage.press(Key::Delete);
+    stage.with(&[Key::Control], "a");
+    stage.press(Key::Backspace);
+    stage.with(&[Key::Control], "z");
+    stage.invoke_find();
+    assert_eq!(fixture.text(), before);
+    assert!(!fixture.editor().get_finding());
+
+    // A save in the other program leaves the view where it was.
+    for _ in 0..40 {
+        stage.roll(-300.0);
+    }
+    let pointed = || {
+        stage.click(300.0, 250.0);
+        stage.press(Key::F3);
+        fixture.edited.borrow().cursor
+    };
+    let was = pointed();
+    assert!(was > 20_000, "{was}");
+    fixture.load(&before.replace("INFO", "WARN"));
+    assert!(fixture.held().contains("WARN"));
+    assert_eq!(pointed(), was);
+
+    fixture.tab_to("Finish editing");
+    stage.press(Key::Return);
+    assert_eq!(fixture.calls(), ["finished"]);
+    fixture.editor().set_outside("".into());
+    wait(1);
+    // The second click in the same place has selected something.
+    stage.press(Key::LeftArrow);
+    stage.write("x");
+    assert_eq!(fixture.text().len(), before.len() + 1);
+}
+
+#[test]
+fn an_encrypted_history_asks_before_it_writes_a_file() {
+    let fixture = Fixture::new("one two");
+    let stage = &fixture.stage;
+    let lang = Lang::new("en", &[]);
+    let question = lang.say("editor.ask", &[("program", "Visual Studio Code")]);
+    fixture.editor().set_question(question.as_str().into());
+    wait(1);
+    assert!(stage.says(&question));
+    // The key that asked is still down for a moment, and nothing may open by that.
+    assert_eq!(fixture.described(), "Cancel");
+    stage.press(Key::Return);
+    assert_eq!(fixture.calls(), ["answered false"]);
+    fixture.tab_to("Open in Visual Studio Code");
+    stage.press(Key::Return);
+    assert_eq!(fixture.calls(), ["answered true"]);
+
+    fixture.editor().set_question("".into());
+    wait(1);
+    stage.write("x");
+    assert_eq!(fixture.text(), "xone two");
+}
+
+#[test]
+fn another_text_starts_at_its_top_and_keeps_the_focus() {
+    let fixture = Fixture::new(&long_text());
+    let stage = &fixture.stage;
+    stage.with(&[Key::Control], Key::End);
+    fixture.load("short");
+    assert_eq!(fixture.held(), "short");
+    stage.write("a ");
+    assert_eq!(fixture.text(), "a short");
+    fixture.load("");
+    assert_eq!(fixture.held(), "");
+    stage.write("new");
+    assert_eq!(fixture.text(), "new");
+}
+
+#[test]
+fn the_lost_formatting_is_named_after_the_first_change() {
+    let fixture = Fixture::new("Agenda");
+    fixture.edited.borrow_mut().formatted = true;
+    let warning = "Saving keeps only the plain text, so this clip loses its formatting.";
+    assert!(!fixture.stage.says(warning));
+    fixture.stage.write("x");
+    wait(400);
+    assert!(fixture.stage.says(warning));
+}
+
+#[test]
+fn long_words_stay_in_a_small_window() {
+    i_slint_backend_testing::init_no_event_loop();
+    let lang = Lang::new("de", &[]);
+    let fixture = Fixture::on_this_platform(&long_text(), &lang);
+    let stage = &fixture.stage;
+    let mut words = words(&lang, "Visual Studio Code");
+    let check = |what: &str| {
+        for (width, height) in [(480.0, 260.0), (720.0, 440.0)] {
+            stage.resize(width, height);
+            wait(1);
+            let roles = [AccessibleRole::Button, AccessibleRole::Switch];
+            for part in roles.into_iter().flat_map(|role| stage.all(role)) {
+                assert!(
+                    is_inside(&part, width, height - 33.0),
+                    "{what} {:?} {width}",
+                    part.accessible_label()
+                );
+                assert!(
+                    part.size().width > 20.0,
+                    "{what} {:?} {width}",
+                    part.accessible_label()
+                );
+            }
+            let fields = stage.all(AccessibleRole::TextInput);
+            assert!(
+                fields.iter().all(|field| field.size().width > 50.0),
+                "{what} {width}"
+            );
+        }
+    };
+    stage.invoke_find();
+    stage.write("nirgends");
+    check("find");
+    let most = lang.number(1_000_000);
+    for sentence in [
+        edit_view::ReplaceError::SearchTooLong.sentence(&lang),
+        lang.say("edit.too-many-places", &[]),
+        lang.say("edit.place-more", &[("number", &most), ("count", &most)]),
+    ] {
+        fixture.editor().set_status(sentence.into());
+        check("sentence");
+    }
+    for help in [
+        &mut words.find,
+        &mut words.wanted,
+        &mut words.match_case,
+        &mut words.previous,
+        &mut words.next,
+        &mut words.replacement,
+        &mut words.replace,
+        &mut words.replace_all,
+        &mut words.finish,
+        &mut words.keep,
+        &mut words.open,
+    ] {
+        help.label = format!("{0} {0}", help.label).into();
+    }
+    fixture.editor().set_words(words);
+    check("twice as long");
+    let sentence = lang.say("editor.outside", &[("program", "Visual Studio Code")]);
+    fixture.editor().set_outside(sentence.into());
+    check("outside");
+    let question = lang.say("editor.ask", &[("program", "Visual Studio Code")]);
+    fixture.editor().set_question(question.into());
+    check("question");
+}
+
+const LETTER: &str = "Dear Ms Okafor,\n\nthank you for sending the offer for the reading room so quickly. We have gone through it with the building office, and there are three points we would like to settle before we sign.\n\nFirst, the shelves along the north wall have to stay clear of the radiators. The drawing from 14 November shows them 4 cm apart, but the fire rules ask for 10 cm. Second, the delivery in the week of 12 January clashes with the exams. Could the van come after 4 pm, or on Saturday 17 January instead?\n\nThird, the offer lists 38 shelves and the drawing shows 36. Please send us an offer that matches the drawing, and we will return it signed the same day.\n\nThe room is open on weekdays from 8 am to 6 pm if you want to measure again. Mr Lindqvist at the front desk has the key and knows about it.\n\nKind regards,\nPriya Raman\nLibrary of the Faculty of Law";
+
+const ARABIC: &str = "السيدة أوكافور المحترمة،\n\nشكرا على إرسال عرض رفوف قاعة القراءة بهذه السرعة. يصل العمال يوم السبت 17 يناير في الساعة 4 مساء، ويحتاجون إلى مفتاح الباب الشمالي.\n\nمع أطيب التحيات،\nبريا رامان";
+
+const CODE: &str = "use std::collections::HashMap;\n\n/// Counts how often each word is in the text.\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        let word = word.trim_matches(|c: char| !c.is_alphanumeric());\n        if word.is_empty() {\n            continue;\n        }\n        *counts.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    counts\n}\n\n/// The words that are there most often, with equal ones in the order of the alphabet.\npub fn most_common(text: &str, limit: usize) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));\n    words.truncate(limit);\n    words\n}\n";
+
+fn server_log() -> String {
+    let paths = [
+        "/api/clips",
+        "/api/login",
+        "/assets/app.css",
+        "/api/groups/7/clips",
+        "/health",
+    ];
+    let line = |n: usize| {
+        let (path, time) = (paths[n * n % 5], 3 + n * 37 % 240);
+        let status = if n % 41 == 40 { "503" } else { "200" };
+        format!(
+            "2026-11-{:02}T{:02}:{:02}:{:02}Z GET {path} {status} {time}ms\n",
+            1 + n / 1_440 % 28,
+            n / 60 % 24,
+            n % 60,
+            n * 13 % 60
+        )
+    };
+    (0..20_000).map(line).collect()
+}
+
+/// PICTURES=<folder> cargo test -p hoardling --test editor_screen -- --ignored pictures
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures() {
+    let folder = picture_folder();
+    let screen = screen();
+    let english = Lang::new("en", &[]);
+    let german = Lang::new("de", &[]);
+    let program = [("program", "Visual Studio Code")];
+    type Prepare<'a> = &'a dyn Fn(&Fixture, &Lang);
+    type State<'a> = (&'a str, &'a str, bool, (u32, u32), &'a Lang, Prepare<'a>);
+    let search: Prepare = &|fixture, _| {
+        fixture.stage.invoke_find();
+        fixture.stage.write("word");
+        fixture.stage.press(Key::Return);
+        fixture.stage.press(Key::Return);
+        fixture.stage.press(Key::Return);
+        fixture.stage.press(Key::Return);
+    };
+    let log = server_log();
+    let states: [State; 15] = [
+        (
+            "prose",
+            LETTER,
+            false,
+            (720, 440),
+            &english,
+            &|fixture, _| {
+                fixture.editor().set_title("Reply about the shelves".into());
+            },
+        ),
+        ("code", CODE, true, (720, 440), &english, &|_, _| {}),
+        ("find", CODE, true, (720, 440), &english, search),
+        (
+            "description",
+            CODE,
+            true,
+            (720, 440),
+            &english,
+            &|fixture, _| {
+                fixture.stage.invoke_find();
+                fixture.stage.write("word");
+                fixture.tab_to("Replace all");
+            },
+        ),
+        (
+            "replaced",
+            CODE,
+            true,
+            (720, 440),
+            &english,
+            &|fixture, lang| {
+                fixture.stage.invoke_find();
+                fixture.stage.write("word");
+                fixture.editor().set_replacement("term".into());
+                let button = lang.say("editor.replace-all", &[]);
+                fixture.stage.click_on(&button);
+            },
+        ),
+        (
+            "too-long",
+            LETTER,
+            false,
+            (720, 440),
+            &english,
+            &|fixture, lang| {
+                fixture.stage.invoke_find();
+                fixture
+                    .editor()
+                    .set_wanted(LETTER.replace('\n', " ").into());
+                let sentence = edit_view::ReplaceError::SearchTooLong.sentence(lang);
+                fixture.editor().set_status(sentence.into());
+            },
+        ),
+        (
+            "long-text",
+            &log,
+            true,
+            (720, 440),
+            &english,
+            &|fixture, _| {
+                for _ in 0..60 {
+                    fixture.stage.roll(-300.0);
+                }
+            },
+        ),
+        (
+            "formatting",
+            LETTER,
+            false,
+            (720, 440),
+            &english,
+            &|fixture, _| {
+                fixture.edited.borrow_mut().formatted = true;
+                fixture.stage.write("Subject: shelves\n\n");
+                fixture.editor().invoke_rested();
+            },
+        ),
+        (
+            "outside",
+            LETTER,
+            false,
+            (720, 440),
+            &english,
+            &|fixture, lang| {
+                fixture
+                    .editor()
+                    .set_outside(lang.say("editor.outside", &program).into());
+            },
+        ),
+        (
+            "question",
+            LETTER,
+            false,
+            (720, 440),
+            &english,
+            &|fixture, lang| {
+                fixture
+                    .editor()
+                    .set_question(lang.say("editor.ask", &program).into());
+            },
+        ),
+        ("empty", "", false, (720, 440), &english, &|_, _| {}),
+        (
+            "right-to-left",
+            ARABIC,
+            false,
+            (720, 440),
+            &english,
+            &|fixture, _| fixture.editor().set_rtl(true),
+        ),
+        ("small", LETTER, false, (480, 260), &english, &|_, _| {}),
+        ("small-find", CODE, true, (480, 260), &german, search),
+        (
+            "small-outside",
+            LETTER,
+            false,
+            (480, 260),
+            &german,
+            &|fixture, lang| {
+                fixture
+                    .editor()
+                    .set_outside(lang.say("editor.outside", &program).into());
+            },
+        ),
+    ];
+    // The sentences that are not written on a control, once more in German.
+    let twice = ["find", "replaced", "too-long", "formatting"];
+    let pictures = states.into_iter().flat_map(|state| {
+        let also = (twice.contains(&state.0)).then_some((state, &german, "-de"));
+        [(state, state.4, "")].into_iter().chain(also)
+    });
+    for ((name, text, code, (width, height), _, prepare), lang, ending) in pictures {
+        for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
+            for scale in [1.0, 2.0] {
+                let fixture = Fixture::on_this_platform(text, lang);
+                fixture.stage.global::<Theme>().set_wanted(scheme);
+                fixture.editor().set_code(code);
+                let around = fixture.stage.global::<Around>();
+                around.set_name("Search".into());
+                let footer = [("Ctrl+Z", "undo"), ("Esc", "save and close")];
+                let footer = footer.map(|(key, action)| FooterKey {
+                    key: key.into(),
+                    action: action.into(),
+                });
+                around.set_footer(ModelRc::new(VecModel::from(footer.to_vec())));
+                set_size(&screen, width, height, scale);
+                prepare(&fixture, lang);
+                wait(1);
+                draw(&screen);
+                let file = format!("{name}{ending}-{theme}-{}.png", (scale * 100.0) as u32);
+                save(&screen, &folder.join(file));
+            }
+        }
+    }
+}
+
+/// cargo test --release -p hoardling --test editor_screen -- --ignored --nocapture timing
+#[test]
+#[ignore = "measures, and proves nothing in a debug build"]
+fn timing() {
+    let screen = screen();
+    set_size(&screen, 720, 440, 1.0);
+    let memory = || {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let line = status.lines().find(|line| line.starts_with("VmRSS"));
+        let number = line.and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok());
+        number.unwrap_or_default() / 1024
+    };
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    println!("load {load}");
+    let long = |text: &str| text.repeat((1 << 20) / text.len() + 1);
+    // One paragraph with no line end at all is the worst that can come.
+    let one_line = long(LETTER).replace('\n', " ");
+    let texts = [
+        ("code", long(CODE), true),
+        ("prose", long(LETTER), false),
+        ("one line", one_line, false),
+    ];
+    for (name, text, code) in texts {
+        let fixture = Fixture::on_this_platform("", &Lang::new("en", &[]));
+        let stage = &fixture.stage;
+        fixture.editor().set_code(code);
+        draw(&screen);
+        let before = memory();
+        let time = |what: &str, times: u32, act: &dyn Fn()| {
+            let mut worst = std::time::Duration::ZERO;
+            let start = std::time::Instant::now();
+            for _ in 0..times {
+                let one = std::time::Instant::now();
+                act();
+                draw(&screen);
+                worst = worst.max(one.elapsed());
+            }
+            println!(
+                "  {what}: mean {:.1?}, worst {worst:.1?}",
+                start.elapsed() / times
+            );
+        };
+        println!("{name}, {} bytes", text.len());
+        time("open", 1, &|| fixture.load(&text));
+        time("roll", 400, &|| stage.roll(-300.0));
+        time("type", 40, &|| stage.press("a"));
+        time("rest", 5, &|| fixture.editor().invoke_rested());
+        time("to the end and back", 5, &|| {
+            stage.with(&[Key::Control], Key::End);
+            stage.with(&[Key::Control], Key::Home);
+        });
+        stage.invoke_find();
+        time("look for a letter", 1, &|| stage.press("e"));
+        time("next place", 20, &|| stage.press(Key::Return));
+        println!("  memory: {} MB more", memory().saturating_sub(before));
+    }
+}
