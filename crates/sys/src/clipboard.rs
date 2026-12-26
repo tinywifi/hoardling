@@ -43,6 +43,8 @@ pub struct Fields {
     /// bitmap or a TIFF counts as the PNG that is made of it. What is over it is named
     /// in `Copied::too_large`.
     pub max_bytes: usize,
+    /// Also a copy that is marked private, for a person who asks for it. Nothing of it may be kept.
+    pub private: bool,
 }
 
 impl Default for Fields {
@@ -52,6 +54,7 @@ impl Default for Fields {
             address: false,
             judged: false,
             max_bytes: MAX_BYTES,
+            private: false,
         }
     }
 }

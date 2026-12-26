@@ -5,6 +5,7 @@ mod edit;
 mod groups;
 mod images;
 mod keys;
+pub(crate) mod paste;
 mod status;
 pub(crate) mod text;
 mod window;
@@ -46,6 +47,7 @@ pub struct Command {
 
 /// One line for each area.
 pub const LISTS: &[&[Command]] = &[
+    paste::COMMANDS,
     window::COMMANDS,
     status::COMMANDS,
     text::COMMANDS,

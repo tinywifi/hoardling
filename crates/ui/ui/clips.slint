@@ -189,6 +189,8 @@ export global Clips {
     // A person clicked a row or moved the selection, with Shift to stretch it and Control or Cmd to
     // add to it. It also comes when the row stays the same, and never for a change by the app.
     callback moved(index: int, modifiers: KeyboardModifiers);
+    // After `moved`, for a plain click that is not the second half of a double click.
+    callback clicked(index: int);
     // A button was pressed that stands for this command.
     callback command(id: string);
     // Breaks the lines of a preview of code. The app answers with cues::wrap_code.
@@ -247,6 +249,9 @@ export global Clips {
         root.clicked-at = animation-tick();
         root.clicked-where = at;
         root.pick(index, modifiers);
+        if plain {
+            root.clicked(index);
+        }
     }
 
     // The second half of a double click is for the clip of the first, whatever has come under the pointer

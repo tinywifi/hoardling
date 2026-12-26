@@ -604,7 +604,7 @@ fn refused_by_system(keys: String, error: &Error) -> Refusal {
         Error::Hotkey(_, HotkeyProblem::Taken) => Refusal::OtherProgram { keys },
         Error::Hotkey(_, HotkeyProblem::Reserved) => Refusal::Reserved { keys },
         Error::Hotkey(_, HotkeyProblem::NotAKey) => Refusal::NotAKey { keys },
-        Error::Busy | Error::Keys(_) | Error::Os(_) => Refusal::System { keys },
+        Error::Busy | Error::Keys(_) | Error::Blocked(_) | Error::Os(_) => Refusal::System { keys },
     }
 }
 

@@ -384,7 +384,7 @@ fn read_pasteboard(
     if items.is_empty() || item_with(OWN_TYPE).is_some() {
         return Ok(None);
     }
-    if has_private_item(&types) {
+    if !with.private && has_private_item(&types) {
         // The name that the app left with it is not read either.
         let has_name = [SOURCE_TYPE, REMOTE_TYPE]
             .iter()
@@ -488,7 +488,7 @@ fn read_pasteboard(
             source.page_address = address.clone();
         }
     }
-    let is_private = is_private_by_now(&pb);
+    let is_private = !with.private && is_private_by_now(&pb);
     let changed = pb.changeCount() != before;
     if is_private {
         if !changed {

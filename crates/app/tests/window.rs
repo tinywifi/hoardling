@@ -9,6 +9,7 @@ use hoardling::cues::{hints, key_hint, primary, row_keys, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::lang::Lang;
+use hoardling::settings::{EnterDoes, Settings};
 use hoardling::{
     ClipRow, Clips, Frame, KeyHint, LookName, MainWindow, Palette, PreviewData, PreviewFile,
     PreviewKind, Screen, Theme, hands, shape,
@@ -150,7 +151,8 @@ impl Fixture {
     /// As the app does it.
     fn show_keys(&self) {
         self.window.set_keys(self.hints());
-        let paste = primary(None, &self.keys, &Lang::new("en", &[]));
+        let english = Lang::new("en", &[]);
+        let paste = primary(None, &self.picked(), &self.settings(), &english);
         self.window.global::<Clips>().set_primary(paste);
     }
 
@@ -168,14 +170,34 @@ impl Fixture {
     }
 
     fn hints(&self) -> ModelRc<KeyHint> {
+        self.hints_with(&self.settings())
+    }
+
+    fn hints_with(&self, settings: &Settings) -> ModelRc<KeyHint> {
+        let searches = !self.window.get_query().is_empty();
+        let english = Lang::new("en", &[]);
+        hints(
+            &self.picked(),
+            searches,
+            LookName::Sheet,
+            settings,
+            &english,
+        )
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            keys: self.keys.clone(),
+            ..Settings::default()
+        }
+    }
+
+    fn picked(&self) -> Vec<ClipRow> {
         let open = self.window.get_selected() as usize;
         let rows = self.window.get_rows();
         let rows = rows.iter().enumerate();
         let picked = rows.filter(|(at, row)| row.marked || *at == open);
-        let picked: Vec<ClipRow> = picked.map(|(_, row)| row).collect();
-        let searches = !self.window.get_query().is_empty();
-        let english = Lang::new("en", &[]);
-        hints(&picked, searches, LookName::Sheet, &self.keys, &english)
+        picked.map(|(_, row)| row).collect()
     }
 
     /// What the footer offers.
@@ -901,12 +923,61 @@ fn footer_follows_the_selected_clip() {
 }
 
 #[test]
+fn footer_says_what_enter_does() {
+    let fixture = Fixture::new(Vec::new());
+    let actions = |change: fn(&mut Settings), kinds: &[PreviewKind]| {
+        let row = |kind: &PreviewKind| ClipRow {
+            marked: true,
+            ..of_kind(*kind)
+        };
+        fixture.set_rows(kinds.iter().map(row).collect());
+        let mut settings = Settings::default();
+        change(&mut settings);
+        let enter = primary(None, &fixture.picked(), &settings, &Lang::new("en", &[]));
+        let hints = fixture.hints_with(&settings);
+        let actions = std::iter::once(enter).chain(hints.iter());
+        let actions: Vec<_> = actions.map(|hint| hint.action).collect();
+        actions.join(", ")
+    };
+    use PreviewKind::{Image, Prose};
+    let plain: fn(&mut Settings) = |s| s.enter_does = EnterDoes::PastePlain;
+    let enter: fn(&mut Settings) = |s| s.enter_does = EnterDoes::PasteEnter;
+    let copy: fn(&mut Settings) = |s| s.enter_does = EnterDoes::CopyOnly;
+    let swapped: fn(&mut Settings) = |s| s.plain_by_default = true;
+    for (change, kinds, start) in [
+        (plain, &[Prose][..], "Paste plain, Keep"),
+        (enter, &[Prose], "Paste, then Enter, Paste plain, Keep"),
+        (
+            enter,
+            &[Prose; 2],
+            "Paste 2, then Enter, Paste 2 plain, Keep 2",
+        ),
+        (copy, &[Image], "Copy, Keep"),
+        // Only one clip can be copied, which the command says.
+        (copy, &[Image; 2], "Copy, Keep 2"),
+        (swapped, &[Prose], "Paste plain, Paste formatted, Keep"),
+        (swapped, &[Image], "Paste, Keep"),
+    ] {
+        let all = actions(change, kinds);
+        assert!(all.starts_with(start), "{all}");
+    }
+}
+
+#[test]
 fn footer_speaks_of_all_selected_clips() {
     use PreviewKind::{Code, Files, Image, Prose};
     let fixture = Fixture::new(Vec::new());
     for (kinds, kept, actions) in [
-        ([Prose, Code, Prose], [false; 3], "Keep 3, Remove 3"),
-        ([Files; 3], [true; 3], "Stop keeping 3, Remove 3"),
+        (
+            [Prose, Code, Prose],
+            [false; 3],
+            "Paste 3 plain, Keep 3, Remove 3",
+        ),
+        (
+            [Files; 3],
+            [true; 3],
+            "Paste paths of 3, Stop keeping 3, Remove 3",
+        ),
         ([Prose, Files, Prose], [true, true, false], "Remove 3"),
         ([Prose, Image, Prose], [false; 3], "Keep 3, Remove 3"),
     ] {

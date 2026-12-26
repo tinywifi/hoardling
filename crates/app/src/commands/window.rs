@@ -12,16 +12,6 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| view.go(Screen::Settings, ""),
     },
     Command {
-        id: "paste",
-        applies: one_clip,
-        run: |view, here| view.paste(here, false),
-    },
-    Command {
-        id: "paste-plain",
-        applies: one_clip,
-        run: |view, here| view.paste(here, true),
-    },
-    Command {
         id: "delete",
         applies: some_clip,
         run: |view, here| view.delete(here),

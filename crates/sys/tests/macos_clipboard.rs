@@ -361,6 +361,13 @@ fn private_marker_is_skipped() {
     ] {
         copy_elsewhere(&[&[text, (marker, b"")]]);
         assert_eq!(read(), None, "{marker}");
+        let with = Fields {
+            private: true,
+            ..Fields::default()
+        };
+        let on_request = clipboard::read(&|_| Wanted::All, with).unwrap();
+        let on_request = on_request.expect("the copy").capture;
+        assert_eq!(on_request.text(), Some("secret"), "{marker}");
         for name in ["org.nspasteboard.source", "com.apple.is-remote-clipboard"] {
             copy_elsewhere(&[&[text, (marker, b""), (name, b"com.example.editor")]]);
             assert_eq!(read(), None, "{marker} with {name}");

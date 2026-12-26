@@ -272,9 +272,9 @@ impl Demo {
             picked.extend(open.map(|clip| clip.row));
         }
         let searches = !window.get_query().is_empty();
-        let (keys, english) = (Keymap::default(), Lang::new("en", &[]));
+        let (settings, english) = (Settings::default(), Lang::new("en", &[]));
         let look = window.global::<Theme>().get_look();
-        let hints = hints(&picked, searches, look, &keys, &english);
+        let hints = hints(&picked, searches, look, &settings, &english);
         window.set_keys(hints);
     }
 }

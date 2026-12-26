@@ -984,6 +984,7 @@ mod tests {
             pin: None,
             title: None,
             hotkey: None,
+            template: false,
         }
     }
 

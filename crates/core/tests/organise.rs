@@ -1423,6 +1423,7 @@ fn a_template_mark_stays_with_the_clip() {
     store.set_template(a, true).unwrap();
     store.add(&text("a")).unwrap();
     assert!(template(&store, a));
+    assert!(row(&store, a).template && !row(&store, b).template);
     assert_eq!(store.set_text(a, "Dear {name}").unwrap(), a);
     assert!(template(&store, a));
     assert_eq!(store.set_text(a, "b").unwrap(), b);

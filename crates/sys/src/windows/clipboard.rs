@@ -304,7 +304,8 @@ pub fn same_since() -> i64 {
 /// clipboard or renders slowly.
 ///
 /// `want` is asked before any data is. It does not know the address of a page yet,
-/// and it can be asked again. Of a copy that is marked private it only hears.
+/// and it can be asked again. Of a copy that is marked private it only hears, unless `with` asks
+/// for that, too.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
     find(want, with).map_err(Error::from)
 }
@@ -322,9 +323,9 @@ pub(super) fn find(
         let Some(private) = is_private(ids, sequence)? else {
             continue;
         };
-        if private {
-            // SAFETY: plain query.
-            let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+        // SAFETY: plain query.
+        let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+        if is_ours || private && !with.private {
             // A newer copy has an event of its own, and perhaps another program.
             if !is_ours && is_same_copy(sequence) {
                 tell_private(want, look.source(false));

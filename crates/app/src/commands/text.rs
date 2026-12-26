@@ -169,7 +169,7 @@ fn with_text(view: &Rc<View>, here: &Here, then: fn(&Rc<View>, ClipId, String)) 
 }
 
 pub(crate) fn paste_text(view: &Rc<View>, text: String) {
-    view.paste_text(text);
+    super::paste::paste_text(view, text);
 }
 
 /// New clips of texts made from the clip `from`, the first one on top. Nothing that the rules
