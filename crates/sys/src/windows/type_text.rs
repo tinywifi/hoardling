@@ -92,7 +92,7 @@ fn type_into(
     // Forgets an Escape pressed before now.
     escape_pressed();
     // Without a focused control there is nothing to hold the rest of the text to.
-    let focus = focused().ok_or_else(|| Error::Blocked(Blocked::NoTarget))?;
+    let focus = focused().ok_or(Error::Blocked(Blocked::NoTarget))?;
     let mut keyboard = Keyboard {
         target,
         focus: Some(focus),
