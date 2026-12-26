@@ -10,7 +10,7 @@ use hoardling::lang::Lang;
 use hoardling::screens::editor::{self, EditorPage};
 use hoardling::settings::{OutsideEditor, Settings};
 use hoardling::worker::Job;
-use hoardling::{Compare, Editor, EditorAct, Frame, Screen};
+use hoardling::{Compare, Editor, EditorAct, Frame, Qr, Screen};
 use hoardling_core::{Capture, Row, Store};
 use i_slint_backend_testing::mock_elapsed_time;
 use slint::platform::{Key, WindowEvent};
@@ -478,7 +478,7 @@ fn a_command_tells_that_its_clip_is_gone() {
     };
     let id = here.clips[0].id;
     app.change(move |store| store.delete(&[id]).unwrap());
-    for command in ["edit", "find-replace"] {
+    for command in ["edit", "qr-code"] {
         app.window().set_notice("".into());
         assert!(app.view.run_on(command, &here));
         app.until("the reason", |app| {
@@ -491,7 +491,7 @@ fn a_command_tells_that_its_clip_is_gone() {
 #[test]
 fn the_commands_take_only_the_clips_that_they_can_use() {
     let app = App::on_clips(&["one", "two", "three"], Settings::default());
-    for id in ["edit", "edit-outside", "find-replace"] {
+    for id in ["edit", "edit-outside", "find-replace", "qr-code"] {
         assert!(!app.run(id, &[]), "{id}");
         assert!(!app.run(id, &["one", "two"]), "{id}");
     }
@@ -575,6 +575,26 @@ fn two_clips_are_compared_with_the_older_one_on_the_left() {
     let why = "Only text can be compared, and at least one of the two clips has none.";
     assert_eq!(compare.get_sentence(), why);
     assert_eq!(app.footer(), ["Esc back"]);
+}
+
+#[test]
+fn a_clip_is_shown_as_a_code() {
+    let app = App::on_clips(&["https://example.org/"], Settings::default());
+    assert!(app.run("qr-code", &["https://example.org/"]));
+    app.arrived(Screen::Qr);
+    let window = app.window();
+    let qr = window.global::<Qr>();
+    app.until("the code", |_| qr.get_code().size().width > 0);
+    assert_eq!(qr.get_text(), "https://example.org/");
+    assert_eq!(qr.get_sentence(), "");
+    assert_eq!(app.footer(), ["Esc back"]);
+
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    assert_eq!(qr.get_code().size().width, 0);
+    assert_eq!(qr.get_text(), "");
+    qr.invoke_resized(400);
+    assert_eq!(qr.get_code().size().width, 0);
 }
 
 #[test]

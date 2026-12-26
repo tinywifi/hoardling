@@ -5,6 +5,7 @@ use crate::instance::elevated;
 use crate::palette::Applies;
 use crate::screens::compare::{ComparePage, Side};
 use crate::screens::editor::{EditorPage, Found, Way, into_text};
+use crate::screens::qr::QrPage;
 use crate::view::{View, sentence};
 use crate::worker::{GONE, Job};
 use hoardling_core::{ClipId, Error, Kind, Store};
@@ -37,6 +38,15 @@ pub(super) const COMMANDS: &[Command] = &[
             _ => Applies::No,
         },
         run: compare,
+    },
+    Command {
+        id: "qr-code",
+        applies: one_text,
+        run: |view, here| {
+            with_text(view, here, |view, text| {
+                view.go_with(Screen::Qr, Rc::new(QrPage::new(text)));
+            });
+        },
     },
 ];
 
@@ -107,6 +117,12 @@ fn compare(view: &Rc<View>, here: &Here) {
             view.go_with(Screen::Compare, Rc::new(ComparePage::new(sides)));
         },
     );
+}
+
+fn with_text(view: &View, here: &Here, then: impl FnOnce(&Rc<View>, String) + Send + 'static) {
+    if let Some(clip) = here.clips.first().map(|clip| clip.id) {
+        look_up(view, move |store| text(store, clip), then);
+    }
 }
 
 fn text(store: &Store, clip: ClipId) -> Result<Option<String>, Error> {
