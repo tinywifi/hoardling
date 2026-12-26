@@ -401,8 +401,9 @@ impl<F: Fn(Reply)> Worker<F> {
                 deleted.ok_or_else(not_done)?.map(drop).map_err(text)
             }
             Job::With(work) => {
-                // It may be about the last copy.
-                self.save();
+                // It may be about the last copy. That waits for another program as long as the work does: a
+                // clearing would throw it away, and no undo could bring it back.
+                self.save_by(Store::add);
                 let store = self.store.as_mut().ok_or_else(not_done)?;
                 let call = work(store);
                 if store.take_cleared() {
@@ -496,14 +497,19 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    // Goes in order, so that the last copy ends up on top.
+    // Fails at once while another program writes.
     fn save(&mut self) {
+        self.save_by(Store::try_add);
+    }
+
+    // Goes in order, so that the last copy ends up on top.
+    fn save_by(&mut self, add: fn(&mut Store, &Capture) -> Result<Added, Error>) {
         self.try_at = None;
         let Some(store) = &mut self.store else {
             return;
         };
         while let Some(next) = self.unsaved.pop_front() {
-            let added = store.try_add(&next.clip);
+            let added = add(store, &next.clip);
             if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
                 return self.unsaved.push_front(next);
@@ -1185,6 +1191,26 @@ mod tests {
         });
         thread::sleep(2 * TRY_AGAIN);
         assert_eq!(with(&jobs, |store| store.clips().unwrap()), 0);
+    }
+
+    #[test]
+    fn an_undo_of_a_clearing_brings_back_a_copy_that_waited_for_another_program() {
+        let (_dir, path, store) = store_with(&["old"]);
+        let jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
+        // The clean-up of the start would wait for the other program as well.
+        thread::sleep(Duration::from_millis(300));
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        jobs.send(copy("the copy")).unwrap();
+        let let_go = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(700));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        with(&jobs, |store| store.clear_history().unwrap());
+        let_go.join().unwrap();
+        with(&jobs, |store| store.undo_delete().unwrap());
+        thread::sleep(2 * TRY_AGAIN);
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 2);
     }
 
     #[test]
