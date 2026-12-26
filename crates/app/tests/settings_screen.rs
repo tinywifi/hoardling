@@ -1521,7 +1521,9 @@ fn a_changed_history_brings_a_new_number_and_a_new_pause() {
         fixture.is_slow.set(true);
         fixture
     };
-    let add = |store: &mut Store| drop(store.add(&capture("another one")).unwrap());
+    let add = |store: &mut Store| {
+        store.add(&capture("another one")).unwrap();
+    };
 
     let fixture = ask();
     fixture.change_history(add);
