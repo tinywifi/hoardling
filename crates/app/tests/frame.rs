@@ -968,7 +968,6 @@ fn a_page_hears_that_its_work_was_refused() {
     app.view
         .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
     app.wait();
-    app.window().set_notice("".into());
     app.view.ask(
         &*page,
         |_| (),

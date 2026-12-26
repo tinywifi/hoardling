@@ -281,7 +281,7 @@ fn a_copy_must_fit_into_the_whole_history() {
                 assert!(text.contains("larger than 1 MB"), "{text}");
                 true
             }
-            Reply::Changed => false,
+            Reply::Saved => false,
             _ => panic!("nothing was said"),
         }
     };
@@ -1090,8 +1090,14 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
     other
         .execute_batch("DROP TRIGGER refuse; DELETE FROM clips")
         .unwrap();
-    assert!(worker.lines("").is_empty());
-    assert!(matches!(worker.next(), Reply::PrivateRemoved));
+    // The list and the news come in either order.
+    worker.send(list("", 7));
+    let mut news = [worker.next(), worker.next()];
+    news.sort_by_key(|reply| matches!(reply, Reply::PrivateRemoved));
+    let [Reply::Rows { listing, .. }, Reply::PrivateRemoved] = news else {
+        panic!("another answer");
+    };
+    assert!(listing.rows.is_empty());
 }
 
 /// Goes on with this history once the sender is gone.
