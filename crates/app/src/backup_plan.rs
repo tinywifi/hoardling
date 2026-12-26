@@ -199,6 +199,10 @@ impl BackupPlan {
     /// have put a file of theirs there by then. So the drive of the data folder needs room for one
     /// more copy of the history, and `write` has to say `StorageFull` if there is none.
     ///
+    /// `Store::backup` is refused for as long as `Store::holds_deleted_text` says yes, so that nothing
+    /// a person has deleted stays in a backup. Ask that first and wait with this call until the clean-up
+    /// is through. Otherwise the person is told that the backup failed, and the next try has to wait.
+    ///
     /// If what it wrote is encrypted, the key file of the history goes beside the backup as
     /// `<backup>.key`, before the backup has its name. It is removed after its backup. One that belongs
     /// to no backup on the list goes at the next run.
@@ -213,10 +217,13 @@ impl BackupPlan {
     ///    uses no key. Otherwise the plain backups from before the history was encrypted would never
     ///    open, so they would never be removed, and what they hold would stay readable in the folder.
     /// 3. It asks `hoardling_core::holds_only_ours`, because a file from outside can hold a condition
-    ///    that `PRAGMA quick_check` would work on for hours.
-    /// 4. With `Look::Whole` it asks `PRAGMA quick_check(1)`, since damage can pass the step before.
-    /// 5. It counts with `hoardling_core::count_clips`. Deleted clips stay in the table until undo is
+    ///    that SQLite would work on for hours.
+    /// 4. It counts with `hoardling_core::count_clips`. Deleted clips stay in the table until undo is
     ///    over, and with them a history that lost its clips would seem to have them still.
+    ///
+    /// With `Look::Whole` it asks `hoardling_core::check_backup` instead, with the key of step 2. That
+    /// does the other steps as well. It finds clips that `PRAGMA quick_check` does not miss, and lets
+    /// damage in the search index pass, because that can be made again.
     ///
     /// Both close the file before they return. Windows removes no file that is open, and nobody is told
     /// when `backup-copy` stays.

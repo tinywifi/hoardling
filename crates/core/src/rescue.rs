@@ -75,7 +75,6 @@ pub struct Rescue {
     formats: HashMap<i64, Vec<i64>>,
     // The clips to copy, by `seq` once all are listed.
     clips: Vec<(i64, i64)>,
-    next_seq: i64,
     // The clip that an earlier one of these has copied last, by `seq` and id, and
     // its `copied` and `unreadable` then.
     reached: Option<(i64, i64, u64, u64)>,
@@ -135,7 +134,6 @@ impl Rescue {
         } else {
             "0"
         };
-        let next_seq = "SELECT COALESCE(MIN(seq), 1) - 1 FROM clips";
         let name = kept.file_name().unwrap_or_default().to_string_lossy();
         let earlier = recovered(&into.conn)?.filter(|earlier| *earlier != name);
         into.write(|tx| Ok(set_recovered(tx, Some(kept))?))?;
@@ -155,7 +153,6 @@ impl Rescue {
             formats_missing: false,
             formats: HashMap::new(),
             clips: Vec::new(),
-            next_seq: into.conn.query_row(next_seq, [], |r| r.get(0))?,
             reached: reached(&into.conn, &name)?,
             name: name.into(),
             earlier,
@@ -315,7 +312,6 @@ impl Rescue {
         match store.write(put) {
             Ok(is_whole) => {
                 whole = is_whole;
-                self.next_seq -= 1;
                 store.merge_a_little();
             }
             Err(Error::Db(e)) if store.go_on_after(&e, is_wrong_value) => whole = false,
@@ -435,16 +431,24 @@ impl Rescue {
 
         let mut set = Vec::new();
         if known.is_none() {
-            set.push("seq = ?2".to_string());
+            // Asked for every clip: an import between two steps can take the places
+            // below. In two parts, as neither index holds both kinds of clips.
+            set.push(
+                "seq = MIN(
+                    COALESCE((SELECT MIN(seq) FROM clips WHERE deleted_at IS NULL), 1),
+                    COALESCE((SELECT MIN(seq) FROM clips WHERE deleted_at IS NOT NULL), 1)
+                 ) - 1"
+                    .to_string(),
+            );
         }
         if self.has_groups {
-            set.push(assign("group_id", 3, known.is_some()));
-            set.push(assign("hotkey", 4, known.is_some()));
+            set.push(assign("group_id", 2, known.is_some()));
+            set.push(assign("hotkey", 3, known.is_some()));
         }
         for (i, column) in self.columns.iter().enumerate() {
-            set.push(assign(&column.name, i + 5, known.is_some()));
+            set.push(assign(&column.name, i + 4, known.is_some()));
         }
-        let first = [id.into(), self.next_seq.into(), group.into(), hotkey.into()];
+        let first = [id.into(), group.into(), hotkey.into()];
         // Its place in the list, its title or both can change here.
         let place = "SELECT seq FROM clips WHERE id = ?1";
         unindex(tx, tx.query_row(place, [id], |r| r.get(0))?)?;
@@ -595,7 +599,7 @@ fn columns_of_clips(conn: &Connection) -> rusqlite::Result<Vec<Column>> {
         .collect()
 }
 
-fn names_of_apps(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+pub(crate) fn names_of_apps(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
     conn.prepare("SELECT id, name FROM apps")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()

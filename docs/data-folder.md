@@ -86,7 +86,8 @@ Three more files lie beside the history `hoardling.db`:
 
 - `hoardling.db.key` holds the key, wrapped with your password. Without it nobody can open the
   history, not even with the password, so take it along whenever you copy the history.
-- `hoardling.db.lock` is empty. It keeps a second Hoardling away while the encryption changes.
+- `hoardling.db.lock` is empty. It keeps a second Hoardling away while the encryption changes or
+  a backup is restored. Restoring a backup makes it even if the history is not encrypted.
 - `hoardling.db.key.old-` and a time is a key file that was already there when encryption was
   turned on. It may belong to a history that was moved away.
 
@@ -106,6 +107,9 @@ are four exceptions:
 
 To restore a backup from an NTFS drive on another computer, make your account there its owner
 and give it full control first.
+
+A backup holds no text that you have deleted. So Hoardling makes none while clips you deleted can
+still be brought back with undo, or are still being cleared out of the history.
 
 A backup is first written into the data folder as `backup-copy` and copied from there, so that
 somebody who can change files in the backup folder never gets what is in it. The drive with the
@@ -151,6 +155,13 @@ sticks, keeps no owners, and on a network drive Hoardling cannot be sure of them
 write there can add a history of their own, and Hoardling may even propose it, as the newest one or
 as the one from before clips were lost. So choose a backup there only if you know its date and its
 number of clips.
+
+A backup is copied into the data folder and checked there before it takes the place of your
+history, which needs free space for that copy. The history from before is never deleted. It stays
+in the data folder as `hoardling.db.kept-` and a time, with its key file if it is encrypted. A
+backup that is not encrypted cannot take the place of an encrypted history. Files that begin with
+`hoardling.db.restore` are there while a backup is restored. If Hoardling was ended in the middle,
+the next start finishes the restore or deletes them.
 
 ## Files you export
 

@@ -1,5 +1,6 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Format, HotkeyTarget, Limits, Origin, Pin, Query, Rescue, Store,
+    Added, Capture, CleanUp, ClipId, Error, Format, HotkeyTarget, Incoming, Limits, Origin, Pin,
+    Query, Rescue, Store,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -493,6 +494,66 @@ fn begin_to_rescue(old: &Path, store: &mut Store, clips: u64) {
     let mut rescue = Rescue::open(old, store).unwrap();
     while rescue.copied < clips {
         assert!(rescue.step(store).unwrap());
+    }
+}
+
+// Copies 300 clips and does something else when 100 of them are there.
+fn rescue_around(new: &Path, old: &Path, between: impl FnOnce(&mut Store)) -> Store {
+    let mut store = open(old);
+    for i in 0..300 {
+        add(&mut store, &text(&format!("w{i}w"), i * 10));
+    }
+    drop(store);
+    let mut store = open(new);
+    let mut rescue = Rescue::open(old, &store).unwrap();
+    while rescue.copied < 100 {
+        assert!(rescue.step(&mut store).unwrap());
+    }
+    between(&mut store);
+    while rescue.step(&mut store).unwrap() {}
+    assert_eq!((rescue.copied, rescue.unreadable), (300, 0));
+    store
+}
+
+fn import_one(store: &mut Store, s: &str, at: i64) {
+    let one = Incoming {
+        capture: text(s, at),
+        group: Vec::new(),
+        keep: false,
+        title: None,
+        app_name: None,
+    };
+    let read = |each: &mut hoardling_core::Clips<'_>| {
+        each(Ok(one.clone()));
+        Ok::<_, ()>(())
+    };
+    assert_eq!(store.import(read, |_| true).unwrap().added, 1);
+}
+
+#[test]
+fn an_import_during_a_rescue_costs_no_clip() {
+    let (_dir, old, new) = two_histories();
+    let store = rescue_around(&new, &old, |store| import_one(store, "an old one", 5));
+    assert_eq!(previews(&store).len(), 301);
+}
+
+#[test]
+fn an_import_during_a_rescue_leaves_the_undo() {
+    let (_dir, old, new) = two_histories();
+    let mut store = rescue_around(&new, &old, |store| {
+        let lowest = store.recent(1000, None).unwrap().last().unwrap().id;
+        store.delete(&[lowest]).unwrap();
+        import_one(store, "between them", 2500);
+    });
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
+    store.end_undo().unwrap();
+    while store.purge_deleted(i64::MAX / 2).unwrap() {}
+    while store.compact(200).unwrap() == CleanUp::More {}
+    store.set_search_budget(Duration::from_secs(60));
+    for i in 0..300 {
+        let word = format!("w{i}w");
+        let found = store.search(&Query::parse(&word, 0, 0).unwrap(), 10);
+        assert_eq!(found.unwrap().len(), 1, "{word}");
     }
 }
 

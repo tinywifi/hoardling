@@ -263,8 +263,7 @@ pub fn screen(mut clip: Incoming, other_computers: bool) -> Result<Incoming, Ski
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Ditto,
-    /// Before the first clip is read, it has to pass what `BackupPlan::run` says about `check`, in that
-    /// order and with `Look::Whole`.
+    /// `hoardling_core::merge::open` checks its own copy of the file, so nobody has to do that before.
     History,
     Export,
 }
@@ -601,8 +600,8 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-// The reasons of the Ditto reader and of `screen`, in the order they are told.
-const REASONS: [(&str, &str); 9] = [
+// The reasons of the readers and of `screen`, in the order they are told.
+const REASONS: [(&str, &str); 12] = [
     ("it is too large", "too-large"),
     ("nothing is stored for it", "nothing"),
     ("it is empty", "empty"),
@@ -611,6 +610,9 @@ const REASONS: [(&str, &str); 9] = [
     ("the formatted text is damaged", "formatted"),
     ("the picture is damaged or of an unknown type", "picture"),
     ("the list of files is damaged", "files"),
+    ("it is damaged", "damaged"),
+    ("it is in too many groups inside each other", "too-deep"),
+    ("it was to be deleted soon", "soon"),
     (ON_ANOTHER_COMPUTER, "other-computer"),
 ];
 
@@ -838,6 +840,7 @@ mod tests {
             group: Vec::new(),
             keep: false,
             title: Some("secret title".into()),
+            app_name: None,
         }
     }
 
@@ -987,7 +990,8 @@ mod tests {
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert_eq!(
             lines[0],
-            "Added 2 clips. Merged 1 clip with one you already had."
+            "Added 2 clips. Merged 1 clip with one you already had, whose content and formatting stayed \
+             as they were."
         );
         assert_eq!(
             lines[1],
@@ -1018,6 +1022,9 @@ mod tests {
             "the formatted text is damaged",
             "the picture is damaged or of an unknown type",
             "the list of files is damaged",
+            "it is damaged",
+            "it is in too many groups inside each other",
+            "it was to be deleted soon",
         ] {
             let done = Import::Done {
                 added: 0,
