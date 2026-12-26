@@ -1508,8 +1508,14 @@ impl View {
         let is_private = |c: char| ('\u{e000}'..='\u{f8ff}').contains(&c);
         let is_text =
             !text.trim().is_empty() && !text.contains(|c| char::is_control(c) || is_private(c));
-        // Ctrl and Alt together write signs on many keyboards.
-        let is_chord = held.meta || held.control != held.alt;
+        // Option writes signs on a Mac, where Slint says Control for Cmd, and Meta for Control. On many
+        // other keyboards Ctrl and Alt together do.
+        let is_shortcut = if cfg!(target_os = "macos") {
+            held.control
+        } else {
+            held.control != held.alt
+        };
+        let is_chord = held.meta || is_shortcut;
         let searches = window.global::<Frame>().get_title().is_empty();
         let types = is_text && !is_chord && searches && self.shown() != Screen::Clips;
         if types {

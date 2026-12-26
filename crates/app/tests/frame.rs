@@ -319,6 +319,30 @@ fn letters_go_to_the_search_field_on_every_screen_that_has_one() {
     }
 }
 
+// On macOS Slint says Control for Cmd, and Meta for Control.
+#[test]
+fn keys_that_write_a_sign_search_and_a_shortcut_does_not() {
+    let mac = cfg!(target_os = "macos");
+    for (held, types) in [
+        (&[Key::Alt][..], mac),
+        (&[Key::Control, Key::Alt], !mac),
+        (&[Key::Meta, Key::Alt], false),
+        (&[Key::Control], false),
+        (&[Key::Meta], false),
+        (&[], true),
+    ] {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        assert!(!app.window().get_searching());
+        for key in held {
+            app.hold(*key);
+        }
+        app.press('@');
+        let typed = if types { "@" } else { "" };
+        assert_eq!(app.window().get_query(), typed, "{held:?}");
+    }
+}
+
 #[test]
 fn nothing_on_the_way_to_a_screen_or_back_reaches_the_clips() {
     let everything = |app: &App| {
