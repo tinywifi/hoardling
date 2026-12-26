@@ -1,4 +1,5 @@
 use crate::clipboard::Aim;
+use crate::groups_view::Groups;
 use crate::health::NotSaved;
 use crate::listing::{Head, Listing, Rest, Sought, Wanted, list};
 use crate::log;
@@ -7,7 +8,9 @@ use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
-use hoardling_core::{Added, Capture, CleanUp, ClipId, Error, Format, Kind, Limits, Source, Store};
+use hoardling_core::{
+    Added, Capture, CleanUp, ClipId, Error, Format, GroupId, Kind, Limits, Source, Store,
+};
 use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -36,6 +39,9 @@ pub const ENDED_EARLY: &str = "Hoardling ended while work on the history was sti
 /// or none when that one has to stay closed. A panic in it ends the released Hoardling at once, and so
 /// can the computer: at every moment it has to leave a history that opens at the next start.
 pub type Reopening = Box<dyn FnOnce() -> (Option<Store>, Call) + Send>;
+
+/// The work of `Job::Group`. It also says whether it has changed the history.
+pub type GroupWork = Box<dyn FnOnce(&mut Store, &mut Option<GroupId>) -> (Call, bool) + Send>;
 
 /// It gets `None` while the history is not open.
 pub type Look = Box<dyn FnOnce(Option<&Store>) -> Call + Send>;
@@ -84,6 +90,8 @@ pub enum Job {
     /// a second belongs into `Reopen` or into steps that send the next one. A panic in it ends the released
     /// Hoardling at once.
     With(Box<dyn FnOnce(&mut Store) -> Call + Send>),
+    /// `With` for the groups. It can also read and change the group that new copies go into.
+    Group(GroupWork),
     /// Work that only looks, for a page that wants to know something. Unlike `With` it does not count as a
     /// change: a page that asks again after each `Changed` would never come to rest.
     Read(Look),
@@ -193,6 +201,7 @@ fn spawn_with(
         pictures: Vec::new(),
         pace,
         settings: settings.clone(),
+        collects: None,
     };
     let (jobs, queue) = mpsc::channel();
     thread::Builder::new()
@@ -249,6 +258,8 @@ struct Worker<F> {
     pictures: Vec<WaitingPicture>,
     pace: Pace,
     settings: Settings,
+    /// New copies go into this group. It is kept by id, because two groups can have one path.
+    collects: Option<GroupId>,
 }
 
 struct WaitingPicture {
@@ -390,6 +401,7 @@ impl<F: Fn(Reply)> Worker<F> {
         self.unwanted.retain(|id| is_same(*id));
         self.returned.retain(|id| is_same(*id));
         self.store = Some(store);
+        self.find_collects();
         self.told_of_damage = false;
         // What stopped the clean-up of the one before does not have to stop this one.
         self.tidy = new_tidy(&self.pace, &self.settings);
@@ -403,6 +415,20 @@ impl<F: Fn(Reply)> Worker<F> {
             && mem::replace(&mut self.damaged, damaged) != damaged
         {
             (self.reply)(Reply::Damaged(damaged));
+        }
+    }
+
+    // The one that is held stays, if the setting still names it.
+    fn find_collects(&mut self) {
+        let Some(store) = &self.store else { return };
+        let path = &self.settings.active_group;
+        if path.is_empty() {
+            self.collects = None;
+        } else if let Ok(groups) = store.groups() {
+            let groups = Groups::new(groups, "");
+            if self.collects.is_none_or(|id| groups.path(id) != *path) {
+                self.collects = groups.find(path);
+            }
         }
     }
 
@@ -563,6 +589,20 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Then(call));
                 Ok(())
             }
+            Job::Group(work) => {
+                // A copy from before belongs to the group that was chosen then.
+                self.save();
+                let store = self.store.as_mut().ok_or_else(not_done)?;
+                let (call, changed) = work(store, &mut self.collects);
+                // A look must not plan a clean-up, which would report a change and cause the
+                // next look.
+                if changed {
+                    self.look_for_deleted();
+                    self.tidy.apply_limits(Instant::now() + self.pace.idle);
+                }
+                (self.reply)(Reply::Then(call));
+                Ok(())
+            }
             Job::Read(work) => {
                 if self.store.is_none() {
                     (self.reply)(Reply::Problem(not_done()));
@@ -577,7 +617,11 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 self.tidy
                     .limits_changed(settings.max_age_days.is_some(), Instant::now());
+                let collects_other = self.settings.active_group != settings.active_group;
                 self.settings = *settings;
+                if collects_other {
+                    self.find_collects();
+                }
                 Ok(())
             }
             // `run` has dealt with these.
@@ -739,7 +783,12 @@ impl<F: Fn(Reply)> Worker<F> {
                 });
             }
             (self.reply)(match added {
-                Ok(Added::New(_) | Added::Moved(_) | Added::Restored(_)) => {
+                Ok(Added::New(id) | Added::Moved(id) | Added::Restored(id)) => {
+                    if let Err(e) = collect(store, id, &mut self.collects) {
+                        let why =
+                            format!("The last copy was saved, but not put into its group: {e}");
+                        (self.reply)(Reply::Problem(why));
+                    }
                     for remark in next.remarks {
                         (self.reply)(Reply::Problem(remark));
                     }
@@ -806,7 +855,15 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         for next in &self.unsaved {
             let saved = match &mut self.store {
-                Some(store) => store.add(&next.clip).map(drop).map_err(text),
+                Some(store) => store
+                    .add(&next.clip)
+                    .and_then(|added| match added {
+                        Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
+                            collect(store, id, &mut self.collects)
+                        }
+                        Added::TooLarge => Ok(()),
+                    })
+                    .map_err(text),
                 None => Err(NOT_OPEN.into()),
             };
             if let Err(e) = saved {
@@ -909,6 +966,19 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 }
 
+// Into the group for new clips, also a clip that was there and came to the top again. A group
+// that another process removed stops the collecting, and the view tells of it.
+fn collect(store: &mut Store, id: ClipId, group: &mut Option<GroupId>) -> Result<(), Error> {
+    let Some(into) = *group else { return Ok(()) };
+    match store.set_group(&[id], Some(into)) {
+        Err(Error::Missing) => {
+            *group = None;
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 pub(crate) fn max_clip_bytes(settings: &Settings) -> u64 {
     u64::from(settings.max_clip_mb) << 20
 }
@@ -948,7 +1018,12 @@ fn is_missed(job: &Job) -> bool {
         Job::OrElse(job, _) => is_missed(job),
         job => matches!(
             job,
-            Job::Capture(..) | Job::Paste { .. } | Job::Delete(_) | Job::With(_) | Job::Reopen(_)
+            Job::Capture(..)
+                | Job::Paste { .. }
+                | Job::Delete(_)
+                | Job::With(_)
+                | Job::Group(_)
+                | Job::Reopen(_)
         ),
     }
 }
@@ -1668,5 +1743,82 @@ mod tests {
         assert!(matches!(next(), Reply::Picture(of, Some(_)) if of == id));
         jobs.send(picture(Weak::new())).unwrap();
         assert!(matches!(next(), Reply::Picture(of, None) if of == id));
+    }
+
+    fn group_named(path: &str) -> Settings {
+        Settings {
+            active_group: vec![path.into()],
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_look_at_the_groups_lets_the_history_rest() {
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let pace = after(Duration::from_millis(100));
+        let store = Store::in_memory().unwrap();
+        let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
+        let next = || replies.recv_timeout(Duration::from_secs(1));
+        // From the clean-up at the start.
+        assert!(matches!(next(), Ok(Reply::Changed)));
+        jobs.send(Job::Group(Box::new(|_, _| (Box::new(|_| {}), false))))
+            .unwrap();
+        assert!(matches!(next(), Ok(Reply::Then(_))));
+        assert!(next().is_err());
+    }
+
+    #[test]
+    fn a_group_that_is_gone_when_a_copy_comes_is_dropped() {
+        let mut store = Store::in_memory().unwrap();
+        let work = store.add_group(None, "Work").unwrap();
+        let (reply, next) = receiving();
+        let jobs = spawn_with(store, &group_named("Work"), Pace::default(), reply).unwrap();
+        with(&jobs, move |store| store.remove_group(work, false).unwrap());
+        jobs.send(copy("one")).unwrap();
+        let (tell, told) = mpsc::channel();
+        jobs.send(Job::Group(Box::new(move |_, collects| {
+            let _ = tell.send(*collects);
+            (Box::new(|_| {}), false)
+        })))
+        .unwrap();
+        let collects = told.recv_timeout(Duration::from_secs(20));
+        assert_eq!(collects, Ok(None));
+        drop(next);
+    }
+
+    #[test]
+    fn a_group_chosen_while_running_takes_the_next_copy() {
+        let mut store = Store::in_memory().unwrap();
+        let work = store.add_group(None, "Work").unwrap();
+        let (reply, next) = receiving();
+        let jobs = spawn_with(store, &Settings::default(), Pace::default(), reply).unwrap();
+        jobs.send(Job::Settings(Box::new(group_named("Work"))))
+            .unwrap();
+        jobs.send(copy("one")).unwrap();
+        let row = with(&jobs, |store| store.row(ClipId(1)).unwrap().unwrap());
+        assert_eq!(row.group, Some(work));
+        drop(next);
+    }
+
+    #[test]
+    fn a_copy_that_waits_is_saved_before_the_group_for_new_clips_changes() {
+        let (_dir, path, mut store) = store_with(&[]);
+        let work = store.add_group(None, "Work").unwrap();
+        let jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        jobs.send(copy("one")).unwrap();
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 0);
+        other.execute_batch("COMMIT").unwrap();
+        jobs.send(Job::Group(Box::new(move |_, collects| {
+            *collects = Some(work);
+            (Box::new(|_| {}), false)
+        })))
+        .unwrap();
+        let row = with(&jobs, |store| store.row(ClipId(1)).unwrap().unwrap());
+        assert_eq!(row.group, None);
     }
 }

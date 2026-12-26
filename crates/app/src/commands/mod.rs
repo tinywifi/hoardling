@@ -2,6 +2,7 @@
 //! command line.
 
 mod edit;
+mod groups;
 mod images;
 mod keys;
 mod status;
@@ -51,6 +52,7 @@ pub const LISTS: &[&[Command]] = &[
     edit::COMMANDS,
     images::COMMANDS,
     keys::COMMANDS,
+    groups::COMMANDS,
 ];
 
 pub fn find(id: &str) -> Option<&'static Command> {

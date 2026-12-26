@@ -132,6 +132,8 @@ export global Clips {
     in-out property <string> notice;
     // The rows are still being looked up, so an empty list means nothing yet.
     in-out property <bool> loading;
+    // Why an empty list without a search is empty, where "Nothing copied yet" would not be true.
+    in-out property <string> empty-text;
     // What the footer shows while there is no notice, the most important first. Without room for all
     // of them, the last ones are left out.
     in-out property <[KeyHint]> keys;
@@ -210,7 +212,7 @@ export global Clips {
     in-out property <bool> typing;
     in-out property <string> kept-news;
     // What stands in for the list while it is empty. A notice may say that the search itself is wrong.
-    out property <string> nothing: root.rows.length > 0 || root.loading ? "" : TextTools.typed.is-empty ? @tr("Nothing copied yet") : root.notice.is-empty ? @tr("No matches") : "";
+    out property <string> nothing: root.rows.length > 0 || root.loading ? "" : TextTools.typed.is-empty ? (!root.empty-text.is-empty ? root.empty-text : root.place == "all" ? @tr("Nothing copied yet") : @tr("No matches")) : root.notice.is-empty ? @tr("No matches") : "";
 
     in property <duration> interval: 500ms;
     // The clip under the pointer when the button went down.

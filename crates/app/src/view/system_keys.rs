@@ -338,7 +338,7 @@ impl View {
         match target {
             Some(Target::Command(id)) => self.run_from_anywhere(&id),
             Some(Target::Clip(id)) => self.run_for("paste", move |store| store.row(id)),
-            Some(group @ Target::Group(_)) => self.show_group(&self.title_of(&group)),
+            Some(group @ Target::Group(id)) => self.show_group(GroupId(id), &self.title_of(&group)),
             // The number of the window has been dealt with.
             Some(Target::Window) | None => {}
         }
@@ -399,15 +399,6 @@ impl View {
         let lang = self.lang();
         let command = hotkeys::command_name(id, &lang).unwrap_or_else(|| id.into());
         self.tell(&lang.say("keys.nothing-to-do", &[("command", &command)]));
-    }
-
-    // shortcut: groups with the same name are shown together, until the list can open on one group.
-    fn show_group(self: &Rc<Self>, name: &str) {
-        self.open();
-        // Its name is not known while the history is closed.
-        if !name.is_empty() {
-            self.search_clips(&format!("in:\"{name}\""));
-        }
     }
 
     /// A key that text fields edit with goes to the command that a person gave it to, as its recorder has

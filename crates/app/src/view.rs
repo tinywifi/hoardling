@@ -21,6 +21,7 @@ use crate::preview::{Content, Picture, Preview, Size};
 use crate::recording::Recording;
 use crate::rows::{Rows, Shows, Style, app_name, pixels, source_name, when};
 use crate::screens::commands::Choice;
+use crate::screens::groups;
 use crate::screens::status::{Held, Status, ended_early, recovery};
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
@@ -32,7 +33,7 @@ use crate::{
     Clips, Describe, Frame, KeyHint, MainWindow, PickRow, Place, PreviewData, PreviewFile,
     PreviewKind, Screen, Theme,
 };
-use hoardling_core::{ClipId, Format, Group, Kind, Row, Store};
+use hoardling_core::{ClipId, Format, Group, GroupId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, double_click_time, front, notice, session_end,
@@ -276,6 +277,7 @@ pub struct View {
     previewed: Cell<Option<(ClipId, i64, u64)>>,
     /// The ticket of the list that began the search.
     searched_at: Cell<u64>,
+    pub(crate) groups: groups::Shown,
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
@@ -404,6 +406,7 @@ impl View {
             slips: Cell::default(),
             anchor: Cell::default(),
             receiver: RefCell::default(),
+            groups: groups::Shown::default(),
             previewed: Cell::default(),
             searched_at: Cell::default(),
             ticket: Cell::default(),
@@ -461,12 +464,17 @@ impl View {
         if !loaded.settings.tray_icon {
             self.show_tray_icon(false);
         }
+        let collects = !loaded.settings.active_group.is_empty();
         drop(loaded);
         self.tell_recording();
         // It is there before the view, also if it has just been stopped.
         self.heard(health::Event::ListenerStarted);
         self.fill_keys();
         self.look_up_owners();
+        // Also says that the group is not there any more.
+        if collects {
+            groups::check(self);
+        }
         let change = self.platform.clipboard().number();
         self.heard(health::Event::Seen { change });
     }
@@ -1024,6 +1032,7 @@ impl View {
         window.set_query("".into());
         window.set_status("".into());
         forget_places(&window);
+        self.groups.close(&window, &self.lang());
         self.saying.stop();
         // It can name a rule, and that can be a password.
         window.set_notice("".into());
@@ -1226,6 +1235,7 @@ impl View {
         self.page.replace(open);
         let head = page.as_ref().map(|page| page.head(&self.lang()));
         let (title, hint) = match head {
+            // `label` sets it for the list.
             None => Default::default(),
             Some(Head::Title(title)) => (title, String::new()),
             Some(Head::Search(hint)) => (String::new(), hint),
@@ -1245,6 +1255,7 @@ impl View {
                 if window.get_query() != text {
                     window.invoke_write_query(text);
                 }
+                self.groups.label(&window, &self.lang());
                 self.refresh();
             }
         }
@@ -1360,6 +1371,10 @@ impl View {
     pub fn follow(self: &Rc<Self>, news: News) {
         let page = self.page();
         if page.is_none() && news == News::Clips {
+            // Only what is shown or written to can have gone.
+            if self.open_group().is_some() || self.groups.footer().is_some() {
+                groups::check(self);
+            }
             self.refresh();
         }
         if matches!(news, News::Clips | News::Hotkeys) {
@@ -2090,8 +2105,31 @@ impl View {
         let clips = window.global::<Clips>();
         if clips.get_place() != id {
             clips.set_place(id.into());
+            self.groups.label(&window, &self.lang());
             self.look_again();
         }
+    }
+
+    /// The one whose clips are listed.
+    pub(crate) fn open_group(&self) -> Option<GroupId> {
+        let window = self.window.borrow();
+        let place = window.as_ref()?.global::<Clips>().get_place();
+        match listing::Place::of(&place) {
+            listing::Place::Group(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Opens the window with all clips of this group.
+    pub(crate) fn show_group(self: &Rc<Self>, id: GroupId, name: &str) {
+        self.open();
+        let name = name.to_string();
+        self.once_left(move |view| {
+            if let Some(window) = view.window() {
+                view.groups.open(&window, Some(id), name);
+                view.search_clips("");
+            }
+        });
     }
 
     /// Whether the look that draws paper slips gets them.
@@ -2147,13 +2185,35 @@ impl View {
         }
         let searches = !window.get_query().is_empty();
         let look = window.global::<Theme>().get_look();
-        let hints = cues::hints(&picked, searches, look, &settings.keys, &lang);
+        let mut hints = cues::hints(&picked, searches, look, &settings.keys, &lang);
+        if let Some(says) = self.groups.footer() {
+            let mut all: Vec<_> = hints.iter().collect();
+            // Far in front, so that a narrow window does not leave it out.
+            let at = usize::from(all.first().is_some_and(|hint| hint.id == "paste-plain"));
+            all.insert(
+                at,
+                cues::translated("active-group", &says, &settings.keys, &lang),
+            );
+            hints = ModelRc::new(VecModel::from(all));
+        }
         // They are mostly the same for the next clip, and nothing has to be drawn then.
         if !window.get_keys().iter().eq(hints.iter()) {
             window.set_keys(hints);
         }
         let receiver = self.receiver.borrow();
         clips.set_primary(cues::primary(receiver.as_deref(), &settings.keys, &lang));
+    }
+
+    /// The list is for another group from now on, or for all clips again. It starts from its top.
+    pub(crate) fn shows_other_group(self: &Rc<Self>) {
+        let Some(window) = self.window() else { return };
+        self.search.set(Search::UnderWay);
+        self.clicked.set(false);
+        self.waiting.take();
+        if self.shown() == Screen::Clips && self.going.borrow().is_none() {
+            self.groups.label(&window, &self.lang());
+            self.refresh();
+        }
     }
 
     /// Shows the clips with another search than they had.
@@ -2348,6 +2408,9 @@ impl View {
         }
         clips.set_total(total);
         clips.set_kept(kept);
+        if self.page().is_none() {
+            self.groups.label(window, &lang);
+        }
 
         // The window says by itself that there are none.
         if !searched || !searches || found == 0 {
@@ -2557,6 +2620,7 @@ impl View {
             window.set_rows(ModelRc::default());
             window.set_preview(PreviewData::default());
             forget_places(&window);
+            self.groups.close(&window, &self.lang());
             window.set_loading(true);
         }
         // Rows of the old history among it are dropped by their number.

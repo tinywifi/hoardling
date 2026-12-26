@@ -2183,6 +2183,8 @@ next = "weiter"
 setting = "Einstellung öffnen"
 
 [say.groups]
+search-in = "In „{group}“ suchen"
+no-clips = "Keine Clips in dieser Gruppe"
 name = "Gruppen"
 find = "Gruppe suchen oder anlegen"
 find-only = "Gruppe suchen"

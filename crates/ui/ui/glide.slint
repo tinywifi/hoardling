@@ -360,7 +360,7 @@ component Body inherits Rectangle {
                 QuietLabel {
                     horizontal-alignment: center;
                     font-size: 15px * Theme.scale;
-                    text: Clips.nothing == @tr("No matches") ? @tr("Try a shorter search.") : @tr("Copy text or a picture to see it here.");
+                    text: Clips.nothing == @tr("Nothing copied yet") ? @tr("Copy text or a picture to see it here.") : TextTools.typed.is-empty ? "" : @tr("Try a shorter search.");
                 }
             }
         }

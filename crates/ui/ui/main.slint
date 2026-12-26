@@ -193,6 +193,8 @@ export component MainWindow inherits Window {
     in-out property <string> notice <=> Clips.notice;
     // The rows are still being looked up, so an empty list means nothing yet.
     in-out property <bool> loading <=> Clips.loading;
+    // Why an empty list without a search is empty, where "Nothing copied yet" would not be true.
+    in-out property <string> empty-text <=> Clips.empty-text;
     // What the footer shows while there is no notice, the most important first. Without room for all
     // of them, the last ones are left out.
     in-out property <[KeyHint]> keys <=> Clips.keys;
