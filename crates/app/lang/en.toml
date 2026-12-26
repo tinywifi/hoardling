@@ -891,6 +891,7 @@ keep = "Cancel"
 keep-text = "Opens nothing and writes no file."
 open = "Open in {program}"
 open-text = "Writes the text to a file that anyone with access to it can read, until you finish editing."
+not-saved = "The text you changed is not saved yet, and Hoardling keeps it only until it quits. Edit the clip again to save it."
 
 [say.compare]
 lines = "Lines of both clips"
@@ -904,6 +905,7 @@ place = "Change {number} of {count}"
 removed = "Removed: {text}"
 added = "Added: {text}"
 changed = "Changed: {old}. Now: {new}"
+cut = "{text}, shortened"
 
 [say.qr]
 code = "QR code"
@@ -925,6 +927,8 @@ too-many-lines = "These two texts have more than {most} lines together, which is
 rough = "The comparison took too long, so some equal lines may show as removed and added."
 no-code = "There is no text to show as a QR code."
 loses-formatting = "Saving keeps only the plain text, so this clip loses its formatting."
+empty = "An empty text is not saved, so this clip keeps the text it had."
+too-large = "A clip may have up to {most} MB, so this text is not saved yet. Shorten it, or raise “Maximum clip size”."
 
 [say.edit.found]
 one = "{count} found"
@@ -972,6 +976,12 @@ batch-file = "A batch file cannot edit clips. Choose the program itself in the s
 not-utf8 = "What you saved is not UTF-8 text, so the clip was not changed. Save it again as UTF-8. Your file is still here: {path}"
 not-png = "What you saved is not a PNG image, so the clip was not changed. Save it again as PNG. Your file is still here: {path}"
 too-large = "What you saved is larger than the maximum clip size, so the clip was not changed. Make it smaller and save it again. Your file is still here: {path}"
+not-stored = "What you saved could not be stored, so the clip was not changed. Save it again. Your file is still here: {path}"
+
+[say.external.left]
+one = "A file from editing in another program holds changes that the clip does not have, so it was not deleted. It is here: {files}"
+other = "{count} files from editing in another program hold changes that the clips do not have, so they were not deleted. They are here: {files}"
+
 
 [say.unlock]
 locked = "The history is locked. Type its password to open it."
