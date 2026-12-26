@@ -104,7 +104,7 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
         Screen::Settings => Rc::new(settings::Settings),
         Screen::Rules => Rc::new(rules::RulesPage::default()),
         Screen::Start | Screen::Look => Rc::new(crate::view::first::Setup::default()),
-        Screen::Keys => Rc::new(keys::Keys),
+        Screen::Keys => Rc::new(keys::Keys::default()),
         Screen::Scripts => Rc::new(scripts::Scripts),
         Screen::Editor => Rc::new(editor::NoClip),
         Screen::Compare => Rc::new(compare::ComparePage::default()),

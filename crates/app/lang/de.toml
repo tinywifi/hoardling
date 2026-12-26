@@ -1420,6 +1420,19 @@ empty = "Kein Befehl, Clip oder keine Gruppe passt."
 how = "Zum Übernehmen loslassen. Esc lässt alles, wie es ist."
 both-sides = "Ein Tastenkürzel wirkt mit der linken und der rechten Strg-, Alt-, Umschalt- und Windows-Taste, außer AltGr."
 both-sides-mac = "Ein Tastenkürzel wirkt mit der linken und der rechten Control-, Wahl-, Umschalt- und Befehlstaste."
+nothing-to-do = "Für „{command}“ gibt es gerade nichts zu tun."
+which-group = "Tastenkürzel für welche Gruppe?"
+not-saved = "Das Tastenkürzel konnte nicht gespeichert werden: {why}."
+
+[say.keys.key]
+change = "Tasten ändern"
+change-text = "Drücken Sie die neuen Tasten und lassen Sie los. Esc lässt die alten, wie sie sind."
+remove = "entfernen"
+remove-text = "Nimmt die Tasten weg. Der Befehl, der Clip oder die Gruppe selbst bleibt."
+standard = "Standardtaste"
+standard-text = "Kehrt zu den Tasten zurück, mit denen Hoardling kam."
+keep = "so lassen"
+keep-text = "Wählt keine neuen Tasten. Die Zeile behält, was sie hatte."
 
 [say.keys.name]
 ctrl = "Strg"

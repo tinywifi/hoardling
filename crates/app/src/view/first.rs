@@ -1,4 +1,5 @@
 //! First start holds a trial binding until Start. Look uses the same controls with live settings.
+use super::system_keys::Registry;
 use super::{View, WIN_V, WINDOW_KEY, dress};
 use crate::hotkeys;
 use crate::keys::Stroke;
@@ -23,15 +24,6 @@ const LOOKS: [Look; 6] = [
 ];
 const MODES: [Mode; 3] = [Mode::System, Mode::Light, Mode::Dark];
 const SUGGESTION: &str = "Alt+Shift+V";
-
-impl hotkeys::System for View {
-    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), hoardling_sys::Error> {
-        self.platform.set_hotkey(id, keys)
-    }
-    fn clear_hotkey(&self, id: u32) -> Result<(), hoardling_sys::Error> {
-        self.platform.clear_hotkey(id)
-    }
-}
 
 impl View {
     pub fn first_start(&self) {
@@ -133,7 +125,7 @@ impl Setup {
             })
         } else {
             hotkeys::Hotkeys::default()
-                .set(&**v, hotkeys::Target::Window, &chord)
+                .set(&Registry(&*v.platform), hotkeys::Target::Window, &chord)
                 .map(|_| ())
         };
         if let Err(e) = result {
@@ -186,6 +178,8 @@ impl Setup {
         self.trial.take();
         self.first.set(false);
         v.first.set(false);
+        // The system has these keys already, and now the table learns of them.
+        v.look_after_keys();
         v.go(Screen::Clips, "");
         v.later(|view| {
             if view.shown() == Screen::Clips

@@ -765,6 +765,19 @@ empty = "No command, clip or group matches."
 how = "Let go to take the keys. Esc leaves them as they are."
 both-sides = "A hotkey works with the left and the right Ctrl, Alt, Shift and Windows key alike, except AltGr."
 both-sides-mac = "A hotkey works with the left and the right Control, Option, Shift and Command key alike."
+nothing-to-do = "There is nothing for “{command}” to do right now."
+which-group = "Set a hotkey for which group?"
+not-saved = "The key could not be saved: {why}."
+
+[say.keys.key]
+change = "change the keys"
+change-text = "Press the new keys and let go. Esc leaves the old ones as they are."
+remove = "remove"
+remove-text = "Takes the keys away. The command, clip or group itself stays."
+standard = "standard key"
+standard-text = "Goes back to the keys that Hoardling came with."
+keep = "leave as it is"
+keep-text = "Chooses no new keys. The row keeps those that it had."
 
 [say.keys.name]
 ctrl = "Ctrl"

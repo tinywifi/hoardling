@@ -6,9 +6,7 @@ use crate::data_folder::told;
 use crate::direction::is_rtl;
 use crate::groups_view::{self, Groups, Pick, Target};
 use crate::hands;
-use crate::health::{
-    self, Action, Health, HotkeyFault, ListenerFault, NotSaved, OpenFolder, Problem, Unlogged,
-};
+use crate::health::{self, Action, Health, ListenerFault, NotSaved, OpenFolder, Problem};
 use crate::help;
 use crate::hotkeys::Press;
 use crate::instance::{Answer, wait_for_the_end};
@@ -28,7 +26,7 @@ use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
 use crate::shape;
-use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
+use crate::startup::{LoginEntry, check_login_entry};
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
     Clips, Describe, Frame, KeyHint, MainWindow, PickRow, Place, PreviewData, PreviewFile,
@@ -60,6 +58,9 @@ use system::System;
 
 mod images;
 mod system;
+
+mod system_keys;
+pub(crate) use system_keys::Owner;
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -295,10 +296,7 @@ pub struct View {
     /// What the status screen shows.
     pub health: RefCell<Health>,
     pub(crate) held: RefCell<Held>,
-    /// The hotkeys that are not there, for example because another program has them.
-    missing_keys: RefCell<Vec<u32>>,
-    /// What the person knows about them.
-    told_of_keys: RefCell<Vec<String>>,
+    system_keys: system_keys::SystemKeys,
     paused: Cell<bool>,
     /// What was said about the rule that cannot be used, if nothing but that rule keeps the recording
     /// from going on.
@@ -419,8 +417,7 @@ impl View {
             notice: RefCell::default(),
             health: RefCell::default(),
             held: RefCell::default(),
-            missing_keys: RefCell::default(),
-            told_of_keys: RefCell::default(),
+            system_keys: system_keys::SystemKeys::default(),
             paused: Cell::default(),
             broken_rule: RefCell::default(),
             resuming: Cell::default(),
@@ -461,13 +458,6 @@ impl View {
         } else {
             self.broken_rule.replace(rule_problem);
         }
-        let mut keys = Vec::new();
-        if !loaded.settings.hotkey.is_empty() {
-            keys.push(WINDOW_KEY);
-        }
-        if loaded.settings.win_v {
-            keys.push(WIN_V);
-        }
         if !loaded.settings.tray_icon {
             self.show_tray_icon(false);
         }
@@ -475,8 +465,8 @@ impl View {
         self.tell_recording();
         // It is there before the view, also if it has just been stopped.
         self.heard(health::Event::ListenerStarted);
-        self.missing_keys.replace(keys);
-        self.set_missing_keys();
+        self.fill_keys();
+        self.look_up_owners();
         let change = self.platform.clipboard().number();
         self.heard(health::Event::Seen { change });
     }
@@ -663,83 +653,11 @@ impl View {
         self.tell_recording();
     }
 
-    fn follow_keys(&self, old: &Settings, new: &Settings) {
-        let mut missing = self.missing_keys.take();
-        missing.retain(|id| *id != WIN_V || new.win_v);
-        if new.hotkey.is_empty() {
-            missing.retain(|id| *id != WINDOW_KEY);
-            if !old.hotkey.is_empty() {
-                let _ = self.platform.clear_hotkey(WINDOW_KEY);
-            }
-        } else if new.hotkey != old.hotkey && !missing.contains(&WINDOW_KEY) {
-            missing.push(WINDOW_KEY);
-        }
-        if new.win_v && !old.win_v {
-            missing.push(WIN_V);
-        }
-        self.missing_keys.replace(missing);
-        if old.win_v && !new.win_v {
-            let cleared = self.platform.clear_hotkey(WIN_V);
-            match self.platform.give_back_win_v().and(cleared) {
-                Ok(()) => self.tell(WIN_V_GIVEN_BACK),
-                Err(e) => self.tell(&win_v_failed(&e)),
-            }
-            self.heard(health::Event::WinVWaits(false));
-        }
-        self.look_after_keys();
-    }
-
-    /// Gives the sentences about those that are still missing.
-    fn set_missing_keys(&self) -> Vec<String> {
-        let mut refused = Vec::new();
-        self.missing_keys.borrow_mut().retain(|id| {
-            let (command, keys, set) = match *id {
-                WINDOW_KEY => {
-                    let keys = self.loaded.borrow().settings.hotkey.clone();
-                    let set = self.platform.set_hotkey(WINDOW_KEY, &keys);
-                    ("hotkey", keys, set)
-                }
-                _ => ("win-v", "Win+V".into(), self.take_win_v()),
-            };
-            let Err(why) = set else { return false };
-            refused.push(HotkeyFault {
-                command: command.into(),
-                keys: Unlogged(keys),
-                why: why.into(),
-            });
-            true
-        });
-        self.heard(health::Event::Hotkeys(refused));
-        let health = self.health.borrow();
-        let lang = self.lang.borrow();
-        let problems = health.status().hotkeys.iter();
-        problems
-            .map(|p| format!("{} {}", p.sentence(&lang), p.todo(&lang)))
-            .collect()
-    }
-
-    /// The program that had a hotkey may have ended since. Says nothing twice.
-    fn look_after_keys(&self) {
-        let problems = self.set_missing_keys();
-        let told = self.told_of_keys.replace(problems.clone());
-        for problem in problems.iter().filter(|p| !told.contains(p)) {
-            self.tell(problem);
-        }
-    }
-
     /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker did
     /// not see the time go by in which clips had to leave.
-    pub fn on_woke(&self) {
+    pub fn on_woke(self: &Rc<Self>) {
         self.send(Job::Purge);
-        let lost = self.platform.register_again();
-        let mut missing = self.missing_keys.borrow_mut();
-        for (id, _) in lost {
-            if !missing.contains(&id) {
-                missing.push(id);
-            }
-        }
-        drop(missing);
-        self.set_missing_keys();
+        self.register_keys_again();
         self.look_for_missed(|change| health::Event::Woke { change });
     }
 
@@ -828,9 +746,9 @@ impl View {
     /// Asks the system to tell which app is in front.
     pub fn watch_the_front(self: &Rc<Self>) {
         let view = Rc::downgrade(self);
-        let changed = move |_| {
+        let changed = move |app| {
             if let Some(view) = view.upgrade() {
-                (view.post)(Box::new(|view| view.on_front()));
+                (view.post)(Box::new(move |view| view.on_app_in_front(app)));
             }
         };
         match front::watch(Box::new(changed)) {
@@ -900,7 +818,7 @@ impl View {
                 self.go(Screen::Status, "");
             }
             Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
-            Event::Hotkey(_) => {}
+            Event::Hotkey(id) => self.on_hotkey(id),
             Event::TrayPause => self.switch_pause(),
             Event::TrayQuit => self.quit(),
         }
@@ -1440,13 +1358,15 @@ impl View {
 
     /// Tells the open screen what has changed.
     pub fn follow(self: &Rc<Self>, news: News) {
-        let Some(page) = self.page() else {
-            if news == News::Clips {
-                self.refresh();
-            }
-            return;
-        };
-        if let Some(window) = self.window() {
+        let page = self.page();
+        if page.is_none() && news == News::Clips {
+            self.refresh();
+        }
+        if matches!(news, News::Clips | News::Hotkeys) {
+            // After the list, which the person waits for.
+            self.look_up_owners();
+        }
+        if let Some((page, window)) = page.zip(self.window()) {
             page.follow(self, &window, news);
             self.show_keys(&window);
         }
@@ -1878,9 +1798,10 @@ impl View {
 
     /// A key goes down, and nothing in the window has heard of it. `true` when nothing may.
     pub fn on_press(self: &Rc<Self>, press: Press, repeat: bool) -> bool {
-        let recorded = self.record(Stroke::Down { press, repeat });
-        self.pressed.replace((!recorded).then(|| press.into()));
-        recorded
+        let taken =
+            self.record(Stroke::Down { press, repeat }) || self.run_given_key(press, repeat);
+        self.pressed.replace((!taken).then(|| press.into()));
+        taken
     }
 
     /// The window has got all that belongs to the press. What did not come to `on_key` by now, such as
@@ -1899,12 +1820,9 @@ impl View {
     }
 
     fn record_hotkey(self: &Rc<Self>, id: u32) -> bool {
-        let keys = match id {
-            WINDOW_KEY => self.loaded.borrow().settings.hotkey.clone(),
-            WIN_V => "Win+V".into(),
-            _ => return false,
-        };
-        Pressed::of_hotkey(&keys).is_some_and(|pressed| {
+        let keys = self.keys_of_hotkey(id);
+        let pressed = keys.and_then(|keys| Pressed::of_hotkey(&keys));
+        pressed.is_some_and(|pressed| {
             let press = pressed.press();
             let repeat = false;
             self.record(Stroke::Down { press, repeat }) | self.record(Stroke::Up(press.code))
@@ -2201,10 +2119,16 @@ impl View {
             "back"
         };
         let clear = help::entry("clear");
+        // It works there whatever key the command has.
+        let escape = readable("Escape");
+        if let Some(own) = hints.iter_mut().find(|hint| hint.key == escape) {
+            // A click on it does what the key does.
+            own.id = "clear".into();
+            return window.set_keys(ModelRc::new(VecModel::from(hints)));
+        }
         hints.push(KeyHint {
             id: "clear".into(),
-            // It works there whatever key the command has.
-            key: readable("Escape").into(),
+            key: escape.into(),
             action: self.lang().say(&format!("screens.{does}"), &[]).into(),
             label: clear.map_or("", |entry| entry.label).into(),
             description: clear.map_or("", |entry| entry.text).into(),
@@ -2611,6 +2535,7 @@ impl View {
     fn forget_clips(&self) {
         self.stop_reading();
         self.history_number.set(self.history_number.get() + 1);
+        self.forget_titles();
         let going = self.going.borrow().as_ref().map(|going| going.to);
         if going.unwrap_or(self.shown()) == Screen::Commands {
             // The command list or the question can be about such a clip. Nothing is chosen on the way.
