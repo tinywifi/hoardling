@@ -1254,6 +1254,33 @@ fn the_last_readable_copy_becomes_the_history_if_the_person_wants_that() {
 }
 
 #[test]
+fn only_a_finished_copy_is_offered() {
+    let (plain, encrypted_one) = (&sample().plain, &sample().encrypted);
+    let unfinished = &unfinished();
+    for (new, old, wanted) in [
+        (None, None, None),
+        (Some(unfinished), None, None),
+        (Some(encrypted_one), Some(encrypted_one), None),
+        (Some(unfinished), Some(plain), Some("clips.db.old")),
+        (Some(plain), Some(plain), Some("clips.db.new")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        for (name, bytes) in [("clips.db.new", new), ("clips.db.old", old)] {
+            if let Some(bytes) = bytes {
+                fs::write(dir.path().join(name), bytes).unwrap();
+            }
+        }
+        let before = files_in(dir.path());
+        let offered = lock::complete_copy(&path);
+        assert_eq!(offered, wanted.map(|name| dir.path().join(name)));
+        assert!(files_in(dir.path()) == before);
+        // The two agree.
+        assert_eq!(lock::use_readable_copy(&path).is_ok(), wanted.is_some());
+    }
+}
+
+#[test]
 fn a_copy_that_is_missing_unfinished_or_damaged_does_not_take_the_place_of_the_history() {
     let mut damaged = sample().plain.clone();
     let middle = damaged.len() / 2 / 4096 * 4096;

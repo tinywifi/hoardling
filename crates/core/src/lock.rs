@@ -559,6 +559,18 @@ pub fn use_readable_copy(db: &Path) -> Result<(), LockError> {
     Ok(fs::rename(copy, db)?)
 }
 
+/// The copy that `use_readable_copy` would take. `plain_copy` also names one that was never finished,
+/// because that has readable clips too. Renames nothing, and an error counts as none.
+///
+/// Only to be asked while the history is not open. `.old` can be a second name of it, and SQLite must
+/// never have one file open under two names.
+pub fn complete_copy(db: &Path) -> Option<PathBuf> {
+    [".new", ".old"]
+        .map(|suffix| beside(db, suffix))
+        .into_iter()
+        .find(|copy| is_complete(copy).unwrap_or(false))
+}
+
 /// A readable copy beside the encrypted history. A change that was cut short leaves one, and it stays
 /// until the history was opened with its key, because until then it can be the last one that anybody
 /// can read. After that it only stays if it cannot be deleted, for example because another program
