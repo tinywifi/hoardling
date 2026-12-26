@@ -1,12 +1,20 @@
 use super::volume;
 use crate::Error;
-use crate::autostart::{Entry, is_gone};
-use std::ffi::OsString;
+use crate::autostart::{Entry, is_gone, with_switch};
+use objc2::msg_send;
+use objc2::rc::autoreleasepool;
+use objc2::runtime::AnyClass;
+use objc2_foundation::{NSString, NSURL};
+use std::ffi::{CStr, OsString};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const LABEL: &str = "cc.tinywifi.hoardling";
+const SERVICE_MANAGEMENT: &CStr =
+    c"/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement";
+// SMAppServiceStatusRequiresApproval
+const REQUIRES_APPROVAL: isize = 2;
 
 pub fn set(on: bool) -> Result<(), Error> {
     let dir = agents_dir()?;
@@ -20,7 +28,27 @@ pub fn set(on: bool) -> Result<(), Error> {
 
 pub(crate) fn current() -> Result<Entry, Error> {
     let exe = std::env::current_exe().map_err(io_error)?;
-    entry(&agents_dir()?, &exe)
+    let dir = agents_dir()?;
+    let found = entry(&dir, &exe)?;
+    Ok(with_switch(found, || is_switched_off(&plist_path(&dir))))
+}
+
+// By the person, under "Allow in the Background" in the System Settings. `launchctl
+// print-disabled` does not know of that switch.
+fn is_switched_off(plist: &Path) -> bool {
+    // Loaded here, so that nothing of it is in memory before.
+    // SAFETY: a plain dlopen of a system framework by absolute path.
+    unsafe { libc::dlopen(SERVICE_MANAGEMENT.as_ptr(), libc::RTLD_LAZY) };
+    // Before macOS 13 there is neither the class nor the switch.
+    let (Some(service), Some(plist)) = (AnyClass::get(c"SMAppService"), plist.to_str()) else {
+        return false;
+    };
+    autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(plist));
+        // SAFETY: as old as the class, takes a file URL and gives an NSInteger.
+        let status: isize = unsafe { msg_send![service, statusForLegacyURL: &*url] };
+        status == REQUIRES_APPROVAL
+    })
 }
 
 fn entry(dir: &Path, exe: &Path) -> Result<Entry, Error> {
@@ -340,6 +368,26 @@ mod tests {
         assert_eq!(entry(&dir, &ours).unwrap(), Entry::Other);
         assert!(disable(&dir, &ours).is_err());
         let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn an_entry_that_nobody_has_switched_off_is_not_taken_for_one() {
+        let dir = temp_dir("autostart-switch").join("LaunchAgents");
+        assert!(!is_switched_off(&plist_path(&dir)));
+        enable(&dir, &std::env::current_exe().unwrap()).unwrap();
+        assert!(!is_switched_off(&plist_path(&dir)));
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Run it, move the switch of this program in the System Settings, and run it again.
+    #[test]
+    #[ignore = "leaves a login entry for this program behind"]
+    fn what_this_mac_says_of_the_entry() {
+        if current().unwrap() == Entry::Missing {
+            set(true).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+        println!("the login entry is {:?}", current().unwrap());
     }
 
     #[test]

@@ -141,7 +141,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Clips, "set-expiry", "Expire at a set time", "Removes this clip after the time you pick, even if it is kept, pinned or in a group. It cannot be undone afterwards."),
     command(Area::Clips, "wipe-after-paste", "Wipe after one paste", "Removes the clip from the history for good once Hoardling has pasted it. It stays on the system clipboard until something else is copied or the clipboard is cleared."),
     command(Area::Clips, "make-template", "Use as a template", "Fills in placeholders such as the date when you paste this clip, and pastes only its text. The stored clip stays as it is."),
-    command(Area::Clips, "restore-original", "Bring back the original", "Replaces cleaned text with the copy as it was, with all its formats."),
+    command(Area::Clips, "restore-original", "Bring back the original", "Replaces cleaned text with the copy as it was, with all its formats. If several copies became the same text, that is the last one."),
     command(Area::Clips, "save-image", "Save image as a file", "Writes the picture to a PNG file you choose."),
     command(Area::Clips, "open-folder", "Open the folder", "Shows a copied file in Explorer or Finder."),
     command(Area::Finding, "search", "Search", "Finds clips by their text and title. * stands for any text and ? for one character, and /pattern/ is a regular expression."),

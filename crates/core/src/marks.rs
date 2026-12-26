@@ -1,4 +1,5 @@
-use crate::search::{any_i, scan_regex, wildcard_pattern};
+use crate::search::{scan_regex, wildcard_pattern, words_pattern};
+use crate::seen::{Seen, one_space};
 use crate::{Match, Query, QueryError};
 use regex_automata::{Input, meta};
 use std::ops::Range;
@@ -26,18 +27,13 @@ pub struct Marks {
 }
 
 impl Marker {
-    /// Fails if the search is too long for a pattern, which begins somewhere
-    /// above a thousand letters. The index still finds clips with such a text.
     pub fn new(q: &Query) -> Result<Marker, QueryError> {
         let mut indexed = None;
         let re = match &q.matching {
             Match::All => None,
-            Match::Plain(text) if text.chars().count() < 3 || text.contains('\0') => {
-                Some(scan_regex(&any_i(&regex::escape(text)), false)?)
-            }
             Match::Plain(text) => {
-                indexed = Some(text.clone());
-                Some(scan_regex(&indexed_pattern(text, ""), false)?)
+                indexed = (text.chars().count() >= 3).then(|| text.clone());
+                Some(scan_regex(&words_pattern(text), true)?)
             }
             // A star takes as little as it can, and none at the start, or
             // the mark would go from one end of the clip to the other.
@@ -50,7 +46,8 @@ impl Marker {
         Ok(Marker { re, indexed })
     }
 
-    /// Looks through all of the text, also past the 256 KiB that a search reads.
+    /// Looks through all of the text, also past the 256 KiB that a search reads. For
+    /// copied files this is what [`file_path`](crate::file_path) makes of each line.
     /// Stops after `most` marks, the last of which may then be too short, or
     /// before a step that would probably not be done at `until`. Matches of
     /// nothing, as of `x*`, are left out.
@@ -61,10 +58,10 @@ impl Marker {
     pub fn marks(&self, text: &str, most: usize, until: Instant) -> Marks {
         let mut marks = Marks::default();
         let Some(re) = &self.re else { return marks };
-        let mut over_nuls = None;
+        let seen = Seen::new(text);
+        let text = &*seen.text;
         let mut at = 0;
         let mut to = 0;
-        let mut seen = 0;
         let mut began = Instant::now();
         while at < text.len() {
             if marks.ranges.len() >= most || began >= until {
@@ -74,11 +71,6 @@ impl Marker {
             if to <= at {
                 to = text.floor_char_boundary(at + FIRST_LOOK_BYTES);
             }
-            if over_nuls.is_none() {
-                over_nuls = self.over_nuls(&text[seen..to]);
-                seen = to;
-            }
-            let re = over_nuls.as_ref().unwrap_or(re);
             let found = re.find(Input::new(text).range(at..to));
             let now = Instant::now();
             let looked = now - began;
@@ -103,9 +95,10 @@ impl Marker {
                 at = text.ceil_char_boundary(m.end() + 1);
             } else {
                 at = m.end();
+                let place = seen.place(&m.range());
                 match marks.ranges.last_mut() {
-                    Some(last) if last.end == m.start() => last.end = m.end(),
-                    _ => marks.ranges.push(m.range()),
+                    Some(last) if last.end >= place.start => last.end = place.end,
+                    _ => marks.ranges.push(place),
                 }
             }
             if marks.cut_short {
@@ -115,32 +108,15 @@ impl Marker {
         marks
     }
 
-    // The index passes over every NUL in a text. Few texts have one, and a
-    // pattern that allows for it is slower.
-    fn over_nuls(&self, part: &str) -> Option<meta::Regex> {
-        let indexed = self.indexed.as_ref()?;
-        let has_nul = part.as_bytes().contains(&0);
-        has_nul.then(|| scan_regex(&indexed_pattern(indexed, r"\x00*"), false).ok())?
-    }
-
     // The regex knows more forms of some letters than the index does.
     fn is_in_index(&self, found: &str) -> bool {
         let Some(indexed) = &self.indexed else {
             return true;
         };
-        let letters = found.chars().filter(|c| *c != '\0');
-        let mut pairs = indexed.chars().zip(letters);
+        let found = one_space(found);
+        let mut pairs = indexed.chars().zip(found.chars());
         pairs.all(|(a, b)| a == b || !has_new_forms(a) && !has_new_forms(b))
     }
-}
-
-fn indexed_pattern(text: &str, between: &str) -> String {
-    let letter = |c| match c {
-        // SQLite reads the last two as the first.
-        '\u{fffd}'..='\u{ffff}' => r"[\x{fffd}-\x{ffff}]".to_string(),
-        c => regex::escape(&c.to_string()),
-    };
-    any_i(&text.chars().map(letter).collect::<Vec<_>>().join(between))
 }
 
 // One letter at least of every pair that is the same to the regex but not to the

@@ -102,6 +102,10 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   in two different windows. **Expected:** no clip is skipped or lost.
 - [ ] Paste and press Enter into a terminal with a text of several lines.
   **Expected:** nothing runs that you did not mean to run.
+- [ ] On macOS, paste and press Enter into a program that asks before it pastes several lines,
+  such as iTerm2. **Expected:** the question stays open, and Hoardling says that Enter was not
+  pressed. Then do the same with one line in the browser, the terminal, the editor and a chat
+  program. **Expected:** Enter is pressed in each of them.
 - [ ] Use "Type the clip" into a password field and into the remote console.
   **Expected:** the exact text. Escape stops it, and switching windows stops it.
 - [ ] Switch on a Japanese or Chinese input method and type a clip. **Expected:**
@@ -168,6 +172,9 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Turn on start at login and restart. **Expected:** Hoardling is in the tray
   and no window opens. Then switch it off in Task Manager under startup apps:
   Hoardling's settings say that Windows has switched it off.
+- [ ] On macOS 13 or later, turn on start at login. In the System Settings under General and
+  Login Items, switch Hoardling off in the list of what may run in the background, and start
+  Hoardling again. **Expected:** its settings say that the system has switched it off.
 - [ ] Turn Win+V on again, then uninstall with the box for deleting clips not
   ticked. **Expected:** the clips are still there and Win+V works for Windows.
 - [ ] Install again and uninstall with the box ticked. **Expected:** the clips

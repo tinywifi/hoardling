@@ -225,6 +225,19 @@ pub(crate) fn wait_for_copy(arrived: impl Fn() -> bool, pause: impl Fn(Duration)
     Copied::Nothing
 }
 
+/// Whether these keys may go to the window that is in front. Enter could answer a
+/// dialog that nobody has read, so it is only for the window that was remembered,
+/// and for none if one of the two is not known.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn may_get<W: PartialEq>(
+    keystrokes: &[Keystroke],
+    remembered: Option<&W>,
+    in_front: impl FnOnce() -> Option<W>,
+) -> bool {
+    let has_enter = keystrokes.iter().any(|stroke| stroke.key == Key::Enter);
+    !has_enter || remembered.is_some_and(|window| in_front().as_ref() == Some(window))
+}
+
 pub(crate) fn no_key_types(c: char) -> Error {
     Error::Keys(format!(
         "no key on this keyboard layout types \"{c}\" without Shift or AltGr; \
@@ -247,6 +260,28 @@ mod tests {
 
     fn complaint(text: &str) -> String {
         Keystroke::parse(text).expect_err(text).to_string()
+    }
+
+    #[test]
+    fn enter_is_only_for_the_window_that_was_remembered() {
+        let may = |texts: &[&str], remembered: Option<u8>, now| {
+            let keys: Vec<_> = texts.iter().map(|t| Keystroke::parse(t).unwrap()).collect();
+            may_get(&keys, remembered.as_ref(), || now)
+        };
+        assert!(may(&["Enter"], Some(1), Some(1)));
+        // A dialog, one that is not known, and a target whose window was not known.
+        for (remembered, now) in [(Some(1), Some(2)), (Some(1), None), (None, Some(1))] {
+            assert!(!may(&["Enter"], remembered, now));
+            assert!(!may(&["Cmd+V", "Shift+Enter"], remembered, now));
+            assert!(may(&["Cmd+V"], remembered, now));
+        }
+        assert!(!may(&["Enter"], None, None));
+    }
+
+    #[test]
+    fn nobody_is_asked_for_the_window_without_enter() {
+        let ask = || -> Option<u8> { panic!("asked") };
+        assert!(may_get(&[Keystroke::PASTE], Some(&1), ask));
     }
 
     #[test]

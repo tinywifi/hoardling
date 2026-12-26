@@ -52,7 +52,7 @@ impl Store {
         });
         self.conn
             .prepare_cached(&format!(
-                "SELECT id, seq FROM clips
+                "SELECT id, used_at FROM clips
                  WHERE {UNPROTECTED} AND (used_at < ?1 OR (?2 IS NOT NULL AND seq <=
                      (SELECT seq FROM clips WHERE {UNPROTECTED}
                       ORDER BY seq DESC LIMIT 1 OFFSET ?2)))
@@ -65,7 +65,8 @@ impl Store {
     }
 
     fn remove_over_limits(&self, doomed: &[Doomed]) -> Result<bool, Error> {
-        self.remove(doomed, &format!("seq = ?2 AND {UNPROTECTED}"))
+        // Its `seq` does not tell that it was used: on top a clip keeps it.
+        self.remove(doomed, &format!("used_at = ?2 AND {UNPROTECTED}"))
     }
 
     // Removes some of the clips whose time in `column` is over the limit, the
@@ -224,5 +225,20 @@ mod tests {
         // The same for a purge, when an undo came first.
         while store.remove(&[(5, 100)], "deleted_at < ?2").unwrap() {}
         assert!(store.row(ClipId(5)).unwrap().is_some());
+    }
+
+    // Such a clip keeps its place in the list.
+    #[test]
+    fn a_clip_on_top_that_was_used_after_it_was_picked_stays() {
+        let mut store = store_with(1);
+        let by_age = Expiry {
+            max_clips: None,
+            max_age_days: Some(1),
+        };
+        let doomed = store.doomed(&by_age, DAY_MS + 2).unwrap();
+        assert_eq!(doomed.len(), 1);
+        store.touch(ClipId(1), DAY_MS + 2).unwrap();
+        while store.remove_over_limits(&doomed).unwrap() {}
+        assert!(store.row(ClipId(1)).unwrap().is_some());
     }
 }

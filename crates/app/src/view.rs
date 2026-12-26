@@ -28,7 +28,7 @@ use crate::{
 use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
-    Blocked, Error, Event, Pasted, Platform, double_click_time, front, notice, session_end,
+    Blocked, Error, Event, Pasted, Platform, double_click_time, front, session_end,
     utc_offset_minutes, wake,
 };
 use slint::Model as _;
@@ -694,10 +694,11 @@ impl View {
     }
 
     /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
-    /// so, the icon in the tray has its mark, and the window tells the reason once it opens.
-    pub fn start_hidden(self: &Rc<Self>) {
-        let is_told = !self.is_paused()
-            || notice::show(&self.lang().say("screens.not-recording", &[])).is_ok();
+    /// so, the icon in the tray has its mark, and the window tells the reason once it opens. `show`
+    /// is `notice::show`, which a Mac allows on no thread but the main one.
+    pub fn start_hidden(self: &Rc<Self>, show: impl FnOnce(&str) -> Result<(), Error>) {
+        let is_told =
+            !self.is_paused() || show(&self.lang().say("screens.not-recording", &[])).is_ok();
         if !is_told {
             self.open();
         }
