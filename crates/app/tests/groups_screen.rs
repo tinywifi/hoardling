@@ -1201,8 +1201,14 @@ fn double_click_on_delete(language: &str, widths: &[f32], ids: &[i64]) {
         for &id in ids {
             fixture.go_to(id);
             let line = fixture.button(&line);
-            let end = area_of(&line).y + area_of(&line).height;
-            assert!(end < 408.0, "{id} at {width}: {end}");
+            let end = || area_of(&line).y + area_of(&line).height;
+            // The letters of Windows are higher, and below a long name a person has to scroll first.
+            if end() >= 408.0 {
+                fixture
+                    .screen()
+                    .invoke_run("scroll-page-down".into(), false);
+            }
+            assert!(end() < 408.0, "{id} at {width}: {}", end());
             let at = fixture.point_on(&line);
             wait(PAUSE);
             fixture.click_at(at);
