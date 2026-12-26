@@ -274,7 +274,6 @@ fn apply(view: &View, change: Change) {
 // The queue of notices (`notice_queue.rs`) joins here: it takes this sentence, ends it at
 // `done_at + UNDO_MS` and offers Undo until then.
 fn footer(view: &View, change: &Change, done: Option<u64>, done_at: i64) {
-    let lang = view.lang();
     let key = change
         .taken_back_by()
         .map_or_else(String::new, |id| readable(view.settings().keys.chord(id)));
