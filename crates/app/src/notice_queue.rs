@@ -116,8 +116,8 @@ impl Item {
         match self.notice.kind {
             Kind::Undo { until } => {
                 let left = until.duration_since(now).unwrap_or_default();
-                // More than it began with: the clock was set back, and the store refuses then.
-                left.is_zero() || left > until.duration_since(self.put).unwrap_or_default()
+                // As the store: a clock set back by more than the whole time ends it too.
+                left.is_zero() || left > 2 * until.duration_since(self.put).unwrap_or_default()
             }
             _ => self.left(system).is_some_and(|left| left.is_zero()),
         }
@@ -571,10 +571,11 @@ mod tests {
         assert_eq!(news.show(at(0) - secs(3600)).map(|s| s.more), Some(0));
         assert_eq!(news.wait(at(0) - secs(3599)), Some(secs(5)));
 
-        // The store refuses a step that is further back than this, too.
+        // The store takes a step this far back, and no further.
         let mut undone = queue([undo(600)]);
-        assert_eq!(shown(&mut undone, 0), Some(Cause::Deleted));
-        assert!(undone.show(at(0) - secs(1)).is_none());
+        assert!(undone.show(at(0) - secs(1)).is_some());
+        assert!(undone.show(at(0) - secs(600)).is_some());
+        assert!(undone.show(at(0) - secs(601)).is_none());
     }
 
     #[test]
