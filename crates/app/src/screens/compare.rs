@@ -67,7 +67,8 @@ impl Page for ComparePage {
                 }));
             });
         if let Err(e) = started {
-            screen.set_sentence(format!("Not compared: {e}.").into());
+            let said = format!("Not compared: {e}.");
+            screen.set_sentence(view.lang().english(&said).as_ref().into());
         }
     }
 

@@ -18,7 +18,7 @@ const UNCHECKED: &str = "not-checked-yet";
 /// The Finder and the Explorer leave these where they have been.
 const LEFT_BY_THE_SYSTEM: [&str; 3] = [".DS_Store", "desktop.ini", "Thumbs.db"];
 
-const CLOSED: &str = "The data folder, or a file in it, was open to other accounts of this computer until now. Hoardling has closed it. Look through your settings, scripts and programs, because someone may have changed them. Restart the computer once too, because a program that has a file open can still read it.";
+const CLOSED: &str = "The data folder, or a file in it, was open to other accounts of this computer until now. Hoardling has closed it. Look through your settings, because someone may have changed them. Restart the computer once too, because a program that has a file open can still read it.";
 const ELEVATED: &str = "Other accounts of this computer can open it, so Hoardling does not use it as administrator. Start Hoardling once without administrator rights. It then closes the folder, or says what to do.";
 const OPEN: &str =
     "Other accounts of this computer can read your clips and make Hoardling start programs";

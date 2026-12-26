@@ -563,8 +563,11 @@ export component InsetBody inherits Rectangle {
             font-weight: 600;
         }
         if TextTools.typed.is-empty: QuietLabel {
+            x: 0;
             y: Theme.row;
-            height: Theme.row;
+            width: parent.width;
+            height: 2 * Theme.row;
+            wrap: word-wrap;
             text: @tr("Copy text or a picture to see it here.");
             horizontal-alignment: center;
             font-size: Theme.body;

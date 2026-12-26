@@ -68,11 +68,9 @@ impl View {
             } else {
                 "system.icon-not-hidden"
             };
-            let reason = sentence(&e.to_string());
-            self.tell(
-                Cause::NotDone,
-                &self.lang().say(key, &[("reason", &reason)]),
-            );
+            let (lang, why) = (self.lang(), sentence(&e.to_string()));
+            let reason = lang.english(&why);
+            self.tell(Cause::NotDone, &lang.say(key, &[("reason", &reason)]));
         }
     }
 
@@ -262,12 +260,10 @@ impl View {
     }
 
     fn tell_not_downloaded(&self, newer: &Update, why: &str) {
-        let reason = sentence(why);
+        let (lang, why) = (self.lang(), sentence(why));
+        let reason = lang.english(&why);
         let values = [("version", &*newer.version), ("reason", &*reason)];
-        self.tell(
-            Cause::NotDone,
-            &self.lang().say("system.not-downloaded", &values),
-        );
+        self.tell(Cause::NotDone, &lang.say("system.not-downloaded", &values));
     }
 }
 
