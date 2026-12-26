@@ -93,6 +93,9 @@ export global TextTools {
     // Nothing is picked after it.
     callback removed(tool: string);
 
+    // The keys that work are others now.
+    callback footer-changed();
+
     // The text of the search field, which has the focus.
     in-out property <string> typed;
     // The screen says these four: the search field has the focus, a name is being written, the rows of
@@ -100,9 +103,13 @@ export global TextTools {
     in-out property <bool> active: true;
     in-out property <bool> naming;
     in-out property <int> page: 1;
-    // Something else stands under the pointer or the keys than a moment ago. The next click or Enter
-    // may still be meant for how it was before.
+    // Something else stands under the pointer or the keys than a moment ago. The next click or key may
+    // still be meant for how it was before.
     in-out property <bool> settling;
+    // Whoever has typed or gone through the list since then has seen it, so Enter works again. Clicks
+    // still wait, and so do the keys that take something away.
+    in-out property <bool> gone-on;
+    out property <bool> keys-wait: self.settling && !self.gone-on;
     // These go up when the list has to follow, and when that half second begins anew.
     out property <int> picks;
     out property <int> changes;
@@ -126,20 +133,20 @@ export global TextTools {
         let last = self.tools.length - 1;
         if Keys.alone(event) {
             if event.text == Key.UpArrow {
-                self.pick(max(self.current - 1, -1));
+                self.go-to(max(self.current - 1, -1));
             } else if event.text == Key.DownArrow {
-                self.pick(min(self.current + 1, last));
+                self.go-to(min(self.current + 1, last));
             } else if event.text == Key.PageUp {
-                self.pick(max(self.current - self.page, min(0, last)));
+                self.go-to(max(self.current - self.page, min(0, last)));
             } else if event.text == Key.PageDown {
-                self.pick(min(self.current + self.page, last));
+                self.go-to(min(self.current + self.page, last));
             } else if event.text == Key.Home && self.typed.is-empty {
-                self.pick(min(0, last));
+                self.go-to(min(0, last));
             } else if event.text == Key.End && self.typed.is-empty {
-                self.pick(last);
+                self.go-to(last);
             } else if event.text == Key.Return {
                 if !event.repeat {
-                    self.use();
+                    self.use(self.keys-wait);
                 }
             } else if event.text == Key.Backspace && self.typed.is-empty && self.steps > 0 {
                 if !event.repeat {
@@ -157,18 +164,23 @@ export global TextTools {
         if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
             if event.text == Key.Return {
                 if !event.repeat {
-                    self.add-step();
+                    self.add-step(self.keys-wait);
                 }
                 return true;
             }
             if event.text == "s" {
                 if !event.repeat {
-                    self.save-result();
+                    self.save-result(self.keys-wait);
                 }
                 return true;
             }
         }
         return false;
+    }
+
+    function go-to(index: int) {
+        self.gone-on = true;
+        self.pick(index);
     }
 
     public function pick(index: int) {
@@ -194,25 +206,26 @@ export global TextTools {
     // button still has to hear of a second click, to give the focus back.
     public function change() {
         self.settling = true;
+        self.gone-on = false;
         self.changes += 1;
     }
 
-    public function use() {
-        if self.usable && !self.settling {
+    public function use(waits: bool) {
+        if self.usable && !waits {
             self.change();
             self.pasted();
         }
     }
 
-    public function save-result() {
-        if self.usable && !self.settling {
+    public function save-result(waits: bool) {
+        if self.usable && !waits {
             self.change();
             self.saved();
         }
     }
 
-    public function add-step() {
-        if self.usable && self.tool && !self.settling {
+    public function add-step(waits: bool) {
+        if self.usable && self.tool && !waits {
             self.step-added();
             self.next();
         }
@@ -288,10 +301,12 @@ component Tool inherits Described {
                 // Where there is no room for all of them, the last one gives way.
                 min-width: self.last ? 0px : piece.preferred-width;
                 if part.found: Rectangle {
-                    height: 17px;
-                    border-radius: 2px;
+                    property <bool> underline: Theme.hc || (root.strong && Theme.underline-on-accent);
+                    y: self.underline ? (parent.height + piece.preferred-height) / 2 - 2px : (parent.height - self.height) / 2;
+                    height: self.underline ? 2px : 17px;
+                    border-radius: self.underline ? 0px : 2px;
                     // Away from the colour of the letters, light or dark.
-                    background: root.strong ? Theme.found-on-accent : root.chosen ? Theme.surface : Theme.marked;
+                    background: root.strong ? Theme.found-on-accent : Theme.hc ? Theme.found : root.chosen ? Theme.surface : Theme.marked;
                 }
 
                 piece := Text {
@@ -523,6 +538,10 @@ export component TextScreen inherits Rectangle {
     property <int> picks: TextTools.picks;
     property <int> changes: TextTools.changes;
 
+    // All that the keys in the footer hang on.
+    property <[bool]> keys: [TextTools.can-use, TextTools.tool, TextTools.own, TextTools.naming, TextTools.steps > 0, TextTools.typed.is-empty];
+    changed keys => { TextTools.footer-changed(); }
+
     init => { TextTools.active = self.active; }
     changed active => { TextTools.active = self.active; }
 
@@ -542,6 +561,8 @@ export component TextScreen inherits Rectangle {
         // One more Backspace than there are letters is not meant for a step.
         if root.typed.is-empty {
             TextTools.change();
+        } else {
+            TextTools.gone-on = true;
         }
     }
     changed picks => {
@@ -606,7 +627,7 @@ export component TextScreen inherits Rectangle {
                         TextTools.pick(index);
                         root.finished();
                     }
-                    used => { TextTools.use(); }
+                    used => { TextTools.use(TextTools.settling); }
 
                     accessible-role: list-item;
                     accessible-label: tool.help.label;
@@ -742,6 +763,7 @@ export component TextScreen inherits Rectangle {
                     help: TextTools.name;
                     hint: TextTools.name-hint;
                     refusal: TextTools.refusal;
+                    locked: !TextTools.ready;
                     changed written => { TextTools.naming = self.written; }
                     edited(name) => { return TextTools.named(name); }
                     accepted => {
@@ -786,7 +808,7 @@ export component TextScreen inherits Rectangle {
                     help: TextTools.add;
                     locked: !TextTools.usable || !TextTools.tool;
                     chosen => {
-                        TextTools.add-step();
+                        TextTools.add-step(TextTools.settling);
                         root.finished();
                     }
                 }
@@ -798,7 +820,7 @@ export component TextScreen inherits Rectangle {
                     help: TextTools.save;
                     locked: !TextTools.usable;
                     chosen => {
-                        TextTools.save-result();
+                        TextTools.save-result(TextTools.settling);
                         root.finished();
                     }
                 }
@@ -809,7 +831,7 @@ export component TextScreen inherits Rectangle {
                     primary: true;
                     locked: !TextTools.usable;
                     chosen => {
-                        TextTools.use();
+                        TextTools.use(TextTools.settling);
                         root.finished();
                     }
                 }

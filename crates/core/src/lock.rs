@@ -5,6 +5,8 @@
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
+use crate::before_update;
+use crate::store::Error;
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -311,26 +313,29 @@ fn set_blob(db: &Path, name: &str, blob: Option<&[u8]>, max: usize) -> Result<()
     let _alone = alone(db)?;
     let mut file = KeyFile::read(db)?;
     file.set(name, blob.map(hex));
-    file.write(db)
+    file.write_all(db, name)
 }
 
-/// Rewrites the key file only. The key itself stays, so whoever has an old copy of the key file
-/// and the old password can still open the history.
+/// Rewrites the key file, and those of the copies from before an update. The key itself stays, so
+/// whoever has an old copy of the key file from elsewhere, for example from a backup, and the old
+/// password can still open the history.
 ///
 /// After an error, the new password can already be the valid one, because the file is flushed once
-/// more after it took its place. `unlock` tells which one it is.
+/// more after it took its place. `unlock` tells which one it is. If that says the new one, all the
+/// others have it, too.
 pub fn change_password(db: &Path, key: &DbKey, password: &str) -> Result<(), LockError> {
     let _alone = alone(db)?;
     let mut file = KeyFile::read(db)?;
     file.confirm(key)?;
     file.set("password", Some(wrap(key, password)?));
-    file.write(db)
+    file.write_all(db, "password")
 }
 
 /// Needs a closed history and free space for a second one. If it fails, the old history is still
 /// there and the password was not set.
 ///
-/// The plain file is overwritten and deleted at the end. `plain_copy` tells if that worked.
+/// The plain file is overwritten and deleted at the end, and so is a readable copy from before an
+/// update. `plain_copy` tells if that worked.
 pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
     let _alone = alone(db)?;
     finish_or_undo(db)?;
@@ -369,11 +374,23 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
 
 /// A readable copy beside the encrypted history that could not be deleted, for example because
 /// another program has it open. To be asked after `encrypt`, after a `decrypt` that failed, and
-/// after every `clean_up` that does not say `Plain`, which has tried again to delete it.
+/// after every `clean_up` that does not say `Plain`, which has tried again to delete it. One from
+/// before an update goes only when the store has opened the history with its key.
+///
+/// It can also be a readable history that was set aside. That one goes only with
+/// `Store::delete_set_aside`.
+///
+/// Does not open the history itself, see `is_encrypted`, so that may be open.
 pub fn plain_copy(db: &Path) -> Option<PathBuf> {
+    // Without a key file the history was never encrypted, and its beginning is damaged.
+    let encrypted = KeyFile::read(db).is_ok();
+    // This leaves out a log that was found without its history, `*.left-*-wal`. It can be readable.
+    let mut asides = before_update::asides(db).unwrap_or_default();
+    asides.retain(|_| encrypted);
     [".old", ".new"]
         .map(|suffix| beside(db, suffix))
         .into_iter()
+        .chain(asides.into_iter().map(|aside| aside.path))
         .find(|copy| is_plain(copy).unwrap_or(true))
 }
 
@@ -392,6 +409,9 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
     step(5);
     // The new history is in place, so nothing from here on may count as a failure.
     let _ = finish_or_undo(db);
+    if to.is_some() {
+        let _ = open(db, to).map(|conn| delete_readable_copies(&conn));
+    }
     Ok(())
 }
 
@@ -490,6 +510,25 @@ fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
     discard(old, !plain)?;
     settle_folder(db);
     new_is_gone
+}
+
+/// Deletes the copies from before an update that are also from before the encryption. Only where a
+/// key has opened the history: without that its beginning may be damaged, and such a copy can be
+/// all that is left.
+pub(crate) fn delete_readable_copies(conn: &Connection) -> Result<(), Error> {
+    let mut copies = before_update::deletable(conn)?;
+    copies.retain(|copy| copy.made.is_none() || is_plain(&copy.path).unwrap_or(false));
+    let removed = copies.iter().map(|copy| {
+        discard(&copy.path, true)?;
+        let log = beside(&copy.path, "-wal");
+        if is_ordinary(&log) {
+            // As in `discard`.
+            let _ = overwrite(&log);
+        }
+        before_update::remove(&copy.path)
+    });
+    // One that is stuck does not keep the others.
+    Ok(removed.fold(Ok(()), io::Result::and)?)
 }
 
 fn discard(path: &Path, readable_is_secret: bool) -> io::Result<()> {
@@ -662,6 +701,27 @@ impl KeyFile {
         }
     }
 
+    // Also beside all of this history that was set aside or copied. They have the same key, so an
+    // old password that opens one of them opens the history of today. This comes last: after an
+    // error or a crash the old password counts, and nobody takes it for changed.
+    //
+    // They get only the line called `name`, which has changed. Another one can be damaged here
+    // and sound there, and be the last way in.
+    fn write_all(&self, db: &Path, name: &str) -> Result<(), LockError> {
+        let check = self.find("check");
+        for aside in before_update::asides(db)? {
+            match KeyFile::read(&aside.path) {
+                Ok(mut its) if check.is_some() && its.find("check") == check => {
+                    its.set(name, self.find(name).map(Into::into));
+                    its.write(&aside.path)?;
+                }
+                Err(LockError::Io(e)) => return Err(e.into()),
+                _ => {}
+            }
+        }
+        self.write(db)
+    }
+
     fn write(&self, db: &Path) -> Result<(), LockError> {
         let (new, key) = (beside(db, ".key-new"), beside(db, ".key"));
         let written = (|| {
@@ -809,7 +869,7 @@ fn settle(path: &Path) -> io::Result<()> {
 }
 
 // Windows cannot flush a folder. Flushing the file has to do there.
-fn settle_folder(file: &Path) {
+pub(crate) fn settle_folder(file: &Path) {
     #[cfg(unix)]
     if let Some(folder) = file.parent().and_then(|f| File::open(f).ok()) {
         let _ = folder.sync_all();
@@ -827,7 +887,7 @@ fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 // Never through a link that somebody has put there.
-fn create(path: &Path) -> io::Result<File> {
+pub(crate) fn create(path: &Path) -> io::Result<File> {
     private(OpenOptions::new().write(true).create_new(true)).open(path)
 }
 

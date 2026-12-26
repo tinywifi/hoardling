@@ -8,6 +8,7 @@ use hoardling::help;
 use hoardling::hotkeys::{Press, record_window};
 use hoardling::keys::Stroke;
 use hoardling::lang::Lang;
+use hoardling::notice_queue::Cause;
 use hoardling::screens::commands::{answer, fitting};
 use hoardling::screens::{Head, News, Page};
 use hoardling::settings::Settings;
@@ -321,6 +322,30 @@ fn letters_go_to_the_search_field_on_every_screen_that_has_one() {
     }
 }
 
+// On macOS Slint says Control for Cmd, and Meta for Control.
+#[test]
+fn keys_that_write_a_sign_search_and_a_shortcut_does_not() {
+    let mac = cfg!(target_os = "macos");
+    for (held, types) in [
+        (&[Key::Alt][..], mac),
+        (&[Key::Control, Key::Alt], !mac),
+        (&[Key::Meta, Key::Alt], false),
+        (&[Key::Control], false),
+        (&[Key::Meta], false),
+        (&[], true),
+    ] {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        assert!(!app.window().get_searching());
+        for key in held {
+            app.hold(*key);
+        }
+        app.press('@');
+        let typed = if types { "@" } else { "" };
+        assert_eq!(app.window().get_query(), typed, "{held:?}");
+    }
+}
+
 #[test]
 fn nothing_on_the_way_to_a_screen_or_back_reaches_the_clips() {
     let everything = |app: &App| {
@@ -531,8 +556,10 @@ fn a_clip_command_does_nothing_on_a_screen() {
         app.go(screen);
         pause();
         for id in ["delete", "paste-row:1", "paste", "paste-plain"] {
-            // In the command list Enter runs what is marked there.
-            if screen != Screen::Commands || !id.starts_with("paste") {
+            // In the command list Enter runs what is marked there, and in the list of the keys it opens
+            // the recorder.
+            let has_enter = matches!(screen, Screen::Commands | Screen::Keys);
+            if !has_enter || !id.starts_with("paste") {
                 app.view.run(id, false);
             }
         }
@@ -1459,15 +1486,21 @@ fn no_key_of_the_window_runs_while_one_is_recorded() {
 
     let window = app.window();
     let list = window.global::<KeyList>();
-    list.set_recording("window/delete".into());
-    for code in ["Escape", "Tab", "Enter", "KeyA", "ControlLeft"] {
+    list.invoke_record("window/delete".into());
+    for code in ["Tab", "Enter", "KeyA", "ControlLeft"] {
         assert!(app.view.on_press(plain(code), false), "{code}");
         assert!(app.view.on_release(code), "{code}");
     }
     app.view.on_event(HOTKEY);
     assert!(app.view.is_open());
 
-    list.set_recording("".into());
+    // Esc ends it, and does nothing else however long it is held.
+    for repeat in [false, true, true] {
+        assert!(app.view.on_press(plain("Escape"), repeat));
+        assert_eq!(list.get_recording(), "");
+    }
+    assert!(app.view.on_release("Escape"));
+    assert!(!app.view.on_press(plain("Escape"), false));
     assert!(!app.view.on_release("Escape"));
     app.view.on_event(HOTKEY);
     assert!(!app.view.is_open());
@@ -1553,6 +1586,39 @@ fn a_key_does_what_is_printed_on_it() {
 }
 
 #[test]
+fn a_key_given_to_a_command_goes_before_the_field() {
+    let mac = cfg!(target_os = "macos");
+    let chord = if mac { "Cmd+Z" } else { "Ctrl+Z" };
+    let mut settings = Settings::default();
+    settings.keys.bind("delete", Some(chord)).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    for (n, text) in ["one", "only"].into_iter().enumerate() {
+        app.copy(text);
+        app.until("the copy", |app| app.lines().len() == n + 1);
+    }
+    app.type_text("on");
+    app.until("the matches", |app| app.lines().len() == 2);
+    let press = Press {
+        typed: "z",
+        ctrl: !mac,
+        meta: mac,
+        ..plain("KeyZ")
+    };
+    for repeat in [false, true, true] {
+        assert!(app.view.on_press(press, repeat));
+    }
+    app.wait();
+    assert_eq!(app.lines().len(), 1);
+    assert_eq!(app.window().get_query(), "on");
+
+    // Nothing can be deleted there, so its field gets the key.
+    app.go(Screen::Keys);
+    pause();
+    assert!(!app.view.on_press(press, false));
+}
+
+#[test]
 fn a_held_key_repeats_only_moves() {
     let app = App::open_with(&["one", "two", "three"]);
     let repeat = |key: Key| {
@@ -1601,7 +1667,7 @@ fn a_click_on_the_way_back_does_what_escape_does() {
     for screen in SCREENS {
         app.go(screen);
         // There is room for it beside a sentence too, and in the smallest window.
-        app.view.tell("Something happened.");
+        app.view.tell(Cause::SettingsProblem, "Something happened.");
         app.resize(480, 260);
         click(way_back());
         app.arrived(Screen::Clips);

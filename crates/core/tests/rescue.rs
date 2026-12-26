@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Expiry, Format, HotkeyTarget, Origin, Pin, Query, Rescue, Store,
+    Added, Capture, ClipId, Error, Format, HotkeyTarget, Limits, Origin, Pin, Query, Rescue, Store,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -429,9 +429,9 @@ fn a_value_of_the_wrong_kind_is_left_out_and_the_clip_comes_back() {
 
     // The limits spare what could have been protected, and a clip is not old
     // because its time is lost.
-    let rule = Expiry {
-        max_clips: None,
+    let rule = Limits {
         max_age_days: Some(1),
+        ..Limits::default()
     };
     while store.expire(&rule, 86_400_000 + 100).unwrap() {}
     assert_eq!(
@@ -633,6 +633,29 @@ fn the_rest_of_an_older_history_is_not_forgotten_with_a_newer_one() {
     assert_eq!(Store::open(&path).unwrap().recovered_from, Some(first));
 }
 
+#[test]
+fn an_open_history_names_the_one_that_waits_behind_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    add(&mut open(&path), &text("only in the first", 1));
+    let first = Store::set_aside(&path).unwrap();
+    drop(Rescue::open(&first, &open(&path)).unwrap());
+    let second = Store::set_aside(&path).unwrap();
+    let mut store = open(&path);
+    let waits = |store: &Store| {
+        let kept = store.recovered_from().unwrap();
+        kept.map(|kept| kept.file_name().unwrap().to_owned())
+    };
+    let name = |kept: &Path| Some(kept.file_name().unwrap().to_owned());
+    assert_eq!(waits(&store), None);
+    drop(Rescue::open(&second, &store).unwrap());
+    assert_eq!(waits(&store), name(&second));
+    rescue_all(&second, &mut store);
+    assert_eq!(waits(&store), name(&first));
+    rescue_all(&first, &mut store);
+    assert_eq!(waits(&store), None);
+}
+
 // Its room on the disk would only be free after the program has ended.
 #[cfg(target_os = "linux")]
 #[test]
@@ -740,9 +763,10 @@ fn a_clip_whose_hotkey_is_taken_is_kept_instead() {
     assert_eq!(rescue_all(&old, &mut store), (7, 0));
 
     // The limit takes every clip that nothing protects.
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(0),
         max_age_days: None,
+        ..Limits::default()
     };
     while store.expire(&rule, 0).unwrap() {}
     drop(store);
@@ -938,7 +962,7 @@ fn only_the_files_of_a_history_set_aside_are_deleted() {
     let kept = kept.file_name().unwrap().to_str().unwrap().to_owned();
     let damaged = "clips.db.damaged-12".to_string();
     for aside in [&kept, &damaged] {
-        for ending in ["", "-wal", "-shm", "-journal", ".key"] {
+        for ending in ["", "-wal", "-shm", "-journal", ".key", ".key-new"] {
             fs::write(file(&format!("{aside}{ending}")), "x").unwrap();
         }
     }

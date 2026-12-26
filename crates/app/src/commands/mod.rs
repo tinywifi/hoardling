@@ -1,6 +1,14 @@
 //! The commands that work, whoever asks for them: a key, the command list, a click, a hotkey or the
 //! command line.
 
+mod edit;
+mod groups;
+mod images;
+mod keys;
+pub(crate) mod paste;
+mod settings;
+mod status;
+pub(crate) mod text;
 mod window;
 
 use crate::keymap::split;
@@ -29,6 +37,7 @@ impl Here {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Command {
     /// An id of help.rs, without what follows a colon.
     pub id: &'static str,
@@ -38,7 +47,17 @@ pub struct Command {
 }
 
 /// One line for each area.
-pub const LISTS: &[&[Command]] = &[window::COMMANDS];
+pub const LISTS: &[&[Command]] = &[
+    paste::COMMANDS,
+    window::COMMANDS,
+    settings::COMMANDS,
+    status::COMMANDS,
+    text::COMMANDS,
+    edit::COMMANDS,
+    images::COMMANDS,
+    keys::COMMANDS,
+    groups::COMMANDS,
+];
 
 pub fn find(id: &str) -> Option<&'static Command> {
     let (id, _) = split(id);

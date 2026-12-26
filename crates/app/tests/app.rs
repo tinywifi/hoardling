@@ -8,7 +8,9 @@ use hoardling::commands;
 use hoardling::health::{self, Action, NotSaved, Problem};
 use hoardling::instance::Answer;
 use hoardling::log;
+use hoardling::notice_queue::Cause;
 use hoardling::settings::{PatternRule, Settings, Theme};
+use hoardling::settings_view::Unsaved;
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view;
 use hoardling::worker::Job;
@@ -287,10 +289,10 @@ fn a_blocked_paste_says_why() {
         app.until("the window is back", |app| app.view.is_open());
         let notice = app.window().get_notice();
         assert!(notice.contains(word) && notice.ends_with('.'), "{notice}");
-        // Nothing is said twice.
+        // The time to read it does not run while the window is closed.
         app.view.close();
         app.view.open();
-        assert_eq!(app.window().get_notice(), "");
+        assert_eq!(app.window().get_notice(), notice);
         app.until("the rows", |app| app.lines() == ["one"]);
     }
 }
@@ -310,7 +312,7 @@ fn a_late_paste_does_not_go_into_the_next_window() {
     drop(held);
     app.until("a sentence", |app| !app.window().get_notice().is_empty());
     let notice = app.window().get_notice();
-    assert!(notice.contains("not pasted"), "{notice}");
+    assert!(notice.contains("Not pasted: another window"), "{notice}");
     // What the person has copied since stays on the clipboard.
     assert_eq!(app.fake.written(), []);
     assert!(!app.fake.calls().contains(&"paste"));
@@ -329,7 +331,7 @@ fn a_late_paste_leaves_the_window_closed() {
     assert!(!app.fake.calls().contains(&"paste"));
     app.view.open();
     let notice = app.window().get_notice();
-    assert!(notice.contains("not pasted"), "{notice}");
+    assert!(notice.contains("Not pasted: it took too long"), "{notice}");
 }
 
 #[test]
@@ -417,7 +419,7 @@ fn closing_frees_the_rows_and_later_the_window() {
         !app.window().get_preview().text.is_empty()
     });
     let window = app.window();
-    app.view.tell("Something.");
+    app.view.tell(Cause::SettingsProblem, "Something.");
     // What is still on its way must not bring anything back.
     app.copy("three");
     app.view.close();
@@ -449,7 +451,7 @@ fn a_window_that_opens_again_is_like_a_new_one() {
     app.type_text("t");
     app.until("the matches", |app| app.lines() == ["three", "two"]);
     app.press(Key::DownArrow);
-    app.view.tell("Something.");
+    app.view.tell(Cause::SettingsProblem, "Something.");
     app.view.close();
     // Not yet the time for it to go, and closing it again starts that time anew.
     i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(50));
@@ -457,7 +459,8 @@ fn a_window_that_opens_again_is_like_a_new_one() {
     let window = app.window();
     assert!(first.upgrade().unwrap().window().is_visible());
     assert_eq!(window.get_query(), "");
-    assert_eq!(window.get_notice(), "");
+    // What lasts is told again.
+    assert_eq!(window.get_notice(), "Something.");
     assert_eq!(window.get_selected(), 0);
     assert_eq!(window.get_rows().row_count(), 0);
     assert_eq!(window.get_keys().row_count(), 0);
@@ -605,6 +608,25 @@ fn keys_after_a_click_during_a_search_are_for_the_rows_that_are_there() {
 }
 
 #[test]
+fn a_click_during_a_search_keeps_its_clip_when_the_rows_come() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.type_text("apple");
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    app.select(2);
+    assert_eq!(app.selected_line(), "apple");
+    app.until("the rows", |app| app.lines().len() == 2);
+    app.wait();
+    assert_eq!(
+        (app.selected_line().as_str(), app.fake.written()),
+        ("apple", vec![])
+    );
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
 fn a_move_after_a_click_during_a_search_is_not_made_again_in_its_rows() {
     let app = App::open_with(&["apple", "apple pie", "pear"]);
     app.type_text("apple");
@@ -613,6 +635,25 @@ fn a_move_after_a_click_during_a_search_is_not_made_again_in_its_rows() {
     app.until("the rows", |app| app.lines().len() == 2);
     app.wait();
     assert_eq!(app.window().get_selected(), 0);
+}
+
+#[test]
+fn enter_right_after_escape_waits_for_all_clips() {
+    let paste = |click| {
+        let app = App::open_with(&["apple", "apple pie", "pear"]);
+        app.type_text("apple");
+        app.until("the rows", |app| app.lines().len() == 2);
+        if click {
+            app.select(1);
+        }
+        app.press(Key::Escape);
+        app.press(Key::Return);
+        app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+        assert_eq!(app.fake.written()[0], format("text/plain", "pear"));
+    };
+    // A thread has one app at most.
+    thread::spawn(move || paste(false)).join().unwrap();
+    paste(true);
 }
 
 #[test]
@@ -781,6 +822,7 @@ fn a_problem_does_not_forget_the_key_that_waits() {
     app.copy("apple");
     app.view.open();
     app.until("the rows", |app| app.lines() == ["apple"]);
+    app.catch_up();
     app.copy(&"a".repeat((1 << 20) + 1));
     let problem = app.calls.recv_timeout(PATIENCE).unwrap();
     app.type_text("apple");
@@ -817,15 +859,15 @@ fn unreadable_settings_pause_recording() {
     );
     app.copy("secret");
     app.view.open();
+    assert_eq!(app.window().get_notice(), UNREAD);
+    app.view.end_notice(Cause::UnreadSettings);
     let notice = app.window().get_notice();
     assert!(notice.contains("could not be read: "), "{notice}");
-    assert!(notice.ends_with(UNREAD), "{notice}");
     app.wait();
     assert_eq!(app.lines(), [""; 0]);
 }
 
-const UNREAD: &str =
-    "Nothing is recorded until you correct the file settings.toml and start Hoardling again.";
+const UNREAD: &str = "Nothing is recorded, because your settings could not be read. Correct the file settings.toml and start Hoardling again, or choose “Record anyway” on the status screen.";
 
 fn app_with_unread_settings() -> App {
     let dir = tempfile::tempdir().unwrap();
@@ -870,7 +912,6 @@ fn only_record_anyway_goes_on_without_the_settings_that_were_not_read() {
     ];
     let app = app_with_unread_settings();
     for (name, way) in ways {
-        app.window().set_notice("".into());
         way(&app);
         still_records_nothing(&app, name);
     }
@@ -922,6 +963,9 @@ fn a_start_with_the_computer_opens_no_window_even_if_nothing_is_recorded() {
     assert!(app.view.is_paused() && !app.view.is_open());
 
     app.view.on_event(Event::TrayOpen);
+    // Why nothing is recorded comes first, and what is wrong with the file waits behind it.
+    assert_eq!(app.window().get_notice(), UNREAD);
+    app.view.end_notice(Cause::UnreadSettings);
     let notice = app.window().get_notice();
     assert!(notice.starts_with("About the settings: "), "{notice}");
 }
@@ -1048,7 +1092,7 @@ fn a_pause_holds_once_it_is_answered_and_so_does_its_end() {
 
     let answer = app.obey(Command::Resume);
     assert!(waits(&answer));
-    app.calls.recv().unwrap()(&app.view);
+    app.calls.recv_timeout(PATIENCE).unwrap()(&app.view);
     // The pause ends a turn later.
     assert!(app.view.is_paused() && waits(&answer));
     app.until("its end", |_| answer.is_finished());
@@ -1117,10 +1161,9 @@ fn a_rule_that_cannot_be_used_pauses_recording() {
     app.view.open();
     let notice = |app: &App| app.window().get_notice();
     assert!(notice(&app).starts_with(why), "{}", notice(&app));
-    app.window().set_notice("".into());
 
     app.view.pause(false);
-    app.until("the reason", |app| !notice(app).is_empty());
+    app.wait();
     assert!(notice(&app).starts_with(why), "{}", notice(&app));
     assert_eq!(app.calls("come_forward"), ["pause"]);
     app.copy("secret");
@@ -1218,6 +1261,23 @@ fn changed_settings_count_at_once() {
 }
 
 #[test]
+fn a_new_rule_counts_for_a_copy_that_a_slow_read_finds_after_it() {
+    let app = App::open_with(&["one"]);
+    let held = app.fake.hold_reads();
+    app.copy("slow");
+    app.until("the slow read", |app| app.fake.reads() == 2);
+    app.view.change_settings(Settings {
+        skip_apps: vec!["Vault".into()],
+        ..Settings::default()
+    });
+    app.fake.copy(capture("secret"), vec![source("Vault")]);
+    app.view.on_event(Event::ClipboardChanged);
+    drop(held);
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
+}
+
+#[test]
 fn changed_settings_reach_the_history() {
     let app = App::open_with(&["apple", "pear"]);
     app.view.change_settings(Settings {
@@ -1307,6 +1367,66 @@ fn settings_that_cannot_be_saved_count_until_the_end() {
     app.view.open();
     let notice = app.window().get_notice();
     assert!(notice.contains("could not be saved"), "{notice}");
+}
+
+#[test]
+fn a_stricter_limit_that_cannot_be_saved_deletes_nothing() {
+    let app = App::open_with(&["one", "two", "three"]);
+    let file = app.dir.path().join("settings.toml");
+    fs::create_dir(&file).unwrap();
+    let old = Settings::default;
+    let few = Settings {
+        max_clips: Some(1),
+        ..old()
+    };
+    let young = Settings {
+        max_age_days: Some(1),
+        ..old()
+    };
+    let small = Settings {
+        max_history_mb: Some(1),
+        ..old()
+    };
+    let mut young_images = old();
+    young_images.kind_limits.image = Some(1);
+    let mut one_backup = old();
+    one_backup.scheduled_backup.keep = 1;
+    for stricter in [one_backup, young, small, young_images, few.clone()] {
+        assert!(!app.view.change_settings(stricter));
+        assert!(app.view.settings() == old());
+    }
+    let stay = "The settings could not be saved, so the old limits stay and no clips are deleted.";
+    let notice = app.window().get_notice();
+    assert!(
+        notice.starts_with(stay) && !notice.contains("quits"),
+        "{notice}"
+    );
+    app.view.send(Job::Expire);
+    app.wait();
+    assert_eq!(app.lines(), ["three", "two", "one"]);
+
+    // Something else in the same go counts until the end.
+    let both = Settings {
+        theme: Theme::Dark,
+        ..few.clone()
+    };
+    assert!(!app.view.change_settings(both));
+    let dark = Settings {
+        theme: Theme::Dark,
+        ..old()
+    };
+    assert!(app.view.settings() == dark);
+    let others = "The other changes are lost when Hoardling quits.";
+    let notice = app.window().get_notice();
+    assert!(notice.starts_with(&format!("{stay} {others}")), "{notice}");
+    let unsaved = app.view.unsaved();
+    assert!(unsaved.clips && unsaved.others && !unsaved.backups);
+
+    fs::remove_dir(&file).unwrap();
+    assert!(app.view.change_settings(few));
+    assert_eq!(app.view.unsaved(), Unsaved::default());
+    app.view.send(Job::Expire);
+    app.until("the clean-up", |app| app.lines() == ["three"]);
 }
 
 #[test]
@@ -1517,10 +1637,10 @@ fn a_hotkey_that_is_taken_is_tried_again() {
         app.view.close();
         notice
     };
-    let taken = "The hotkey for “Hotkey for the window” does not work: another program or hotkey already uses it. Choose other keys in the settings.";
+    let taken = "The hotkey for the window does not work: another program or hotkey already uses it. Choose other keys in the settings.";
     assert_eq!(notice(&app), taken);
-    // It has been said.
-    assert_eq!(notice(&app), "");
+    // It is still so.
+    assert_eq!(notice(&app), taken);
 
     app.fake.refuse_nothing();
     assert_eq!(notice(&app), "");
@@ -1538,6 +1658,12 @@ fn a_hotkey_that_is_taken_is_tried_again() {
     app.fake.refuse("set_hotkey");
     app.view.on_woke();
     assert_eq!(notice(&app), taken);
+
+    // It goes as soon as the key works again, also in an open window.
+    app.view.open();
+    app.fake.refuse_nothing();
+    app.view.on_woke();
+    assert_eq!(app.window().get_notice(), "");
 }
 
 /// With Win+V on, and this call failing from the start.
@@ -1555,7 +1681,7 @@ fn app_that_cannot(call: &'static str) -> App {
 fn win_v_that_cannot_be_had_is_told() {
     let app = app_that_cannot("take_win_v");
     app.view.open();
-    let why = "The hotkey for “Open with Win+V” does not work: the system did not accept it. Turn “Open with Win+V” off and on again in the settings, then sign in to Windows again.";
+    let why = "Win+V does not work: the system did not accept it. Turn “Open with Win+V” off and on again in the settings, then sign in to Windows again.";
     assert_eq!(app.window().get_notice(), why);
 }
 
@@ -1761,6 +1887,7 @@ fn problems_wait_for_the_window() {
         ..Settings::default()
     };
     let app = App::with(Store::in_memory().unwrap(), settings);
+    app.catch_up();
     app.copy(&"a".repeat((1 << 20) + 1));
     let call = app.calls.recv_timeout(PATIENCE).unwrap();
     call(&app.view);
@@ -1772,11 +1899,21 @@ fn problems_wait_for_the_window() {
 #[test]
 fn a_problem_that_comes_again_is_told_once() {
     let app = App::new();
-    for text in ["One.", "Two.", "One."] {
-        app.view.tell(text);
+    let told = [
+        (Cause::SettingsProblem, "One."),
+        (Cause::HistoryTrouble, "Two."),
+        (Cause::SettingsProblem, "One."),
+    ];
+    for (cause, text) in told {
+        app.view.tell(cause, text);
     }
     app.view.open();
-    assert_eq!(app.window().get_notice(), "One. Two.");
+    // A failed operation before news.
+    assert_eq!(app.window().get_notice(), "Two.");
+    app.view.end_notice(Cause::HistoryTrouble);
+    assert_eq!(app.window().get_notice(), "One.");
+    app.view.end_notice(Cause::SettingsProblem);
+    assert_eq!(app.window().get_notice(), "");
 }
 
 #[test]
@@ -1803,18 +1940,39 @@ fn the_preview_shows_when_the_clip_was_copied_again() {
 
 #[test]
 fn quitting_keeps_the_last_copy() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("hoardling.db");
-    let store = Store::open(&path).unwrap().store;
-    let app = App::with(store, Settings::default());
-    app.copy("last");
-    app.view.on_event(Event::TrayQuit);
-    // Both threads have ended when nobody can send any more.
-    while let Ok(call) = app.calls.recv_timeout(PATIENCE) {
-        call(&app.view);
+    let quit = |late, after_a_pause| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hoardling.db");
+        let store = Store::open(&path).unwrap().store;
+        let app = App::with(store, Settings::default());
+        app.copy("first");
+        app.until("the read", |app| app.fake.reads() == 1);
+        app.wait();
+        if after_a_pause {
+            for command in [Command::Pause, Command::Resume] {
+                assert_eq!(app.answer(command), Ok(Vec::new()));
+            }
+        }
+        app.fake.copy(capture("last"), vec![source("Mail")]);
+        let post = app.post.clone();
+        thread::spawn(move || {
+            thread::sleep(late);
+            let _ = post.send(Box::new(|view| view.on_event(Event::ClipboardChanged)));
+        });
+        app.view.on_event(Event::TrayQuit);
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        app.until("the last copy", |_| {
+            let last = "SELECT count(*) FROM clips WHERE preview = 'last'";
+            reader.query_row(last, [], |row| row.get(0)) == Ok(1)
+        });
+    };
+    // On a Mac the event can come that late. A thread has one app at most.
+    let late = Duration::from_millis(250);
+    for (late, after_a_pause) in [(Duration::ZERO, false), (late, false), (late, true)] {
+        thread::spawn(move || quit(late, after_a_pause))
+            .join()
+            .unwrap();
     }
-    let store = Store::open(&path).unwrap().store;
-    assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
 }
 
 #[test]

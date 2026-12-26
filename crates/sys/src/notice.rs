@@ -8,7 +8,7 @@ pub use crate::macos::notice::{show, sound};
 pub use crate::windows::notice::{show, sound};
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub use stand_in::{show, sound};
+pub use stand_in::{last, show, sound};
 
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) const SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(2);
@@ -30,10 +30,21 @@ pub(crate) mod layout {
 #[cfg(not(any(windows, target_os = "macos")))]
 mod stand_in {
     use crate::Error;
+    use std::cell::RefCell;
 
-    /// Does nothing in development builds.
-    pub fn show(_text: &str) -> Result<(), Error> {
+    thread_local! {
+        static LAST: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    /// Only remembers the text in development builds.
+    pub fn show(text: &str) -> Result<(), Error> {
+        LAST.replace(text.into());
         Ok(())
+    }
+
+    /// The last text that was shown on this thread, for tests.
+    pub fn last() -> String {
+        LAST.with_borrow(String::clone)
     }
 
     pub fn sound() {}

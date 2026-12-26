@@ -166,6 +166,7 @@ component Entry inherits Rectangle {
         font-size: line.font-size;
         font-weight: line.font-weight;
         cut: line.preferred-width > line.width;
+        on-accent: root.lit;
         ink: Theme.match;
         hit-ink: Theme.on-match;
         z: 1;
@@ -434,6 +435,8 @@ component Action inherits Press {
     height: self.visible ? max(Workbench.pitch, word.preferred-height + Theme.gap) : 0px;
     accessible-role: button;
     accessible-label: word.text + " " + key.text;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-action-default => { self.acts(); }
     acts => {
         if root.answer >= 0 { Clips.answered(root.answer); }
@@ -444,6 +447,8 @@ component Action inherits Press {
         background: Theme.enter-fill;
     }
     word := Label {
+        // As in `FoundLabel`.
+        changed accessible-label => { }
         x: Theme.rail;
         width: max(0px, key.x - self.x - Theme.gap);
         wrap: word-wrap;
@@ -655,8 +660,8 @@ export component WorkbenchPage inherits Rectangle {
                 leading: self.reading-size * 1.2;
                 ink: Theme.on-accent;
                 ground: Theme.accent;
-                hit: Theme.match;
-                hit-ink: Theme.on-match;
+                hit: Theme.underline-on-accent ? Theme.found-on-accent : Theme.match;
+                hit-ink: Theme.underline-on-accent ? Theme.accent : Theme.on-match;
                 data: root.several ? {} : Clips.preview;
             }
         }
@@ -664,44 +669,49 @@ export component WorkbenchPage inherits Rectangle {
             y: parent.height - root.tools;
             height: root.tools;
             background: Theme.dyed || Theme.hc || Theme.file.active ? Theme.accent : Theme.accent.darker(15%);
-            options := VerticalLayout {
-                y: 0;
-                width: parent.width;
-                height: self.preferred-height;
-                Action {
-                    visible: Clips.question || (!root.message && !root.short) || Clips.action < 0;
-                    item: Clips.question ? Clips.answers[0] : Clips.primary;
-                    answer: Clips.question ? 0 : -1;
-                    current: Clips.question ? Clips.answer == 0 :
-                        Clips.action < 0 && Clips.answer < 0 && Clips.keys-go-to != KeysGoTo.places;
-                }
-                for hint[i] in Clips.keys: Action {
-                    visible: !Clips.question && i < 3 && hint.id != "places" && hint.id != "commands"
-                        && hint.id != "actions" && hint.id != "clear"
-                        && ((!root.message && !root.short) || i == Clips.action);
-                    item: hint;
-                    current: i == Clips.action;
-                }
-                if root.message: Flickable {
-                    height: max((Clips.answers.length <= (Clips.question ? 1 : 0) ? 3 : 2) * root.unit,
-                        min(3 * root.unit, notice.preferred-height));
-                    content-height: max(self.height, notice.preferred-height);
-                    notice := Label {
-                        y: 0;
-                        x: Theme.rail;
-                        width: parent.width - self.x - Theme.gap;
-                        height: max(parent.height, self.preferred-height);
-                        wrap: word-wrap;
-                        text: Clips.notice;
-                        color: Theme.on-accent;
-                        accessible-live-region: polite;
+            TouchArea {
+                changed has-hover => { Clips.notice-pointed = root.message && self.has-hover; }
+                options := VerticalLayout {
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    Action {
+                        visible: Clips.question || (!root.message && !root.short) || Clips.action < 0;
+                        item: Clips.question ? Clips.answers[0] : Clips.primary;
+                        answer: Clips.question ? 0 : -1;
+                        current: Clips.question ? Clips.answer == 0 :
+                            Clips.action < 0 && Clips.answer < 0 && Clips.keys-go-to != KeysGoTo.places;
                     }
-                }
-                for hint[i] in Clips.answers: Action {
-                    visible: root.message && (!Clips.question || i > 0);
-                    item: hint;
-                    answer: i;
-                    current: Clips.answer == i;
+                    for hint[i] in Clips.keys: Action {
+                        visible: !Clips.question && i < 3 && hint.id != "places" && hint.id != "commands"
+                            && hint.id != "actions" && hint.id != "clear"
+                            && ((!root.message && !root.short) || i == Clips.action);
+                        item: hint;
+                        current: i == Clips.action;
+                    }
+                    if root.message: Flickable {
+                        height: max((Clips.answers.length <= (Clips.question ? 1 : 0) ? 3 : 2) * root.unit,
+                            min(3 * root.unit, notice.preferred-height));
+                        content-height: max(self.height, notice.preferred-height);
+                        notice := Label {
+                            // As in `FoundLabel`.
+                            changed accessible-label => { }
+                            y: 0;
+                            x: Theme.rail;
+                            width: parent.width - self.x - Theme.gap;
+                            height: max(parent.height, self.preferred-height);
+                            wrap: word-wrap;
+                            text: Clips.notice;
+                            color: Theme.on-accent;
+                            accessible-live-region: polite;
+                        }
+                    }
+                    for hint[i] in Clips.answers: Action {
+                        visible: root.message && (!Clips.question || i > 0);
+                        item: hint;
+                        answer: i;
+                        current: Clips.answer == i;
+                    }
                 }
             }
             Shortcut {

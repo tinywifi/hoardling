@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use changes::ChangeRows;
@@ -65,9 +66,21 @@ slint::slint! {
 }
 
 // The rows of the comparison, as the comparison screen makes them.
-#[path = "clip_screens/changes.rs"]
 #[allow(dead_code)]
-mod changes;
+mod changes {
+    use std::sync::Arc;
+
+    use hoardling::direction::is_rtl;
+    use hoardling::edit_view::{Row, Rows, folded_sentence};
+    use hoardling::lang::Lang;
+    use hoardling_core::compare::{Change, compare};
+    use slint::{Model, ModelTracker, StyledText};
+    use unicode_segmentation::UnicodeSegmentation;
+
+    use super::{ChangeKind, ChangeLine, ChangeRow};
+
+    include!("../src/screens/changes_desk.rs");
+}
 
 // What the feature task copies from here on: how the global is filled and what each callback does.
 
@@ -449,7 +462,8 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
                             if cut_short(&rows) {
                                 says.push(app.say("scripts.long-line"));
                             }
-                            let rows = ChangeRows::new(rows, Lang::new(&app.language, &[]));
+                            let rows =
+                                ChangeRows::new(rows, Arc::new(Lang::new(&app.language, &[])));
                             says.extend(rows.note());
                             lines = Some(rows);
                         }

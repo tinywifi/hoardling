@@ -1,15 +1,27 @@
-// The app is built without an edition of the Slint language, and so are its parts here. Slint warns
-// about that with a deprecated constant.
+// The groups screen in the app itself: the real window, worker and store.
 #![allow(deprecated)]
 
-use std::cell::{Ref, RefCell};
-use std::collections::HashSet;
+mod desk;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use desk::{App, HOTKEY, capture};
+use hoardling::commands::Here;
+use hoardling::groups_view::Command;
 use hoardling::help;
-use hoardling::lang::Lang;
+use hoardling::keymap::readable;
+use hoardling::screens::News;
+use hoardling::screens::groups::Groups as Page;
+use hoardling::settings::Settings;
+use hoardling::worker::Job;
+use hoardling::{Describe, Frame, GroupStep, Groups, MainWindow, PickRow, Screen, Theme};
+use hoardling_core::{Added, ClipId, GroupId, Store};
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
 };
@@ -17,317 +29,17 @@ use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
-    ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, PhysicalSize, PlatformError,
-    Rgb8Pixel, SharedString, VecModel,
+    ComponentHandle, LogicalPosition, LogicalSize, Model, PhysicalSize, PlatformError, Rgb8Pixel,
+    SharedString,
 };
 
-slint::slint! {
-    import { Theme } from "../../ui/ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
-    import { QuietLabel } from "../../ui/ui/parts.slint";
-    import { Hit, PickRow } from "../../ui/ui/commands.slint";
-    import { GroupAction, Groups, GroupsScreen, GroupStep } from "../../ui/ui/groups.slint";
+const BETWEEN: &str = " \u{203a} ";
 
-    export { Describe, GroupAction, Groups, GroupStep, Help, Hit, PickRow, Theme }
-
-    export struct KeyHint {
-        key: string,
-        action: string,
-    }
-
-    component Magnifier inherits Rectangle {
-        property <length> stroke: floor(1.1px / 1phx) * 1phx;
-        width: 12px;
-        height: 12px;
-
-        Rectangle {
-            x: 0;
-            y: 0;
-            width: 9px;
-            height: 9px;
-            border-radius: self.width / 2;
-            border-width: root.stroke;
-            border-color: Theme.quiet;
-        }
-
-        for step in ceil(4px / 1phx): Rectangle {
-            x: 7.5px + step * 1phx;
-            y: self.x;
-            width: root.stroke;
-            height: root.stroke;
-            background: Theme.quiet;
-        }
-    }
-
-    // As much of the window as the screen needs around it, with the sizes of main.slint.
-    export component Frame inherits Window {
-        in property <bool> open;
-        in-out property <string> query <=> input.text;
-        in property <string> hint;
-        in property <string> count;
-        in property <[KeyHint]> keys;
-        out property <bool> searching: input.has-focus;
-        callback search(query: string);
-        callback escaped();
-
-        pure function command(key: string) -> string {
-            return key == Key.UpArrow ? "up" : key == Key.DownArrow ? "down" : key == Key.PageUp ? "page-up" : key == Key.PageDown ? "page-down" : key == Key.Home ? "first" : key == Key.End ? "last" : key == Key.Return ? "paste" : key == Key.Delete ? "delete" : key == Key.F2 ? "rename-group" : key == Key.F7 ? "scroll-up" : key == Key.F8 ? "scroll-down" : "";
-        }
-
-        title: "Hoardling";
-        preferred-width: 720px;
-        preferred-height: 440px;
-        min-width: 480px;
-        min-height: 260px;
-        no-frame: true;
-        background: Theme.surface;
-        default-font-size: Theme.body;
-        forward-focus: input;
-
-        Descriptions {
-            FocusScope {
-                focus-on-click: false;
-                focus-on-tab-navigation: false;
-                key-pressed(event) => {
-                    if event.text == Key.Escape {
-                        root.escaped();
-                        return accept;
-                    }
-                    return reject;
-                }
-
-                VerticalLayout {
-                    Rectangle {
-                        height: 48px;
-
-                        Magnifier { x: Theme.edge - 10px - self.width; }
-
-                        count := QuietLabel {
-                            x: parent.width - self.width - 2 * Theme.gap;
-                            width: self.preferred-width;
-                            text: root.count;
-                        }
-
-                        hint := QuietLabel {
-                            x: Theme.edge;
-                            text: root.hint;
-                            font-size: 15px;
-                            visible: root.query.is-empty;
-                            accessible-role: none;
-                        }
-
-                        input := TextInput {
-                            x: hint.visible ? Theme.edge - 4px : Theme.edge;
-                            width: count.x - 2 * Theme.gap - self.x;
-                            color: Theme.text;
-                            font-size: 15px;
-                            text-cursor-width: 2px;
-                            vertical-alignment: center;
-                            accessible-label: root.hint;
-                            edited => { root.search(self.text); }
-                            key-pressed(event) => {
-                                let command = root.command(event.text);
-                                return !command.is-empty && Groups.run(command, event.repeat) ? accept : reject;
-                            }
-                        }
-
-                        // A click into the field leaves a name or a question first.
-                        if Groups.step != GroupStep.pick: TouchArea {
-                            x: input.x;
-                            width: input.width;
-                            mouse-cursor: text;
-                            clicked => { Groups.left(); }
-                        }
-                    }
-
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.line;
-                    }
-
-                    Rectangle {
-                        vertical-stretch: 1;
-
-                        if root.open: GroupsScreen {
-                            search => { input.focus(); }
-                            init => { self.open(); }
-                        }
-                    }
-
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.line;
-                    }
-
-                    Rectangle {
-                        height: 32px;
-
-                        HorizontalLayout {
-                            x: Theme.edge;
-                            width: self.preferred-width;
-                            spacing: 2 * Theme.gap;
-
-                            for shown in root.keys: HorizontalLayout {
-                                spacing: 5px;
-
-                                QuietLabel {
-                                    text: shown.key;
-                                    color: Theme.text;
-                                }
-
-                                QuietLabel { text: shown.action; }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            border-width: 1px;
-            border-color: Theme.mark;
-        }
-    }
+fn isolated(name: &str) -> String {
+    format!("\u{2068}{name}\u{2069}")
 }
 
-/// The sentences of `groups_view::TEXTS` that stand on this screen, in English and German.
-const TEXTS: &[(&str, &str, &str)] = &[
-    ("title-open", "Open a group", "Eine Gruppe öffnen"),
-    (
-        "title-new-parent",
-        "Where should the new group go?",
-        "Wohin soll die neue Gruppe?",
-    ),
-    (
-        "title-rename",
-        "Rename which group?",
-        "Welche Gruppe umbenennen?",
-    ),
-    (
-        "title-move",
-        "Move which group?",
-        "Welche Gruppe verschieben?",
-    ),
-    ("title-move-into", "Move “{}” into", "„{}“ verschieben nach"),
-    (
-        "title-delete",
-        "Delete which group?",
-        "Welche Gruppe löschen?",
-    ),
-    (
-        "title-delete-ask",
-        "Delete group “{}”",
-        "Gruppe „{}“ löschen",
-    ),
-    (
-        "title-move-clips.one",
-        "Move {} clip to a group",
-        "{} Clip in eine Gruppe verschieben",
-    ),
-    (
-        "title-move-clips.other",
-        "Move {} clips to a group",
-        "{} Clips in eine Gruppe verschieben",
-    ),
-    (
-        "title-active",
-        "Which group should new clips go into?",
-        "In welche Gruppe sollen neue Clips kommen?",
-    ),
-    (
-        "title-name",
-        "Name of the new group",
-        "Name der neuen Gruppe",
-    ),
-    ("title-new-name", "New name for “{}”", "Neuer Name für „{}“"),
-    ("all-clips", "All clips", "Alle Clips"),
-    ("top", "Top level", "Oberste Ebene"),
-    ("none", "No group", "Keine Gruppe"),
-    ("new", "New group “{}”", "Neue Gruppe „{}“"),
-    ("no-name", "(no name)", "(ohne Namen)"),
-    (
-        "none-yet",
-        "There is no group yet. Make a group first.",
-        "Es gibt noch keine Gruppe. Legen Sie zuerst eine an.",
-    ),
-    (
-        "nowhere",
-        "There is nowhere to move “{}” to. Make a new group, or rename the one with the same name.",
-        "„{}“ lässt sich nirgendwohin verschieben. Legen Sie eine neue Gruppe an oder benennen Sie die gleichnamige um.",
-    ),
-    (
-        "gone",
-        "That group is not there any more. Choose another one.",
-        "Diese Gruppe gibt es nicht mehr. Wählen Sie eine andere.",
-    ),
-    (
-        "name-empty",
-        "A group needs a name. Type one.",
-        "Eine Gruppe braucht einen Namen. Geben Sie einen ein.",
-    ),
-    (
-        "name-long",
-        "That name is too long. Use at most {} characters.",
-        "Dieser Name ist zu lang. Verwenden Sie höchstens {} Zeichen.",
-    ),
-    (
-        "name-taken",
-        "There is already a group called “{}” in that place. Choose another name.",
-        "An dieser Stelle gibt es schon eine Gruppe „{}“. Wählen Sie einen anderen Namen.",
-    ),
-    (
-        "delete-ask",
-        "Delete the group “{}”?",
-        "Die Gruppe „{}“ löschen?",
-    ),
-    (
-        "delete-clips.one",
-        "It holds {} clip.",
-        "Sie enthält {} Clip.",
-    ),
-    (
-        "delete-clips.other",
-        "It holds {} clips.",
-        "Sie enthält {} Clips.",
-    ),
-    (
-        "delete-inside.one",
-        "The group inside it is deleted too.",
-        "Ihre Untergruppe wird mitgelöscht.",
-    ),
-    (
-        "delete-inside.other",
-        "The {} groups inside it are deleted too.",
-        "Ihre {} Untergruppen werden mitgelöscht.",
-    ),
-    (
-        "delete-keep.one",
-        "It is marked Keep, and the group is gone for good.",
-        "Er wird als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht.",
-    ),
-    (
-        "delete-keep.other",
-        "They are marked Keep, and the group is gone for good.",
-        "Sie werden als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht.",
-    ),
-    (
-        "delete-keep-inside.one",
-        "It is marked Keep, and the groups are gone for good.",
-        "Er wird als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht.",
-    ),
-    (
-        "delete-keep-inside.other",
-        "They are marked Keep, and the groups are gone for good.",
-        "Sie werden als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht.",
-    ),
-    (
-        "delete-all",
-        "You can undo all of it for 10 minutes or until Hoardling quits.",
-        "Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen.",
-    ),
-];
-
-/// A row of `Store::groups`: every group stands right before those inside it.
+/// A group to start with. The store gives it this id.
 #[derive(Clone)]
 struct Group {
     id: i64,
@@ -363,7 +75,7 @@ fn some_groups() -> Vec<Group> {
     ]
 }
 
-/// `groups_view::Pick`. Of the clips only their number counts here.
+/// The command that the screen is opened with.
 #[derive(Clone, Copy, PartialEq)]
 enum Pick {
     Open,
@@ -372,1010 +84,63 @@ enum Pick {
     MoveWhich,
     MoveInto(i64),
     Delete,
-    MoveClips(u64),
+    MoveClips(u32),
     Active,
 }
 
-/// `groups_view::Target`.
-#[derive(Clone, Default, PartialEq)]
-enum Target {
-    #[default]
-    Nowhere,
-    Group(i64),
-    New(String),
-}
-
-/// `groups_view::Named`.
-#[derive(Clone, Copy, PartialEq)]
-enum Named {
-    New(Option<i64>),
-    Rename(i64),
-}
-
-/// `groups_view::Step`. The last two sentences of a question are for its two answers.
-enum Step {
-    Pick(Pick),
-    Name(Named),
-    Ask(i64, Vec<String>),
-    Do(Change),
-}
-
-/// `groups_view::Change`. What does not change the groups is only written down.
-enum Change {
-    Add(Option<i64>, String),
-    Rename(i64, String),
-    Move(i64, Option<i64>),
-    Delete(i64, bool),
-    Other(String),
-}
-
-/// `groups_view::Choice`, with what the screen needs besides.
-#[derive(Clone, Default)]
-struct Choice {
-    target: Target,
-    /// The name that is shown, or a sentence.
-    label: String,
-    /// The path of the group around it.
-    around: String,
-    depth: usize,
-    inside: u64,
-    /// The parts of the name that were typed, counted in characters as in `palette::Hit`.
-    marks: Vec<Range<usize>>,
-    clips: u64,
-    open: bool,
-    collects: bool,
-}
-
-struct Node {
-    id: i64,
-    parent: Option<i64>,
-    raw: String,
-    /// The names that are shown, from the top down, with that of the group itself at the end.
-    line: Vec<String>,
-    /// The same without numbers and in small letters.
-    parts: Vec<String>,
-    /// Where the groups inside it end.
-    end: usize,
-    /// With those of the groups inside it.
-    clips: u64,
-}
-
-const BETWEEN: &str = " \u{203a} ";
-const MAX_NAME: usize = 100;
-/// A title has no room for more letters of a path than this.
-const MAX_SHOWN: usize = 60;
-
-/// Keeps a name in one piece between others that run the other way.
-fn isolated(name: &str) -> String {
-    format!("\u{2068}{name}\u{2069}")
-}
-
-fn path(line: &[String]) -> String {
-    let names: Vec<_> = line.iter().map(|name| isolated(name)).collect();
-    names.join(BETWEEN)
-}
-
-/// For a title or a question: the group itself, and of those around it the nearest ones.
-fn short_path(line: &[String]) -> String {
-    let (name, around) = line.split_last().unwrap();
-    let mut shown = short_name(name);
-    let mut length = name.chars().count();
-    for name in around.iter().rev() {
-        length += BETWEEN.chars().count() + name.chars().count();
-        if length > MAX_SHOWN {
-            return format!("\u{2026}{BETWEEN}{shown}");
-        }
-        shown = format!("{}{BETWEEN}{shown}", isolated(name));
-    }
-    shown
-}
-
-/// Two names often differ only at the end, so the middle is what goes.
-fn short_name(name: &str) -> String {
-    let letters: Vec<char> = name.chars().collect();
-    if letters.len() <= MAX_SHOWN {
-        return isolated(name);
-    }
-    let half = MAX_SHOWN / 2;
-    let start: String = letters[..half].iter().collect();
-    let end: String = letters[letters.len() - half..].iter().collect();
-    isolated(&format!("{}\u{2026}{}", start.trim_end(), end.trim_start()))
-}
-
-/// `groups_view::one_line`.
-fn one_line(text: &str) -> String {
-    let words = text.split(|c: char| c.is_whitespace() || c.is_control());
-    words
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn starts_a_word(name: &str, at: usize) -> bool {
-    !name[..at].ends_with(char::is_alphanumeric)
-}
-
-/// `groups_view::rank`: how well the worst placed word fits, 0 being best.
-fn rank(parts: &[String], whole: &str, words: &[&str]) -> Option<u8> {
-    let (name, around) = parts.split_last()?;
-    if name == whole {
-        return Some(0);
-    }
-    words.iter().try_fold(1, |worst: u8, word| {
-        let mut found = name.match_indices(word);
-        let rank = if name.starts_with(word) {
-            1
-        } else if found.any(|(at, _)| starts_a_word(name, at)) {
-            2
-        } else if name.contains(word) {
-            3
-        } else if around.iter().any(|part| part.contains(word)) {
-            4
-        } else {
-            return None;
-        };
-        Some(worst.max(rank))
-    })
-}
-
-/// Where the typed words are in a name. The letters of the tests are as long in small as in large.
-fn marks(name: &str, words: &[&str]) -> Vec<Range<usize>> {
-    let small = name.to_lowercase();
-    let mut marks: Vec<Range<usize>> = words
-        .iter()
-        .filter_map(|word| {
-            let mut found = small.match_indices(word).map(|(at, _)| at);
-            let word_start = found.clone().find(|at| starts_a_word(&small, *at));
-            let from = small[..word_start.or(found.next())?].chars().count();
-            Some(from..from + word.chars().count())
-        })
-        .collect();
-    marks.sort_by_key(|mark| mark.start);
-    marks.dedup_by(|next, mark| {
-        let same = next.start <= mark.end;
-        mark.end = if same {
-            mark.end.max(next.end)
-        } else {
-            mark.end
-        };
-        same
-    });
-    marks
-}
-
-/// The letters of a name that were typed, as the screen takes them.
-fn hits(label: &str, marks: &[Range<usize>]) -> ModelRc<Hit> {
-    let part =
-        |from: usize, to: usize| label.chars().skip(from).take(to - from).collect::<String>();
-    let hits = marks.iter().map(|mark| Hit {
-        upto: part(0, mark.end).into(),
-        text: part(mark.start, mark.end).into(),
-    });
-    model(hits.collect())
-}
-
-/// How `direction::is_rtl` of the window finds out, for the scripts used here.
-fn is_rtl(text: &str) -> bool {
-    let first = text.chars().find(|c| c.is_alphabetic());
-    first.is_some_and(|c| ('\u{590}'..='\u{8ff}').contains(&c))
-}
-
-/// `groups_view::Groups`.
-struct Tree {
-    nodes: Vec<Node>,
-}
-
-impl Tree {
-    fn new(groups: &[Group], no_name: &str) -> Tree {
-        let mut nodes: Vec<Node> = Vec::new();
-        let mut shown = HashSet::new();
-        for (at, group) in groups.iter().enumerate() {
-            let around = nodes.iter().find(|node| Some(node.id) == group.parent);
-            let (mut line, mut parts) = around
-                .map(|node| (node.line.clone(), node.parts.clone()))
-                .unwrap_or_default();
-            let mut name = one_line(&group.name);
-            if name.is_empty() {
-                name = no_name.into();
-            }
-            parts.push(name.to_lowercase());
-            line.push(name.clone());
-            let mut number = 1;
-            while !shown.insert(line.join(BETWEEN)) {
-                number += 1;
-                line.pop();
-                line.push(format!("{name} ({number})"));
-            }
-            nodes.push(Node {
-                id: group.id,
-                parent: group.parent,
-                raw: group.name.clone(),
-                line,
-                parts,
-                end: at + 1,
-                clips: group.clips,
-            });
-        }
-        // Backwards, so that a group is complete before it is added to the one around it.
-        for at in (0..nodes.len()).rev() {
-            let (parent, end, clips) = (nodes[at].parent, nodes[at].end, nodes[at].clips);
-            if let Some(around) = nodes.iter_mut().find(|node| Some(node.id) == parent) {
-                around.end = around.end.max(end);
-                around.clips += clips;
-            }
-        }
-        Tree { nodes }
-    }
-
-    fn at(&self, id: i64) -> Option<usize> {
-        self.nodes.iter().position(|node| node.id == id)
-    }
-
-    fn node(&self, id: i64) -> Option<&Node> {
-        self.at(id).map(|at| &self.nodes[at])
-    }
-
-    fn inside(&self, id: i64) -> usize {
-        self.at(id).map_or(0, |at| self.nodes[at].end - at - 1)
-    }
-
-    fn taken(&self, parent: Option<i64>, name: &str, but: Option<i64>) -> bool {
-        let same = |node: &&Node| node.parts.last().unwrap() == name && Some(node.id) != but;
-        self.nodes.iter().any(|n| n.parent == parent && same(&n))
-    }
-
-    fn may_move(&self, id: i64, parent: Option<i64>) -> bool {
-        let Some(at) = self.at(id) else {
-            return false;
-        };
-        let node = &self.nodes[at];
-        let into_itself = parent
-            .and_then(|id| self.at(id))
-            .is_some_and(|parent| (at..node.end).contains(&parent));
-        let name = node.parts.last().unwrap();
-        node.parent != parent && !into_itself && !self.taken(parent, name, Some(id))
-    }
-}
-
-/// What the app holds while the screen is open, with the methods of `groups_view::Groups`.
 struct State {
-    lang: Lang,
-    groups: Vec<Group>,
     pick: Pick,
-    /// What the name that is asked for is for.
-    then: Named,
-    /// The group and the question that was shown for it.
-    asked: (i64, Vec<String>),
-    typed: String,
+    groups: Vec<Group>,
+    /// Shown alone in the list of clips.
     open: Option<i64>,
     collects: Option<i64>,
-    /// The group to start from.
-    start: Option<i64>,
-    rows: Rc<VecModel<PickRow>>,
-    actions: Rc<VecModel<GroupAction>>,
-    calls: Vec<String>,
-    /// What the store was asked and has not answered yet. Without it the store answers at once.
-    jobs: Option<Vec<Box<dyn FnOnce()>>>,
 }
 
-impl State {
-    fn new(language: &str) -> State {
-        State {
-            lang: Lang::new(language, &[]),
-            groups: some_groups(),
-            pick: Pick::Open,
-            then: Named::New(None),
-            asked: Default::default(),
-            typed: String::new(),
-            open: None,
-            collects: Some(7),
-            start: None,
-            rows: Rc::default(),
-            actions: Rc::default(),
-            calls: Vec::new(),
-            jobs: None,
-        }
-    }
+/// What a command can change.
+#[derive(Default)]
+struct Snapshot {
+    groups: Vec<(i64, Option<i64>, String)>,
+    clips: HashMap<ClipId, Option<GroupId>>,
+    collects: Option<i64>,
+    open: Option<i64>,
+}
 
-    fn text(&self, key: &str, value: &str) -> String {
-        let (_, english, german) = TEXTS.iter().find(|(other, ..)| *other == key).unwrap();
-        let german_wanted = self.lang.code() == "de";
-        let text = if german_wanted { german } else { english };
-        text.replace("{}", value)
-    }
+fn clip(store: &mut Store, text: &str) -> ClipId {
+    let Added::New(id) = store.add(&capture(text)).unwrap() else {
+        panic!("not new: {text}");
+    };
+    id
+}
 
-    fn count(&self, key: &str, count: u64) -> String {
-        let form = if count == 1 { "one" } else { "other" };
-        self.text(&format!("{key}.{form}"), &count.to_string())
-    }
-
-    fn say(&self, key: &str) -> String {
-        self.lang.say(&format!("groups.{key}"), &[])
-    }
-
-    fn tree(&self) -> Tree {
-        Tree::new(&self.groups, &self.text("no-name", ""))
-    }
-
-    /// `Groups::start`.
-    fn begin(&self) -> Result<Step, String> {
-        match self.pick {
-            Pick::NewParent if self.groups.is_empty() => Ok(Step::Name(Named::New(None))),
-            Pick::Rename | Pick::MoveWhich | Pick::Delete if self.groups.is_empty() => {
-                Err(self.text("none-yet", ""))
-            }
-            pick => Ok(Step::Pick(pick)),
-        }
-    }
-
-    fn makes(&self) -> bool {
-        matches!(self.pick, Pick::Open | Pick::MoveClips(_) | Pick::Active)
-    }
-
-    /// `Groups::choices`, with the line for a new group at the top.
-    fn choices(&self) -> Vec<Choice> {
-        let tree = self.tree();
-        let typed = one_line(&self.typed);
-        let whole = typed.to_lowercase();
-        let words: Vec<&str> = whole
-            .split([' ', '/', '\u{203a}'])
-            .filter(|word| !word.is_empty())
+/// Fills the store. An id that no group asks for goes to one that is deleted at once.
+fn seed(store: &mut Store, groups: &[Group]) {
+    let last = groups.iter().map(|group| group.id).max().unwrap_or(0);
+    for id in 1..=last {
+        let Some(group) = groups.iter().find(|group| group.id == id) else {
+            let unused = store.add_group(None, "unused").unwrap();
+            store.remove_group(unused, false).unwrap();
+            continue;
+        };
+        let made = store
+            .add_group(group.parent.map(GroupId), &group.name)
+            .unwrap();
+        assert_eq!(made, GroupId(id));
+        let clips: Vec<_> = (0..group.clips)
+            .map(|at| clip(store, &format!("clip {at} of {id}")))
             .collect();
-        let mut found: Vec<(u8, &Node)> = tree
-            .nodes
-            .iter()
-            .filter(|node| match self.pick {
-                Pick::MoveInto(id) => tree.may_move(id, Some(node.id)),
-                _ => true,
-            })
-            .filter_map(|node| Some((rank(&node.parts, &whole, &words)?, node)))
-            .collect();
-        found.sort_by_key(|(rank, _)| *rank);
-
-        let nowhere = match self.pick {
-            _ if !whole.is_empty() => None,
-            Pick::Open => self.open.map(|_| "all-clips"),
-            Pick::NewParent => Some("top"),
-            Pick::MoveInto(id) => tree.may_move(id, None).then_some("top"),
-            Pick::Active => self.collects.map(|_| "none"),
-            _ => None,
-        };
-        let special = |target, label| Choice {
-            target,
-            label,
-            ..Default::default()
-        };
-        let mut choices = Vec::new();
-        choices.extend(nowhere.map(|key| special(Target::Nowhere, self.text(key, ""))));
-        let is_new = |node: &Node| node.parts.last() != Some(&whole);
-        if self.makes() && !whole.is_empty() && tree.nodes.iter().all(is_new) {
-            let label = self.text("new", &isolated(&typed));
-            choices.push(special(Target::New(typed), label));
-        }
-        choices.extend(found.into_iter().map(|(_, node)| {
-            let (name, around) = node.line.split_last().unwrap();
-            Choice {
-                target: Target::Group(node.id),
-                label: name.clone(),
-                around: path(around),
-                depth: around.len(),
-                inside: tree.inside(node.id) as u64,
-                marks: marks(name, &words),
-                clips: node.clips,
-                open: self.open == Some(node.id),
-                collects: self.collects == Some(node.id),
-            }
-        }));
-        choices
+        store.set_group(&clips, Some(made)).unwrap();
     }
-
-    /// The feature task can take this as it is.
-    fn row(&self, choice: &Choice) -> PickRow {
-        let label = choice.label.as_str();
-        let id = match &choice.target {
-            Target::Group(id) => id,
-            other => {
-                let about = help::entry("new-group").unwrap();
-                let new = *other != Target::Nowhere;
-                return PickRow {
-                    id: if new { "new" } else { "nowhere" }.into(),
-                    label: label.into(),
-                    spoken: label.into(),
-                    text: if new { self.lang.text(about) } else { "" }.into(),
-                    ..Default::default()
-                };
-            }
-        };
-        let searching = !self.typed.trim().is_empty();
-        let place = match choice.depth {
-            0 => String::new(),
-            _ => {
-                let path = [("path", choice.around.as_str())];
-                self.lang.say("groups.place", &path)
-            }
-        };
-        let mut text = self.lang.count("clips", choice.clips, &[]);
-        if choice.inside > 0 {
-            let inside = self.lang.count("groups.inside", choice.inside, &[]);
-            text = format!("{text}, {inside}");
-        }
-        if choice.collects {
-            text = format!("{text}\n{}", self.say("collects"));
-        }
-        let note = match (choice.open, choice.collects) {
-            (true, true) => self.say("open-and-new-clips"),
-            (true, _) => self.say("open"),
-            (_, true) => self.say("new-clips"),
-            _ => String::new(),
-        };
-        // The text on the right is read out too, so what it says is left out here.
-        let open = if choice.open {
-            self.say("open")
-        } else {
-            String::new()
-        };
-        let mut spoken = vec![label, &place, &open];
-        spoken.retain(|part| !part.is_empty());
-        PickRow {
-            id: id.to_string().into(),
-            number: choice.clips.to_string().into(),
-            depth: if searching { 0 } else { choice.depth as i32 },
-            label: label.into(),
-            rtl: is_rtl(label),
-            hits: hits(label, &choice.marks),
-            beside: if searching { &choice.around } else { "" }.into(),
-            note: note.into(),
-            spoken: spoken.join(", ").into(),
-            text: text.into(),
-            place: place.into(),
-            ..Default::default()
-        }
-    }
-
-    /// The row to mark if there is no reason for another.
-    fn best(&self, choices: &[Choice]) -> usize {
-        let is = |target: &Target| choices.iter().position(|choice| choice.target == *target);
-        if self.typed.trim().is_empty() {
-            let start = self.start.or(self.open).map(Target::Group);
-            return start.and_then(|start| is(&start)).unwrap_or(0);
-        }
-        let group = |choice: &Choice| matches!(choice.target, Target::Group(_));
-        choices.iter().position(group).unwrap_or(0)
-    }
-
-    /// `Groups::title`.
-    fn title(&self) -> String {
-        match self.pick {
-            Pick::Open => self.text("title-open", ""),
-            Pick::NewParent => self.text("title-new-parent", ""),
-            Pick::Rename => self.text("title-rename", ""),
-            Pick::MoveWhich => self.text("title-move", ""),
-            Pick::MoveInto(id) => self.text("title-move-into", &self.short_path(id)),
-            Pick::Delete => self.text("title-delete", ""),
-            Pick::MoveClips(count) => self.count("title-move-clips", count),
-            Pick::Active => self.text("title-active", ""),
-        }
-    }
-
-    fn short_path(&self, id: i64) -> String {
-        let tree = self.tree();
-        tree.node(id)
-            .map_or(String::new(), |node| short_path(&node.line))
-    }
-
-    /// `Groups::picked`.
-    fn picked(&self, pick: Pick, target: &Target) -> Result<Step, String> {
-        let tree = self.tree();
-        let gone = || Err(self.text("gone", ""));
-        let group = match target {
-            Target::Group(id) if tree.node(*id).is_none() => return gone(),
-            Target::Group(id) => Some(*id),
-            _ => None,
-        };
-        let other = |does: &str| {
-            Ok(Step::Do(Change::Other(match target {
-                Target::Nowhere => format!("{does} nowhere"),
-                Target::Group(id) => format!("{does} {id}"),
-                Target::New(typed) => format!("{does} new {}", self.checked(typed, None, None)?),
-            })))
-        };
-        match (pick, group) {
-            (Pick::Open, _) => other("open"),
-            (Pick::MoveClips(_), _) => other("clips into"),
-            (Pick::Active, _) => other("new clips into"),
-            (Pick::NewParent, parent) => Ok(Step::Name(Named::New(parent))),
-            (Pick::Rename, Some(id)) => Ok(Step::Name(Named::Rename(id))),
-            (Pick::MoveWhich, Some(id)) => {
-                let mut places = tree.nodes.iter().map(|n| Some(n.id)).chain([None]);
-                if places.any(|place| tree.may_move(id, place)) {
-                    Ok(Step::Pick(Pick::MoveInto(id)))
-                } else {
-                    Err(self.text("nowhere", &self.short_path(id)))
-                }
-            }
-            (Pick::MoveInto(id), parent) if tree.may_move(id, parent) => {
-                Ok(Step::Do(Change::Move(id, parent)))
-            }
-            (Pick::Delete, Some(id)) => Ok(self.delete(id)),
-            _ => gone(),
-        }
-    }
-
-    /// `Groups::delete`. Without clips there is nothing to ask, and it can be undone.
-    fn delete(&self, id: i64) -> Step {
-        let tree = self.tree();
-        let node = tree.node(id).unwrap();
-        if node.clips == 0 {
-            return Step::Do(Change::Delete(id, true));
-        }
-        let inside = tree.inside(id) as u64;
-        let mut question = vec![
-            self.text("delete-ask", &short_path(&node.line)),
-            self.count("delete-clips", node.clips),
-        ];
-        let keep = if inside > 0 {
-            question.push(self.count("delete-inside", inside));
-            "delete-keep-inside"
-        } else {
-            "delete-keep"
-        };
-        question.push(self.count(keep, node.clips));
-        question.push(self.text("delete-all", ""));
-        Step::Ask(id, question)
-    }
-
-    /// `Groups::answered`.
-    fn answered(&self, id: i64, with_clips: bool) -> Result<Step, String> {
-        if self.tree().node(id).is_none() {
-            return Err(self.text("gone", ""));
-        }
-        Ok(match self.delete(id) {
-            Step::Ask(id, question) if self.asked == (id, question.clone()) => {
-                Step::Do(Change::Delete(id, with_clips))
-            }
-            other => other,
-        })
-    }
-
-    /// `Groups::checked`.
-    fn checked(
-        &self,
-        typed: &str,
-        parent: Option<i64>,
-        but: Option<i64>,
-    ) -> Result<String, String> {
-        let name = one_line(typed);
-        if name.is_empty() {
-            Err(self.text("name-empty", ""))
-        } else if name.chars().count() > MAX_NAME {
-            Err(self.text("name-long", &MAX_NAME.to_string()))
-        } else if self.tree().taken(parent, &name.to_lowercase(), but) {
-            Err(self.text("name-taken", &isolated(&name)))
-        } else {
-            Ok(name)
-        }
-    }
-
-    /// `Groups::named`.
-    fn named(&self, typed: &str) -> Result<Change, String> {
-        let id = match self.then {
-            Named::New(parent) => {
-                return Ok(Change::Add(parent, self.checked(typed, parent, None)?));
-            }
-            Named::Rename(id) => id,
-        };
-        let tree = self.tree();
-        let node = tree.node(id).ok_or_else(|| self.text("gone", ""))?;
-        let name = one_line(typed);
-        if !name.is_empty() && name == one_line(&node.raw) {
-            return Ok(Change::Rename(id, name));
-        }
-        Ok(Change::Rename(
-            id,
-            self.checked(typed, node.parent, Some(id))?,
-        ))
-    }
-
-    /// `Change::apply`. Returns `Chosen::group` of `groups_view::after`, the group to mark next.
-    fn apply(&mut self, change: Change) -> Option<i64> {
-        let before = self.tree();
-        let mut cut = |id: i64| {
-            let at = before.at(id).unwrap();
-            self.groups.drain(at..before.nodes[at].end).collect()
-        };
-        let (call, block, parent, marked): (_, Vec<Group>, _, _) = match change {
-            Change::Other(call) => (call, vec![], None, None),
-            Change::Rename(id, name) => {
-                let call = format!("renamed {id} to {name}");
-                self.groups[before.at(id).unwrap()].name = name;
-                (call, vec![], None, Some(id))
-            }
-            Change::Add(parent, name) => {
-                let id = 1 + before.nodes.iter().map(|node| node.id).max().unwrap_or(0);
-                let made = group(id, parent.unwrap_or(0), &name, 0);
-                let call = format!("made {name} in {parent:?}");
-                (call, vec![made], parent, Some(id))
-            }
-            Change::Move(id, parent) => {
-                let mut block: Vec<Group> = cut(id);
-                block[0].parent = parent;
-                let into = parent.map_or("nowhere".into(), |id| id.to_string());
-                (format!("group {id} into {into}"), block, parent, Some(id))
-            }
-            Change::Delete(id, with_clips) => {
-                cut(id);
-                let at = before.at(id).unwrap();
-                let top = |node: &&Node| node.parent.is_none();
-                let later = before.nodes[before.nodes[at].end..].iter().find(top);
-                let last = || before.nodes[..at].iter().rev().find(top);
-                let beside = later.or_else(last).map(|node| node.id);
-                let call = format!("deleted {id}, clips {with_clips}");
-                (call, vec![], None, before.nodes[at].parent.or(beside))
-            }
-        };
-        let after = self.groups.iter().position(|g| Some(g.id) == parent);
-        let at = after.map_or(0, |at| at + 1);
-        self.groups.splice(at..at, block);
-        self.calls.push(call);
-        marked
-    }
-
-    /// What can be done with a row: what Enter does, and on the screen of all groups the rest.
-    fn actions(&self, id: &str) -> Vec<GroupAction> {
-        let action = |of: &str, label: Option<String>, key: &str| {
-            let entry = help::entry(of).unwrap();
-            GroupAction {
-                id: of.into(),
-                help: Help {
-                    label: label.unwrap_or(self.lang.label(entry).into()).into(),
-                    description: self.lang.text(entry).into(),
-                    cost: "".into(),
-                },
-                key: key.into(),
-            }
-        };
-        if id.is_empty() {
-            return Vec::new();
-        }
-        let enter = match self.pick {
-            Pick::Open => ("open-group", self.say("do.open")),
-            Pick::NewParent => ("new-group", self.say("do.inside")),
-            Pick::Rename => ("rename-group", self.say("do.rename")),
-            Pick::MoveWhich => ("move-group", self.say("do.move")),
-            Pick::MoveInto(_) => ("move-group", self.say("do.into")),
-            Pick::Delete => ("delete-group", self.say("do.delete")),
-            Pick::MoveClips(count) => {
-                let label = self.lang.count("groups.do.clips", count, &[]);
-                ("move-to-group", label)
-            }
-            Pick::Active if id == "nowhere" => ("active-group", self.say("do.collect-nowhere")),
-            Pick::Active => ("active-group", self.say("do.collect")),
-        };
-        let mut actions = vec![action(enter.0, Some(enter.1), "Enter")];
-        if self.pick == Pick::Open && id.parse::<i64>().is_ok() {
-            actions.push(action("new-group", None, ""));
-            actions.push(action("rename-group", None, "F2"));
-            actions.push(action("move-group", None, ""));
-            actions.push(action("delete-group", None, "Delete"));
-        }
-        actions
-    }
-
-    /// Only the keys that do something for the marked row.
-    fn footer(&self, step: GroupStep, id: &str) -> Vec<KeyHint> {
-        let mut hints = Vec::new();
-        match step {
-            GroupStep::Pick if !id.is_empty() => {
-                let enter = match self.pick {
-                    Pick::Open => "key.open",
-                    Pick::MoveInto(_) | Pick::MoveClips(_) => "key.move",
-                    _ => "key.choose",
-                };
-                hints.push(("Enter", enter));
-                if self.actions(id).len() > 1 {
-                    hints.extend([("F2", "key.rename"), ("Delete", "key.delete")]);
-                }
-            }
-            GroupStep::Name => {
-                let renames = matches!(self.then, Named::Rename(_));
-                hints.push(("Enter", if renames { "key.rename" } else { "key.make" }));
-            }
-            _ => {}
-        }
-        let hints = hints.into_iter().chain([("Esc", "key.back")]);
-        hints
-            .map(|(key, does)| KeyHint {
-                key: key.into(),
-                action: self.say(does).into(),
-            })
-            .collect()
-    }
-}
-
-fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
-    ModelRc::new(VecModel::from(rows))
-}
-
-/// Belongs after every change of the groups, of the pick and of what is typed. `wanted` is the group
-/// to mark: the one that is, or after a change of the person's own `Chosen::group`, or none when a
-/// list opens. `state` is not borrowed any more when the screen says where the mark went.
-fn settle(frame: &Frame, state: &RefCell<State>, wanted: &str, typing: bool) {
-    let screen = frame.global::<Groups>();
-    let now = state.borrow();
-    let choices = now.choices();
-    let best = now.best(&choices);
-    let mut rows: Vec<PickRow> = choices.iter().map(|choice| now.row(choice)).collect();
-    // The groups themselves, below what is only a way out or a new one.
-    if let Some(at) = rows
-        .iter()
-        .position(|row| !row.number.is_empty())
-        .filter(|at| *at > 0)
-    {
-        rows[at].line_above = true;
-    }
-    let row = rows.iter().position(|row| row.id == wanted);
-    let empty = now.groups.is_empty() && now.makes();
-    screen.set_deepest(rows.iter().map(|row| row.depth).max().unwrap_or(0));
-    screen.set_nothing(now.say(if empty { "empty" } else { "nothing" }).into());
-    if screen.get_step() == GroupStep::Pick {
-        screen.set_title(now.title().into());
-    }
-    frame.set_count(rows.len().to_string().into());
-    let list = now.rows.clone();
-    drop(now);
-    list.set_vec(rows);
-    screen.invoke_settle(row.map_or(-1, |row| row as i32), best as i32, typing);
-}
-
-/// Another list of groups to pick from. The search starts anew.
-fn show(frame: &Frame, state: &RefCell<State>, pick: Pick, start: Option<i64>) {
-    let mut changed = state.borrow_mut();
-    changed.pick = pick;
-    changed.start = start;
-    changed.typed.clear();
-    let hint = changed.say(if changed.makes() { "find" } else { "find-only" });
-    drop(changed);
-    frame.set_hint(hint.into());
-    frame.set_query("".into());
-    go_to(frame, state, GroupStep::Pick);
-    settle(frame, state, "", false);
-}
-
-fn go_to(frame: &Frame, state: &RefCell<State>, step: GroupStep) {
-    let screen = frame.global::<Groups>();
-    let hints = state.borrow().footer(step, &screen.get_marked_id());
-    frame.set_keys(model(hints));
-    screen.set_step(step);
-}
-
-/// Out of a name or a question, back to the list.
-fn leave(frame: &Frame, state: &RefCell<State>) {
-    go_to(frame, state, GroupStep::Pick);
-    let marked = frame.global::<Groups>().get_marked_id();
-    settle(frame, state, &marked, false);
-}
-
-fn ask_for_name(frame: &Frame, state: &RefCell<State>, then: Named) {
-    state.borrow_mut().then = then;
-    let screen = frame.global::<Groups>();
-    let now = state.borrow();
-    let (title, old) = match then {
-        Named::New(_) => (now.text("title-name", ""), String::new()),
-        Named::Rename(id) => {
-            let old = now.tree().node(id).map(|node| one_line(&node.raw));
-            let title = now.text("title-new-name", &now.short_path(id));
-            (title, old.unwrap_or_default())
-        }
-    };
-    let renames = matches!(then, Named::Rename(_));
-    screen.set_done(Help {
-        label: now.say(if renames { "rename" } else { "make" }).into(),
-        ..Default::default()
-    });
-    screen.set_title(title.into());
-    screen.set_old_name(old.into());
-    drop(now);
-    go_to(frame, state, GroupStep::Name);
-}
-
-fn ask_to_delete(frame: &Frame, state: &RefCell<State>, id: i64, question: Vec<String>) {
-    let screen = frame.global::<Groups>();
-    state.borrow_mut().asked = (id, question.clone());
-    let now = state.borrow();
-    let tree = now.tree();
-    let node = tree.node(id).unwrap();
-    let (sentences, answers) = question.split_at(question.len() - 2);
-    let answer = |key: &str, text: &str| Help {
-        label: now.lang.count(key, node.clips, &[]).into(),
-        description: text.into(),
-        cost: "".into(),
-    };
-    screen.set_keep_clips(answer("groups.keep-clips", &answers[0]));
-    screen.set_delete_clips(answer("groups.delete-clips", &answers[1]));
-    screen.set_question(model(sentences.iter().map(|text| text.into()).collect()));
-    let name = short_name(node.line.last().unwrap());
-    screen.set_title(now.text("title-delete-ask", &name).into());
-    screen.set_asked_id(id.to_string().into());
-    screen.set_asked(screen.get_asked() + 1);
-    drop(now);
-    go_to(frame, state, GroupStep::Ask);
-}
-
-/// The next step of a command, or why there is none.
-fn go_on(frame: &Frame, state: &RefCell<State>, step: Result<Step, String>) {
-    match step {
-        Ok(Step::Pick(pick)) => show(frame, state, pick, None),
-        Ok(Step::Name(then)) => ask_for_name(frame, state, then),
-        Ok(Step::Ask(id, question)) => ask_to_delete(frame, state, id, question),
-        Ok(Step::Do(change)) => make(frame, state, change),
-        Err(why) => frame.global::<Groups>().set_notice(why.into()),
-    }
-}
-
-fn make(frame: &Frame, state: &RefCell<State>, change: Change) {
-    let stays = matches!(change, Change::Other(_));
-    let marked = state.borrow_mut().apply(change);
-    // The app closes the screen now.
-    if stays {
-        return;
-    }
-    let mut changed = state.borrow_mut();
-    if matches!(changed.pick, Pick::NewParent | Pick::MoveInto(_)) {
-        changed.pick = Pick::Open;
-        changed.typed.clear();
-        frame.set_query("".into());
-        frame.set_hint(changed.say("find").into());
-    }
-    drop(changed);
-    go_to(frame, state, GroupStep::Pick);
-    let marked = marked.map_or(String::new(), |id| id.to_string());
-    settle(frame, state, &marked, false);
-}
-
-/// The groups are others, without anybody having changed them on this screen.
-fn refresh(frame: &Frame, state: &RefCell<State>) {
-    let screen = frame.global::<Groups>();
-    let now = state.borrow();
-    let about = match (screen.get_step(), now.pick, now.then) {
-        (GroupStep::Ask, ..) => Some(now.asked.0),
-        (GroupStep::Name, _, Named::Rename(id)) => Some(id),
-        (GroupStep::Name, _, Named::New(parent)) => parent,
-        (GroupStep::Pick, Pick::MoveInto(id), _) => Some(id),
-        _ => None,
-    };
-    let gone = about.is_some_and(|id| now.tree().node(id).is_none());
-    let (pick, why) = (now.pick, now.text("gone", ""));
-    drop(now);
-    if gone && matches!(pick, Pick::MoveInto(_)) {
-        show(frame, state, Pick::Open, None);
-    } else if gone {
-        leave(frame, state);
-    } else {
-        settle(frame, state, &screen.get_marked_id(), false);
-    }
-    if gone {
-        screen.set_notice(why.into());
-    }
-}
-
-/// The store has a thread of its own. Until it answers, nothing on the screen changes.
-fn ask_store(state: &RefCell<State>, job: impl FnOnce() + 'static) {
-    if let Some(jobs) = &mut state.borrow_mut().jobs {
-        jobs.push(Box::new(job));
-        return;
-    }
-    job();
-}
-
-fn connect(frame: &Frame, state: &Rc<RefCell<State>>) {
-    let screen = frame.global::<Groups>();
-    let hold = || (frame.as_weak(), state.clone());
-    let target = |now: &RefCell<State>, id: &str| match id {
-        "nowhere" => Target::Nowhere,
-        "new" => Target::New(one_line(&now.borrow().typed)),
-        id => Target::Group(id.parse().unwrap()),
-    };
-
-    let (weak, now) = hold();
-    frame.on_search(move |query| {
-        let frame = weak.unwrap();
-        // Whoever types here has left the name or the question.
-        if frame.global::<Groups>().get_step() != GroupStep::Pick {
-            go_to(&frame, &now, GroupStep::Pick);
-        }
-        now.borrow_mut().typed = query.into();
-        let marked = frame.global::<Groups>().get_marked_id();
-        settle(&frame, &now, &marked, true);
-    });
-    let back = |frame: &Frame, state: &RefCell<State>| {
-        if frame.global::<Groups>().get_step() == GroupStep::Pick {
-            state.borrow_mut().calls.push("closed".into());
-        } else {
-            leave(frame, state);
-        }
-    };
-    let (weak, now) = hold();
-    frame.on_escaped(move || back(&weak.unwrap(), &now));
-    let (weak, now) = hold();
-    screen.on_left(move || back(&weak.unwrap(), &now));
-    let (weak, now) = hold();
-    screen.on_moved(move |id: SharedString| {
-        let hints = now.borrow().footer(GroupStep::Pick, &id);
-        weak.unwrap().set_keys(model(hints));
-        let wanted = now.borrow().actions(&id);
-        let actions = now.borrow().actions.clone();
-        // Only what is another one, or a line in focus would lose it.
-        if actions.iter().ne(wanted.iter().cloned()) {
-            actions.set_vec(wanted);
-        }
-    });
-    let (weak, now) = hold();
-    screen.on_chosen(move |id: SharedString| {
-        let (pick, target) = (now.borrow().pick, target(&now, &id));
-        let (frame, state) = (weak.unwrap(), now.clone());
-        ask_store(&now, move || {
-            let step = state.borrow().picked(pick, &target);
-            go_on(&frame, &state, step);
-        });
-    });
-    let (weak, now) = hold();
-    screen.on_act(move |action: SharedString, id: SharedString| {
-        let frame = weak.unwrap();
-        let offered = now.borrow().actions(&id);
-        let Some(at) = offered.iter().position(|offer| offer.id == action) else {
-            return;
-        };
-        let pick = match (at, &*action) {
-            (0, _) => now.borrow().pick,
-            (_, "new-group") => {
-                return show(&frame, &now, Pick::NewParent, id.parse().ok());
-            }
-            (_, "rename-group") => Pick::Rename,
-            (_, "move-group") => Pick::MoveWhich,
-            _ => Pick::Delete,
-        };
-        let (target, state) = (target(&now, &id), now.clone());
-        ask_store(&now, move || {
-            let step = state.borrow().picked(pick, &target);
-            go_on(&frame, &state, step);
-        });
-    });
-    let (weak, now) = hold();
-    screen.on_named(move |name| {
-        let frame = weak.unwrap();
-        let named = now.borrow().named(&name);
-        match named {
-            Ok(change) => {
-                make(&frame, &now, change);
-                true
-            }
-            Err(why) => {
-                frame.global::<Groups>().set_refusal(why.into());
-                false
-            }
-        }
-    });
-    let (weak, now) = hold();
-    screen.on_name_kept(move || {
-        now.borrow_mut().calls.push("kept".into());
-        leave(&weak.unwrap(), &now);
-    });
-    let (weak, now) = hold();
-    screen.on_answered(move |id: SharedString, with_clips| {
-        let (frame, state) = (weak.unwrap(), now.clone());
-        ask_store(&now, move || {
-            let step = state.borrow().answered(id.parse().unwrap(), with_clips);
-            if step.is_err() {
-                leave(&frame, &state);
-            }
-            go_on(&frame, &state, step);
-        });
-    });
 }
 
 struct Fixture {
-    frame: Frame,
-    state: Rc<RefCell<State>>,
+    app: App,
+    frame: MainWindow,
+    pick: Pick,
+    /// The store has not answered yet.
+    held: Cell<bool>,
+    last: RefCell<Snapshot>,
+    /// Counts the clips that were made for a command.
+    made: Cell<u32>,
 }
 
 impl Fixture {
@@ -1384,60 +149,240 @@ impl Fixture {
     }
 
     fn with(set: impl Fn(&mut State)) -> Self {
-        i_slint_backend_testing::init_no_event_loop();
         Self::on_this_platform("en", set)
     }
 
     fn on_this_platform(language: &str, set: impl Fn(&mut State)) -> Self {
-        let frame = Frame::new().unwrap();
-        let mut state = State::new(language);
+        let mut state = State {
+            pick: Pick::Open,
+            groups: some_groups(),
+            open: None,
+            collects: Some(7),
+        };
         set(&mut state);
-        let state = Rc::new(RefCell::new(state));
-        connect(&frame, &state);
-        let screen = frame.global::<Groups>();
-        {
-            let now = state.borrow();
-            screen.set_rows(now.rows.clone().into());
-            screen.set_actions(now.actions.clone().into());
-            screen.set_name(now.say("name").into());
-            screen.set_hint(now.say("hint").into());
-            screen.set_field(Help {
-                label: now.say("field").into(),
-                description: now.lang.say("groups.field-text", &[("max", "100")]).into(),
-                cost: "".into(),
-            });
-            screen.set_back(Help {
-                label: now.say("back").into(),
-                description: now.say("back-text").into(),
-                cost: "".into(),
-            });
+        let mut store = Store::in_memory().unwrap();
+        seed(&mut store, &state.groups);
+        let mut settings = Settings {
+            language: language.into(),
+            ..Settings::default()
+        };
+        for (command, key) in [
+            ("rename-group", "F2"),
+            ("scroll-up", "F7"),
+            ("scroll-down", "F8"),
+        ] {
+            settings.keys.bind(command, Some(key)).unwrap();
         }
-        let (first, start) = (state.borrow().begin(), state.borrow().start);
-        match first {
-            Ok(Step::Pick(pick)) => show(&frame, &state, pick, start),
-            other => {
-                show(&frame, &state, Pick::Open, start);
-                go_on(&frame, &state, other);
+        let mut at = state.collects;
+        while let Some(group) = at.and_then(|id| state.groups.iter().find(|g| g.id == id)) {
+            settings.active_group.insert(0, group.name.clone());
+            at = group.parent;
+        }
+        let app = App::with(store, settings);
+        app.view.on_event(HOTKEY);
+        let frame = app.window();
+        let fixture = Self {
+            app,
+            frame,
+            pick: state.pick,
+            held: Cell::default(),
+            last: RefCell::default(),
+            made: Cell::default(),
+        };
+        fixture.send(WindowEvent::WindowActiveChanged(true));
+        if let Some(open) = state.open {
+            fixture.open_screen(Pick::Open);
+            wait(PAUSE);
+            fixture.screen().invoke_choose(open.to_string().into());
+            fixture.sync();
+            wait(PAUSE);
+        }
+        fixture.open_screen(state.pick);
+        // Only the list of clips says which group is open, and it is not shown here.
+        fixture.last.borrow_mut().open = state.open;
+        fixture.last.replace(fixture.snapshot());
+        fixture
+    }
+
+    /// Asks for the command, as from the list of commands.
+    fn open_screen(&self, pick: Pick) {
+        let id = match pick {
+            Pick::Open => "open-group",
+            Pick::NewParent => "new-group",
+            Pick::Rename => "rename-group",
+            Pick::MoveWhich | Pick::MoveInto(_) => "move-group",
+            Pick::Delete => "delete-group",
+            Pick::Active => "active-group",
+            // More than one clip cannot be marked yet, so these are made for it.
+            Pick::MoveClips(count) => {
+                let from = self.made.replace(self.made.get() + count);
+                let (send, rows) = std::sync::mpsc::channel();
+                self.app.view.send(Job::With(Box::new(move |store| {
+                    let ids: Vec<_> = (from..from + count)
+                        .map(|at| clip(store, &format!("to move {at}")))
+                        .collect();
+                    let rows = ids.iter().map(|id| store.row(*id).unwrap().unwrap());
+                    send.send(rows.collect::<Vec<_>>()).unwrap();
+                    Box::new(|_| {})
+                })));
+                self.sync();
+                let page = Page::on(Command::MoveTo, rows.recv().unwrap());
+                self.app.view.go_with(Screen::Groups, Rc::new(page));
+                self.sync();
+                return;
+            }
+        };
+        assert!(self.app.view.run_on(id, &Here::default()), "{id}");
+        self.sync();
+        if let Pick::MoveInto(moved) = pick {
+            wait(PAUSE);
+            self.screen().invoke_choose(moved.to_string().into());
+            self.sync();
+        }
+    }
+
+    /// The screen with the same command again, after an answer that closed it.
+    fn again(&self) {
+        wait(PAUSE);
+        self.open_screen(self.pick);
+        self.last.replace(self.snapshot());
+    }
+
+    /// Lets the store answer all that it was asked, and the window take it in.
+    fn sync(&self) {
+        if self.held.get() {
+            return;
+        }
+        // Twice, because an answer can ask for more.
+        for _ in 0..3 {
+            let done = Arc::new(AtomicBool::new(false));
+            let tell = done.clone();
+            self.app.view.send(Job::With(Box::new(move |_| {
+                Box::new(move |_| tell.store(true, Ordering::SeqCst))
+            })));
+            self.app.until("the store", |_| done.load(Ordering::SeqCst));
+        }
+        wait(1);
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let (send, read) = std::sync::mpsc::channel();
+        self.app.view.send(Job::With(Box::new(move |store| {
+            let groups = store.groups().unwrap();
+            let rows = store.recent(10_000, None).unwrap();
+            send.send((groups, rows)).unwrap();
+            Box::new(|_| {})
+        })));
+        self.sync();
+        let (groups, rows) = read.recv().unwrap();
+        let named: Vec<_> = groups
+            .iter()
+            .map(|g| (g.id.0, g.parent.map(|p| p.0), g.name.clone()))
+            .collect();
+        let mut collects = None;
+        for name in self.app.view.settings().active_group {
+            let found = named.iter().find(|g| g.1 == collects && g.2 == name);
+            collects = found.map(|g| g.0);
+        }
+        // Only the list of clips says which group it shows.
+        let mut open = self.last.borrow().open;
+        if self.app.view.shown() == Screen::Clips {
+            let hint = self.frame.global::<Frame>().get_hint();
+            let name = hint.split(['“', '”', '„']).nth(1);
+            open = name.map(|name| named.iter().find(|g| g.2 == name).unwrap().0);
+        }
+        Snapshot {
+            groups: named,
+            clips: rows.iter().map(|row| (row.id, row.group)).collect(),
+            collects,
+            open,
+        }
+    }
+
+    /// What has changed in the history and the settings since the last time it was asked.
+    fn calls(&self) -> Vec<String> {
+        let now = self.snapshot();
+        let last = self.last.replace(Snapshot::default());
+        let number = |id: Option<i64>| id.map_or("nowhere".into(), |id| id.to_string());
+        let was = |id: i64| last.groups.iter().find(|g| g.0 == id);
+        let is = |id: i64| now.groups.iter().find(|g| g.0 == id);
+        let mut calls = Vec::new();
+        let gone: Vec<_> = last.groups.iter().filter(|g| is(g.0).is_none()).collect();
+        for group in &gone {
+            if gone.iter().any(|other| Some(other.0) == group.1) {
+                continue;
+            }
+            let went = |g: Option<GroupId>| g.is_some_and(|g| gone.iter().any(|o| o.0 == g.0));
+            let held: Vec<_> = last.clips.iter().filter(|(_, g)| went(**g)).collect();
+            let with = held.is_empty() || held.iter().any(|(id, _)| !now.clips.contains_key(id));
+            calls.push(format!("deleted {}, clips {with}", group.0));
+        }
+        let mut moved_to: Vec<i64> = now
+            .clips
+            .iter()
+            .filter(|(id, group)| {
+                let before = last.clips.get(id);
+                before.is_some_and(|before| before != *group) && group.is_some()
+            })
+            .filter_map(|(_, group)| group.map(|g| g.0))
+            .collect();
+        moved_to.sort_unstable();
+        moved_to.dedup();
+        let open = (now.open != last.open).then_some(now.open);
+        let collects = (now.collects != last.collects
+            && !last.collects.is_some_and(|id| is(id).is_none()))
+        .then_some(now.collects);
+        for (id, parent, name) in &now.groups {
+            match was(*id) {
+                None if moved_to.contains(id) => calls.push(format!("clips into new {name}")),
+                None if open == Some(Some(*id)) => calls.push(format!("open new {name}")),
+                None if collects == Some(Some(*id)) => {
+                    calls.push(format!("new clips into new {name}"))
+                }
+                None => calls.push(format!("made {name} in {:?}", parent)),
+                Some(before) => {
+                    if before.2 != *name {
+                        calls.push(format!("renamed {id} to {name}"));
+                    }
+                    if before.1 != *parent {
+                        calls.push(format!("group {id} into {}", number(*parent)));
+                    }
+                }
             }
         }
-        frame.set_open(true);
-        frame.show().unwrap();
-        let fixture = Self { frame, state };
-        fixture.send(WindowEvent::WindowActiveChanged(true));
-        fixture
+        for id in moved_to {
+            if was(id).is_some() {
+                calls.push(format!("clips into {id}"));
+            }
+        }
+        if let Some(open) =
+            open.filter(|id| id.is_none_or(|id| was(id).is_some() && is(id).is_some()))
+        {
+            calls.push(format!("open {}", number(open)));
+        }
+        if let Some(collects) = collects.filter(|id| id.is_none_or(|id| was(id).is_some())) {
+            calls.push(format!("new clips into {}", number(collects)));
+        }
+        self.last.replace(now);
+        calls
     }
 
     fn screen(&self) -> Groups<'_> {
         self.frame.global::<Groups>()
     }
 
-    fn now(&self) -> Ref<'_, State> {
-        self.state.borrow()
+    fn lang(&self) -> std::sync::Arc<hoardling::lang::Lang> {
+        self.app.view.lang()
+    }
+
+    fn actions(&self) -> usize {
+        self.screen().get_actions().row_count()
     }
 
     fn send(&self, event: WindowEvent) {
         self.frame.window().dispatch_event(event);
         wait(1);
+        self.sync();
     }
 
     /// Does it as a person who looks at the screen first.
@@ -1452,8 +397,22 @@ impl Fixture {
         self.send(WindowEvent::KeyReleased { text });
     }
 
+    /// To the first or the last row. Without Control these move in the search field.
+    fn ends(&self, key: Key) {
+        // A Mac has Cmd with the arrows for that, which Slint calls Control.
+        let key = match key {
+            Key::Home if cfg!(target_os = "macos") => Key::UpArrow,
+            Key::End if cfg!(target_os = "macos") => Key::DownArrow,
+            key => key,
+        };
+        let held: SharedString = Key::Control.into();
+        self.send(WindowEvent::KeyPressed { text: held.clone() });
+        self.press(key);
+        self.send(WindowEvent::KeyReleased { text: held });
+    }
+
     fn tab_to(&self, label: &str) {
-        for _ in 0..9 {
+        for _ in 0..12 {
             if self.described() == label && !self.frame.get_searching() {
                 return;
             }
@@ -1502,6 +461,7 @@ impl Fixture {
         self.send(WindowEvent::PointerReleased { position, button });
         // A press acts in a later turn.
         wait(10);
+        self.sync();
     }
 
     /// All rows have to be in view.
@@ -1516,14 +476,13 @@ impl Fixture {
 
     /// The marks go to that group by hand.
     fn go_to(&self, id: i64) {
-        let rows = self.now().rows.clone();
-        let row = rows.iter().position(|row| row.id == id.to_string());
+        let row = self.rows().iter().position(|row| row.id == id.to_string());
         self.screen().invoke_go_to(row.unwrap() as i32);
         wait(1);
     }
 
     fn rows(&self) -> Vec<PickRow> {
-        self.now().rows.iter().collect()
+        self.screen().get_rows().iter().collect()
     }
 
     fn row(&self, id: i64) -> PickRow {
@@ -1579,27 +538,35 @@ impl Fixture {
         field.accessible_value().unwrap().into()
     }
 
-    /// The groups are others from now on, without anybody doing it here.
-    fn change(&self, change: impl Fn(&mut Vec<Group>)) {
-        change(&mut self.state.borrow_mut().groups);
-        refresh(&self.frame, &self.state);
-        wait(1);
+    /// The history is another one from now on, without anybody doing it here.
+    fn change(&self, change: impl FnOnce(&mut Store) + Send + 'static) {
+        self.app.view.send(Job::With(Box::new(move |store| {
+            change(store);
+            Box::new(|_| {})
+        })));
+        self.sync();
+        self.app.view.follow(News::Clips);
+        self.sync();
+        self.last.replace(self.snapshot());
     }
 
-    fn calls(&self) -> Vec<String> {
-        std::mem::take(&mut self.state.borrow_mut().calls)
+    fn remove(&self, id: i64) {
+        self.change(move |store| store.remove_group(GroupId(id), false).unwrap());
     }
 
-    /// The store answers all that it was asked. Returns how much that was.
-    fn store_answers(&self) -> usize {
-        let jobs = self.state.borrow_mut().jobs.replace(Vec::new()).unwrap();
-        let asked = jobs.len();
-        for job in jobs {
-            job();
-        }
-        wait(1);
-        asked
+    fn store_waits(&self) {
+        self.held.set(true);
     }
+
+    fn store_answers(&self) {
+        self.held.set(false);
+        self.sync();
+    }
+}
+
+/// The name of a button with a key, as this system calls the key.
+fn named(label: &str, key: &str) -> String {
+    format!("{label}, {}", readable(key))
 }
 
 /// A little more than a second click or Enter is ignored for.
@@ -1653,12 +620,14 @@ fn every_group_is_opened_by_key() {
         assert_eq!(row.id, *fixture.marked());
         fixture.press(Key::Return);
         assert_eq!(fixture.calls(), [format!("open {}", row.id)]);
+        fixture.again();
         fixture.press(Key::DownArrow);
     }
-    fixture.press(Key::Home);
-    assert_eq!(fixture.marked(), "13");
+    fixture.ends(Key::Home);
+    assert_eq!(fixture.marked(), "nowhere");
     fixture.press(Key::Escape);
-    assert_eq!(fixture.calls(), ["closed"]);
+    assert!(fixture.app.view.shown() == Screen::Clips);
+    assert_eq!(fixture.calls(), [""; 0]);
 }
 
 #[test]
@@ -1675,13 +644,15 @@ fn the_actions_are_reached_by_key() {
     let fixture = Fixture::new();
     fixture.go_to(12);
     let mut reached = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..6 {
         fixture.press(Key::Tab);
         reached.push(fixture.described());
     }
     assert_eq!(
         reached,
         [
+            // The button of the frame comes before the lines.
+            "Settings",
             "Open",
             "New group",
             "Rename group",
@@ -1710,6 +681,8 @@ fn clips_move_with_a_part_of_the_name_and_enter() {
     assert_eq!(fixture.marked(), "2");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["clips into 2"]);
+    fixture.again();
+    fixture.type_text("cli");
 
     // One key up from there is the new one. It stays marked while its name gets longer.
     fixture.press(Key::UpArrow);
@@ -1732,6 +705,8 @@ fn typing_marks_the_best_group_wherever_the_mark_was() {
     assert_eq!(fixture.marked(), "9");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["clips into 9"]);
+    fixture.again();
+    fixture.type_text("re");
 
     // The line for a new group was only the best one while there was no other.
     fixture.type_text("x");
@@ -1794,7 +769,7 @@ fn groups_with_the_same_name_are_told_apart() {
         ];
     });
     let labels: Vec<_> = fixture.rows().iter().map(|row| row.label.clone()).collect();
-    assert_eq!(labels, ["Work", "Work (2)", "Bills", "(no name)"]);
+    assert_eq!(labels, ["(no name)", "Work", "Work (2)", "Bills"]);
     assert_eq!(fixture.row(2).spoken, "Work (2)");
     let place = format!("in {}", isolated("Work (2)"));
     assert_eq!(fixture.row(3).place, place);
@@ -1814,7 +789,6 @@ fn groups_with_the_same_name_are_told_apart() {
 
 #[test]
 fn every_list_says_what_it_is_for() {
-    i_slint_backend_testing::init_no_event_loop();
     let (make, find) = ("Find or make a group", "Find a group");
     let first = isolated("Addresses");
     let into = format!(
@@ -1882,8 +856,8 @@ fn every_list_says_what_it_is_for() {
     ] {
         let fixture = Fixture::on_this_platform("en", |state| state.pick = pick);
         assert_eq!(fixture.screen().get_title(), title);
-        assert_eq!(fixture.frame.get_hint(), hint);
-        fixture.button(&format!("{enter}, Enter"));
+        assert_eq!(fixture.frame.global::<Frame>().get_hint(), hint);
+        fixture.button(&named(enter, "Enter"));
         fixture.press(Key::Return);
         // Either the next step, or what the app was asked for.
         let calls = fixture.calls().join("");
@@ -1894,7 +868,6 @@ fn every_list_says_what_it_is_for() {
 
 #[test]
 fn a_group_only_goes_where_it_may() {
-    i_slint_backend_testing::init_no_event_loop();
     for (moved, places) in [
         (1, &["D", "E", "b"][..]),
         // Not where it is, and not beside one of the same name.
@@ -1924,7 +897,7 @@ fn groups_are_changed_with_the_mouse() {
     fixture.click_row("9");
     assert_eq!(fixture.marked(), "9");
 
-    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button(&named("Rename group", "F2")));
     assert_eq!(fixture.screen().get_step(), GroupStep::Name);
     fixture.write("Cooking");
     fixture.press(Key::Return);
@@ -1938,13 +911,13 @@ fn groups_are_changed_with_the_mouse() {
     let ids: Vec<_> = fixture.rows().iter().map(|row| row.id.clone()).collect();
     assert!(!ids.contains(&"9".into()) && !ids.contains(&"10".into()));
     fixture.click_row("8");
-    fixture.click(&fixture.button("Move it here, Enter"));
+    fixture.click(&fixture.button(&named("Move it here", "Enter")));
     assert_eq!(fixture.calls(), ["group 9 into 8"]);
     assert_eq!(fixture.screen().get_title(), "Open a group");
     assert_eq!((fixture.marked(), fixture.row(9).depth), ("9".into(), 1));
 
     fixture.click(&fixture.button("Move group"));
-    fixture.press(Key::Home);
+    fixture.ends(Key::Home);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["group 9 into nowhere"]);
 }
@@ -1953,7 +926,7 @@ fn groups_are_changed_with_the_mouse() {
 fn a_name_is_written_and_given_up_with_the_mouse() {
     let fixture = Fixture::new();
     fixture.go_to(12);
-    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button(&named("Rename group", "F2")));
     fixture.write("Lisbon in May");
     fixture.click(&fixture.button("Back"));
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
@@ -1961,7 +934,7 @@ fn a_name_is_written_and_given_up_with_the_mouse() {
     assert_eq!(fixture.row(12).label, "Trip to Lisbon");
 
     // What was refused stays, and the field has the focus again to put it right.
-    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button(&named("Rename group", "F2")));
     fixture.write("recipes");
     fixture.click(&fixture.button("Rename"));
     assert_eq!(fixture.screen().get_step(), GroupStep::Name);
@@ -1975,11 +948,12 @@ fn a_name_is_written_and_given_up_with_the_mouse() {
     assert_eq!(fixture.calls(), ["renamed 12 to Lisbon in May"]);
 
     // Nothing was written, so there is nothing to rename.
-    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button(&named("Rename group", "F2")));
     fixture.click(&fixture.button("Rename"));
-    assert_eq!(fixture.calls(), ["kept"]);
+    assert_eq!(fixture.calls(), [""; 0]);
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
 
-    fixture.click(&fixture.button("Delete group, Delete"));
+    fixture.click(&fixture.button(&named("Delete group", "Delete")));
     fixture.click(&fixture.button("Back"));
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
     assert!(fixture.calls().is_empty());
@@ -2035,7 +1009,8 @@ fn a_name_is_changed_and_can_be_refused() {
 
     // Enter on the old name is no change.
     fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), ["kept"]);
+    assert_eq!(fixture.calls(), [""; 0]);
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
     assert!(fixture.frame.get_searching());
 
     fixture.press(Key::F2);
@@ -2170,6 +1145,7 @@ fn one_clip_and_one_group_are_asked_about_in_the_singular() {
             group(3, 0, "Trips", 5),
         ];
     });
+    fixture.go_to(1);
     fixture.press(Key::Delete);
     let question = fixture.question();
     assert_eq!(
@@ -2199,7 +1175,7 @@ fn a_group_without_clips_is_deleted_at_once() {
         state.groups = vec![
             group(1, 0, "Old", 0),
             group(2, 1, "Older", 0),
-            group(3, 0, "Unused", 0),
+            group(3, 0, "Pile", 0),
             group(4, 0, "Trips", 5),
         ];
     });
@@ -2221,7 +1197,7 @@ fn double_click_on_delete(language: &str, widths: &[f32], ids: &[i64]) {
     let twice = |fixture: &Fixture, width: f32| {
         fixture.resize(width, 440.0);
         let delete = help::entry("delete-group").unwrap();
-        let line = format!("{}, Delete", fixture.now().lang.label(delete));
+        let line = named(fixture.lang().label(delete), "Delete");
         for &id in ids {
             fixture.go_to(id);
             let line = fixture.button(&line);
@@ -2255,7 +1231,6 @@ fn double_click_on_delete(language: &str, widths: &[f32], ids: &[i64]) {
 
 #[test]
 fn a_double_click_on_delete_only_asks() {
-    i_slint_backend_testing::init_no_event_loop();
     for language in ["en", "de"] {
         double_click_on_delete(language, &[480.0, 580.0, 680.0], &[13, 2, 6]);
     }
@@ -2264,7 +1239,6 @@ fn a_double_click_on_delete_only_asks() {
 #[test]
 #[ignore = "takes minutes, and only shows more places of the same"]
 fn a_double_click_on_delete_only_asks_at_every_width() {
-    i_slint_backend_testing::init_no_event_loop();
     let widths: Vec<f32> = (480..=960).step_by(20).map(|width| width as f32).collect();
     let ids: Vec<i64> = some_groups().iter().map(|group| group.id).collect();
     for language in ["en", "de"] {
@@ -2282,8 +1256,8 @@ fn nothing_reaches_the_next_step(twice: &dyn Fn(&Fixture, &str)) {
         assert!(shown.starts_with(title), "{shown}, not {title}");
     };
     let start = || {
-        show(&fixture.frame, &fixture.state, Pick::Open, Some(12));
-        wait(1);
+        fixture.open_screen(Pick::Open);
+        fixture.go_to(12);
     };
     start();
     twice(&fixture, "New group");
@@ -2297,24 +1271,27 @@ fn nothing_reaches_the_next_step(twice: &dyn Fn(&Fixture, &str)) {
     twice(&fixture, "Move group");
     is_at(GroupStep::Pick, "Move “", &[]);
     fixture.go_to(9);
-    twice(&fixture, "Move it here, Enter");
+    twice(&fixture, &named("Move it here", "Enter"));
     is_at(GroupStep::Pick, "Open a group", &["group 12 into 9"]);
 
     start();
-    twice(&fixture, "Rename group, F2");
+    twice(&fixture, &named("Rename group", "F2"));
     is_at(GroupStep::Name, "New name", &[]);
     fixture.write("Lisbon");
     twice(&fixture, "Back");
     is_at(GroupStep::Pick, "Open a group", &[]);
+    // Deleting the space in the search field has put the mark on the first row.
+    fixture.go_to(12);
     fixture.press(Key::F2);
     fixture.write("Lisbon");
     twice(&fixture, "Rename");
     is_at(GroupStep::Pick, "Open a group", &["renamed 12 to Lisbon"]);
 
-    twice(&fixture, "Delete group, Delete");
+    twice(&fixture, &named("Delete group", "Delete"));
     is_at(GroupStep::Ask, "Delete group", &[]);
     twice(&fixture, "Back");
     is_at(GroupStep::Pick, "Open a group", &[]);
+    fixture.go_to(12);
     fixture.press(Key::Delete);
     twice(&fixture, "Keep the clips");
     is_at(
@@ -2378,6 +1355,7 @@ fn a_screen_reader_acts_like_a_key() {
     let act = |label: &str| {
         fixture.button(label).invoke_accessible_default_action();
         wait(1);
+        fixture.sync();
     };
     // The focus stays in the field for it.
     fixture.press(Key::F2);
@@ -2385,7 +1363,7 @@ fn a_screen_reader_acts_like_a_key() {
     act("Rename");
     assert_eq!(fixture.calls(), ["renamed 8 to Answers"]);
     wait(PAUSE);
-    act("Delete group, Delete");
+    act(&named("Delete group", "Delete"));
     act("Keep the clips");
     act("Delete the clips too");
     assert!(fixture.calls().is_empty());
@@ -2437,12 +1415,15 @@ fn only_what_acts_waits_in_the_pause() {
 fn whoever_goes_on_with_the_new_step_does_not_wait() {
     // Clips go into a group by a part of its name.
     let fixture = Fixture::with(|state| state.pick = Pick::MoveClips(3));
+    // The frame takes no Enter for half a second after another screen has come.
+    wait(PAUSE);
     fixture.type_text("cli");
     fixture.press_at_once(Key::Return);
     assert_eq!(fixture.calls(), ["clips into 2"]);
 
-    show(&fixture.frame, &fixture.state, Pick::Open, Some(8));
-    wait(1);
+    fixture.open_screen(Pick::Open);
+    wait(PAUSE);
+    fixture.go_to(8);
     fixture.press(Key::F2);
     fixture.type_text(" 2");
     fixture.press_at_once(Key::Return);
@@ -2454,6 +1435,8 @@ fn whoever_goes_on_with_the_new_step_does_not_wait() {
     fixture.press_at_once(Key::DownArrow);
     fixture.press_at_once(Key::Return);
     assert_eq!(fixture.calls(), ["open 12"]);
+    fixture.open_screen(Pick::Open);
+    wait(PAUSE);
 
     // One name after the other. What is typed for the second one is not to become a new group.
     fixture.press(Key::F2);
@@ -2463,7 +1446,7 @@ fn whoever_goes_on_with_the_new_step_does_not_wait() {
     fixture.press_at_once(Key::F2);
     fixture.write("Porto 2027");
     fixture.press_at_once(Key::Return);
-    let renamed = ["renamed 12 to Lisbon", "renamed 1 to Porto 2027"];
+    let renamed = ["renamed 12 to Lisbon", "renamed 9 to Porto 2027"];
     assert_eq!(fixture.calls(), renamed);
     assert_eq!(fixture.frame.get_query(), "");
 }
@@ -2482,8 +1465,8 @@ fn a_held_key_or_tab_does_not_end_the_pause() {
     assert!(fixture.calls().is_empty());
 
     fixture.press(Key::Escape);
-    show(&fixture.frame, &fixture.state, Pick::Open, Some(9));
-    wait(1);
+    fixture.open_screen(Pick::Open);
+    fixture.go_to(9);
     fixture.press(Key::F2);
     let text: SharedString = Key::F2.into();
     fixture.send(WindowEvent::KeyPressRepeated { text });
@@ -2528,20 +1511,23 @@ fn the_pause_is_as_long_as_a_double_click_may_take() {
 /// The step has not changed yet when the second one comes.
 #[test]
 fn a_second_click_or_enter_asks_a_slow_store_nothing() {
-    let fixture = Fixture::with(|state| state.jobs = Some(Vec::new()));
+    let fixture = Fixture::new();
     let enter_twice = || {
-        fixture.press(Key::Return);
+        wait(PAUSE);
+        fixture.store_waits();
+        fixture.press_at_once(Key::Return);
         wait(100);
         fixture.press_at_once(Key::Return);
-        assert_eq!(fixture.store_answers(), 1);
+        fixture.store_answers();
     };
     let click_twice = |label: &str| {
         let at = fixture.point_on(&fixture.button(label));
         wait(PAUSE);
+        fixture.store_waits();
         fixture.click_at(at);
         wait(100);
         fixture.click_at(at);
-        assert_eq!(fixture.store_answers(), 1, "{label}");
+        fixture.store_answers();
     };
     fixture.go_to(8);
     fixture.tab_to("Delete group");
@@ -2601,7 +1587,10 @@ fn a_question_that_does_not_hold_any_more_is_asked_again() {
     fixture.press(Key::Delete);
     fixture.press(Key::Tab);
     // Another computer put a clip into it.
-    fixture.change(|groups| groups[3].clips += 1);
+    fixture.change(|store| {
+        let new = clip(store, "from elsewhere");
+        store.set_group(&[new], Some(GroupId(8))).unwrap();
+    });
     fixture.press(Key::Return);
     assert!(fixture.calls().is_empty());
     assert_eq!(fixture.question()[1], "It holds 32 clips.");
@@ -2630,21 +1619,20 @@ fn an_answer_is_for_the_group_that_the_question_names() {
 #[test]
 fn a_click_into_the_search_field_leaves_a_name_and_a_question() {
     let fixture = Fixture::new();
-    for key in [Key::Delete, Key::F2] {
+    // Another group each time, as the one that is open cannot be opened again.
+    for (key, typed, found) in [(Key::Delete, "inv", "7"), (Key::F2, "cli", "2")] {
         fixture.go_to(12);
         fixture.press(key);
         assert!(fixture.screen().get_step() != GroupStep::Pick);
-        fixture.click(&fixture.by_id("Frame::input")[0]);
+        fixture.click(&fixture.by_id("MainWindow::input")[0]);
         assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
         assert!(fixture.frame.get_searching());
-        fixture.type_text("inv");
-        assert_eq!(fixture.marked(), "7");
+        fixture.type_text(typed);
+        assert_eq!(fixture.marked(), found);
         assert_eq!(fixture.screen().get_title(), "Open a group");
         fixture.press(Key::Return);
-        assert_eq!(fixture.calls(), ["open 7"]);
-        for _ in 0..3 {
-            fixture.press(Key::Backspace);
-        }
+        assert_eq!(fixture.calls(), [format!("open {found}")]);
+        fixture.again();
     }
     // Tab gets there too. The question ends with the first letter.
     fixture.go_to(12);
@@ -2665,7 +1653,7 @@ fn a_step_ends_when_its_group_is_gone() {
     for (id, key) in [(12, Key::Delete), (8, Key::F2)] {
         fixture.go_to(id);
         fixture.press(key);
-        fixture.change(|groups| groups.retain(|group| group.id != id));
+        fixture.remove(id);
         assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
         fixture.part(AccessibleRole::Text, gone);
         fixture.press_at_once(Key::Return);
@@ -2675,7 +1663,12 @@ fn a_step_ends_when_its_group_is_gone() {
     // It was only found out with the answer.
     fixture.go_to(9);
     fixture.press(Key::Delete);
-    fixture.state.borrow_mut().groups.drain(1..3);
+    fixture.app.view.send(Job::With(Box::new(|store| {
+        store.remove_group(GroupId(9), false).unwrap();
+        Box::new(|_| {})
+    })));
+    fixture.sync();
+    fixture.last.replace(fixture.snapshot());
     fixture.press(Key::Return);
     assert!(fixture.calls().is_empty());
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
@@ -2685,7 +1678,7 @@ fn a_step_ends_when_its_group_is_gone() {
     fixture.go_to(13);
     fixture.tab_to("Move group");
     fixture.press(Key::Return);
-    fixture.change(|groups| groups.retain(|group| group.id != 13));
+    fixture.remove(13);
     assert_eq!(fixture.screen().get_title(), "Open a group");
     fixture.part(AccessibleRole::Text, gone);
 }
@@ -2713,12 +1706,12 @@ fn a_refusal_stands_above_the_list_until_the_next_key() {
     assert!(list.y > before.y && list.y >= place.y + place.height);
     let title = fixture.part(AccessibleRole::Text, "Move which group?");
     assert!(area_of(&title).y >= place.y + place.height);
-    fixture.press(Key::Home);
+    fixture.ends(Key::Home);
     assert_eq!(fixture.screen().get_notice(), "");
     assert_eq!(area_of(&fixture.selected()).y, before.y);
 
     // A typed name can be too long too.
-    show(&fixture.frame, &fixture.state, Pick::MoveClips(2), None);
+    fixture.open_screen(Pick::MoveClips(2));
     fixture.type_text(&"a".repeat(101));
     fixture.press(Key::Return);
     assert!(fixture.calls().is_empty());
@@ -2728,7 +1721,7 @@ fn a_refusal_stands_above_the_list_until_the_next_key() {
     assert_eq!(fixture.screen().get_notice(), "");
     fixture.press(Key::Return);
     fixture.part(AccessibleRole::Text, why);
-    show(&fixture.frame, &fixture.state, Pick::Open, None);
+    fixture.open_screen(Pick::Open);
     assert_eq!(fixture.screen().get_notice(), "");
 }
 
@@ -2783,6 +1776,7 @@ fn a_held_key_acts_once() {
     fixture.go_to(2);
     hold(Key::Return);
     assert_eq!(fixture.calls(), ["open 2"]);
+    fixture.again();
     fixture.go_to(20);
     hold(Key::Delete);
     assert_eq!(fixture.calls(), ["deleted 20, clips true"]);
@@ -2804,15 +1798,16 @@ fn an_action_is_for_the_group_and_not_for_its_row() {
     let fixture = Fixture::new();
     fixture.go_to(8);
     // Another computer sent a group that stands above it.
-    fixture.change(|groups| groups.insert(0, group(50, 0, "Aquarium", 2)));
+    fixture.change(|store| add(store, "Aquarium"));
     assert_eq!(fixture.marked(), "8");
     assert_eq!(fixture.selected().accessible_label().unwrap(), "Replies");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["open 8"]);
+    fixture.again();
 
     // The same while a line on the right has the focus, which keeps it.
     fixture.tab_to("Rename group");
-    fixture.change(|groups| groups.insert(0, group(51, 0, "Allotment", 1)));
+    fixture.change(|store| add(store, "Allotment"));
     assert_eq!(fixture.described(), "Rename group");
     assert!(!fixture.frame.get_searching());
     fixture.press(Key::Return);
@@ -2820,13 +1815,14 @@ fn an_action_is_for_the_group_and_not_for_its_row() {
 
     // And while the name is being written.
     fixture.write("Answers");
-    fixture.change(|groups| groups.retain(|group| group.id != 50));
+    fixture.remove(14);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["renamed 8 to Answers"]);
 
     // The group itself is gone, so the first one is marked and nothing is done to it.
-    fixture.change(|groups| groups.retain(|group| group.id != 8));
-    assert_eq!(fixture.marked(), "51");
+    fixture.remove(8);
+    // It was open, so the line that led back to all clips is gone with it.
+    assert_eq!(fixture.marked(), "13");
     fixture.press_at_once(Key::Return);
     fixture.press_at_once(Key::Delete);
     assert!(fixture.calls().is_empty());
@@ -2843,24 +1839,33 @@ fn a_click_in_the_list_gives_the_keys_back_to_it() {
     assert!(fixture.frame.get_searching());
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["open nowhere"]);
+    fixture.again();
     // These two have the same lines.
     fixture.click_row("8");
     fixture.tab_to("Rename group");
     fixture.click_row("12");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["open 12"]);
+    fixture.again();
     // Nothing changes with a click on the marked one, and the keys go back all the same.
     fixture.tab_to("Rename group");
     fixture.click_row("12");
     fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), ["open 12"]);
+    assert!(fixture.app.view.shown() == Screen::Clips);
+    fixture.again();
 
     // The group is gone, and with the last one all the lines.
     fixture.tab_to("Rename group");
-    fixture.change(|groups| groups.retain(|group| group.id != 12));
+    fixture.remove(12);
     assert!(fixture.frame.get_searching());
     fixture.tab_to("Rename group");
-    fixture.change(|groups| groups.clear());
+    fixture.change(|store| {
+        for group in store.groups().unwrap() {
+            if group.parent.is_none() {
+                store.remove_group(group.id, false).unwrap();
+            }
+        }
+    });
     fixture.type_text("Work");
     assert_eq!(fixture.frame.get_query(), "Work");
 }
@@ -2887,7 +1892,7 @@ fn the_mark_is_in_view_wherever_it_goes_by_itself() {
     in_view();
 
     // The group around the deleted one is marked, which was scrolled away.
-    show(&fixture.frame, &fixture.state, Pick::Open, None);
+    fixture.open_screen(Pick::Open);
     scroll(-4000.0);
     let id = |row: &ElementHandle| {
         let label = row.accessible_label().unwrap();
@@ -2935,7 +1940,7 @@ fn the_wheel_stops_the_list_from_following_the_mark() {
         delta_y: -900.0,
     });
     // The marked group stands one row further down now.
-    fixture.change(|groups| groups.insert(0, group(400, 0, "Aquarium", 2)));
+    fixture.change(|store| add(store, "Aquarium"));
     assert_eq!(fixture.marked(), "3");
     let marked = |row: &ElementHandle| row.accessible_item_selected() == Some(true);
     assert!(!fixture.built().iter().any(marked));
@@ -2978,18 +1983,18 @@ fn the_group_for_new_clips_is_marked_in_words() {
     );
     // With a group open, the first line leads back to all clips.
     assert_eq!(fixture.rows()[0].label, "All clips");
-    fixture.press(Key::Home);
-    fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), ["open nowhere"]);
+    fixture.ends(Key::Home);
     // Such a line can only be opened, and the footer offers nothing else.
     let keys = fixture.frame.get_keys();
     assert_eq!(
         keys.iter().map(|hint| hint.key).collect::<Vec<_>>(),
-        ["Enter", "Esc"]
+        [readable("Enter"), readable("Escape")]
     );
     fixture.press(Key::Delete);
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
-    assert_eq!(fixture.now().actions.row_count(), 1);
+    assert_eq!(fixture.actions(), 1);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["open nowhere"]);
 }
 
 #[test]
@@ -3012,12 +2017,20 @@ fn a_screen_reader_is_told_all_of_it_once() {
     );
     let said = news.accessible_label().unwrap();
     assert_eq!(said, format!("{name}. {about}"));
-    let rename = fixture.button("Rename group, F2");
+    let rename = fixture.button(&named("Rename group", "F2"));
     let text = help::entry("rename-group").unwrap().text;
     assert_eq!(rename.accessible_description().unwrap(), text);
     wait(PAUSE);
     row.invoke_accessible_default_action();
+    fixture.sync();
     assert_eq!(fixture.calls(), ["open 4"]);
+}
+
+/// A new top group with two clips.
+fn add(store: &mut Store, name: &str) {
+    let made = store.add_group(None, name).unwrap();
+    let clips = [0, 1].map(|at| clip(store, &format!("{name} {at}")));
+    store.set_group(&clips, Some(made)).unwrap();
 }
 
 fn many_groups() -> Vec<Group> {
@@ -3029,7 +2042,12 @@ fn many_groups() -> Vec<Group> {
             } else {
                 parent
             };
-            group(id, parent.max(0), &format!("Project {id}"), id as u64)
+            group(
+                id,
+                parent.max(0),
+                &format!("Project {id:03}"),
+                1 + id as u64 % 3,
+            )
         })
         .collect()
 }
@@ -3039,7 +2057,7 @@ fn only_the_groups_in_view_are_built() {
     let fixture = Fixture::with(|state| state.groups = many_groups());
     assert_eq!(fixture.rows().len(), 300);
     assert!((8..20).contains(&fixture.built().len()));
-    fixture.press(Key::End);
+    fixture.ends(Key::End);
     assert_eq!(fixture.marked(), "300");
     assert!((8..20).contains(&fixture.built().len()));
     let last = area_of(&fixture.selected());
@@ -3124,8 +2142,8 @@ fn a_long_path_is_cut_in_front_of_the_group_itself() {
     assert_eq!(title, format!("Move {shown} into"));
 
     // On the right stands all of it.
-    show(&fixture.frame, &fixture.state, Pick::Open, Some(6));
-    wait(1);
+    fixture.open_screen(Pick::Open);
+    fixture.go_to(6);
     let place = fixture.row(6).place;
     assert!(place.chars().count() > 200);
     let place = area_of(&fixture.part(AccessibleRole::Text, &place));
@@ -3167,7 +2185,7 @@ fn the_focus_brings_a_control_into_view() {
     fixture.go_to(7);
     let end = 260.0 - 33.0;
     fixture.tab_to("Delete group");
-    let last = area_of(&fixture.button("Delete group, Delete"));
+    let last = area_of(&fixture.button(&named("Delete group", "Delete")));
     assert!(last.y > 49.0 && last.y + last.height <= end, "{last:?}");
     // Beside the scroll mark, not under it.
     assert_eq!(last.x + last.width, 480.0 - 12.0);
@@ -3181,9 +2199,9 @@ fn the_focus_brings_a_control_into_view() {
     }
 }
 
-struct Screen(Rc<MinimalSoftwareWindow>);
+struct Canvas(Rc<MinimalSoftwareWindow>);
 
-impl Platform for Screen {
+impl Platform for Canvas {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
     }
@@ -3220,7 +2238,8 @@ fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, area: Area) -> bool {
 #[test]
 fn a_name_that_is_too_long_ends_with_a_mark() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(Canvas(screen.clone()))).unwrap();
+    desk::has_platform();
     let fixture = Fixture::on_this_platform("en", long_names(200));
     screen.set_size(PhysicalSize::new(720, 440));
     let theme = fixture.frame.global::<Theme>();
@@ -3240,7 +2259,8 @@ fn a_name_that_is_too_long_ends_with_a_mark() {
 #[test]
 fn a_list_that_goes_on_fades_out() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(Canvas(screen.clone()))).unwrap();
+    desk::has_platform();
     let fixture = Fixture::on_this_platform("en", |state| state.groups = many_groups());
     screen.set_size(PhysicalSize::new(720, 440));
     fixture
@@ -3285,7 +2305,8 @@ fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
 fn pictures() {
     let folder = std::path::PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(Canvas(screen.clone()))).unwrap();
+    desk::has_platform();
 
     let nothing = |_: &mut State| ();
     let moving = |state: &mut State| state.pick = Pick::MoveClips(3);
@@ -3458,4 +2479,17 @@ fn pictures() {
             }
         }
     }
+}
+
+#[test]
+fn a_slow_store_is_asked_only_once() {
+    let fixture = Fixture::with(|state| state.pick = Pick::Delete);
+    wait(PAUSE);
+    let asked = fixture.screen().get_asked();
+    fixture.store_waits();
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    fixture.store_answers();
+    assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
+    assert_eq!(fixture.screen().get_asked(), asked + 1);
 }

@@ -1,8 +1,6 @@
 //! A text that is edited in parts. Slint lays out a text field anew with every letter that is
 //! typed, which takes most of a second for 1 MB. So the field holds a long text only near the
 //! view, and this holds all of it, with the selection and its own steps to undo.
-//!
-//! Nothing here knows about the window. The feature moves this file to `src/` as it is.
 
 use std::ops::Range;
 

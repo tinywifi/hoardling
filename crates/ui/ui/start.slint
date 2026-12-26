@@ -1,3 +1,4 @@
+import { Button, CheckBox, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Keys, Label } from "parts.slint";
 import { Start, Looks } from "look.slint";
@@ -120,7 +121,7 @@ component Shortcut inherits Rectangle {
     }
     heading := Text {
         y: bundle.y + bundle.height + 9px; height: max(42px, self.preferred-height);
-        text: @tr("How will you open Hoardling?");
+        text: Start.say("how-will-you-open-hoardling");
         font-size: min(27 * root.u, root.width / 15); font-weight: 600;
         color: Theme.hc || Start.dark ? Theme.text : #233e57;
         horizontal-alignment: center; vertical-alignment: center;
@@ -128,10 +129,10 @@ component Shortcut inherits Rectangle {
     prompt := Text {
         y: heading.y + heading.height + 6px; height: max(26px, self.preferred-height);
         width: root.width - 32px; wrap: word-wrap;
-        text: root.waiting ? @tr("Keep holding {} and press another key.", Start.held[0])
+        text: root.waiting ? Start.with-key("hold", Start.held[0])
             : !Start.error.is-empty ? Start.error
-            : Start.takeover ? @tr("Win+V will open Hoardling instead of Windows clipboard history.")
-            : @tr("Press your own shortcut or use the suggestion.");
+            : Start.takeover ? Start.say("win-v-will-open-hoardling")
+            : Start.say("press-your-own-shortcut-or");
         color: !root.waiting && !Start.error.is-empty ? (Theme.hc || Start.dark ? Theme.danger : #a11c36) : root.dim;
         horizontal-alignment: center; vertical-alignment: center; font-size: 16 * root.u;
         accessible-live-region: polite;
@@ -148,20 +149,45 @@ component Shortcut inherits Rectangle {
             x: self.last ? parent.width - self.width : (i == 0 ? 0 : i * 156 - 12) * caps.unit;
             width: (self.last ? 104 : i == 0 ? 128 : 140) * caps.unit;
             unit: caps.unit;
-            edit => { Start.edit-key(i); }
+            edit => { keyboard.show(); }
+        }
+    }
+    keyboard := PopupWindow {
+        width: min(root.width - 16px, 400px * Theme.scale);
+        x: (root.width - self.width) / 2; y: prompt.y;
+        VerticalLayout {
+            padding: Theme.gap; spacing: Theme.gap;
+            HorizontalLayout {
+                ctrl := CheckBox { text: Start.say("ctrl"); }
+                alt := CheckBox { text: Keys.is-mac ? "Option" : "Alt"; checked: true; }
+                shift := CheckBox { text: Start.say("shift"); checked: true; }
+                meta := CheckBox { text: Keys.is-mac ? "Cmd" : "Win"; }
+            }
+            key := ComboBox {
+                model: ["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z","0","1","2","3","4","5","6","7","8","9","F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12"];
+                current-index: 21;
+            }
+            Button {
+                text: Start.say("apply");
+                clicked => {
+                    Start.edit-key((ctrl.checked ? "Ctrl+" : "") + (alt.checked ? "Alt+" : "")
+                        + (shift.checked ? "Shift+" : "") + (meta.checked ? "Cmd+" : "") + key.current-value);
+                    keyboard.close();
+                }
+            }
         }
     }
     hint := Label {
         y: caps.y + caps.height + min(16px, root.gap);
         height: max(26px, self.preferred-height);
-        text: root.retry ? @tr("Esc   Use suggestion") : Start.takeover || Start.free ? "" : @tr("Suggested shortcut");
+        text: root.retry ? Start.say("esc-use-suggestion") : Start.takeover || Start.free ? "" : Start.say("suggested-shortcut");
         color: root.dim; font-size: 15 * root.u; horizontal-alignment: center;
     }
     use := Action {
         y: hint.y + hint.height + max(8px, root.gap - 2px);
         width: max((root.retry ? 224 : 198) * root.u, self.natural + 12px);
         primary: true;
-        title: root.retry ? @tr("Use {}", Start.suggestion) : Start.takeover || Start.free ? @tr("Continue") : @tr("Use shortcut");
+        title: root.retry ? Start.with-key("use", Start.suggestion) : Start.takeover || Start.free ? Start.say("continue") : Start.say("use-shortcut");
         fill: Theme.accent;
         ink: Theme.on-accent;
         ring: root.fine;
@@ -193,7 +219,7 @@ component Chooser inherits Rectangle {
     }
     Label {
         x: root.pad + 39px; y: 9px; height: max(44px, self.preferred-height);
-        text: @tr("Choose a look for Hoardling"); color: root.ink; font-size: 23 * root.u; font-weight: 600;
+        text: Start.say("choose-a-look-for-hoardling"); color: root.ink; font-size: 23 * root.u; font-weight: 600;
     }
     looks := Looks {
         y: root.compact ? change.y + change.height + 6px : 58px;
@@ -208,14 +234,14 @@ component Chooser inherits Rectangle {
         accessible-role: switch;
         accessible-checked: Start.login;
         changed has-focus => { if self.has-focus { root.reveal(true); } }
-        toggle: true; track: root.dim; title: @tr("Start when I sign in"); ink: root.ink;
+        toggle: true; track: root.dim; title: Start.say("start-when-i-sign-in"); ink: root.ink;
         invoke => { Start.set-login(!Start.login); }
     }
     if Start.ditto: Action {
         x: root.compact ? root.pad : max(315px, login.x + login.width + 24px);
         y: root.compact ? login.y + login.height + 6px : login.y;
         changed has-focus => { if self.has-focus { root.reveal(true); } }
-        title: @tr("Import your clips from Ditto");
+        title: Start.say("import-your-clips-from-ditto");
         invoke => { Start.import-ditto(); }
     }
     privacy := Text {
@@ -223,7 +249,8 @@ component Chooser inherits Rectangle {
         height: max(48px, self.preferred-height);
         width: parent.width - launch.width - 2 * root.pad - 25px;
         color: root.dim; font-size: 14 * root.u; wrap: word-wrap; vertical-alignment: center;
-        text: @tr("Hoardling keeps what you copy on this device and skips copies that password managers mark as private.");
+        text: Start.error.is-empty ? Start.say("hoardling-keeps-what-you-copy") : Start.error;
+        accessible-live-region: polite;
     }
     launch := Action {
         x: parent.width - self.width - root.pad;
@@ -231,7 +258,7 @@ component Chooser inherits Rectangle {
         width: 170 * root.u;
         primary: true; fill: Theme.accent; ink: Theme.on-accent;
         changed has-focus => { if self.has-focus { root.reveal(true); } }
-        title: @tr("Start");
+        title: Start.say("start");
         invoke => { Start.start(); }
     }
     change := Action {
@@ -240,7 +267,7 @@ component Chooser inherits Rectangle {
         height: max(40px, 19 * root.u);
         changed has-focus => { if self.has-focus { root.reveal(false); } }
         size: 14 * root.u;
-        title: @tr("{}    Change", Start.shortcut.is-empty ? Start.tray : Start.shortcut);
+        title: (Start.shortcut.is-empty ? Start.tray : Start.shortcut) + "    " + Start.say("change");
         invoke => { Start.back(); }
     }
 }

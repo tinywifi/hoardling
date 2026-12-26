@@ -31,6 +31,8 @@ component Action inherits FocusScope {
     property <length> gap: root.item.key.is-empty || root.item.action.is-empty ? 0px : 5px * Theme.scale;
     accessible-role: button;
     accessible-label: root.item.key + " " + root.item.action;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-action-default => { root.activate(); }
     key-pressed(event) => {
         if Clips.question { return reject; }
@@ -50,6 +52,8 @@ component Action inherits FocusScope {
         font-weight: 600;
     }
     verb := QuietLabel {
+        // As in `FoundLabel`.
+        changed accessible-label => { }
         x: key.width + root.gap;
         width: max(0px, parent.width - self.x);
         text: root.item.action;
@@ -245,8 +249,8 @@ component Entry inherits Rectangle {
             font-family: line.font-family;
             wrap: line.wrap;
             cut: !root.selected && line.preferred-width > line.width;
-            ink: Theme.hc || (root.selected && Theme.file.active) ? root.ink.with-alpha(0.35)
-                : root.selected ? Theme.found-on-accent : data.marked || data.pinned ? Theme.found-on-marked : Theme.found;
+            on-accent: root.selected;
+            ink: root.selected ? Theme.found-on-accent : data.marked || data.pinned ? Theme.found-on-marked : Theme.found;
         }
         if root.joined: Rectangle {
             for i in min(3, Clips.picked.length): Label {
@@ -300,6 +304,7 @@ component Entry inherits Rectangle {
             text: detail.text;
             font-size: Theme.small;
             cut: detail.preferred-width > detail.width;
+            on-accent: true;
             ink: Theme.found-on-accent;
         }
         detail := QuietLabel {
@@ -356,36 +361,41 @@ component Entry inherits Rectangle {
 
 component Notice inherits Rectangle {
     background: Theme.list;
-    Rectangle { y: 0; height: Theme.stroke; background: Theme.line; }
-    body := Flickable {
-        x: Menu.edge;
-        y: 2px;
-        width: parent.width - 2 * self.x;
-        height: parent.height - self.y - (Clips.answers.length > 0 ? 31px * Theme.scale : 0px);
-        content-height: max(self.height, message.preferred-height);
-        message := Label {
-            width: body.width;
-            height: body.content-height;
-            text: Clips.notice;
-            font-size: Theme.body + 1px * Theme.scale;
-            font-weight: Clips.question || (Clips.answers.length > 0 && Clips.answers[0].key.is-empty && Clips.notice.character-count < 40) ? 600 : 400;
-            wrap: word-wrap;
-            accessible-live-region: polite;
+    TouchArea {
+        changed has-hover => { Clips.notice-pointed = self.has-hover; }
+        Rectangle { y: 0; height: Theme.stroke; background: Theme.line; }
+        body := Flickable {
+            x: Menu.edge;
+            y: 2px;
+            width: parent.width - 2 * self.x;
+            height: parent.height - self.y - (Clips.answers.length > 0 ? 31px * Theme.scale : 0px);
+            content-height: max(self.height, message.preferred-height);
+            message := Label {
+                // As in `FoundLabel`.
+                changed accessible-label => { }
+                width: body.width;
+                height: body.content-height;
+                text: Clips.notice;
+                font-size: Theme.body + 1px * Theme.scale;
+                font-weight: Clips.question || (Clips.answers.length > 0 && Clips.answers[0].key.is-empty && Clips.notice.character-count < 40) ? 600 : 400;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
         }
-    }
-    for answer[i] in Clips.answers: Action {
-        framed: Clips.answer == i;
-        activate => { Clips.answered(i); }
-        x: i == 0 ? Menu.edge : parent.width - Menu.edge - self.width;
-        y: body.y + body.height;
-        height: parent.height - self.y;
-        width: min(self.natural, (parent.width - 2 * Menu.edge) / (Clips.answers.length > 1 ? 2 : 1));
-        item: !Clips.question || Clips.answer <= 0 ? answer : {
-            id: answer.id, action: answer.action,
-            key: i == 0 ? @tr("Esc") : i == Clips.answer ? @tr("Enter") : answer.key,
-        };
-        bold: !Clips.question && i == 0 && answer.key.is-empty;
-        ink: self.bold ? Theme.focus : i == 0 ? Theme.text : Theme.quiet;
+        for answer[i] in Clips.answers: Action {
+            framed: Clips.answer == i;
+            activate => { Clips.answered(i); }
+            x: i == 0 ? Menu.edge : parent.width - Menu.edge - self.width;
+            y: body.y + body.height;
+            height: parent.height - self.y;
+            width: min(self.natural, (parent.width - 2 * Menu.edge) / (Clips.answers.length > 1 ? 2 : 1));
+            item: !Clips.question || Clips.answer <= 0 ? answer : {
+                id: answer.id, action: answer.action,
+                key: i == 0 ? @tr("Esc") : i == Clips.answer ? @tr("Enter") : answer.key,
+            };
+            bold: !Clips.question && i == 0 && answer.key.is-empty;
+            ink: self.bold ? Theme.focus : i == 0 ? Theme.text : Theme.quiet;
+        }
     }
 }
 

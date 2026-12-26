@@ -41,13 +41,12 @@ Lower is better in every row.
 
 ### Where Hoardling is behind
 
-- **Recording a copy.** SparkClip records a text in 1.4 ms and Hoardling in 62 ms.
-  Nearly all of that is a pause of at least 50 ms before Hoardling reads the
-  clipboard; Windows' timer often makes it about 60. The pause is there for programs that
-  need the clipboard a second time right after a copy: when one of them made 40
-  copies within a tenth of a second, 28 failed for it without the pause and none
-  with it. With 150 ms between the copies none failed either way. Whether most
-  copies can do without the pause is being tested.
+- **Recording a copy.** SparkClip records a text in 1.4 ms and Hoardling in 62 ms
+  in the table above. That build paused for at least 50 ms before it read the
+  clipboard. **The pause is gone since then**, and the times below are from a
+  measurement of its own. Hoardling still waits about 50 ms for a program that only
+  promises its data and never fills it in by itself; there SparkClip is faster. The
+  Mac still has the pause.
 - **The first opening of the window.** SparkClip needs 13 ms and Hoardling 63,
   because Hoardling builds its window only when it is needed. It also gives the
   window back a minute after it was closed, so the next opening builds it again;
@@ -56,6 +55,28 @@ Lower is better in every row.
   where Ditto needs a little less.
 - **Restarting**, where SparkClip recorded a copy sooner. The step of this
   measurement is coarse, see below.
+
+### Recording a copy without the pause
+
+Also measured on 2026-12-25 on GitHub's Windows runners, with another method: programs
+that copy in different ways, two rounds, the time from the end of the copy until the
+clip is in the history. Medians of both rounds in ms.
+
+| What is copied | Hoardling with the pause | Hoardling now | Ditto | SparkClip |
+|---|---|---|---|---|
+| Text from a .NET program | 52.1 / 52.2 | 2.7 / 2.8 | 113.6 / 114.3 | 7.2 / 6.3 |
+| Plain text | 53.1 / 53.0 | 2.4 / 2.8 | 116.0 / 112.5 | 3.4 / 3.8 |
+| Text through OLE | 52.4 / 52.5 | 2.4 / 2.6 | 113.8 / 114.5 | 7.1 / 7.2 |
+| Text through OLE that is only promised | 53.0 / 53.0 | 53.3 / 53.2 | 112.6 / 113.5 | 3.5 / 4.5 |
+| Text, then HTML at once | 53.1 / 53.0 | 2.6 / 2.6 | 112.2 / 112.6 | 7.3 / 6.5 |
+| Text, HTML 1 to 20 ms later | 48.3 / 48.3 | 2.7 / 2.7 | 109.8 / 116.7 | -1.2 / -2.3 |
+| Picture from a .NET program | 55.5 / 54.1 | 9.3 / 9.5 | 125.3 / 119.5 | 18.5 / 18.4 |
+| Plain picture | 74.2 / 73.3 | 23.6 / 23.6 | 116.7 / 111.8 | 32.7 / 31.5 |
+| Data that comes 200 ms late | 253.9 / 253.4 | 203.4 / 203.0 | 313.9 / 314.9 | 204.0 / 205.9 |
+
+A time below zero means that the clip was in the history before the copy was
+complete. The pause was there for programs that need the clipboard a second time
+right after a copy. No copy failed for such a program with Hoardling.
 
 ## Machines
 

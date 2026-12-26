@@ -5,7 +5,6 @@ use crate::{Blocked, Error, Pasted};
 use hoardling_core::App;
 use std::cell::Cell;
 use std::fmt;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
@@ -168,7 +167,7 @@ pub fn paste_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Result<Pa
 /// the next tap of a hotkey is then a plain letter.
 pub fn wait_for_modifiers_up(limit: Duration) -> bool {
     let held = || MODIFIERS.into_iter().any(is_down);
-    wait_until_up(held, limit, &AtomicBool::new(false))
+    wait_until_up(held, limit, &mut || false)
 }
 
 /// Brings the remembered window to the front and sends nothing: the first half
@@ -257,6 +256,10 @@ impl Target {
     /// elevated Hoardling, which `paste` does not stop before such a window. Yes
     /// when that cannot be told, also once the window has closed.
     pub fn is_administrator(&self) -> bool {
+        // No window has this handle, so it is `made_up`. The tests can run with administrator rights.
+        if self.hwnd == 0 {
+            return false;
+        }
         let level = process_integrity(self.pid);
         // Asked after the level, so that it cannot be that of a later window.
         Target::capture(self.handle()).as_ref() != Some(self) || counts_as_administrator(level)

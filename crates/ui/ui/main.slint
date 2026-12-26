@@ -1,6 +1,10 @@
 import { Palette } from "std-widgets.slint";
 import { Theme, LookName } from "theme.slint";
 import { Clips, ClipRow, KeyHint, KeysGoTo, PreviewData, PreviewKind, Span, WrappedCode } from "clips.slint";
+import { StartScreen } from "start.slint";
+import { LookScreen } from "look.slint";
+export { Start, PictureSize } from "look.slint";
+export { Sheet } from "sheet.slint";
 import { SheetPage } from "sheet.slint";
 import { Menu, MenuPage } from "menu.slint";
 import { WorkbenchPage } from "workbench.slint";
@@ -163,6 +167,8 @@ component KeyButton inherits KeyHelp {
 
     accessible-role: button;
     accessible-label: root.hint.action;
+    // As in `FoundLabel`.
+    changed accessible-label => { }
     accessible-description: root.hint.description;
     accessible-action-default => { Clips.command(root.hint.id); }
 }
@@ -189,6 +195,8 @@ export component MainWindow inherits Window {
     in-out property <string> notice <=> Clips.notice;
     // The rows are still being looked up, so an empty list means nothing yet.
     in-out property <bool> loading <=> Clips.loading;
+    // Why an empty list without a search is empty, where "Nothing copied yet" would not be true.
+    in-out property <string> empty-text <=> Clips.empty-text;
     // What the footer shows while there is no notice, the most important first. Without room for all
     // of them, the last ones are left out.
     in-out property <[KeyHint]> keys <=> Clips.keys;
@@ -222,9 +230,9 @@ export component MainWindow inherits Window {
     // These are also in opening.rs.
     preferred-width: (Theme.look == LookName.sheet ? 832px : Theme.look == LookName.workbench ? 860px : Theme.look == LookName.glide ? 680px : Theme.look == LookName.still ? 492px : 380px) * Theme.scale;
     preferred-height: (Theme.look == LookName.sheet ? 520px : Theme.look == LookName.menu ? 460px : Theme.look == LookName.workbench ? 528px : Theme.look == LookName.glide ? 580px : Theme.look == LookName.still ? 426px : 368px) * Theme.scale;
-    min-width: (Theme.look == LookName.menu || Theme.look == LookName.inset ? 380px : Theme.look == LookName.workbench ? 640px : 480px) * Theme.scale + (Theme.look == LookName.menu ? Menu.panel-width : 0px);
+    min-width: Frame.shown == Screen.start ? 760px : (Theme.look == LookName.menu || Theme.look == LookName.inset ? 380px : Theme.look == LookName.workbench ? 640px : 480px) * Theme.scale + (Theme.look == LookName.menu ? Menu.panel-width : 0px);
     // The menu of an empty history is one sentence high.
-    min-height: (Theme.look == LookName.menu && root.rows.length == 0 ? 120px : Theme.look == LookName.still ? 346px : Theme.look == LookName.inset ? 275px : 260px) * Theme.scale;
+    min-height: Frame.shown == Screen.start ? 550px : (Theme.look == LookName.menu && root.rows.length == 0 ? 120px : Theme.look == LookName.still ? 346px : Theme.look == LookName.inset ? 275px : 260px) * Theme.scale;
     no-frame: true;
     resize-border-width: 5px;
     background: Theme.surface;
@@ -486,7 +494,9 @@ export component MainWindow inherits Window {
         return reject;
     }
 
+    if Frame.shown == Screen.start: StartScreen {}
     Descriptions {
+        visible: Frame.shown != Screen.start;
         // The list of clips closes at once.
         takes-escape: Frame.shown != Screen.clips;
         // What nothing on a screen has taken. The search field and the button ask for themselves.
@@ -674,6 +684,7 @@ export component MainWindow inherits Window {
                             init => { self.open(); }
                             changed asks => { self.open(); }
                         }
+                        if Frame.shown == Screen.look: LookScreen { init => { self.open(); } }
                         if Frame.shown == Screen.keys: KeysScreen {
                             property <int> asks: Frame.asks;
                             init => { self.open(); }
@@ -753,6 +764,8 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 1;
 
                             Label {
+                                // As in `FoundLabel`.
+                                changed accessible-label => { }
                                 text: root.notice;
                                 font-size: Theme.small;
                                 wrap: word-wrap;

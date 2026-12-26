@@ -132,6 +132,8 @@ export global Clips {
     in-out property <string> notice;
     // The rows are still being looked up, so an empty list means nothing yet.
     in-out property <bool> loading;
+    // Why an empty list without a search is empty, where "Nothing copied yet" would not be true.
+    in-out property <string> empty-text;
     // What the footer shows while there is no notice, the most important first. Without room for all
     // of them, the last ones are left out.
     in-out property <[KeyHint]> keys;
@@ -161,6 +163,12 @@ export global Clips {
     in-out property <int> answer: -1;
     in-out property <bool> question;
     callback answered(index: int);
+    // Each look sets it while the pointer is on its notice.
+    in-out property <bool> notice-pointed;
+    // Somebody reads the notice or is about to use it, so its time stands still.
+    out property <bool> reading: root.held || root.notice-pointed || root.answer >= 0;
+    callback reading-changed();
+    changed reading => { root.reading-changed(); }
     changed question => { root.answer = root.question ? 0 : -1; }
     // The large preview was asked for, in the looks that have none beside the list.
     in-out property <bool> previewing;
@@ -187,6 +195,8 @@ export global Clips {
     // A person clicked a row or moved the selection, with Shift to stretch it and Control or Cmd to
     // add to it. It also comes when the row stays the same, and never for a change by the app.
     callback moved(index: int, modifiers: KeyboardModifiers);
+    // After `moved`, for a plain click that is not the second half of a double click.
+    callback clicked(index: int);
     // A button was pressed that stands for this command.
     callback command(id: string);
     // Breaks the lines of a preview of code. The app answers with cues::wrap_code.
@@ -210,7 +220,7 @@ export global Clips {
     in-out property <bool> typing;
     in-out property <string> kept-news;
     // What stands in for the list while it is empty. A notice may say that the search itself is wrong.
-    out property <string> nothing: root.rows.length > 0 || root.loading ? "" : TextTools.typed.is-empty ? @tr("Nothing copied yet") : root.notice.is-empty ? @tr("No matches") : "";
+    out property <string> nothing: root.rows.length > 0 || root.loading ? "" : TextTools.typed.is-empty ? (!root.empty-text.is-empty ? root.empty-text : root.place == "all" ? @tr("Nothing copied yet") : @tr("No matches")) : root.notice.is-empty ? @tr("No matches") : "";
 
     in property <duration> interval: 500ms;
     // The clip under the pointer when the button went down.
@@ -245,6 +255,9 @@ export global Clips {
         root.clicked-at = animation-tick();
         root.clicked-where = at;
         root.pick(index, modifiers);
+        if plain {
+            root.clicked(index);
+        }
     }
 
     // The second half of a double click is for the clip of the first, whatever has come under the pointer
@@ -438,7 +451,9 @@ export component Found inherits Rectangle {
     // When the mark changes the ink too, paint the letters through its bounds.
     in property <color> hit-ink: transparent;
     // Never lay out a long document again for each visible match.
-    property <bool> underline: hit-ink != transparent && (root.height > 4 * view-height || spans.length > 32);
+    in property <bool> on-accent;
+    property <bool> underline: Theme.hc || (on-accent && Theme.underline-on-accent)
+        || (hit-ink != transparent && (root.height > 4 * view-height || spans.length > 32));
     // The text ends with an ellipsis.
     in property <bool> cut;
     // The part of it that can be seen.
@@ -606,7 +621,7 @@ export component Found inherits Rectangle {
                     width: area.width;
                     height: root.underline ? 2px : root.letters;
                     border-radius: root.underline ? 0px : 2px;
-                    background: root.ink;
+                    background: root.on-accent && Theme.underline-on-accent ? Theme.found-on-accent : root.ink;
                     clip: root.hit-ink != transparent;
                     if root.hit-ink != transparent && !root.underline: Text {
                         x: -mark.x;

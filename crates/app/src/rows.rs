@@ -462,7 +462,7 @@ fn left_over(more: &str, shown: usize) -> String {
     }
 }
 
-fn slips(text: &str) -> Vec<SlipLine> {
+pub(crate) fn slips(text: &str) -> Vec<SlipLine> {
     let measure = |line: &str| {
         let line = line.trim_end();
         let words = line.trim_start();

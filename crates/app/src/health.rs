@@ -1,15 +1,16 @@
 //! What works and what does not: recording, saving, the clipboard listener, the hotkeys, pasting and
 //! sync, with one sentence and one thing to do for each problem.
 
-use std::fmt;
+use std::{fmt, io};
 
 use crate::help;
 use crate::lang::Lang;
 use crate::rules_view::Compiled;
 use crate::sync_net::PORT;
 use hoardling_sys::{Blocked, HotkeyProblem, Pasted};
+use rusqlite::ErrorCode;
 
-/// For the screen and for no log: it can hold typed keys, folders and the names of computers.
+/// For the screen and for no log: it can hold typed keys and folders.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Unlogged(pub String);
 
@@ -26,23 +27,25 @@ pub enum Problem {
     /// there are none when the whole file could not be read. `None` stands for a key we do not know,
     /// which is something a person typed.
     Unread(Vec<Option<&'static str>>),
+    /// The same while the person has paused the recording anyway.
+    NotRead(Vec<Option<&'static str>>),
     /// The person has chosen to record without them.
     RecordsWithout(Vec<Option<&'static str>>),
     /// Recording is paused, because these lists have rules that cannot be used.
     BrokenRules(Vec<&'static str>),
     /// The rules in these lists do nothing until macOS lets Hoardling look at other apps.
     RulesNotAllowed(Vec<&'static str>),
+    /// The history is locked, so nothing is recorded.
+    NoHistory,
     NotSaved(NotSaved),
     Listener(ListenerFault),
     /// A copy was missed, and the listener was started again.
     MissedCopy,
-    /// With what the system said.
-    SettingsNotSaved(Unlogged),
+    SettingsNotSaved(SettingsFault),
     Hotkey(HotkeyFault),
     Pasting(Blocked),
     /// Nobody can send clips here.
     SyncPort,
-    Sync(SyncFault),
 }
 
 impl Problem {
@@ -51,7 +54,7 @@ impl Problem {
         let say =
             |values: &[(&str, &str)]| lang.say(&format!("status.what.{}", self.key()), values);
         match self {
-            Problem::Unread(ids) | Problem::RecordsWithout(ids) => {
+            Problem::Unread(ids) | Problem::NotRead(ids) | Problem::RecordsWithout(ids) => {
                 say(&[("what", &names(lang, ids))])
             }
             Problem::BrokenRules(ids) | Problem::RulesNotAllowed(ids) => {
@@ -59,13 +62,16 @@ impl Problem {
                 say(&[("what", &names(lang, &ids))])
             }
             Problem::Hotkey(fault) => {
-                let hotkey = match help::entry(&fault.command) {
-                    Some(entry) => lang.say("status.hotkey-for", &[("name", lang.label(entry))]),
-                    None => lang.say("status.hotkey-keys", &[("keys", &fault.keys.0)]),
+                let hotkey = match (fault.command.as_str(), help::entry(&fault.command)) {
+                    ("hotkey", _) => lang.say("status.hotkey-window", &[]),
+                    ("win-v", _) => "Win+V".into(),
+                    (_, Some(entry)) => {
+                        lang.say("status.hotkey-for", &[("name", lang.label(entry))])
+                    }
+                    (_, None) => lang.say("status.hotkey-keys", &[("keys", &fault.keys.0)]),
                 };
                 say(&[("hotkey", &hotkey)])
             }
-            Problem::Sync(fault) => fault.said.0.clone(),
             Problem::SyncPort => say(&[("port", &PORT.to_string())]),
             _ => say(&[]),
         }
@@ -77,8 +83,6 @@ impl Problem {
             // Its keys cannot be chosen.
             Problem::Hotkey(fault) if fault.command == "win-v" => "win-v",
             Problem::Hotkey(_) => "hotkey",
-            // The sentence says it.
-            Problem::Sync(_) => return String::new(),
             other => other.key(),
         };
         let setting = help::entry(if key == "win-v" { "win-v" } else { "sync" });
@@ -89,7 +93,7 @@ impl Problem {
     /// What the system said about it.
     pub fn reason(&self) -> &str {
         match self {
-            Problem::SettingsNotSaved(why)
+            Problem::SettingsNotSaved(SettingsFault::Other(why))
             | Problem::Hotkey(HotkeyFault {
                 why: WhyNoHotkey::Other(why),
                 ..
@@ -102,9 +106,11 @@ impl Problem {
     pub fn key(&self) -> &'static str {
         match self {
             Problem::Unread(_) => "settings",
+            Problem::NotRead(_) => "settings-unread",
             Problem::RecordsWithout(_) => "records-without",
             Problem::BrokenRules(_) => "rules",
             Problem::RulesNotAllowed(_) => "rules-not-allowed",
+            Problem::NoHistory => "no-history",
             Problem::NotSaved(NotSaved::Full) => "not-saved-full",
             Problem::NotSaved(NotSaved::Damaged) => "not-saved-damaged",
             Problem::NotSaved(NotSaved::Locked) => "not-saved-locked",
@@ -112,8 +118,10 @@ impl Problem {
             Problem::NotSaved(NotSaved::Other) => "not-saved",
             Problem::Listener(ListenerFault::NotStarted) => "not-started",
             Problem::Listener(ListenerFault::ClipboardBusy) => "clipboard-busy",
+            Problem::Listener(ListenerFault::NotRead) => "copy-not-read",
             Problem::MissedCopy => "missed-copy",
-            Problem::SettingsNotSaved(_) => "settings-not-saved",
+            Problem::SettingsNotSaved(SettingsFault::Damaged) => "settings-not-saved-damaged",
+            Problem::SettingsNotSaved(SettingsFault::Other(_)) => "settings-not-saved",
             Problem::Hotkey(fault) => match fault.why {
                 WhyNoHotkey::Taken => "hotkey-taken",
                 WhyNoHotkey::Reserved => "hotkey-reserved",
@@ -125,7 +133,6 @@ impl Problem {
             Problem::Pasting(Blocked::NoTarget) => "no-target",
             Problem::Pasting(Blocked::NotInFront) => "not-in-front",
             Problem::SyncPort => "sync-port",
-            Problem::Sync(_) => "sync",
         }
     }
 }
@@ -155,8 +162,22 @@ pub struct Status {
     pub listener: Option<Problem>,
     pub settings: Option<Problem>,
     pub hotkeys: Vec<Problem>,
+    /// Win+V was taken from Windows, and is ours after the next sign-in.
+    pub win_v_waits: bool,
     pub pasting: Option<Problem>,
-    pub sync: Vec<Problem>,
+    pub sync: Option<Problem>,
+}
+
+impl Status {
+    /// Nothing is recorded now, whoever wanted that, and nobody listens. Until this is over, the
+    /// listener must not be started for itself.
+    pub fn waits(&self) -> bool {
+        self.paused
+            || matches!(
+                self.recording,
+                Some(Problem::Unread(_) | Problem::BrokenRules(_) | Problem::NoHistory)
+            )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,18 +186,23 @@ pub enum Recording {
     Paused,
     /// Paused by the settings that could not be read. Empty when the whole file could not.
     Unread(Vec<String>),
+    /// The same, and the person has paused it as well.
+    PausedUnread(Vec<String>),
     /// On without them, because the person chose that.
     Without(Vec<String>),
     /// Paused by the lists that have rules that cannot be used.
     BrokenRules(Vec<&'static str>),
+    /// Not begun, because the history is still locked. `now` does not know that, so the app says it.
+    NoHistory,
 }
 
 impl Recording {
     /// What is true now. To be asked at the start, after every change of the settings and after
-    /// every try to go on. Say `Paused` too if the try itself failed.
+    /// every try to go on.
     ///
-    /// `paused` is the wish of the person. `unread` is `Loaded::unread`, if `pause_recording` was
-    /// set when the file was read, and `anyway` that the person has chosen to go on without them.
+    /// `paused` is the wish of the person, and also true if the try itself failed. `unread` is
+    /// `Loaded::unread`, if `pause_recording` was set when the file was read and `Loaded::save` has
+    /// not put that file aside since. `anyway` is that the person has chosen to go on without them.
     pub fn now(paused: bool, rules: &Compiled, unread: Option<&[String]>, anyway: bool) -> Self {
         let mut broken = Vec::new();
         for problem in rules.problems.iter().filter(|problem| problem.pauses) {
@@ -185,7 +211,8 @@ impl Recording {
             }
         }
         match unread {
-            _ if paused => Recording::Paused,
+            Some(unread) if paused => Recording::PausedUnread(unread.to_vec()),
+            None if paused => Recording::Paused,
             // It keeps the pause also after "Record anyway".
             _ if !broken.is_empty() => Recording::BrokenRules(broken),
             Some(unread) if anyway => Recording::Without(unread.to_vec()),
@@ -207,11 +234,51 @@ pub enum NotSaved {
     Other,
 }
 
+impl From<&hoardling_core::Error> for NotSaved {
+    fn from(error: &hoardling_core::Error) -> Self {
+        use ErrorCode::{
+            CannotOpen, DatabaseBusy, DatabaseCorrupt, DatabaseLocked, DiskFull, NotADatabase,
+            PermissionDenied, ReadOnly,
+        };
+        let hoardling_core::Error::Db(error) = error else {
+            return NotSaved::Other;
+        };
+        match error.sqlite_error_code() {
+            Some(DiskFull) => NotSaved::Full,
+            Some(DatabaseCorrupt | NotADatabase) => NotSaved::Damaged,
+            Some(DatabaseBusy | DatabaseLocked) => NotSaved::Locked,
+            Some(ReadOnly | CannotOpen | PermissionDenied) => NotSaved::NotWritable,
+            _ => NotSaved::Other,
+        }
+    }
+}
+
+/// Why a change of the settings was not saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsFault {
+    /// Their file is damaged, and is not replaced while that pauses the recording.
+    Damaged,
+    /// With what the system said.
+    Other(Unlogged),
+}
+
+impl From<&io::Error> for SettingsFault {
+    /// From the error of `Loaded::save`.
+    fn from(error: &io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::InvalidData => SettingsFault::Damaged,
+            _ => SettingsFault::Other(Unlogged(error.to_string())),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListenerFault {
     NotStarted,
     /// A clipboard change arrived and another program kept the clipboard shut.
     ClipboardBusy,
+    /// A clipboard change arrived and could not be read for another reason.
+    NotRead,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,21 +309,6 @@ impl From<hoardling_sys::Error> for WhyNoHotkey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyncFault {
-    /// Any text that stands for that computer only.
-    pub peer: String,
-    pub way: Way,
-    pub said: Unlogged,
-}
-
-/// A firewall can block one direction only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Way {
-    ToThere,
-    FromThere,
-}
-
 /// What other accounts of this computer can do with the data folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenFolder {
@@ -275,13 +327,15 @@ impl OpenFolder {
         lang.say(&format!("status.what.{}", self.key()), &[])
     }
 
-    pub fn todo(&self, lang: &Lang) -> String {
-        let system = match self {
-            OpenFolder::Drive if cfg!(target_os = "macos") => "-mac",
-            OpenFolder::Drive if cfg!(windows) => "-windows",
+    /// In a `portable` copy the data folder has its place beside the program.
+    pub fn todo(&self, lang: &Lang, portable: bool) -> String {
+        let here = match (self, portable, cfg!(target_os = "macos")) {
+            (OpenFolder::Drive, true, true) => "-portable-mac",
+            (OpenFolder::Drive, true, false) => "-portable",
+            (OpenFolder::Drive, false, true) => "-mac",
             _ => "",
         };
-        lang.say(&format!("status.todo.{}{system}", self.key()), &[])
+        lang.say(&format!("status.todo.{}{here}", self.key()), &[])
     }
 
     pub fn reason(&self) -> &str {
@@ -328,24 +382,16 @@ pub enum Event {
     Seen {
         change: i64,
     },
-    /// The settings could not be written, and why.
-    SettingsNotSaved(Unlogged),
+    SettingsNotSaved(SettingsFault),
     SettingsSaved,
     /// Every hotkey that could not be set in one round, Win+V among them. Empty when all of them
     /// work.
     Hotkeys(Vec<HotkeyFault>),
+    /// Whether Win+V works only after the next sign-in, as `take_win_v` says it.
+    WinVWaits(bool),
     Pasted(Pasted),
     /// The port for clips from other computers was opened, or could not be.
     SyncListens(bool),
-    /// A clip went to another computer or came from there. `said` is what `sync_view::Reach` gave,
-    /// which is nothing if it has been said. Not `failed` also ends what was said, as when the
-    /// computer was removed.
-    Synced {
-        peer: String,
-        way: Way,
-        failed: bool,
-        said: Option<String>,
-    },
     SyncOff,
     Woke {
         change: i64,
@@ -382,10 +428,16 @@ impl Health {
         let status = &mut self.status;
         match event {
             Event::Recording(state) => {
-                status.paused = state == Recording::Paused;
+                // What was copied meanwhile was left out on purpose, and was not missed.
+                if status.waits() {
+                    self.seen = None;
+                }
+                status.paused = matches!(state, Recording::Paused | Recording::PausedUnread(_));
                 status.recording = match state {
                     Recording::On | Recording::Paused => None,
+                    Recording::NoHistory => Some(Problem::NoHistory),
                     Recording::Unread(keys) => Some(Problem::Unread(known_settings(&keys))),
+                    Recording::PausedUnread(keys) => Some(Problem::NotRead(known_settings(&keys))),
                     Recording::Without(keys) => {
                         Some(Problem::RecordsWithout(known_settings(&keys)))
                     }
@@ -443,35 +495,15 @@ impl Health {
                     }
                 }
             }
+            Event::WinVWaits(waits) => status.win_v_waits = waits,
             Event::Pasted(Pasted::Sent) => status.pasting = None,
             Event::Pasted(Pasted::OnlyCopied(why)) => {
                 status.pasting = Some(Problem::Pasting(why));
             }
             Event::SyncListens(listens) => {
-                status.sync.retain(|problem| *problem != Problem::SyncPort);
-                if !listens {
-                    status.sync.insert(0, Problem::SyncPort);
-                }
+                status.sync = (!listens).then_some(Problem::SyncPort);
             }
-            Event::Synced {
-                peer,
-                way,
-                failed,
-                said,
-            } => {
-                if !failed || said.is_some() {
-                    status.sync.retain(|problem| {
-                        !matches!(problem, Problem::Sync(old) if old.peer == peer && old.way == way)
-                    });
-                }
-                if let Some(said) = said.filter(|_| failed) {
-                    let said = Unlogged(said);
-                    status
-                        .sync
-                        .push(Problem::Sync(SyncFault { peer, way, said }));
-                }
-            }
-            Event::SyncOff => status.sync.clear(),
+            Event::SyncOff => status.sync = None,
             Event::Woke { change } | Event::Shown { change } => return self.look(change),
         }
         Action::Nothing
@@ -488,6 +520,11 @@ impl Health {
     }
 
     fn look(&mut self, change: i64) -> Action {
+        // Nothing may be read now, least of all a copy that the person wants to leave out.
+        if self.status.waits() {
+            self.seen = known(change);
+            return Action::Nothing;
+        }
         let missed =
             known(change).is_some_and(|now| self.seen.replace(now).is_some_and(|seen| seen != now));
         if missed && !self.stopped {
@@ -536,6 +573,29 @@ mod tests {
         let mut health = Health::default();
         health.handle(Event::Seen { change });
         health
+    }
+
+    #[test]
+    fn an_error_of_the_history_says_what_to_do_about_it() {
+        for (code, kind) in [
+            (rusqlite::ffi::SQLITE_FULL, NotSaved::Full),
+            (rusqlite::ffi::SQLITE_CORRUPT, NotSaved::Damaged),
+            (rusqlite::ffi::SQLITE_NOTADB, NotSaved::Damaged),
+            (rusqlite::ffi::SQLITE_BUSY, NotSaved::Locked),
+            (rusqlite::ffi::SQLITE_LOCKED, NotSaved::Locked),
+            (rusqlite::ffi::SQLITE_READONLY, NotSaved::NotWritable),
+            (rusqlite::ffi::SQLITE_CANTOPEN, NotSaved::NotWritable),
+            (rusqlite::ffi::SQLITE_PERM, NotSaved::NotWritable),
+            (rusqlite::ffi::SQLITE_IOERR, NotSaved::Other),
+        ] {
+            let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+            let error = hoardling_core::Error::Db(error);
+            assert_eq!(NotSaved::from(&error), kind, "{code}");
+        }
+        assert_eq!(
+            NotSaved::from(&hoardling_core::Error::Missing),
+            NotSaved::Other
+        );
     }
 
     #[test]
@@ -594,15 +654,62 @@ mod tests {
         assert!(health.status().listener.is_some());
     }
 
+    /// The number goes on while nobody listens, and what the person copies then stays unread.
     #[test]
-    fn a_busy_clipboard_is_said_until_a_copy_gets_through() {
-        let mut health = seen(1);
-        health.handle(Event::ListenerFailed(ListenerFault::ClipboardBusy));
-        let (sentence, _) = english(health.status().listener.as_ref().unwrap());
-        assert!(sentence.contains("kept the clipboard open"));
-        assert_eq!(health.handle(Event::Shown { change: 1 }), Action::Nothing);
-        health.handle(Event::Copied { change: 2 });
-        assert_eq!(health.status().listener, None);
+    fn nothing_is_missed_or_read_during_a_pause() {
+        let unread = || vec!["skip_apps".into()];
+        for pause in [
+            Recording::Paused,
+            Recording::PausedUnread(unread()),
+            Recording::Unread(unread()),
+            Recording::BrokenRules(vec!["skip-patterns"]),
+            Recording::NoHistory,
+        ] {
+            for (first, second) in [(None, None), (Some(8), None), (Some(8), Some(9))] {
+                let mut health = seen(7);
+                health.handle(Event::Recording(pause.clone()));
+                for change in first.into_iter().chain(second) {
+                    for look in [Event::Woke { change }, Event::Shown { change }] {
+                        assert_eq!(health.handle(look), Action::Nothing, "{pause:?}");
+                    }
+                }
+                health.handle(Event::Recording(Recording::On));
+                // The last copy of the pause, which may have been seen by nobody.
+                assert_eq!(health.handle(Event::Shown { change: 9 }), Action::Nothing);
+                assert_eq!(*health.status(), Status::default(), "{pause:?}");
+                let missed = health.handle(Event::Shown { change: 10 });
+                assert_eq!(missed, Action::RestartListener);
+            }
+        }
+
+        // A listener that did not start is not tried either.
+        let mut health = seen(7);
+        health.handle(Event::ListenerFailed(ListenerFault::NotStarted));
+        health.handle(Event::Recording(Recording::Paused));
+        assert_eq!(health.handle(Event::Shown { change: 8 }), Action::Nothing);
+        // What goes on without some settings is no pause.
+        health = seen(7);
+        for _ in 0..2 {
+            health.handle(Event::Recording(Recording::Without(unread())));
+        }
+        let missed = health.handle(Event::Woke { change: 8 });
+        assert_eq!(missed, Action::RestartListener);
+    }
+
+    #[test]
+    fn a_copy_that_was_not_read_is_said_until_one_gets_through() {
+        for (fault, words) in [
+            (ListenerFault::ClipboardBusy, "kept the clipboard open"),
+            (ListenerFault::NotRead, "could not be read"),
+        ] {
+            let mut health = seen(1);
+            health.handle(Event::ListenerFailed(fault));
+            let (sentence, _) = english(health.status().listener.as_ref().unwrap());
+            assert!(sentence.contains(words), "{sentence}");
+            assert_eq!(health.handle(Event::Shown { change: 1 }), Action::Nothing);
+            health.handle(Event::Copied { change: 2 });
+            assert_eq!(health.status().listener, None);
+        }
     }
 
     #[test]
@@ -632,6 +739,30 @@ mod tests {
         assert_eq!(health.status().hotkeys.len(), 1);
         health.handle(Event::Hotkeys(Vec::new()));
         assert!(health.status().hotkeys.is_empty());
+    }
+
+    #[test]
+    fn a_hotkey_is_named_by_what_it_is_for() {
+        let sentence = |command, code| {
+            let fault = hotkey(command, "Ctrl+1", WhyNoHotkey::Reserved);
+            Problem::Hotkey(fault).sentence(&Lang::new(code, &[]))
+        };
+        for (command, name) in [
+            ("hotkey", "The hotkey for the window"),
+            ("win-v", "Win+V"),
+            ("scripts", "The hotkey for “Scripts”"),
+            ("of a script", "The hotkey Ctrl+1"),
+        ] {
+            assert_eq!(
+                sentence(command, "en"),
+                format!("{name} does not work: the system keeps it for itself.")
+            );
+        }
+        let german = sentence("hotkey", "de");
+        assert!(
+            german.starts_with("Das Tastenkürzel für das Fenster funktioniert nicht,"),
+            "{german}"
+        );
     }
 
     #[test]
@@ -673,8 +804,17 @@ mod tests {
             "Recording is paused, because the settings file could not be read."
         );
 
+        // The person has paused it as well. The file is not read by that.
+        health.handle(Event::Recording(Recording::PausedUnread(unread.clone())));
+        assert!(health.status().paused);
+        assert_eq!(
+            english(health.status().recording.as_ref().unwrap()).0,
+            "Hoardling could not read “Apps to leave out” and a privacy rule."
+        );
+
         // The person goes on without them, and that stays said.
         health.handle(Event::Recording(Recording::Without(unread)));
+        assert!(!health.status().paused);
         assert_eq!(
             english(health.status().recording.as_ref().unwrap()).0,
             "Hoardling records without “Apps to leave out” and a privacy rule, so things you meant to leave out are saved."
@@ -683,6 +823,7 @@ mod tests {
         for broken in [
             Recording::BrokenRules(vec!["skip-patterns"]),
             Recording::Unread(Vec::new()),
+            Recording::NoHistory,
         ] {
             for over in [Recording::Paused, Recording::On] {
                 health.handle(Event::Recording(broken.clone()));
@@ -737,6 +878,13 @@ mod tests {
         std::fs::write(dir.path().join("settings.toml"), bad).unwrap();
         let rules = compile(&Settings::load(dir.path()), &Lang::new("en", &[]));
         assert_eq!(Recording::now(true, &rules, None, false), Recording::Paused);
+        let unread = ["skip_apps".to_string()];
+        for anyway in [false, true] {
+            assert_eq!(
+                Recording::now(true, &rules, Some(&unread), anyway),
+                Recording::PausedUnread(unread.to_vec())
+            );
+        }
     }
 
     #[test]
@@ -829,54 +977,47 @@ mod tests {
     #[test]
     fn settings_that_were_not_saved_are_said_until_they_are() {
         let mut health = Health::default();
-        let why = Unlogged("Access is denied. (os error 5)".into());
-        health.handle(Event::SettingsNotSaved(why));
+        let why = io::Error::other("Access is denied. (os error 5)");
+        health.handle(Event::SettingsNotSaved((&why).into()));
         let problem = health.status().settings.clone().unwrap();
         assert_eq!(problem.reason(), "Access is denied. (os error 5)");
         assert!(!format!("{problem:?}").contains("denied"));
+        assert!(english(&problem).1.contains("try again"));
         health.handle(Event::SettingsSaved);
         assert_eq!(health.status().settings, None);
     }
 
+    /// The drive and the folder are fine, and trying again would fail each time.
     #[test]
-    fn a_computer_that_is_not_reached_is_said_until_it_is() {
-        let mut health = Health::default();
-        let clip = |peer: &str, way, said: Result<(), Option<&str>>| Event::Synced {
-            peer: peer.into(),
-            way,
-            failed: said.is_err(),
-            said: said.err().flatten().map(Into::into),
-        };
-        let said = |health: &Health| -> Vec<String> {
-            let lang = Lang::new("en", &[]);
-            let sync = health.status().sync.iter();
-            sync.map(|problem| problem.sentence(&lang)).collect()
-        };
-        use Way::{FromThere, ToThere};
-        health.handle(clip("a", ToThere, Err(Some("A is off."))));
-        health.handle(clip("b", ToThere, Err(Some("B is off."))));
-        health.handle(clip("a", FromThere, Err(Some("A sends pictures."))));
-        // Nothing new to say, and it is not over.
-        health.handle(clip("a", ToThere, Err(None)));
-        health.handle(clip("b", ToThere, Err(Some("B has no room."))));
+    fn a_damaged_settings_file_is_not_taken_for_a_full_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.toml"), "broken [").unwrap();
+        let mut loaded = Settings::load(dir.path());
+        loaded.settings.ocr = true;
+        let error = loaded.save(dir.path()).unwrap_err();
+        let problem = Problem::SettingsNotSaved((&error).into());
+        assert_eq!(problem, Problem::SettingsNotSaved(SettingsFault::Damaged));
         assert_eq!(
-            said(&health),
-            ["A is off.", "A sends pictures.", "B has no room."]
+            english(&problem).1,
+            "Correct the file settings.toml first and start Hoardling again. Then make the change once more."
         );
-        health.handle(clip("a", ToThere, Ok(())));
-        assert_eq!(said(&health), ["A sends pictures.", "B has no room."]);
-        assert!(!format!("{:?}", health.status()).contains("pictures"));
 
-        for _ in 0..2 {
+        std::fs::remove_file(dir.path().join("settings.toml")).unwrap();
+        std::fs::create_dir(dir.path().join("settings.toml")).unwrap();
+        let error = loaded.save(dir.path()).unwrap_err();
+        assert!(matches!((&error).into(), SettingsFault::Other(_)));
+    }
+
+    #[test]
+    fn a_port_that_is_shut_is_said_until_it_is_open_or_sync_is_off() {
+        let mut health = Health::default();
+        for over in [Event::SyncListens(true), Event::SyncOff] {
             health.handle(Event::SyncListens(false));
+            let (sentence, _) = english(health.status().sync.as_ref().unwrap());
+            assert!(sentence.starts_with("Other computers cannot send clips here"));
+            health.handle(over);
+            assert_eq!(health.status().sync, None);
         }
-        assert_eq!(health.status().sync.len(), 3);
-        assert!(said(&health)[0].starts_with("Other computers cannot send clips here"));
-        health.handle(Event::SyncListens(true));
-        assert_eq!(health.status().sync.len(), 2);
-        health.handle(Event::SyncListens(false));
-        health.handle(Event::SyncOff);
-        assert_eq!(health.status().sync, []);
     }
 
     /// A key that the file does not have comes back as itself.
@@ -888,9 +1029,11 @@ mod tests {
             let mut said = Vec::new();
             for problem in [
                 Problem::Unread(Vec::new()),
+                Problem::NotRead(Vec::new()),
                 Problem::RecordsWithout(Vec::new()),
                 Problem::BrokenRules(vec!["skip-patterns"]),
                 Problem::RulesNotAllowed(vec!["skip-pages"]),
+                Problem::NoHistory,
                 Problem::NotSaved(NotSaved::Full),
                 Problem::NotSaved(NotSaved::Damaged),
                 Problem::NotSaved(NotSaved::Locked),
@@ -898,8 +1041,10 @@ mod tests {
                 Problem::NotSaved(NotSaved::Other),
                 Problem::Listener(ListenerFault::NotStarted),
                 Problem::Listener(ListenerFault::ClipboardBusy),
+                Problem::Listener(ListenerFault::NotRead),
                 Problem::MissedCopy,
-                Problem::SettingsNotSaved(why()),
+                Problem::SettingsNotSaved(SettingsFault::Damaged),
+                Problem::SettingsNotSaved(SettingsFault::Other(why())),
                 Problem::Hotkey(hotkey("hotkey", "", WhyNoHotkey::Taken)),
                 Problem::Hotkey(hotkey("hotkey", "", WhyNoHotkey::Reserved)),
                 Problem::Hotkey(hotkey("hotkey", "", WhyNoHotkey::NotAKey)),
@@ -918,10 +1063,13 @@ mod tests {
                 OpenFolder::Link,
                 OpenFolder::NotClosed(why()),
             ] {
-                said.extend([open.sentence(&lang), open.todo(&lang)]);
+                let todo = [false, true].map(|portable| open.todo(&lang, portable));
+                assert_eq!(todo[0] != todo[1], open == OpenFolder::Drive);
+                said.push(open.sentence(&lang));
+                said.extend(todo);
             }
-            for system in ["-mac", "-windows"] {
-                said.push(lang.say(&format!("status.todo.folder-open-drive{system}"), &[]));
+            for here in ["", "-portable"] {
+                said.push(lang.say(&format!("status.todo.folder-open-drive{here}-mac"), &[]));
             }
             for said in said {
                 assert!(
@@ -960,7 +1108,7 @@ mod tests {
         assert_eq!(problem.reason(), "Access is denied. (os error 5)");
         assert!(!format!("{problem:?}").contains("Win+V"));
         let (sentence, todo) = english(&problem);
-        assert!(sentence.starts_with("The hotkey for “Open with Win+V” does not work"));
+        assert!(sentence.starts_with("Win+V does not work"));
         assert!(!todo.contains("other keys"), "{todo}");
         let taken = hoardling_sys::Error::Hotkey("Ctrl+1".into(), HotkeyProblem::Taken);
         assert_eq!(WhyNoHotkey::from(taken), WhyNoHotkey::Taken);

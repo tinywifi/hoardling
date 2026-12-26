@@ -44,10 +44,10 @@ export global Condition {
     in property <[StatusFact]> facts;
     // What to send with a report.
     in property <string> report;
-    // No label: no button. An administrator copy opens no folder, so it has `log-place` instead, and
-    // without a file there is neither.
+    // No label: no button. There is none without a file.
     in property <Help> log-help;
-    in property <string> log-place;
+    // Where the data folder is, for a copy that cannot open it. Otherwise empty.
+    in property <string> place;
     in property <Help> copy-help;
 
     callback act(id: string);
@@ -55,6 +55,8 @@ export global Condition {
     callback act-on-fact(id: string);
     callback open-log();
     callback copy-facts();
+    // The focus is on another button now, or on none.
+    callback moved();
 }
 
 // Which button has the focus. One that is gone cannot say so, and without a focus no key would work,
@@ -280,6 +282,7 @@ export component StatusScreen inherits Rectangle {
     property <bool> has-log: !Condition.log-help.label.is-empty;
     property <int> changes: Holder.changes;
     property <int> stirs: Holder.stirs;
+    property <int> moves: Describe.moves;
     property <length> tall: body.preferred-height;
 
     // For the frame, whenever the screen is opened. No button has the focus then, so that an Enter
@@ -318,6 +321,7 @@ export component StatusScreen inherits Rectangle {
     changed has-log => { Holder.look(); }
     changed changes => { ask.running = true; }
     changed stirs => { calm.restart(); }
+    changed moves => { Condition.moved(); }
     // A sentence with more or fewer lines moves what is below it.
     changed tall => { calm.restart(); }
 
@@ -339,6 +343,7 @@ export component StatusScreen inherits Rectangle {
             self.running = false;
             if Holder.answered != Holder.asked && Holder.name != "" {
                 root.focus-page();
+                Condition.moved();
             }
         }
     }
@@ -452,8 +457,8 @@ export component StatusScreen inherits Rectangle {
                             wrap: word-wrap;
                         }
 
-                        if !Condition.log-place.is-empty: QuietLabel {
-                            text: Condition.log-place;
+                        if !Condition.place.is-empty: QuietLabel {
+                            text: Condition.place;
                             wrap: char-wrap;
                         }
 

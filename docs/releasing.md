@@ -8,8 +8,8 @@ it was never released.
 
 | File | What it is |
 | --- | --- |
-| `Hoardling-<version>-setup.exe` | Windows installer for one user, no administrator needed, for x64 and ARM |
-| `Hoardling-<version>-x64-portable.zip` | Windows program that keeps its data in its own folder, for Intel and AMD processors |
+| `Hoardling-<version>-setup.exe` | Installer for one user on Windows 10 or later, no administrator needed, for x64 and ARM |
+| `Hoardling-<version>-x64-portable.zip` | Program for Windows 10 or later that keeps its data in its own folder, for Intel and AMD processors |
 | `Hoardling-<version>-arm64-portable.zip` | The same for ARM processors |
 | `Hoardling-<version>-macos.dmg` | macOS 11 or later, Apple silicon and Intel |
 | `SHA256SUMS` | SHA-256 of each file above |
@@ -105,8 +105,7 @@ them.
 
 Without a Developer ID certificate the macOS app is signed ad hoc. macOS ties the
 Accessibility permission to the signature, so people have to grant it again after
-every unsigned update. If the login unlocks an encrypted history, macOS may also ask
-again whether Hoardling may read its entry in the keychain. That was not tried.
+every unsigned update.
 
 ## What people see
 
@@ -116,11 +115,16 @@ Put this into the notes of every release, as far as it applies.
 | --- | --- | --- |
 | Windows | SmartScreen says "Windows protected your PC". "More info" and then "Run anyway" start the file | The same, until the file has a reputation. An expensive EV certificate no longer changes that |
 | Windows with Smart App Control on | The file is blocked, and Windows has no way to allow a single program | Allowed |
+| macOS 11 to 14 | A double click does not open the app. Control-click it in the Finder, choose "Open" from the menu and then "Open" again. For about an hour after the first try there is also "Open Anyway": on macOS 11 and 12 in System Preferences, Security & Privacy, General, on 13 and 14 in System Settings, Privacy & Security | The same as on macOS 15 |
 | macOS 15 or later | A double click does not open the app. After trying once, "Open Anyway" in System Settings, Privacy & Security, does | Opens after one question, if the app is also notarized |
 
 This follows the pages of [Microsoft](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
-and [Apple](https://support.apple.com/en-us/102445). It was not tried with a
-finished file. Do not advise anybody to switch a protection off.
+and [Apple](https://support.apple.com/en-us/102445), for macOS 11 to 14 its guides
+for [11](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/11.0/mac/11.0),
+[12](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/12.0/mac/12.0),
+[13](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/13.0/mac/13.0)
+and [14](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/14.0/mac/14.0).
+It was not tried with a finished file. Do not advise anybody to switch a protection off.
 
 How to remove Hoardling: on Windows through Settings, Apps; on a Mac as
 [described below](#macos). Both leave scheduled backups in the folder that was
@@ -205,9 +209,7 @@ see what a program loads by name while it runs.
 
 The identifier must stay the same for good, because macOS files permissions under
 it. There is no uninstaller: quit Hoardling, move the app to the Bin, and delete
-the two paths above if they should go too. If the history was encrypted and the
-login unlocked it, also delete the entry "Hoardling history" in Keychain Access:
-with it, an old copy of the history can still be opened. Scheduled backups stay in
+the two paths above if they should go too. Scheduled backups stay in
 the folder that was chosen for them.
 
 ## Building the files locally

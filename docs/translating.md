@@ -35,7 +35,7 @@ In the file:
   reason.
 - Where a text names another command, use the name you gave that command.
 - The first word after `say` names the screen or the part of the program, such as
-  `[say.rules]` or `[say.sync.pair]`.
+  `[say.rules]`.
 - `[say.choice.open-at]` holds the values of the setting `open-at` as the screen lists them, and
   so on. `[say.choice.every]` holds how often backups are made. `[say.part]` holds the names of
   the fields of a setting with several of them, and `[say.note]` the short remarks under a

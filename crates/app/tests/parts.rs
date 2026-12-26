@@ -463,6 +463,7 @@ slint::slint! {
         in property <bool> drags;
         in-out property <length> scrolled <=> list.content-y;
         in-out property <string> name;
+        in property <bool> keys-go-on;
         callback did(what: string);
 
         public function restart() {
@@ -476,6 +477,7 @@ slint::slint! {
         Descriptions {
             calm := Calm {
                 page: root.page + root.question;
+                keys-go-on: root.keys-go-on;
 
                 list := Flickable {
                     mouse-drag-pan-enabled: root.drags;
@@ -2154,6 +2156,39 @@ fn a_new_page_stops_nothing_but_a_confirmation() {
     press(&pages.0, Key::Return);
     assert_eq!(pages.calls(), ["accepted"]);
     assert_eq!(pages.0.get_name(), "a b");
+}
+
+#[test]
+fn a_page_without_a_question_lets_the_keys_go_on() {
+    i_slint_backend_testing::init_no_event_loop();
+    let enter_after = |key: SharedString, keys_go_on: bool| {
+        let pages = Pages::second();
+        pages.0.set_keys_go_on(keys_go_on);
+        pages.0.invoke_restart();
+        press(&pages.0, Key::Return);
+        assert_eq!(pages.calls(), [""; 0]);
+        press(&pages.0, key);
+        pages.calls();
+        press(&pages.0, Key::Return);
+        let calls = pages.calls();
+
+        // Clicks wait all the same, and so does Enter after the next change.
+        pages.click(14.0);
+        pages.0.invoke_restart();
+        press(&pages.0, Key::Return);
+        assert_eq!(pages.calls(), [""; 0]);
+        calls
+    };
+    let moves = [Key::UpArrow, Key::RightArrow, Key::Home, Key::End];
+    let typed = ["a", "7", "\u{5e9}"].map(SharedString::from);
+    for key in typed.into_iter().chain(moves.map(SharedString::from)) {
+        assert_eq!(enter_after(key.clone(), true), ["row"], "{key:?}");
+        assert_eq!(enter_after(key.clone(), false), [""; 0], "{key:?}");
+    }
+    let others = [Key::Space, Key::Tab, Key::Escape, Key::Delete, Key::Shift];
+    for key in others {
+        assert_eq!(enter_after(key.into(), true), [""; 0], "{key:?}");
+    }
 }
 
 /// Slint holds a press on a page that can be dragged back for 100 ms. By then the page may be another.
