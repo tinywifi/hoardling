@@ -363,7 +363,12 @@ fn unknown(typed: &str) -> String {
     let word = typed.trim_start_matches('-').to_lowercase();
     let mut names = NAMES.to_vec();
     names.retain(|name| !is_later(name));
-    names.sort_by_key(|name| (!name.starts_with(&word), distance(&word, name)));
+    // Of two that are as far, the one with the typed letters, so that swapped ones are found.
+    let strange = |name: &str| word.chars().filter(|&c| !name.contains(c)).count();
+    names.sort_by_key(|name| {
+        let starts = name.starts_with(&word);
+        (!starts, distance(&word, name), strange(name))
+    });
     format!(
         "unknown command \"{typed}\", the closest is \"{}\" (see hoardling --help)",
         names[0]
