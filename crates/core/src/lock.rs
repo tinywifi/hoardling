@@ -626,14 +626,39 @@ impl Drop for Lock {
 }
 
 fn finish_or_undo(db: &Path) -> Result<(), LockError> {
-    let old = beside(db, ".old");
-    let is_history = |path: &Path| Ok::<_, io::Error>(is_plain(path)? || is_encrypted(path)?);
-    if !is_history(db)? && is_ordinary(&old) && is_history(&old)? {
-        fs::rename(&old, db)?;
+    if !is_history(db)?
+        && let Some(copy) = copy_to_go_on_with(db)?
+    {
+        fs::rename(copy, db)?;
     }
     // Files that cannot be deleted now are tried again the next time.
-    let _ = delete_leftovers(db, &old);
+    let _ = delete_leftovers(db, &beside(db, ".old"));
     Ok(())
+}
+
+fn copy_to_go_on_with(db: &Path) -> Result<Option<PathBuf>, LockError> {
+    let (old, new) = (beside(db, ".old"), beside(db, ".new"));
+    if is_ordinary(&old) && is_history(&old)? {
+        return Ok(Some(old));
+    }
+    Ok(is_complete(&new)?.then_some(new))
+}
+
+fn is_history(path: &Path) -> io::Result<bool> {
+    Ok(is_plain(path)? || is_encrypted(path)?)
+}
+
+// Whether this is a readable history that `write_copy` has finished: it sets the version last.
+fn is_complete(new: &Path) -> Result<bool, LockError> {
+    if !is_ordinary(new) || !is_plain(new)? {
+        return Ok(false);
+    }
+    let version = open(new, None)
+        .and_then(|new| Ok(new.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?));
+    match version {
+        Err(LockError::Damaged) => Ok(false),
+        version => Ok(version? > 0),
+    }
 }
 
 fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {

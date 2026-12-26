@@ -2502,6 +2502,45 @@ mod tests {
         );
     }
 
+    // The page for a lost key file says: turn the encryption off now.
+    #[test]
+    fn a_complete_readable_copy_is_not_deleted_while_nothing_else_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&after_a_crash(true), dir.path());
+        let mut store = open_any(&path);
+        fs::remove_file(with_ending(&path, ".key")).unwrap();
+        let steps = at_each_step(&path, || assert!(store.decrypt().refused.is_none()));
+        let mut lost = Vec::new();
+        for (step, files) in steps {
+            // Before these the copy was not complete, and the key was only in memory.
+            if step != 3 && step != 4 {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = lay_out(&files, dir.path());
+            let clips = loop {
+                match Store::open(&path) {
+                    Err(Error::NeedsPassword { plain_copy, .. }) => {
+                        assert!(plain_copy.is_some());
+                        assert!(lock::unlock(&path, PASSWORD).is_err());
+                        // "Start a new history", as section 3 of the report says.
+                        let _ = lock::clean_up(&path).unwrap();
+                        Store::set_aside(&path).unwrap();
+                    }
+                    opened => break previews(&opened.unwrap().store).len(),
+                }
+            };
+            if clips != CLIPS {
+                lost.push((
+                    step,
+                    clips,
+                    files_in(dir.path()).into_keys().collect::<Vec<_>>(),
+                ));
+            }
+        }
+        assert!(lost.is_empty(), "{lost:?}");
+    }
+
     // An encrypted history that was started a moment ago, and in which clip 1 cannot be read.
     fn with_a_damaged_page(dir: &Path) -> Store {
         let path = dir.join("clips.db");
