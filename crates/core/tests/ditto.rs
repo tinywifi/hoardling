@@ -3,8 +3,12 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "store")]
+use std::time::Instant;
 use std::time::{Duration, SystemTime};
 
+#[cfg(feature = "store")]
+use hoardling_core::Store;
 use hoardling_core::ditto::{self, DittoError};
 use hoardling_core::{Format, Incoming, Skipped};
 use rusqlite::{Connection, params};
@@ -346,6 +350,27 @@ fn groups_nest_and_broken_ones_lose_nothing() {
         ["", "Work/Mail", "Orphan", "Self", "Right/Left", "", ""]
     );
     assert_eq!(ditto::open(&s.path()).unwrap().len(), 7);
+}
+
+#[test]
+fn a_clip_in_too_many_groups_is_not_put_into_another_one() {
+    let s = Sample::new();
+    let mut parent = -1;
+    for level in 1..=65 {
+        parent = s.group(&format!("level {level}"), parent);
+        if level >= 64 {
+            let id = s.text(&format!("in level {level}"));
+            s.set(id, "lParentID", parent);
+        }
+    }
+    let (clips, skipped) = s.read();
+    assert_eq!(clips.len(), 1);
+    assert_eq!(
+        (clips[0].group.len(), clips[0].group[0].as_str()),
+        (64, "level 1")
+    );
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].why, "it is in too many groups inside each other");
 }
 
 #[test]
@@ -959,7 +984,7 @@ fn the_private_copy_is_closed_to_others_and_always_removed() {
         let _db = ditto::open(&path).unwrap();
         let profile = fs::read_dir(temp.parent().unwrap()).unwrap();
         let mut names = profile.map(|f| f.unwrap().file_name().into_string().unwrap());
-        assert!(names.any(|name| name.starts_with("hoardling-ditto-")));
+        assert!(names.any(|name| name.starts_with("hoardling-copy-")));
     }
 }
 
@@ -980,4 +1005,59 @@ fn errors_say_what_is_wrong() {
     for error in errors {
         assert!(!error.to_string().is_empty());
     }
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn a_store_imports_a_database_and_the_second_time_nothing_of_it() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ditto-3.25.113.sqlite");
+    let mut store = Store::in_memory().unwrap();
+    let mut import = || {
+        let mut db = ditto::open(&path).unwrap();
+        let outcome = store.import(|each| db.clips(each), |_| true).unwrap();
+        (outcome.added, outcome.merged, outcome.skipped.len())
+    };
+    assert_eq!(import(), (9, 0, 0));
+    assert_eq!(import(), (0, 9, 0));
+}
+
+#[cfg(feature = "store")]
+#[test]
+#[ignore]
+fn import_speed() {
+    let s = Sample::new();
+    s.db.execute_batch("BEGIN").unwrap();
+    for i in 0..20_000 {
+        let text = format!("clip {i} {}", "some words ".repeat(4 + i % 28));
+        let page = html(&format!("<b>{text}</b>"));
+        let id = s.clip(
+            &text[..40],
+            &[("CF_UNICODETEXT", &utf16(&text)), ("HTML Format", &page)],
+        );
+        s.set(id, "lDate", 1_700_000_000 + i as i64);
+    }
+    s.db.execute_batch("COMMIT").unwrap();
+    let mut store = Store::open(&s.folder.path().join("clips.db"))
+        .unwrap()
+        .store;
+    let started = Instant::now();
+    let mut db = ditto::open(&s.path()).unwrap();
+    println!("open {:?}", started.elapsed());
+    let mut asked = Instant::now();
+    let mut longest = Duration::ZERO;
+    let started = Instant::now();
+    let outcome = store.import(
+        |each| db.clips(each),
+        |_| {
+            longest = longest.max(asked.elapsed());
+            asked = Instant::now();
+            true
+        },
+    );
+    println!(
+        "import {:?}, {} new, longest between two questions {longest:?}, after the last one {:?}",
+        started.elapsed(),
+        outcome.unwrap().added,
+        asked.elapsed()
+    );
 }

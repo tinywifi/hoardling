@@ -616,6 +616,9 @@ fn every_kind_of_control_is_worked_by_keyboard_and_keeps_the_focus() {
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().scheduled_backup.folder, "D:\\Backup");
     stays("scheduled-backup", "folder");
+    // There is no such folder, and the notice about it moves the rows.
+    fixture.until(|| fixture.told().contains("folder"));
+    fixture.settle();
     fixture.tab_to("file-rules", "");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["open Rules at file-rules"]);
@@ -1570,14 +1573,16 @@ fn a_changed_history_brings_a_new_number_and_a_new_pause() {
 fn fewer_backups_ask_like_a_limit() {
     let fixture = Fixture::new();
     let kept = || fixture.settings().scheduled_backup.keep;
+    // Nobody can count them without the list of them.
+    fs::create_dir(fixture.app.dir.path().join("backup-id")).unwrap();
     fixture.tab_to("scheduled-backup", "keep");
     for (keys, want) in [
         (&[Key::Return][..], 5),
         (&[Key::RightArrow, Key::Return], 2),
     ] {
         fixture.enter("2");
-        // Nothing counts them yet.
-        fixture.part(AccessibleRole::Text, "Older backups could be deleted.");
+        let asks = "Older backups could be deleted.";
+        fixture.until(|| fixture.has(AccessibleRole::Text, asks));
         fixture.part(AccessibleRole::Button, "Keep 5");
         assert_eq!(kept(), 5);
         fixture.settle();
@@ -1591,6 +1596,15 @@ fn fewer_backups_ask_like_a_limit() {
     }
     fixture.enter("3");
     assert_eq!(kept(), 3);
+}
+
+#[test]
+fn fewer_backups_need_no_question_if_there_are_none() {
+    let fixture = Fixture::new();
+    fixture.tab_to("scheduled-backup", "keep");
+    fixture.enter("2");
+    fixture.until(|| fixture.settings().scheduled_backup.keep == 2);
+    assert!(!fixture.has(AccessibleRole::Button, "Keep 5"));
 }
 
 #[test]

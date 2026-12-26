@@ -198,6 +198,7 @@ impl Status {
     fn known(&self, view: &View) -> Known {
         let (held, loaded) = (view.held.borrow(), view.loaded.borrow());
         let (found, settings) = (self.found.borrow(), &loaded.settings);
+        let backups = view.backups.state.borrow();
         let since = held.paused_since;
         let data = held.data.as_ref();
         Known {
@@ -218,8 +219,8 @@ impl Status {
             old_settings: found.old_settings.clone(),
             old_history: held.old_history.clone(),
             damaged: held.damaged,
-            backup_failed: None,
-            foreign_backups: false,
+            backup_failed: backups.trouble,
+            foreign_backups: backups.foreign,
             backups: settings.scheduled_backup.every,
             last_backup: found.last_backup,
             elevated: elevated(),

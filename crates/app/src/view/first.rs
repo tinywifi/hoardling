@@ -213,9 +213,6 @@ impl Setup {
     }
 }
 
-fn ditto_available() -> bool {
-    false
-}
 fn import(v: &Rc<View>) {
     v.go(Screen::Transfer, "ditto");
 }
@@ -322,7 +319,7 @@ impl Page for Setup {
         }
         self.reset(v, w);
         s.set_login(false);
-        s.set_ditto(ditto_available());
+        s.set_ditto(crate::transfer_work::ditto_available());
         w.window().set_size(LogicalSize::new(800., 550.));
         let call = with.clone();
         s.on_edit_key(move |chord| {

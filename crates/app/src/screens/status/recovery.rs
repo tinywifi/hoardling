@@ -120,11 +120,17 @@ pub(crate) fn at_start(view: &Rc<View>, old: PathBuf, began: SystemTime) {
 
 fn tell_of(view: &View) {
     let old = view.held.borrow().old_history.clone();
-    let key = match old.is_some_and(|old| is_update_copy(&old)) {
+    let said = why_new(&view.lang(), &old.unwrap_or_default());
+    view.tell(Cause::NewHistory, &said);
+}
+
+/// Why there is a new history beside this old one.
+pub(crate) fn why_new(lang: &Lang, old: &Path) -> String {
+    let key = match is_update_copy(old) {
         true => "screens.lost-history",
         false => "screens.old-history",
     };
-    view.tell(Cause::NewHistory, &view.lang().say(key, &[]));
+    lang.say(key, &[])
 }
 
 /// An empty history can be the wish of the person, who has deleted everything since.

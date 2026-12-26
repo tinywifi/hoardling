@@ -1296,6 +1296,9 @@ other-computers-warning = "Wenn Sie eine öffnen oder einfügen, verbindet sich 
 stopping = "Der Import wird abgebrochen. Ihr Verlauf bleibt, wie er war."
 cancelled = "Der Import wurde abgebrochen. Ihr Verlauf ist wie vorher."
 again = "Um die Listen von Dateien auf anderen Computern zu übernehmen, importieren Sie dieselbe Datei noch einmal und schalten Sie diese Auswahl ein."
+limits = "Ihre Grenzen gelten auch für diese Clips. Was darüber hinausgeht, wird bald danach gelöscht, und das können auch Clips sein, die Sie jetzt haben. Um alles zu behalten, brechen Sie ab und heben Sie zuerst die Grenzen in den Einstellungen an."
+drive-full = "Es ist alles übernommen, aber jetzt ist das Laufwerk voll. Schaffen Sie sofort Platz: Bis dahin lässt sich nichts speichern, was Sie kopieren, und der Verlauf öffnet sich beim nächsten Start vielleicht nicht."
+not-open = "Der Verlauf ließ sich nicht wieder öffnen: {why}. Beenden Sie Hoardling und starten Sie es neu."
 
 [say.transfer.why]
 too-large = "zu groß: {count}"
@@ -1306,6 +1309,9 @@ too-many = "wegen zu großer Anzahl ausgelassene Teile: {count}"
 formatted = "beschädigter formatierter Text: {count}"
 picture = "beschädigtes Bild: {count}"
 files = "beschädigte Dateiliste: {count}"
+damaged = "beschädigte Clips: {count}"
+too-deep = "in zu vielen ineinander liegenden Gruppen: {count}"
+soon = "sollten bald gelöscht werden: {count}"
 other-computer = "Dateien auf einem anderen Computer: {count}"
 unknown = "andere Gründe: {count}"
 
@@ -1324,6 +1330,12 @@ encrypted = "Diese Datei scheint verschlüsselt zu sein und kann nicht gelesen w
 ditto-encrypted = "Diese Datenbank von Ditto ist verschlüsselt. Schalten Sie die Verschlüsselung in Ditto aus und importieren Sie die Datenbank erneut."
 ditto-version = "Diese Datenbank stammt von einer Version von Ditto, die Hoardling nicht kennt. Aktualisieren Sie Ditto und Hoardling und versuchen Sie es erneut."
 unexpected = "Das hat nicht geklappt. Versuchen Sie es erneut oder wählen Sie eine andere Datei oder einen anderen Ordner."
+own-history = "Diese Datei gehört zu dem Verlauf, der gerade offen ist. Wählen Sie eine andere."
+still-open = "Ein anderes Hoardling hat den Verlauf geöffnet. Schließen Sie es und versuchen Sie es erneut."
+not-closed = "Dies ist die Kopie eines Verlaufs, der in Benutzung war, und seine neuesten Clips liegen in einer zweiten Datei daneben. Übernehmen Sie seine Clips stattdessen mit „Hoardling-Datei importieren“."
+not-encrypted = "Diese Sicherung ist nicht verschlüsselt, Ihr Verlauf aber schon. Schalten Sie zum Wiederherstellen die Verschlüsselung aus."
+not-a-backup = "Diese Datei ist kein Verlauf von Hoardling und lässt sich nicht wiederherstellen. Wählen Sie eine Sicherung oder einen aufbewahrten Verlauf."
+deleted-text = "Was Sie gelöscht haben, ließ sich noch nicht aus dem Verlauf entfernen, deshalb wurde keine Sicherung erstellt. Versuchen Sie es in einigen Minuten erneut."
 
 [say.transfer.export]
 hoard = "Anheftungen, Tastenkürzel, Ablaufzeiten und „Nach dem Einfügen löschen“ werden nicht mitgespeichert."
@@ -1371,8 +1383,8 @@ one = "{count} Clip hinzugefügt."
 other = "{count} Clips hinzugefügt."
 
 [say.transfer.merged]
-one = "{count} Clip mit einem vorhandenen zusammengeführt."
-other = "{count} Clips mit vorhandenen zusammengeführt."
+one = "{count} Clip mit einem vorhandenen zusammengeführt, dessen Inhalt und Formatierung unverändert blieben."
+other = "{count} Clips mit vorhandenen zusammengeführt, deren Inhalt und Formatierung unverändert blieben."
 
 [say.transfer.skipped]
 one = "{count} Clip oder Teil eines Clips übersprungen: {reasons}."
@@ -1397,6 +1409,10 @@ other = "{count} Clips exportiert."
 [say.transfer.export.left-out]
 one = "{count} Clip ließ sich in dieser Form nicht schreiben und fehlt."
 other = "{count} Clips ließen sich in dieser Form nicht schreiben und fehlen."
+
+[say.transfer.export.temporary]
+one = "{count} Clip fehlt, weil er abläuft oder nach dem Einfügen gelöscht wird."
+other = "{count} Clips fehlen, weil sie ablaufen oder nach dem Einfügen gelöscht werden."
 
 [say.transfer.age.minutes]
 one = "vor {count} Minute"
@@ -2067,6 +2083,27 @@ last-short = "Zuletzt: {age}"
 hint-newest = "neueste, die sich öffnen lässt"
 hint-newest-with-clips = "neueste mit Clips"
 hint-before-loss = "älter als der Verlust von Clips"
+reading = "Die Datei wird gelesen…"
+exporting = "Der Export wird geschrieben."
+ending = "Wird abgebrochen…"
+export-cancelled = "Der Export wurde abgebrochen. Es wurde keine Datei geschrieben."
+backup-cancelled = "Die Sicherung wurde abgebrochen. Es wurde keine Datei geschrieben."
+backup-damaged = "Die Datei Ihres Verlaufs ist beschädigt, deshalb kann gelöschter Text noch in dieser Sicherung sein."
+back-up = "Sichern"
+encrypted = "verschlüsselt, diese Version kann sie nicht öffnen"
+restored-only = "Der Verlauf wurde wiederhergestellt."
+kept = "Der bisherige Verlauf liegt als {file} daneben."
+keep-yes = "Weniger behalten"
+keep-unknown = "Wenn nur {keep} Sicherungen bleiben, können ältere nach der nächsten Sicherung entfernt werden. Wie viele, ließ sich nicht feststellen."
+not-chosen = "Es ließ sich keine Datei wählen: {why}."
+
+[say.transfer.screen.undo-ends]
+one = "Sie haben vor Kurzem {count} Clip oder Gruppe gelöscht. Das darf nicht in die Sicherung, deshalb wird es vorher endgültig entfernt und lässt sich nicht mehr zurückholen."
+other = "Sie haben vor Kurzem {count} Clips oder Gruppen gelöscht. Sie dürfen nicht in die Sicherung, deshalb werden sie vorher endgültig entfernt und lassen sich nicht mehr zurückholen."
+
+[say.transfer.screen.keep-fewer]
+one = "Nach der nächsten Sicherung wird {count} ältere Sicherung endgültig entfernt."
+other = "Nach der nächsten Sicherung werden {count} ältere Sicherungen endgültig entfernt."
 
 # The screen of the rules, with their test.
 [say.rules-screen]
@@ -2948,6 +2985,7 @@ other = "{count} Clips laufen nicht mehr zu einer festen Zeit ab."
 "the history is not open" = "der Verlauf ist nicht geöffnet"
 "Hoardling ended while work on the history was still going on. The last copies and changes may be lost." = "Hoardling wurde beendet, während noch am Verlauf gearbeitet wurde. Die letzten Kopien und Änderungen sind vielleicht verloren."
 "This was not done, because another program locks the history and a copy that was marked as private is still in it. Try it again." = "Das wurde nicht ausgeführt, weil ein anderes Programm den Verlauf sperrt und eine als privat markierte Kopie noch darin ist. Versuchen Sie es erneut."
+"This was not done, because another program locks the history. Try it again." = "Das wurde nicht ausgeführt, weil ein anderes Programm den Verlauf sperrt. Versuchen Sie es noch einmal."
 "The history is closed now: {}" = "Der Verlauf ist jetzt geschlossen: {}"
 "The work on the history broke off, so the history is closed until Hoardling starts again" = "Die Arbeit am Verlauf ist abgebrochen, deshalb ist er bis zum nächsten Start von Hoardling geschlossen"
 "The history is not open. Copies that wait for it: {}" = "Der Verlauf ist nicht geöffnet. Kopien, die darauf warten: {}"

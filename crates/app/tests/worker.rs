@@ -1156,6 +1156,26 @@ fn a_mark_takes_nothing_out_of_another_history() {
 }
 
 #[test]
+fn settled_work_waits_until_no_copy_can_be_marked_any_more() {
+    let worker = Worker::new(&Settings::default());
+    let start = Instant::now();
+    worker.store(&[("text/plain", b"kept")]);
+    worker.send(copy_by(&["Vault"], &[("text/plain", b"secret")], start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    let (tell, told) = mpsc::channel();
+    let count = Job::Read(Box::new(move |store| {
+        let _ = tell.send(store.map(|store| store.clips().unwrap()));
+        nothing()
+    }));
+    worker.send(Job::Settled(Box::new(count)));
+    // The jobs behind it go on meanwhile.
+    assert_eq!(worker.lines("").len(), 2);
+    worker.send(marked_by("Vault", start));
+    assert_eq!(told.recv_timeout(PATIENCE), Ok(Some(1)));
+    assert!(start.elapsed() >= Duration::from_millis(1500));
+}
+
+#[test]
 fn a_mark_reaches_a_copy_that_waits_for_the_closed_history() {
     let worker = Worker::new(&Settings::default());
     let (go_on, may_go_on) = mpsc::channel::<()>();

@@ -268,7 +268,7 @@ impl Fake {
         self.state().refused = None;
     }
 
-    /// Makes the person pick this file, or none.
+    /// Makes the person pick this file or folder, or none.
     pub fn choose(&self, file: Option<PathBuf>) {
         self.state().chosen = file;
     }
@@ -404,6 +404,13 @@ impl Platform for Fake {
         } else {
             "choose a file"
         })?;
+        let chosen = self.state().chosen.clone();
+        then(Ok(chosen));
+        Ok(())
+    }
+
+    fn choose_folder(&self, then: Chosen) -> Result<(), Error> {
+        self.try_to("choose a folder")?;
         let chosen = self.state().chosen.clone();
         then(Ok(chosen));
         Ok(())
