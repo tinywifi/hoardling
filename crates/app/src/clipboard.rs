@@ -34,6 +34,8 @@ enum Request {
     /// With `Shared::pauses` at that time.
     Read(u64),
     Paste(Vec<Format>, Aim),
+    /// Makes a text of our own and puts it there.
+    Write(Box<dyn FnOnce() -> String + Send>),
     /// Whether the main thread waits for it.
     Stop(bool),
 }
@@ -46,7 +48,15 @@ pub enum Done {
     /// The same, but the clip was on the clipboard already.
     TooLateToPaste,
     NotPasted(Error, Instant),
+    /// What came of `Requests::write`.
+    Written(Result<(), Error>),
     NotRead(Error),
+    /// A copy went to the worker, or had gone there before.
+    Copied {
+        change: i64,
+        /// The lists whose rules did nothing for it, for want of a permission.
+        not_working: Vec<&'static str>,
+    },
     /// A change was looked at, and no copy came out of it.
     NoCopy {
         /// Its number, from before the read.
@@ -115,6 +125,10 @@ impl Requests {
         }
     }
 
+    pub(crate) fn recording(&self) -> Arc<Recording> {
+        lock(&self.shared.recording).clone()
+    }
+
     /// Also for a read that is under way.
     pub fn set_recording(&self, recording: Arc<Recording>) {
         *lock(&self.shared.recording) = recording;
@@ -137,6 +151,11 @@ impl Requests {
 
     pub fn paste(&self, formats: Vec<Format>, aim: Aim) {
         let _ = self.queue.send(Request::Paste(formats, aim));
+    }
+
+    /// `text` is called on this thread, so it may ask the drive.
+    pub fn write(&self, text: impl FnOnce() -> String + Send + 'static) {
+        let _ = self.queue.send(Request::Write(Box::new(text)));
     }
 
     /// Ends this thread and then the worker, once both have done what they were given before.
@@ -207,6 +226,15 @@ impl<F: Fn(Done)> Turn<F> {
                 Request::Paste(formats, aim) => {
                     let pasted = self.paste(&formats, &aim);
                     (self.done)(pasted.unwrap_or_else(|e| Done::NotPasted(e, aim.at)));
+                }
+                Request::Write(text) => {
+                    self.read_what_nobody_has(false);
+                    let text = Format {
+                        name: "text/plain".into(),
+                        data: text().into(),
+                    };
+                    let written = self.put(&[text]);
+                    (self.done)(Done::Written(written));
                 }
                 Request::Stop(main_waits) => {
                     self.read_what_nobody_has(main_waits);
@@ -282,18 +310,21 @@ impl<F: Fn(Done)> Turn<F> {
         }
         match read {
             Ok(Some(copied)) => {
-                let number = copied.number;
-                if number != 0 && mem::replace(&mut *handled, number) == number {
-                    return;
+                let (change, not_working) = (copied.number, recording.not_working(&copied.source));
+                if change == 0 || mem::replace(&mut *handled, change) != change {
+                    // Its number can come again if the system starts over.
+                    self.shared.left_out.store(0, Ordering::SeqCst);
+                    // What is only for programs of the same maker often never comes.
+                    if copied.missing.iter().any(|name| !name.starts_with("win:")) {
+                        self.incomplete = change;
+                    }
+                    let copy = Job::Capture(Box::new(copied), recording, Instant::now());
+                    let _ = self.jobs.send(copy);
                 }
-                // Its number can come again if the system starts over.
-                self.shared.left_out.store(0, Ordering::SeqCst);
-                // What is only for programs of the same maker often never comes.
-                if copied.missing.iter().any(|name| !name.starts_with("win:")) {
-                    self.incomplete = number;
-                }
-                let copy = Job::Capture(Box::new(copied), recording, Instant::now());
-                let _ = self.jobs.send(copy);
+                (self.done)(Done::Copied {
+                    change,
+                    not_working,
+                });
             }
             Ok(None) => {
                 self.looked_at = number;
@@ -363,11 +394,7 @@ impl<F: Fn(Done)> Turn<F> {
         if self.is_too_late(aim) {
             return Ok(Done::TooLate);
         }
-        self.write(formats)?;
-        let number = self.clipboard.number();
-        if self.clipboard.holds_own_copy() {
-            self.looked_at = number;
-        }
+        self.put(formats)?;
         if self.is_too_late(aim) {
             return Ok(Done::TooLateToPaste);
         }
@@ -382,6 +409,21 @@ impl<F: Fn(Done)> Turn<F> {
         is_late(aim.at)
             || self.clipboard.target() != aim.target
             || self.shared.openings.load(Ordering::SeqCst) != aim.opening
+    }
+
+    /// Takes the place of what is there, which belongs into the history before.
+    fn put(&mut self, formats: &[Format]) -> Result<(), Error> {
+        self.write(formats)?;
+        let change = self.clipboard.number();
+        if self.clipboard.holds_own_copy() {
+            self.looked_at = change;
+            (self.done)(Done::NoCopy {
+                change,
+                own: true,
+                rule: None,
+            });
+        }
+        Ok(())
     }
 
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
@@ -481,14 +523,25 @@ mod tests {
             self.next()
         }
 
+        /// Leaves out the copies, which `saved` tells, and what we wrote ourselves.
         fn next(&self) -> Done {
+            loop {
+                match self.next_of_all() {
+                    Done::Copied { .. } | Done::NoCopy { own: true, .. } => {}
+                    done => return done,
+                }
+            }
+        }
+
+        fn next_of_all(&self) -> Done {
             let done = self.done.recv_timeout(PATIENCE);
             done.expect("an answer")
         }
 
         /// Nothing that a person hears of.
         fn is_silent(&self) -> bool {
-            let quiet = |done| matches!(done, Done::NoCopy { rule: None, .. });
+            let quiet =
+                |done| matches!(done, Done::Copied { .. } | Done::NoCopy { rule: None, .. });
             self.done.try_iter().all(quiet)
         }
 
@@ -627,13 +680,50 @@ mod tests {
         for formats in [&[][..], &clip("ours")] {
             desk.fake.write(formats).unwrap();
             assert_eq!(desk.read(), None);
-            let Done::NoCopy { change, own, rule } = desk.next() else {
+            let Done::NoCopy { change, own, rule } = desk.next_of_all() else {
                 panic!("something else was said");
             };
             assert_eq!(change, desk.fake.number());
             assert_eq!(own, !formats.is_empty());
             assert_eq!(rule, None);
         }
+    }
+
+    #[test]
+    fn every_change_that_was_dealt_with_is_told() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Mail");
+        // The second one finds nothing new, and the change was not missed all the same.
+        for _ in 0..2 {
+            desk.requests.read();
+            let Done::Copied {
+                change,
+                not_working,
+            } = desk.next_of_all()
+            else {
+                panic!("something else was said");
+            };
+            assert_eq!((change, not_working), (desk.fake.number(), Vec::new()));
+        }
+        // Nobody may take what a paste puts there for a copy that was missed.
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved().as_deref(), Some("one"));
+        desk.requests.write(|| "the facts".into());
+        let Done::NoCopy { change, own, .. } = desk.next_of_all() else {
+            panic!("something else was said");
+        };
+        assert_eq!((change, own), (desk.fake.number(), true));
+        assert!(matches!(desk.next_of_all(), Done::Written(Ok(()))));
+        assert_eq!(desk.fake.written(), clip("the facts"));
+    }
+
+    #[test]
+    fn a_copy_without_its_event_is_saved_before_our_own_text_takes_its_place() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Mail");
+        desk.requests.write(|| "the facts".into());
+        assert!(matches!(desk.next(), Done::Written(Ok(()))));
+        assert_eq!(desk.saved().as_deref(), Some("one"));
     }
 
     #[test]

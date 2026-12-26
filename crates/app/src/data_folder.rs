@@ -1,6 +1,7 @@
 //! The folder with the history, the settings and the scripts. Whoever can write there can make
 //! Hoardling start a program, so it is closed to other accounts before anything is read from it.
 
+use crate::health::{OpenFolder, Unlogged};
 use crate::settings;
 use hoardling_sys::volume::{self, Access, Links, NotPrivate};
 use std::fs::{self, DirEntry};
@@ -23,15 +24,29 @@ const OPEN: &str =
     "Other accounts of this computer can read your clips and make Hoardling start programs";
 
 /// Makes the folder if needed and closes it to other accounts, unless it is private already. An
-/// error means that nothing in it may be used. A text is for the person, once for each start.
+/// error means that nothing in it may be used. What others can do is for the person, once for each
+/// start.
 ///
 /// The folder may be a link. Use only the path that comes back, since the link can lead elsewhere
 /// later. Do not call this for a folder that `history_place` refused.
-pub(crate) fn prepare(dir: &Path) -> io::Result<(PathBuf, Option<String>)> {
+pub(crate) fn prepare(dir: &Path) -> io::Result<(PathBuf, Option<OpenFolder>)> {
     let lends_rights = volume::lends_rights();
     let dir = make(dir, lends_rights)?;
     let notice = prepare_as(&dir, lends_rights, close)?;
     Ok((dir, notice))
+}
+
+/// The words for it where the status screen is not there to say it.
+pub fn told(open: &OpenFolder) -> String {
+    match open {
+        OpenFolder::WasOpen => CLOSED.into(),
+        OpenFolder::Drive => format!("{OPEN}: {}.", NotPrivate::Drive),
+        OpenFolder::Link => format!("{OPEN}: {}.", NotPrivate::Link),
+        OpenFolder::NotClosed(why) => format!(
+            "{OPEN}: {}. Make your account the owner of the data folder, with everything in it, or choose another one.",
+            why.0
+        ),
+    }
 }
 
 fn close(dir: &Path) -> Result<(), NotPrivate> {
@@ -86,14 +101,14 @@ fn prepare_as(
     dir: &Path,
     lends_rights: bool,
     close: impl Fn(&Path) -> Result<(), NotPrivate>,
-) -> io::Result<Option<String>> {
+) -> io::Result<Option<OpenFolder>> {
     if is_whole_drive(dir)? {
         return Err(io::Error::other(
             "It is a whole drive, and Hoardling would close all of it to other accounts. Choose a folder on it for the data.",
         ));
     }
     if !volume::keeps_private(dir).map_err(kept_out)? {
-        return Ok(Some(format!("{OPEN}: {}.", NotPrivate::Drive)));
+        return Ok(Some(OpenFolder::Drive));
     }
     let marker = dir.join(UNCHECKED);
     match volume::access(dir, Links::Follow)? {
@@ -136,11 +151,10 @@ fn prepare_as(
         Err(NotPrivate::Os(error)) => {
             // At every start, so not at everything that is in there.
             holds_open_files(dir)?;
-            return Ok(Some(format!(
-                "{OPEN}: {error}. Make your account the owner of the data folder, with everything in it, or choose another one."
-            )));
+            return Ok(Some(OpenFolder::NotClosed(Unlogged(error.to_string()))));
         }
-        Err(error) => return Ok(Some(format!("{OPEN}: {error}."))),
+        Err(NotPrivate::Drive) => return Ok(Some(OpenFolder::Drive)),
+        Err(NotPrivate::Link) => return Ok(Some(OpenFolder::Link)),
     }
     // Until here another account could take the mark away.
     mark(&marker)?;
@@ -150,7 +164,7 @@ fn prepare_as(
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    Ok((!empty).then(|| CLOSED.into()))
+    Ok((!empty).then_some(OpenFolder::WasOpen))
 }
 
 /// Asks about a path without links.
@@ -351,14 +365,18 @@ pub(crate) mod tests {
         fs::remove_dir(at).unwrap();
     }
 
+    fn in_words(open: Option<OpenFolder>) -> Option<String> {
+        open.as_ref().map(told)
+    }
+
     /// A start with ordinary rights, whatever this process has.
     fn prepare(dir: &Path) -> io::Result<Option<String>> {
-        prepare_as(&make(dir, false)?, false, close)
+        prepare_as(&make(dir, false)?, false, close).map(in_words)
     }
 
     /// The same as administrator, while other programs of the person have fewer rights.
     fn prepare_elevated(dir: &Path) -> io::Result<Option<String>> {
-        prepare_as(&make(dir, true)?, true, close)
+        prepare_as(&make(dir, true)?, true, close).map(in_words)
     }
 
     pub(crate) fn of(path: &Path) -> Access {
@@ -692,7 +710,9 @@ pub(crate) mod tests {
     fn a_drive_that_forgets_permissions_is_used_with_a_word() {
         let (_dir, data) = open_folder();
         for _ in 0..2 {
-            let told = prepare_as(&data, false, |_| Ok(())).unwrap().unwrap();
+            let open = prepare_as(&data, false, |_| Ok(())).unwrap();
+            assert_eq!(open, Some(OpenFolder::Drive));
+            let told = in_words(open).unwrap();
             assert!(
                 told.starts_with(OPEN) && told.contains("cannot keep files private"),
                 "{told}"
@@ -707,7 +727,9 @@ pub(crate) mod tests {
         let refuse = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         let (_dir, data) = open_folder();
         for _ in 0..2 {
-            let told = prepare_as(&data, false, refuse).unwrap().unwrap();
+            let open = prepare_as(&data, false, refuse).unwrap();
+            assert!(matches!(open, Some(OpenFolder::NotClosed(_))));
+            let told = in_words(open).unwrap();
             assert!(
                 told.starts_with(OPEN) && told.contains("with everything in it"),
                 "{told}"
@@ -905,7 +927,7 @@ pub(crate) mod tests {
         );
         let (_dir, data) = open_folder();
         let (_first, _, notice) = crate::instance::claim(&data).unwrap();
-        assert_eq!(notice.as_deref(), Some(CLOSED));
+        assert_eq!(notice, Some(OpenFolder::WasOpen));
         assert_eq!(of(&data), Access::Private);
         let (_second, _, notice) = crate::instance::claim(&data).unwrap();
         assert_eq!(notice, None);

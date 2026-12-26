@@ -633,6 +633,29 @@ fn the_rest_of_an_older_history_is_not_forgotten_with_a_newer_one() {
     assert_eq!(Store::open(&path).unwrap().recovered_from, Some(first));
 }
 
+#[test]
+fn an_open_history_names_the_one_that_waits_behind_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    add(&mut open(&path), &text("only in the first", 1));
+    let first = Store::set_aside(&path).unwrap();
+    drop(Rescue::open(&first, &open(&path)).unwrap());
+    let second = Store::set_aside(&path).unwrap();
+    let mut store = open(&path);
+    let waits = |store: &Store| {
+        let kept = store.recovered_from().unwrap();
+        kept.map(|kept| kept.file_name().unwrap().to_owned())
+    };
+    let name = |kept: &Path| Some(kept.file_name().unwrap().to_owned());
+    assert_eq!(waits(&store), None);
+    drop(Rescue::open(&second, &store).unwrap());
+    assert_eq!(waits(&store), name(&second));
+    rescue_all(&second, &mut store);
+    assert_eq!(waits(&store), name(&first));
+    rescue_all(&first, &mut store);
+    assert_eq!(waits(&store), None);
+}
+
 // Its room on the disk would only be free after the program has ended.
 #[cfg(target_os = "linux")]
 #[test]

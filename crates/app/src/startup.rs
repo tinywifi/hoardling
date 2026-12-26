@@ -1,4 +1,5 @@
 use crate::cli::Command;
+use crate::health::OpenFolder;
 use crate::instance::{self, Answer, Claim, Client, Server};
 use crate::update::{Fetch, Update, UpdateError, latest};
 use hoardling_core::{Opened, Store};
@@ -61,12 +62,12 @@ fn may_open_on(volume: Volume, dir: &Path) -> Result<(), String> {
 }
 
 /// The place of the first instance and its folder, or as an error what the one that has the place
-/// answered. Use only that folder from then on. The text is that of `instance::claim`, for the
+/// answered. Use only that folder from then on. The last is that of `instance::claim`, for the
 /// person in both cases.
 pub fn first_or_sent(
     dir: &Path,
     command: &Command,
-) -> (Result<(Server, PathBuf), Answer>, Option<String>) {
+) -> (Result<(Server, PathBuf), Answer>, Option<OpenFolder>) {
     let opens = matches!(command, Command::Start { hidden: false } | Command::Show);
     if opens {
         allow_to_come_forward();
@@ -289,8 +290,11 @@ pub struct Problem {
 }
 
 /// `login` is `None` when the start failed before the login entry was looked
-/// at. `settings` and `paused` are `settings::Loaded::problem` and `pause_recording`.
+/// at. `settings` and `paused` are `settings::Loaded::cause` and `pause_recording`.
 /// `data` is the error of `instance::claim` or of `check_writable`.
+///
+/// Each of them can be over while the app runs. So keep what it is made from and call this again
+/// for the status screen.
 pub fn start_problems(
     login: Option<&LoginCheck>,
     settings: Option<&str>,
@@ -765,7 +769,7 @@ mod tests {
         open_up(dir.path());
         let (first, notice) = first_or_sent(dir.path(), &Command::Hide);
         let (server, place) = first.unwrap();
-        assert!(notice.unwrap().contains("open to other accounts"));
+        assert_eq!(notice, Some(OpenFolder::WasOpen));
         assert_eq!(place, crate::data_folder::resolve(dir.path()).unwrap());
 
         server.listen(|| false, |_| Ok(b"hidden".into())).unwrap();

@@ -49,6 +49,10 @@ impl App {
     }
 
     pub fn loaded(fake: Fake, store: Store, loaded: Loaded) -> App {
+        App::in_dir(tempfile::tempdir().unwrap(), fake, store, loaded)
+    }
+
+    pub fn in_dir(dir: TempDir, fake: Fake, store: Store, loaded: Loaded) -> App {
         thread_local! {
             static READY: () = i_slint_backend_testing::init_no_event_loop();
         }
@@ -59,7 +63,6 @@ impl App {
         let later = move |call| {
             let _ = send.send(call);
         };
-        let dir = tempfile::tempdir().unwrap();
         let platform = Box::new(fake.clone());
         let view = View::new(dir.path(), store, loaded, platform, later).unwrap();
         App {

@@ -2,7 +2,8 @@
 
 use hoardling::cli::{self, Command};
 use hoardling::cli_output;
-use hoardling::data_folder::HISTORY;
+use hoardling::data_folder::{HISTORY, told};
+use hoardling::health::OpenFolder;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
 use hoardling::settings::{self, Settings};
@@ -18,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 fn main() -> ExitCode {
     // A child that reads images must do nothing else first.
@@ -50,14 +51,15 @@ fn main() -> ExitCode {
     }
     let hidden = command == Command::Start { hidden: true };
     let may_begin = waited.and_then(|()| startup::check_place(&dir).map_err(Err));
-    let (first, notice) = match may_begin {
+    let (first, open_folder) = match may_begin {
         Ok(()) => first_or_sent(&dir, &command),
         Err(answer) => (Err(answer), None),
     };
     let answer = match first {
-        Ok((server, dir)) => return run(dir, server, hidden, notice),
+        Ok((server, dir)) => return run(dir, server, hidden, open_folder),
         Err(answer) => answer,
     };
+    let notice = open_folder.as_ref().map(told);
     let why = together(answer.as_ref().err(), notice.as_ref());
     let code = print(answer, notice);
     // Whoever started it from the desktop sees nothing of what was printed.
@@ -75,18 +77,20 @@ fn together(why: Option<&String>, notice: Option<&String>) -> String {
 }
 
 /// `folder` is the one that `instance::claim` gave. Nothing may be read or written elsewhere.
-fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) -> ExitCode {
+fn run(folder: PathBuf, server: Server, hidden: bool, open_folder: Option<OpenFolder>) -> ExitCode {
     log::keep_in(&folder);
-    let told = notice.clone();
+    let notice = open_folder.as_ref().map(told);
+    let shown = notice.clone();
     // The system's icons and hotkeys need an event loop that is running.
     let started = slint::spawn_local(async move {
         // Nobody waits in front of the screen for one that starts with the computer.
         let patience = Duration::from_secs(if hidden { 30 } else { 5 });
+        let began = SystemTime::now();
         open_history(
             folder.join(HISTORY),
             Instant::now() + patience,
             move |opened| {
-                let started = start(&folder, hidden, opened, notice.as_deref());
+                let started = start(&folder, hidden, opened, open_folder, began);
                 // It may exist only this once.
                 follow(
                     started.map_err(|why| together(Some(&why), notice.as_ref())),
@@ -103,7 +107,7 @@ fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) ->
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => print(
             Err(format!("Hoardling cannot open windows here: {e}")),
-            told,
+            shown,
         ),
     }
 }
@@ -148,7 +152,8 @@ fn start(
     dir: &Path,
     hidden: bool,
     opened: Result<Opened, Error>,
-    notice: Option<&str>,
+    open_folder: Option<OpenFolder>,
+    began: SystemTime,
 ) -> Result<Arc<Gate>, String> {
     let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
     let (loaded, first) = Settings::for_start(dir);
@@ -159,15 +164,7 @@ fn start(
     .map_err(|e| format!("Hoardling cannot follow the clipboard: {e}"))?;
     let view = View::new(dir, opened.store, loaded, platform, view::post)
         .map_err(|e| format!("Hoardling cannot start: {e}"))?;
-    if let Some(notice) = notice {
-        view.tell(notice);
-    }
-    if let Some(old) = opened.recovered_from {
-        view.tell(&format!(
-            "The history was damaged, so this is a new one. The damaged file is now {}.",
-            old.display()
-        ));
-    }
+    view.on_start(open_folder, opened.recovered_from, began);
     view.install();
     if first {
         view.first_start();

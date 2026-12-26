@@ -1,5 +1,6 @@
 use crate::cli::{Command, MAX_TEXT};
-use crate::data_folder;
+use crate::data_folder::{self, told};
+use crate::health::OpenFolder;
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -56,18 +57,18 @@ pub(crate) fn elevated() -> bool {
 /// twice, on the screen and over remote desktop.
 ///
 /// This makes the data folder and closes it to other accounts, so call it before anything
-/// is read from there or written to it. An error means that nothing in it may be used. The
-/// text is for the person, also if another Hoardling is running or the start fails later:
+/// is read from there or written to it. An error means that nothing in it may be used. What
+/// others could do is for the person, also if another Hoardling is running or the start fails later:
 /// it may be told only this once. Do not call it for a folder that `history_place` refused.
 ///
 /// The path is that of the folder without links. Use only this one from then on. Another
 /// program could let a link lead elsewhere, and an elevated Hoardling would write there.
-pub fn claim(dir: &Path) -> io::Result<(Claim, PathBuf, Option<String>)> {
+pub fn claim(dir: &Path) -> io::Result<(Claim, PathBuf, Option<OpenFolder>)> {
     let (dir, notice) = data_folder::prepare(dir)?;
     match os::claim(&dir) {
         Ok(claim) => Ok((claim, dir, notice)),
-        Err(e) => Err(match notice {
-            Some(notice) => io::Error::new(e.kind(), format!("{e}. {notice}")),
+        Err(e) => Err(match &notice {
+            Some(notice) => io::Error::new(e.kind(), format!("{e}. {}", told(notice))),
             None => e,
         }),
     }

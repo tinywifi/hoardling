@@ -29,7 +29,7 @@ const MOST_UNSAVED: usize = 128 << 20;
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 const NOT_OPEN: &str = "the history is not open";
 /// For the log, since nobody can be told any more.
-pub(crate) const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
+pub const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
 
 /// Nobody but the worker has the history open while this runs. It gives the history to go on with,
 /// or none when that one has to stay closed. A panic in it ends the released Hoardling at once, and so
@@ -123,6 +123,10 @@ pub enum Reply {
     NotPasted(String, Instant),
     /// The history is not what the last rows showed.
     Changed,
+    /// The same, because a copy was saved.
+    Saved,
+    /// What `Store::is_damaged` says of the history now. Only news: it is not damaged until then.
+    Damaged(bool),
     /// What `With` and `Reopen` came to.
     Then(Call),
     /// Something else to say, mostly that it went wrong. One plain sentence without anything out of
@@ -174,6 +178,7 @@ fn spawn_with(
         reply,
         tidy: new_tidy(&pace, settings),
         told_of_damage: false,
+        damaged: false,
         undo_ended: None,
         expired_until: i64::MIN,
         unsaved: VecDeque::new(),
@@ -217,6 +222,8 @@ struct Worker<F> {
     reply: F,
     tidy: Tidy,
     told_of_damage: bool,
+    /// What the last `Reply::Damaged` said.
+    damaged: bool,
     /// What the history before had given up for good. `None` for the first one of a run.
     undo_ended: Option<i64>,
     /// The time of the last expiry by the clock.
@@ -385,6 +392,17 @@ impl<F: Fn(Reply)> Worker<F> {
         self.told_of_damage = false;
         // What stopped the clean-up of the one before does not have to stop this one.
         self.tidy = new_tidy(&self.pace, &self.settings);
+        self.look_for_damage();
+    }
+
+    fn look_for_damage(&mut self) {
+        // An error is no answer.
+        let damaged = self.store.as_ref().map(Store::is_damaged);
+        if let Some(Ok(damaged)) = damaged
+            && mem::replace(&mut self.damaged, damaged) != damaged
+        {
+            (self.reply)(Reply::Damaged(damaged));
+        }
     }
 
     fn begin_work(&mut self, work: Reopening) -> Result<(), String> {
@@ -665,7 +683,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 return;
             }
             let problem = "The last copy was not saved: another program locks the history, and too much is waiting for it";
-            return (self.reply)(Reply::Problem(problem.into()));
+            return (self.reply)(Reply::NotSaved(NotSaved::Locked, problem.into()));
         }
         self.unsaved.push_back(Unsaved {
             clip,
@@ -700,11 +718,13 @@ impl<F: Fn(Reply)> Worker<F> {
         let Some(store) = &mut self.store else {
             return;
         };
+        let mut failed = false;
         while let Some(next) = self.unsaved.pop_front() {
             let added = add(store, &next.clip, &next.made.hash);
             if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
-                return self.unsaved.push_front(next);
+                self.unsaved.push_front(next);
+                break;
             }
             self.tidy.clip_added(Instant::now());
             if let Ok(Added::New(id) | Added::Restored(id)) = added {
@@ -722,14 +742,21 @@ impl<F: Fn(Reply)> Worker<F> {
                     for remark in next.remarks {
                         (self.reply)(Reply::Problem(remark));
                     }
-                    Reply::Changed
+                    Reply::Saved
                 }
                 Ok(Added::TooLarge) => Reply::Problem(format!(
                     "The last copy was larger than {} MB, so it was not saved.",
                     self.settings.max_clip_mb
                 )),
-                Err(e) => Reply::Problem(format!("The last copy was not saved: {e}")),
+                Err(e) => {
+                    failed = true;
+                    let why = format!("The last copy was not saved: {e}");
+                    Reply::NotSaved(NotSaved::from(&e), why)
+                }
             });
+        }
+        if failed {
+            self.look_for_damage();
         }
     }
 
@@ -871,6 +898,7 @@ impl<F: Fn(Reply)> Worker<F> {
                     self.told_of_damage = true;
                     let problem = "The file of the history is damaged, so deleted text can stay in it and searches can miss clips.";
                     (self.reply)(Reply::Problem(problem.into()));
+                    self.look_for_damage();
                 }
             }
             Err(e) if e.may_pass() => self.tidy.try_later(Instant::now()),
@@ -1002,7 +1030,8 @@ mod tests {
         let start = Instant::now();
         jobs.send(copy("one")).unwrap();
         match replies.recv_timeout(Duration::from_secs(20)) {
-            Ok(Reply::Problem(why)) => {
+            Ok(Reply::NotSaved(kind, why)) => {
+                assert_eq!(kind, NotSaved::Locked);
                 assert!(why.starts_with("The last copy was not saved: "), "{why}");
             }
             _ => panic!("nothing was said"),
@@ -1034,14 +1063,14 @@ mod tests {
         other.execute_batch("COMMIT").unwrap();
         let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(matches!(next(), Reply::Problem(why) if why.contains("without its formatting")));
-        assert!(matches!(next(), Reply::Changed));
+        assert!(matches!(next(), Reply::Saved));
 
         // An error that stays is told at once, and not after a minute.
         let damage = "ALTER TABLE clips RENAME TO gone";
         other.execute_batch(damage).unwrap();
         jobs.send(copy("two")).unwrap();
         let problem = || match next() {
-            Reply::Problem(why) => why,
+            Reply::Problem(why) | Reply::NotSaved(_, why) => why,
             _ => panic!("no problem"),
         };
         // The clean-up of the start waited for the lock too, and may meet the damage first.
@@ -1072,10 +1101,13 @@ mod tests {
                 .unwrap();
         }
         let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(matches!(next(), Reply::Problem(why) if why.contains("too much is waiting")));
+        let Reply::NotSaved(NotSaved::Locked, why) = next() else {
+            panic!("nothing was said");
+        };
+        assert!(why.contains("too much is waiting"), "{why}");
         other.execute_batch("COMMIT").unwrap();
         for _ in 0..2 {
-            assert!(matches!(next(), Reply::Changed));
+            assert!(matches!(next(), Reply::Saved));
         }
     }
 
@@ -1095,10 +1127,11 @@ mod tests {
         for text in ["one", "two"] {
             jobs.send(copy(text)).unwrap();
         }
-        for _ in 0..3 {
-            let reply = replies.recv_timeout(Duration::from_secs(20));
-            assert!(matches!(reply, Ok(Reply::Changed)));
+        let next = || replies.recv_timeout(Duration::from_secs(20));
+        for _ in 0..2 {
+            assert!(matches!(next(), Ok(Reply::Saved)));
         }
+        assert!(matches!(next(), Ok(Reply::Changed)));
     }
 
     #[test]
@@ -1115,7 +1148,7 @@ mod tests {
         }
         let next = || replies.recv_timeout(Duration::from_secs(20));
         for _ in 0..2 {
-            assert!(matches!(next(), Ok(Reply::Changed)));
+            assert!(matches!(next(), Ok(Reply::Saved)));
         }
         let limit = |max_clips| {
             jobs.send(Job::Settings(Box::new(Settings {
@@ -1159,7 +1192,7 @@ mod tests {
         }
         let next = || replies.recv_timeout(Duration::from_secs(20));
         for _ in 0..3 {
-            assert!(matches!(next(), Ok(Reply::Changed)));
+            assert!(matches!(next(), Ok(Reply::Saved)));
         }
         let other = rusqlite::Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -1190,7 +1223,7 @@ mod tests {
         let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
         jobs.send(copy("one")).unwrap();
         let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(matches!(next(), Reply::Changed));
+        assert!(matches!(next(), Reply::Saved));
         jobs.send(Job::Delete(vec![ClipId(1)])).unwrap();
         assert!(matches!(next(), Reply::Changed));
 
@@ -1262,7 +1295,7 @@ mod tests {
         };
         let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
         jobs.send(copy("one")).unwrap();
-        assert!(matches!(next(), Reply::Changed));
+        assert!(matches!(next(), Reply::Saved));
         jobs.send(Job::With(Box::new(|store| {
             store.delete(&[ClipId(1)]).unwrap();
             Box::new(|_| {})
@@ -1554,8 +1587,9 @@ mod tests {
         assert!(matches!(next(), Reply::NoRows { ticket: 1, .. }));
         drop(go_on);
         assert!(matches!(next(), Reply::Then(_)));
-        for _ in 0..3 {
-            assert!(matches!(next(), Reply::Changed));
+        assert!(matches!(next(), Reply::Changed));
+        for _ in 0..2 {
+            assert!(matches!(next(), Reply::Saved));
         }
         assert!(
             matches!(next(), Reply::NotSaved(NotSaved::Other, why) if why.ends_with("lost: 2"))

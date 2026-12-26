@@ -1,8 +1,9 @@
 //! What becomes of a copy, and what the person is told about it.
 
+use crate::health;
 use crate::help;
 use crate::lang::Lang;
-use crate::rules_view::{Compiled, Outcome, combine, compile};
+use crate::rules_view::{Compiled, Outcome, combine, compile, list_id};
 use crate::settings::Loaded;
 use hoardling_core::{App, Capture, Source};
 use hoardling_sys::{Copied, Fields, TooLarge};
@@ -54,6 +55,22 @@ impl Recording {
         let place = self.place(problem.list, problem.at);
         let values = [("place", &*place), ("why", &*problem.sentence)];
         Some(self.lang.say("copy.rule-pauses", &values))
+    }
+
+    /// What `health` says about the recording with these rules, see `health::Recording::now`.
+    pub(crate) fn now(
+        &self,
+        paused: bool,
+        unread: Option<&[String]>,
+        anyway: bool,
+    ) -> health::Recording {
+        health::Recording::now(paused, &self.rules, unread, anyway)
+    }
+
+    /// The lists whose rules did nothing for this copy, for want of a permission.
+    pub(crate) fn not_working(&self, source: &Source) -> Vec<&'static str> {
+        let lists = self.rules.rules.not_working(source).into_iter();
+        lists.map(list_id).collect()
     }
 
     pub(crate) fn rules(&self) -> &hoardling_core::Rules {

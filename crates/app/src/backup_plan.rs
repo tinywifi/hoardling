@@ -649,6 +649,23 @@ pub fn is_foreign(path: &Path) -> io::Result<bool> {
         && volume::access(path, Links::Refuse)? == Access::Foreign)
 }
 
+/// When the newest backup was made that is on the list in `data_dir`, without those that are gone from
+/// their folder. A folder that is not there now says nothing about them. It only reads, and fails while
+/// a backup runs.
+pub fn last(data_dir: &Path, folder: &Path) -> io::Result<Option<SystemTime>> {
+    let list = match fs::read(data_dir.join(ID_FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        list => list?,
+    };
+    let has_folder = folder.is_dir();
+    let is_there = |backup: &Backup| {
+        !has_folder || matches!(is_foreign(&folder.join(backup.name())), Ok(false))
+    };
+    let list = String::from_utf8_lossy(&list);
+    let backups = list.lines().filter_map(Backup::read).filter(is_there);
+    Ok(backups.filter_map(|backup| backup.made()).max())
+}
+
 /// Not every drive tells capital letters apart.
 fn begins_with(name: &str, start: &str) -> bool {
     let begins = name.get(..start.len());
@@ -1495,6 +1512,23 @@ mod tests {
         assert_eq!(s.names().len(), 4);
         s.made(4);
         assert_eq!((s.names().len(), s.plan.foreign), (3, None));
+    }
+
+    #[test]
+    fn the_last_backup_is_the_newest_that_is_on_the_list_and_still_there() {
+        let mut s = Setup::new(3);
+        let folder = s.settings.folder.clone();
+        let last = |data: &Path, folder: &str| last(data, Path::new(folder)).unwrap();
+        assert_eq!(last(s.data.path(), &folder), None);
+        s.made(0);
+        let newest = s.made(1);
+        // Whoever can write there can make files with such names.
+        let theirs = "hoardling-backup-0000000000000000-000009-9999999999.db";
+        fs::write(Path::new(&folder).join(theirs), GOOD).unwrap();
+        assert_eq!(last(s.data.path(), &folder), Some(at(1)));
+        assert_eq!(last(s.data.path(), "no such folder"), Some(at(1)));
+        fs::remove_file(newest).unwrap();
+        assert_eq!(last(s.data.path(), &folder), Some(at(0)));
     }
 
     #[test]

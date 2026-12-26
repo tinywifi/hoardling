@@ -1477,11 +1477,13 @@ fn the_numbers_for_the_questions_before_a_clear_match_what_goes() {
     let mut store = store_with_protected_clips();
     assert_eq!(store.clearable().unwrap(), 2);
     assert_eq!(store.deleted_waiting().unwrap(), 0);
+    assert_eq!(store.clips().unwrap(), 6);
     let kept = store.pinned().unwrap()[0].id;
     store.delete(&[kept]).unwrap();
     assert_eq!(store.clear_history().unwrap(), 2);
     assert_eq!(store.clearable().unwrap(), 0);
     assert_eq!(store.deleted_waiting().unwrap(), 3);
+    assert_eq!(store.clips().unwrap(), 3);
 
     store.undo_delete().unwrap();
     assert_eq!(store.clearable().unwrap(), 2);
@@ -1491,6 +1493,7 @@ fn the_numbers_for_the_questions_before_a_clear_match_what_goes() {
     assert_eq!(store.deleted_waiting().unwrap(), 1);
     purge(&mut store);
     assert_eq!(store.deleted_waiting().unwrap(), 0);
+    assert_eq!(store.clips().unwrap(), 5);
 }
 
 #[test]

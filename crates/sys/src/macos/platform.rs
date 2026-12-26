@@ -66,6 +66,10 @@ impl Platform for Mac {
         paste::request_permission();
     }
 
+    fn may_use_apps(&self) -> Option<bool> {
+        Some(paste::Desktop::trusted(&paste::System))
+    }
+
     // Registered as it is, the key would be Cmd+V, and nobody could paste any more.
     fn take_win_v(&self) -> Result<bool, Error> {
         Err(Error::Os("only Windows has it".into()))
