@@ -4,15 +4,15 @@ These are the checks that only a person at a real desktop can make. Make them
 before each release, with the release build.
 
 They take more than half an hour for each system. Each system starts with "First":
-the checks where a fault would lose or leak something. If time is short, do those
-and the sync checks, and write down what was left out.
+the checks where a fault would lose or leak something. If time is short, do those,
+and write down what was left out.
 
 A feature that the build does not have yet cannot be checked. Write that beside
 the box.
 
 ## You need
 
-- A Windows 10 or 11 computer and a Mac, on the same network, each with a second
+- A Windows 10 or 11 computer and a Mac, each with a second
   monitor set to a different scaling.
 - A password manager, a phone or second Apple device for the Mac, and a USB stick
   formatted as FAT or exFAT.
@@ -253,8 +253,8 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   **Expected:** the preview names the right program, or says that it is a guess.
 - [ ] Copy a file in Explorer and use paste path, paste name and open folder.
   **Expected:** right results.
-- [ ] Copy a file in Explorer, use a key that pastes a buffer, then paste in
-  another folder. **Expected:** the file arrives there. Also run `cargo test -p
+- [ ] Copy a file in Explorer, paste its clip from Hoardling into another folder.
+  **Expected:** the file arrives there. Also run `cargo test -p
   hoardling-sys --test windows_clipboard -- --ignored --nocapture file_manager`
   and write down the formats it lists.
 - [ ] Edit a clip in another program: Notepad from the Store, VS Code that is
@@ -262,8 +262,6 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   is open. **Expected:** each save comes back; quitting warns.
 - [ ] Export as CSV with a clip that starts with `=` and one that holds `;=1+1`,
   and open it in Excel. **Expected:** nothing is computed.
-- [ ] Run a script that starts a program. **Expected:** no console window
-  flashes.
 - [ ] Save a picture clip from a group as a file, and back up to a network share
   and to the stick. **Expected:** the files open, or the error names the cause.
 
@@ -370,8 +368,8 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   arrives. **Expected:** nothing shows on the lock screen.
 - [ ] Read text in a picture, also with a system language other than English.
   **Expected:** right text, or a message that helps.
-- [ ] Copy a file in Finder, then paste its path, paste its name, open its folder
-  and send it to the other machine. **Expected:** a real path and the real file,
+- [ ] Copy a file in Finder, then paste its path, paste its name, open its folder.
+  **Expected:** a real path and the real file,
   never a number in place of a name.
 - [ ] Edit a clip in another program and save twice. Choose a kind of clip that no
   program opens. **Expected:** saves come back; the second case gives a message.
@@ -404,8 +402,7 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   input method until the word is done. It is off in a password field.
 - [ ] Move the window between two monitors with different scaling, and press Win+Up
   on Windows. **Expected:** every screen stays sharp and nothing is cut off.
-- [ ] Shut down with an unsaved edit in the editor, while the history is being
-  encrypted, and one second after a copy. **Expected:** the edit and the copy are
+- [ ] Shut down with an unsaved edit in the editor, and one second after a copy. **Expected:** the edit and the copy are
   there afterwards, and the history opens.
 - [ ] Go through the screens with Narrator and VoiceOver. **Expected:** each one
   says its title once, and the list of clips behind it says nothing.
@@ -414,25 +411,3 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   nothing is recorded, the icon has its mark, and a click on it says why.
 - [ ] Measure the size of the program and the time until the window opens for the
   first time. **Expected:** close to the numbers in `docs/performance.md`.
-
-# Sync, with both machines
-
-- [ ] Turn sync on on both. **Expected:** Windows asks about the firewall and
-  macOS about the local network, each with a clear reason.
-- [ ] Pair with the code. Try a wrong code first. **Expected:** the wrong one
-  fails and is used up; a new one pairs.
-- [ ] Send a text each way. **Expected:** it arrives once. Nothing is accepted on
-  a machine where accepting is off.
-- [ ] Copy a password, copy from an app on the never-send list, and copy from a
-  left-out window, with "send every copy" on. **Expected:** none arrives.
-- [ ] Turn images and files off and copy a picture with text. **Expected:** no
-  picture arrives.
-- [ ] Send a picture and several files. Open a received program or script.
-  **Expected:** they arrive whole, and Windows or macOS warns before opening.
-- [ ] Forget the other machine during a large send. **Expected:** the send stops
-  and nothing more arrives.
-- [ ] Put one machine to sleep, send, wake it, send again. **Expected:** first a
-  message that names the cause, then it works.
-- [ ] Change the address of one machine. **Expected:** the message says what to do.
-- [ ] Keep the Mac's data folder on the stick and turn sync on. **Expected:** it
-  refuses, or nobody else can read the key file.

@@ -77,11 +77,7 @@ To fill in a form, paste them one after another instead. First give "Paste the n
 under "Hotkeys for commands", since you need it while another app is in front. Then select the
 clips and use "Paste one after another". Each press of your key pastes the next one.
 
-If you want to copy something without losing what is on the clipboard, there are three spare
-clipboards. "Copy to buffer 1, 2 or 3" and "Paste from buffer 1, 2 or 3" use them, and they work
-best with hotkeys too.
-
-## Text tools and scripts
+## Text tools
 
 The text tools change capital letters, spaces, line breaks, links, JSON and more. Type `>` and what
 you want, for example `>upper` or `>json`. If you always need the same few tools in a row, save the
@@ -100,13 +96,6 @@ Hoardling can clean what you copy before it stores it, for example with "Remove 
 which takes the parts out of a web address that only follow you around. This is off until you turn
 it on. "Bring back the original" returns a clip to what it was. [Cleaning copied text](cleaning.md)
 says what exactly is removed.
-
-If a tool is missing, you can write a script that changes, names, files or skips clips. Scripts are
-small programs in a text file, and they are off until you turn on "Scripts". A script cannot open
-files or use the network. It can only pass a clip to another program if you turn on "Let scripts
-start programs" and put that program on the list. Such a program can do anything that you can do,
-so add only what you trust, and read a script from somebody else before you use it.
-[Scripts](scripts.md) shows how to write one.
 
 ## What is not recorded
 
@@ -127,45 +116,10 @@ apps" does. A rule works for new copies and does not remove clips that are alrea
 For a short while, "Pause recording" stops everything until you turn it off, and "Skip the next
 copy" leaves out one copy within the next minute.
 
-## Lock the history
-
-At first anybody who can open your account or take your drive can read the history. "Encrypt the
-history" protects it with a password. Hoardling then asks for the password when it starts, and
-records nothing until you have typed it. If you like, your login, Touch ID or Windows Hello can
-open the history instead. The password still works then, and you still need it after a reset of
-your login and on another computer.
-
-Nobody can help you if you forget the password. The file that ends in `.key` beside the history is
-needed as well. If one of the two is lost, so are the clips.
-
-The password protects the history, but not clips that you exported, backups from before, or a
-history that you set aside. While the history is open, other programs in your account can read it.
-Your settings and scripts are not encrypted.
-
+The history is not encrypted. Anybody who can open your account or take your drive can read it.
 Two settings help when somebody looks at your screen or uses your computer after you. "Hide clip
 text" shows only titles or the first few letters, and "Clear the system clipboard" empties the
 clipboard some seconds after you copy or paste.
-
-## Sync
-
-Sync sends clips from one of your computers to another over your own network. It uses no server and
-no account, and the clips are encrypted on the way. Both computers have to be on, with Hoardling
-running and the history open.
-
-1. Turn on "Sync with your other computers" on both.
-2. Use "Pair a computer" on the first one. It shows an address, a port and a code of eight digits.
-3. Use "Pair a computer" on the second one and type them in. A code works for one try only. If it
-   fails, take a new one.
-
-After that, "Send to a computer" sends the selected clip. Nothing else is sent unless you turn on
-"Send every copy" for a computer. "What is sent" and "What is accepted" set for each computer if
-text, pictures and files may pass. Files are not accepted until you allow them. Apps under "Never
-send from these apps" are left out when every copy is sent.
-
-Deleting a clip here does not delete it there. "Forget a computer" ends the pairing, but the other
-computer keeps what it has received. While sync is on, others in the same network can see that your
-computer is listening, but cannot read the clips. If the computers do not find each other, look if
-the firewall lets Hoardling through. [How sync works](sync.md) has the details.
 
 ## Backups
 
@@ -174,8 +128,7 @@ day or every week, in a folder that you choose, and keeps the newest few. It is 
 a folder on another drive if you can, because a backup on the same drive is lost together with it.
 
 "Restore a backup" puts a backup in the place of the history. What you have now is not thrown away
-but kept beside it. If the history is encrypted, a backup has two files, and you need both of them
-and the password from that time.
+but kept beside it.
 
 A backup holds your clips but not your settings. "Export settings" writes those to a file of their
 own. To take only some clips to another computer use "Export clips", and to use them in another
@@ -199,35 +152,6 @@ A hotkey needs Ctrl, Alt or the Windows key, or one of the keys F1 to F24. On a 
 Control, Option or Command, or an F key. If another command has the key already, Hoardling says so.
 If a hotkey gets in the way in one app, such as a game or a remote computer, add that app to "Apps
 without hotkeys".
-
-## The command line
-
-You can use Hoardling from a terminal or a script of your own. Turn on "Command line control"
-first. It is off because any program that you run could then read the history too.
-
-The installer does not make the command known to the terminal, so write its whole path. In
-PowerShell that is:
-
-```powershell
-& "$env:LOCALAPPDATA\Programs\Hoardling\hoardling.exe" list
-```
-
-On a Mac:
-
-```sh
-/Applications/Hoardling.app/Contents/MacOS/hoardling list
-```
-
-This lists the newest clips. With `--help` in the place of `list` you see all commands. `copy 1`
-puts the first clip of the list on the clipboard, and `add` stores what it reads, so you can send
-the output of another program to it:
-
-```sh
-date | /Applications/Hoardling.app/Contents/MacOS/hoardling add
-```
-
-Other programs on the computer can see the words of a command while it runs. If a text is secret, do
-not write it after `add`, but send it in as in the example.
 
 ## When something does not work
 
