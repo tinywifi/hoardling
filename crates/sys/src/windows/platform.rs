@@ -1,8 +1,8 @@
 use super::paste::{self, Target};
-use super::{autostart, clipboard, memory, win_v};
+use super::{autostart, choose, clipboard, memory, win_v};
 use crate::keystroke::Keystroke;
 use crate::shell::Shell;
-use crate::{Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
+use crate::{Chosen, Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
 use hoardling_core::{Format, Source, Wanted};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -90,6 +90,10 @@ impl Platform for Windows {
 
     fn set_autostart(&self, on: bool) -> Result<(), Error> {
         autostart::set(on)
+    }
+
+    fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
+        choose::file(new_name, then)
     }
 
     fn release_memory(&self) {

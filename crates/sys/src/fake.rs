@@ -4,11 +4,13 @@
 use crate::Target;
 use crate::clipboard::{Taken, assemble, reads_for_all, tell_private};
 use crate::{
-    Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
+    Blocked, Chosen, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform,
+    TooLarge,
 };
 use hoardling_core::{Capture, Format, Seen, Source, Wanted};
 use std::collections::BTreeMap;
 use std::mem;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// What was in front, as a number.
@@ -66,6 +68,8 @@ struct State {
     busy: u32,
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
+    chosen: Option<PathBuf>,
+    win_v_waits: bool,
     calls: Vec<&'static str>,
 }
 
@@ -182,6 +186,16 @@ impl Fake {
         self.state().refused = None;
     }
 
+    /// Windows keeps Win+V until the next sign-in.
+    pub fn hold_win_v(&self) {
+        self.state().win_v_waits = true;
+    }
+
+    /// Makes the person pick this file, or none.
+    pub fn choose(&self, file: Option<PathBuf>) {
+        self.state().chosen = file;
+    }
+
     pub fn hotkeys(&self) -> BTreeMap<u32, String> {
         self.state().hotkeys.clone()
     }
@@ -237,7 +251,7 @@ impl Platform for Fake {
 
     fn take_win_v(&self) -> Result<bool, Error> {
         self.try_to("take_win_v")?;
-        Ok(true)
+        Ok(!self.state().win_v_waits)
     }
 
     fn give_back_win_v(&self) -> Result<(), Error> {
@@ -278,6 +292,17 @@ impl Platform for Fake {
         } else {
             "stay out of login"
         })
+    }
+
+    fn choose_file(&self, new_name: Option<&str>, then: Chosen) -> Result<(), Error> {
+        self.try_to(if new_name.is_some() {
+            "choose a new file"
+        } else {
+            "choose a file"
+        })?;
+        let chosen = self.state().chosen.clone();
+        then(Ok(chosen));
+        Ok(())
     }
 
     fn release_memory(&self) {
