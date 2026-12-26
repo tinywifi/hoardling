@@ -675,7 +675,10 @@ fn a_damaged_history_gives_its_clips_back_and_goes_only_after_a_yes() {
     });
     assert!(!file.exists());
     app.until("the end of it", |app| app.headline() == WELL);
-    assert!(app.fact("history").starts_with("2 clips"));
+    // The headline does not wait for the number.
+    app.until("the number", |app| {
+        app.fact("history").starts_with("2 clips")
+    });
     app.press(Key::Escape);
     app.arrived(Screen::Clips);
     app.until("the clips", |app| app.lines() == ["two", "one"]);
@@ -736,7 +739,10 @@ fn an_empty_history_gets_the_old_clips_only_after_a_question() {
     app.choose(1);
     app.arrived(Screen::Status);
     app.until("the end of it", |app| app.headline() == WELL);
-    assert!(app.fact("history").starts_with("0 clips"));
+    // The headline does not wait for the number.
+    app.until("the number", |app| {
+        app.fact("history").starts_with("0 clips")
+    });
     assert!(file.exists());
     // Nor does the next start name it.
     assert_eq!(app.history(|store| store.recovered_from().unwrap()), None);
