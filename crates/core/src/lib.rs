@@ -37,6 +37,8 @@ pub mod script;
 #[cfg(feature = "store")]
 mod search;
 #[cfg(feature = "store")]
+mod seen;
+#[cfg(feature = "store")]
 mod store;
 pub mod template;
 pub mod text_export;
@@ -52,7 +54,7 @@ pub mod windows_formats;
 pub use before_update::CopyBeforeUpdate;
 #[cfg(feature = "store")]
 pub use check::Checked;
-pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, png_size};
+pub use clip::{Capture, ClipId, Format, Kind, Origin, file_path, is_png, png_size};
 #[cfg(feature = "store")]
 pub use expire::Limits;
 pub use incoming::{Incoming, Skipped};

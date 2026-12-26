@@ -229,7 +229,8 @@ pub(crate) struct Picked {
     over: Vec<Doomed>,
 }
 
-// The condition for `remove`, with the `seq` that the clip had. Once another
+// The condition for `remove`, with the `seq` that the clip had. On top it keeps that
+// when it is used, which `remove_over_limits` sees by `total_changes`. Once another
 // connection has changed something, the limit may be kept without this clip.
 fn still_over(version: i64) -> String {
     format!(
@@ -388,5 +389,31 @@ mod tests {
         // The same for a purge, when an undo came first.
         store.remove(&[(5, 100)], "deleted_at < ?2").unwrap();
         assert!(store.row(ClipId(5)).unwrap().is_some());
+    }
+
+    // What a step has left for the next one.
+    fn pick(store: &mut Store, limits: &Limits, now: i64) {
+        store.picked = Some(Picked {
+            limits: limits.clone(),
+            version: store.data_version().unwrap(),
+            changes: store.conn.total_changes(),
+            over: store.over(limits, now).unwrap(),
+        });
+    }
+
+    // Such a clip keeps its `seq`, so only `total_changes` tells.
+    #[test]
+    fn a_clip_on_top_that_was_used_after_it_was_picked_stays() {
+        let mut store = store_with(1);
+        let now = DAY_MS + 2;
+        let by_age = Limits {
+            max_age_days: Some(1),
+            ..Limits::default()
+        };
+        pick(&mut store, &by_age, now);
+        assert_eq!(store.picked.as_ref().unwrap().over.len(), 1);
+        store.touch(ClipId(1), now).unwrap();
+        while store.remove_over_limits(&by_age, now).unwrap() {}
+        assert!(store.row(ClipId(1)).unwrap().is_some());
     }
 }

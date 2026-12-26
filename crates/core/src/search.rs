@@ -1,3 +1,5 @@
+use crate::clip::{file_path, uri_lines};
+use crate::seen::{Seen, one_space};
 use crate::store::{
     Error, INDEXED_TEXT_BYTES, ROW_COLUMNS, ROW_WIDTH, Row, Store, TITLE_COLUMN, is_damage,
     may_be_the_index, row_from,
@@ -7,30 +9,47 @@ use regex::{Regex, RegexBuilder};
 use regex_automata::{Input, meta, util::syntax};
 use rusqlite::blob::Blob;
 use rusqlite::functions::FunctionFlags;
-use rusqlite::params_from_iter;
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, ErrorCode, MAIN_DB};
+use rusqlite::{Connection, ErrorCode, MAIN_DB, OptionalExtension, params, params_from_iter};
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use unicode_normalization::UnicodeNormalization;
 
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 // Every search reads this much of a clip, the same as the trigram index, so a
 // word is found or missed the same way whatever its length.
 const SCAN_TEXT_BYTES: usize = INDEXED_TEXT_BYTES;
-// The longest character, so `$` and `\b` at the end of the searched part can
-// see what follows it.
-const CONTEXT_BYTES: usize = 4;
+// With the longest character after it, so `$` and `\b` at the end of the searched
+// part can see what follows.
+pub(crate) const HEAD_BYTES: usize = SCAN_TEXT_BYTES + 4;
 const FIRST_LOOK_BYTES: usize = 4 * 1024;
 const LOOK_GROWTH: usize = 8;
 const REGEX_SIZE_LIMIT: usize = 256 * 1024;
+// Of a pasted page no more than this is searched for, or its regex would be huge.
+const MOST_LETTERS: usize = 1000;
+// More than the regex of so many letters takes in any alphabet.
+const LETTERS_SIZE_LIMIT: usize = 8 * 1024 * 1024;
+// FTS5 goes through a list of its own for every letter of a phrase. For a longer
+// text it is asked for the beginning and the end, and the clips are read for the rest.
+const PHRASE_LETTERS: usize = 32;
 const REGEX_CACHE_LIMIT: usize = 2 * 1024 * 1024;
 // SQLite runs this many of its own steps between two looks at the clock, which
 // is some tens of clips.
 const STEPS_PER_LOOK: i32 = 1000;
+// Hits that fill fewer lists than this are all read. For a rare text that is
+// quicker, because FTS5 goes down through its index more slowly than up.
+const FEW_LISTS: u32 = 5;
+// With fewer clips than this in a group or marked, looking at each of them is
+// quicker than going through the hits of a word that very many other clips have.
+const FEW_CLIPS: u32 = 1000;
+const HITS: &str = "clip_text t CROSS JOIN clips c ON c.seq = t.rowid";
+// The first and the last `seq` that a search looks at.
+type Places = (i64, i64);
+const ALL_PLACES: Places = (i64::MIN, i64::MAX);
 pub(crate) const DEFAULT_SEARCH_BUDGET: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone)]
@@ -113,6 +132,7 @@ impl Query {
             after: None,
             before: None,
         };
+        let input = &*Seen::new(input).text;
         // What looks like a filter between the slashes is part of the pattern.
         if pattern_in(input).is_some() {
             q.matching = parse_match(input)?;
@@ -147,6 +167,18 @@ impl Store {
         self.search_budget = budget;
     }
 
+    /// The name that people know an app by, so that `app:` finds its clips by that as
+    /// well. For macOS, where `source_app` holds the identifier.
+    pub fn set_app_name(&mut self, source_app: &str, name: &str) -> Result<(), Error> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO apps (id, name) VALUES (?1, ?2)
+                 ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name",
+            )?
+            .execute([source_app, name])?;
+        Ok(())
+    }
+
     /// Like `search`, with the same 256 KiB limit on the text of each clip, but
     /// says when a match may be missing because of that limit or the budget. The
     /// budget is for searches that look at every clip: patterns, texts of one or
@@ -163,18 +195,26 @@ impl Store {
             Match::All if q.app.is_some() || q.window.is_some() || q.page.is_some() => {
                 self.scan(q, limit, None)
             }
-            Match::All => Ok(indexed(self.run_indexed(Sql::new(q), limit)?)),
+            Match::All => {
+                let mut rows = Vec::new();
+                self.in_one_view(q, |places| {
+                    let mut sql = Sql::new(q);
+                    sql.within("c.seq", places);
+                    self.list("clips c", "c.seq", sql, limit, &mut rows)
+                })?;
+                Ok(indexed(rows))
+            }
             Match::Plain(text) => {
-                // FTS5 reads a phrase only up to a NUL, and then reports an error.
-                let fits = text.chars().count() >= 3 && !text.contains('\0');
-                if fits && self.index_is_whole()? {
-                    let found = self.search_index(q, text, limit);
+                let re = scan_regex(&words_pattern(text), true)?;
+                let fits = text.chars().count() >= 3;
+                if fits && self.index_is_whole()? && !self.leaves_few_clips(q)? {
+                    let found = self
+                        .in_one_view(q, |places| self.search_index(q, text, &re, limit, places));
                     if let Some(found) = self.past(may_be_the_index, found)? {
                         return Ok(found);
                     }
                     self.check_index(text);
                 }
-                let re = scan_regex(&any_i(&regex::escape(text)), false)?;
                 self.scan(q, limit, Some(&re))
             }
             Match::Wildcard(pattern) => {
@@ -190,20 +230,68 @@ impl Store {
 
     #[doc(hidden)]
     pub fn explain_scan(&self, q: &Query) -> Result<Vec<String>, Error> {
-        let (sql, values) = scan_sql(q, i64::MIN, i64::MAX);
+        let (sql, values) = scan_sql(q, ALL_PLACES);
         let mut stmt = self.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
         let rows = stmt.query_map(params_from_iter(values), |r| r.get(3))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn run_indexed(&self, sql: Sql, limit: u32) -> rusqlite::Result<Vec<Row>> {
-        let text = format!(
-            "SELECT {ROW_COLUMNS} FROM clips c {} ORDER BY c.seq DESC LIMIT {limit}",
-            sql.where_clause()
-        );
-        let mut stmt = self.conn.prepare_cached(&text)?;
-        let rows = stmt.query_map(params_from_iter(sql.values), row_from)?;
-        rows.collect()
+    // What was read before an error is in `rows` all the same.
+    fn list(
+        &self,
+        from: &str,
+        place: &str,
+        sql: Sql,
+        limit: u32,
+        rows: &mut Vec<Row>,
+    ) -> rusqlite::Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(&list_sql(from, place, &sql, limit))?;
+        for row in stmt.query_map(params_from_iter(sql.values), row_from)? {
+            rows.push(row?);
+        }
+        Ok(())
+    }
+
+    // Gives `work` the places of the asked time, and one view of the history for all
+    // of its steps, or a clip that another connection moves in between is missed.
+    fn in_one_view<T>(
+        &self,
+        q: &Query,
+        work: impl FnOnce(Places) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let view = self.conn.unchecked_transaction()?;
+        let e = match self.places(q) {
+            Ok(places) => return work(places),
+            Err(e) => e,
+        };
+        // Where damage hides the times, the clips at all places are asked for theirs.
+        drop(view);
+        self.past(is_damage, Err::<(), _>(e))?;
+        let _view = self.conn.unchecked_transaction()?;
+        work(ALL_PLACES)
+    }
+
+    // Where in the list the clips of the asked time are. Others can lie between
+    // them, because the clock may have been set back.
+    fn places(&self, q: &Query) -> rusqlite::Result<Places> {
+        let edge = |last: &str, over: &str, time: Option<i64>, all: i64, none: i64| {
+            let Some(time) = time else { return Ok(all) };
+            let sql = format!(
+                "SELECT {last}(+seq) FROM clips INDEXED BY clips_used
+                 WHERE deleted_at IS NULL AND used_at {over} ?1"
+            );
+            let found: Option<i64> = self
+                .conn
+                .prepare_cached(&sql)?
+                .query_row([time], |r| r.get(0))?;
+            Ok::<_, rusqlite::Error>(found.unwrap_or(none))
+        };
+        Ok((
+            edge("min", ">=", q.after, i64::MIN, i64::MAX)?,
+            edge("max", "<", q.before, i64::MAX, i64::MIN)?,
+        ))
     }
 
     // After a search by the index has failed on something damaged: finds out
@@ -221,13 +309,106 @@ impl Store {
         }
     }
 
-    fn search_index(&self, q: &Query, text: &str, limit: u32) -> rusqlite::Result<Found> {
-        let mut sql = Sql::new(q);
-        sql.trigram(text);
-        let rows = self.run_indexed(sql, limit)?;
-        let cut_short =
-            self.index_has_gaps()? || self.long_text_missed(Sql::new(q), limit, &rows)?;
+    // Asks only about filters that have an index of their own.
+    fn leaves_few_clips(&self, q: &Query) -> rusqlite::Result<bool> {
+        if !q.kept && q.group.is_none() && q.group_id.is_none() {
+            return Ok(false);
+        }
+        let of_group = Query {
+            matching: Match::All,
+            kind: None,
+            app: None,
+            window: None,
+            page: None,
+            after: None,
+            before: None,
+            ..q.clone()
+        };
+        let sql = Sql::new(&of_group);
+        let text = format!(
+            "SELECT count(*) FROM (SELECT 1 FROM clips c {} LIMIT {FEW_CLIPS})",
+            sql.where_clause()
+        );
+        let clips = self
+            .conn
+            .prepare_cached(&text)?
+            .query_row(params_from_iter(sql.values), |r| r.get::<_, u32>(0));
+        Ok(self.past(is_damage, clips)?.is_none_or(|n| n < FEW_CLIPS))
+    }
+
+    // The index gives its hits in the order of the list, so for a text that is in
+    // very many clips only those that fill the list are read.
+    fn search_index(
+        &self,
+        q: &Query,
+        text: &str,
+        re: &meta::Regex,
+        limit: u32,
+        places: Places,
+    ) -> rusqlite::Result<Found> {
+        let phrase = phrase(text);
+        let is_whole = text.chars().count() <= PHRASE_LETTERS;
+        let few = if is_whole {
+            limit.saturating_mul(FEW_LISTS)
+        } else {
+            u32::MAX
+        };
+        let hits: Vec<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT rowid FROM clip_text
+                 WHERE clip_text MATCH ?1 AND rowid BETWEEN ?2 AND ?3 ORDER BY rowid LIMIT ?4",
+            )?
+            .query_map(params![phrase, places.0, places.1, few], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut rows = Vec::new();
+        let mut cut_short = false;
+        if !is_whole {
+            let mut scan = Scan::new(Some(re), limit);
+            for seq in hits.into_iter().rev() {
+                if scan.found.rows.len() == scan.limit || scan.is_late(self) {
+                    break;
+                }
+                self.scan_between(q, (seq, seq), &mut scan)?;
+            }
+            Found { rows, cut_short } = scan.found;
+        } else if hits.len() < few as usize {
+            rows = self.clips_at(q, &hits, limit)?;
+        } else {
+            // With a filter that hardly any clip passes this can go through all
+            // of the hits.
+            self.stop_at
+                .set(Instant::now().checked_add(self.search_budget).map(Stop::At));
+            let sql = hits_sql(q, phrase, places);
+            let listed = self.list(HITS, "t.rowid", sql, limit, &mut rows);
+            self.stop_at.set(None);
+            cut_short = self.past(is_interrupted, listed)?.is_none();
+        }
+        cut_short = cut_short
+            || self.index_has_gaps()?
+            || self.long_text_missed(Sql::new(q), limit, &rows)?;
         Ok(Found { rows, cut_short })
+    }
+
+    // The clips at these places that pass the filters. `seqs` goes upwards.
+    fn clips_at(&self, q: &Query, seqs: &[i64], limit: u32) -> rusqlite::Result<Vec<Row>> {
+        let mut sql = Sql::new(q);
+        let n = sql.bind(Value::Null);
+        sql.conds.push(format!("c.seq = ?{n}"));
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ROW_COLUMNS} FROM clips c {}",
+            sql.where_clause()
+        ))?;
+        let mut rows = Vec::new();
+        for seq in seqs.iter().rev() {
+            if rows.len() == limit as usize {
+                break;
+            }
+            sql.values[n - 1] = (*seq).into();
+            let row = stmt.query_row(params_from_iter(&sql.values), row_from);
+            rows.extend(row.optional()?);
+        }
+        Ok(rows)
     }
 
     // Whether the search passed over a clip with more text than the index holds.
@@ -259,16 +440,7 @@ impl Store {
 
     // Without a pattern every clip that passes the filters is a hit.
     fn scan(&self, q: &Query, limit: u32, re: Option<&meta::Regex>) -> Result<Found, Error> {
-        let mut scan = Scan {
-            re,
-            started: Instant::now(),
-            limit: limit as usize,
-            below: i64::MAX,
-            found: Found {
-                rows: Vec::new(),
-                cut_short: false,
-            },
-        };
+        let mut scan = Scan::new(re, limit);
         // SQLite passes over all clips that a filter leaves out before it comes
         // back here, so it has to be stopped from within.
         let end = scan.started.checked_add(self.search_budget);
@@ -282,7 +454,7 @@ impl Store {
     }
 
     fn scan_all(&self, q: &Query, scan: &mut Scan<'_>) -> rusqlite::Result<()> {
-        let all = self.scan_between(q, i64::MIN, i64::MAX, scan);
+        let all = self.in_one_view(q, |places| self.scan_between(q, places, scan));
         if self.past(is_damage, all)?.is_some() {
             return Ok(());
         }
@@ -300,41 +472,33 @@ impl Store {
                 break;
             };
             scan.below = seq;
-            let one = self.scan_between(q, seq, seq, scan);
+            let one = self.scan_between(q, (seq, seq), scan);
             self.past(is_damage, one)?;
         }
         Ok(())
     }
 
-    // Looks at the clips from `newest` down to `oldest`.
-    fn scan_between(
-        &self,
-        q: &Query,
-        oldest: i64,
-        newest: i64,
-        scan: &mut Scan<'_>,
-    ) -> rusqlite::Result<()> {
-        let (sql, values) = scan_sql(q, oldest, newest);
+    // Looks at the clips between two places, the newest first.
+    fn scan_between(&self, q: &Query, places: Places, scan: &mut Scan<'_>) -> rusqlite::Result<()> {
+        let (sql, values) = scan_sql(q, places);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(params_from_iter(values))?;
         let mut head = Vec::new();
         let mut blob = None;
         while scan.found.rows.len() < scan.limit {
             let Some(r) = rows.next()? else { break };
-            if scan.started.elapsed() > self.search_budget {
-                scan.found.cut_short = true;
+            if scan.is_late(self) {
                 break;
             }
             scan.below = r.get(1)?;
             let mut hit = scan.re.is_none();
             let mut unsure = false;
             if let Some(re) = scan.re {
-                for column in [TITLE_COLUMN, ROW_WIDTH, ROW_WIDTH + 1] {
+                'texts: for column in [TITLE_COLUMN, ROW_WIDTH, ROW_WIDTH + 1] {
                     let text = match r.get_ref(column)? {
                         ValueRef::Text(title) => title,
                         ValueRef::Integer(id) => {
-                            let most = SCAN_TEXT_BYTES + CONTEXT_BYTES;
-                            if read_head(&self.conn, &mut blob, id, most, &mut head).is_err() {
+                            if read_head(&self.conn, &mut blob, id, &mut head).is_err() {
                                 unsure = true;
                                 continue;
                             }
@@ -342,16 +506,17 @@ impl Store {
                         }
                         _ => continue,
                     };
-                    let long = text.len() > SCAN_TEXT_BYTES;
-                    let (text, end) = searched_part(text);
-                    let time_left = self.search_budget.saturating_sub(scan.started.elapsed());
-                    match matches_in(re, &text, end, time_left) {
-                        Some(true) => {
-                            hit = true;
-                            break;
+                    unsure |= text.len() > SCAN_TEXT_BYTES;
+                    for (text, end) in searched_texts(text, column == ROW_WIDTH + 1) {
+                        let time_left = self.search_budget.saturating_sub(scan.started.elapsed());
+                        match matches_in(re, &text, end, time_left) {
+                            Some(true) => {
+                                hit = true;
+                                break 'texts;
+                            }
+                            Some(false) => {}
+                            None => unsure = true,
                         }
-                        Some(false) => unsure |= long,
-                        None => unsure = true,
                     }
                 }
             }
@@ -379,14 +544,34 @@ struct Scan<'a> {
     found: Found,
 }
 
-// Incremental blob reads touch only the pages of the first bytes, however
-// large the clip is. Opening one compiles a statement, so the last one is used
-// again if there is one and it did not fail.
+impl<'a> Scan<'a> {
+    fn new(re: Option<&'a meta::Regex>, limit: u32) -> Scan<'a> {
+        Scan {
+            re,
+            started: Instant::now(),
+            limit: limit as usize,
+            below: i64::MAX,
+            found: Found {
+                rows: Vec::new(),
+                cut_short: false,
+            },
+        }
+    }
+
+    fn is_late(&mut self, store: &Store) -> bool {
+        let late = self.started.elapsed() > store.search_budget;
+        self.found.cut_short |= late;
+        late
+    }
+}
+
+// Reads as much as `searched_texts` looks at. Incremental blob reads touch only
+// the pages of the first bytes, however large the clip is. Opening one compiles a
+// statement, so the last one is used again if there is one and it did not fail.
 pub(crate) fn read_head<'c>(
     conn: &'c Connection,
     last: &mut Option<Blob<'c>>,
     format_id: i64,
-    most: usize,
     buf: &mut Vec<u8>,
 ) -> rusqlite::Result<()> {
     let blob = match last.take() {
@@ -397,16 +582,30 @@ pub(crate) fn read_head<'c>(
         None => conn.blob_open(MAIN_DB, "formats", "data", format_id, true)?,
     };
     let n = blob.size().max(0) as usize;
-    buf.resize(n.min(most), 0);
+    buf.resize(n.min(HEAD_BYTES), 0);
     blob.read_at_exact(buf, 0)?;
     *last = Some(blob);
     Ok(())
 }
 
-fn scan_sql(q: &Query, oldest: i64, newest: i64) -> (String, Vec<Value>) {
+fn list_sql(from: &str, place: &str, sql: &Sql, limit: u32) -> String {
+    format!(
+        "SELECT {ROW_COLUMNS} FROM {from} {} ORDER BY {place} DESC LIMIT {limit}",
+        sql.where_clause()
+    )
+}
+
+fn hits_sql(q: &Query, phrase: String, places: Places) -> Sql {
     let mut sql = Sql::new(q);
-    let (from, to) = (sql.bind(oldest.into()), sql.bind(newest.into()));
-    sql.conds.push(format!("c.seq BETWEEN ?{from} AND ?{to}"));
+    let n = sql.bind(phrase.into());
+    sql.conds.push(format!("t.clip_text MATCH ?{n}"));
+    sql.within("t.rowid", places);
+    sql
+}
+
+fn scan_sql(q: &Query, places: Places) -> (String, Vec<Value>) {
+    let mut sql = Sql::new(q);
+    sql.within("c.seq", places);
     let text = format!(
         "SELECT {ROW_COLUMNS}, p.id, u.id FROM clips c
          LEFT JOIN formats p ON p.clip_id = c.id AND p.original = 0 AND p.name = 'text/plain'
@@ -417,20 +616,41 @@ fn scan_sql(q: &Query, oldest: i64, newest: i64) -> (String, Vec<Value>) {
     (text, sql.values)
 }
 
-// The text of a clip and where the searched part of it ends.
-fn searched_part(head: &[u8]) -> (Cow<'_, str>, usize) {
+// What a search looks at in the start of a title or a format, and where the
+// searched part of each text ends. A list of files is the path of each.
+pub(crate) fn searched_texts(head: &[u8], is_files: bool) -> Vec<(Cow<'_, str>, usize)> {
     let mut cut = head.len().min(SCAN_TEXT_BYTES);
     // Step back to the start of a character that lies across the cut.
     while cut < head.len() && cut > SCAN_TEXT_BYTES - 3 && head[cut] & 0xc0 == 0x80 {
         cut -= 1;
     }
-    let mut text = String::from_utf8_lossy(&head[..cut]);
-    let end = text.len();
-    if cut < head.len() {
-        text.to_mut()
-            .push_str(&String::from_utf8_lossy(&head[cut..]));
+    let (head, rest) = head.split_at(cut);
+    if is_files {
+        let list = String::from_utf8_lossy(head);
+        let whole = match list.rsplit_once('\n') {
+            Some((lines, _)) if !rest.is_empty() => lines,
+            _ => &list,
+        };
+        let seen = |uri| {
+            let path = Seen::new(&file_path(uri)).text.into_owned();
+            let end = path.len();
+            (path.into(), end)
+        };
+        return uri_lines(whole).map(seen).collect();
     }
-    (text, end)
+    let mut text = seen_in(head);
+    let end = text.len();
+    if !rest.is_empty() {
+        text.to_mut().push_str(&seen_in(rest));
+    }
+    vec![(text, end)]
+}
+
+fn seen_in(bytes: &[u8]) -> Cow<'_, str> {
+    match String::from_utf8_lossy(bytes) {
+        Cow::Borrowed(text) => Seen::new(text).text,
+        Cow::Owned(text) => Seen::new(&text).text.into_owned().into(),
+    }
 }
 
 // Whether there is a match in `text[..end]`, with anchors and word boundaries
@@ -484,7 +704,13 @@ impl Sql {
         ] {
             if let Some(part) = part {
                 let n = sql.bind(fold(part).into());
-                sql.conds.push(format!("holds(c.{column}, ?{n})"));
+                let mut cond = format!("holds(c.{column}, ?{n})");
+                if column == "source_app" {
+                    cond = format!(
+                        "({cond} OR c.source_app IN (SELECT id FROM apps WHERE holds(name, ?{n})))"
+                    );
+                }
+                sql.conds.push(cond);
             }
         }
         if q.kept {
@@ -526,11 +752,10 @@ impl Sql {
         ));
     }
 
-    fn trigram(&mut self, text: &str) {
-        let n = self.bind(phrase(text).into());
-        self.conds.push(format!(
-            "c.id IN (SELECT rowid FROM clip_text WHERE clip_text MATCH ?{n})"
-        ));
+    fn within(&mut self, place: &str, (first, last): Places) {
+        let (first, last) = (self.bind(first.into()), self.bind(last.into()));
+        self.conds
+            .push(format!("{place} BETWEEN ?{first} AND ?{last}"));
     }
 
     fn where_clause(&self) -> String {
@@ -538,14 +763,17 @@ impl Sql {
     }
 }
 
+// What the index is asked for. Many links or paths can have one beginning, so of a
+// long text the end counts as well.
 fn phrase(text: &str) -> String {
-    let quoted = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
-    let phrase = quoted(&one_i(text));
-    // Clips from before version 2 of the layout are indexed with their İ and ı.
-    if one_i(text) != text {
-        return format!("{phrase} OR {}", quoted(text));
+    let quoted = |part: String| format!("\"{}\"", one_i(&part).replace('"', "\"\""));
+    let start = quoted(text.chars().take(PHRASE_LETTERS).collect());
+    let rest = text.chars().count().saturating_sub(PHRASE_LETTERS);
+    if rest == 0 {
+        return start;
     }
-    phrase
+    let end = quoted(text.chars().skip(rest).collect());
+    format!("{start} AND {end}")
 }
 
 // When to stop the statement that is running, if at all.
@@ -614,7 +842,7 @@ pub(crate) fn fold(s: &str) -> String {
     if s.is_ascii() {
         return s.to_ascii_lowercase();
     }
-    s.chars()
+    s.nfc()
         .map(|c| if c == 'İ' { 'I' } else { c })
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)
@@ -644,26 +872,38 @@ fn token_spans(input: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-// The length of a filter like in:"my group" at the start of the text.
+// The length of a filter like in:"my group" at the start of the text. While the
+// second quote is not typed yet, all that follows is the value.
 fn quoted_filter(text: &str) -> Option<usize> {
-    let open = text.find(":\"")? + 2;
-    let close = open + text[open..].find('"')? + 1;
-    let one_word = !text[..open].contains(char::is_whitespace);
+    let (name, value) = text.split_once(":\"")?;
+    let Some(len) = value.find('"') else {
+        return is_filter(name).then_some(text.len());
+    };
+    let close = name.len() + 2 + len + 1;
+    let one_word = !name.contains(char::is_whitespace);
     let ends = text[close..].chars().next().is_none_or(char::is_whitespace);
     (one_word && ends).then_some(close)
 }
+
+fn is_filter(name: &str) -> bool {
+    FILTERS.iter().any(|f| f.eq_ignore_ascii_case(name))
+}
+
+const FILTERS: [&str; 8] = [
+    "kind", "app", "in", "window", "page", "is", "since", "until",
+];
 
 // Returns false when the token is not a filter, so it is searched as text.
 fn apply_filter(q: &mut Query, token: &str, zone: Zone) -> Result<bool, QueryError> {
     let Some((name, value)) = token.split_once(':') else {
         return Ok(false);
     };
-    let value = value
-        .strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(value);
+    let quoted = value.strip_prefix('"');
+    let value = quoted.map_or(value, |v| v.strip_suffix('"').unwrap_or(v));
+    let value = &*one_space(value);
     if value.is_empty() {
-        return Ok(false);
+        // Between quotes the value is still to come.
+        return Ok(quoted.is_some() && is_filter(name));
     }
     let bad = || QueryError::Filter {
         name: name.to_string(),
@@ -713,13 +953,14 @@ impl Zone {
 // zone; `until` includes the whole day, so it means the start of the next one.
 // A date with a time means that moment for both.
 fn parse_time(v: &str, zone: Zone, end_of_day: bool) -> Option<i64> {
+    let v = &*v.to_ascii_lowercase();
     if let Some(ms) = parse_span(v) {
         return Some(zone.now.saturating_sub(ms));
     }
-    let day = match v.to_ascii_lowercase().as_str() {
+    let day = match v {
         "today" => zone.today(),
         "yesterday" => zone.today() - 1,
-        _ => match v.split_once(['T', 't']) {
+        _ => match v.split_once('t') {
             Some((date, clock)) => {
                 return Some(zone.day_start(parse_date(date)?) + parse_clock(clock)?);
             }
@@ -796,12 +1037,23 @@ fn parse_match(rest: &str) -> Result<Match, QueryError> {
             .map_err(QueryError::Regex)?;
         return Ok(Match::Regex(re));
     }
-    let text = rest.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.split(' ').any(is_wildcard_word) {
-        scan_regex(&wildcard_pattern(&text), true)?;
-        return Ok(Match::Wildcard(text));
+    let text: String = one_space(rest).chars().take(MOST_LETTERS).collect();
+    let text = text.trim_end();
+    let signs = signs(text);
+    // A bare `*` or `?` has nothing around it to stand in for, so it stays literal.
+    let has_wildcard = |word: &[Sign]| {
+        let is_letter = |s: &Sign| matches!(s, Sign::Letter(_));
+        word.iter().any(is_letter) && !word.iter().all(is_letter)
+    };
+    if signs.split(|s| *s == Sign::Letter(' ')).any(has_wildcard) {
+        return Ok(Match::Wildcard(text.to_string()));
     }
-    Ok(Match::Plain(text.replace("\\*", "*").replace("\\?", "?")))
+    let letter = |s: &Sign| match s {
+        Sign::Letter(c) => *c,
+        Sign::Any => '*',
+        Sign::One => '?',
+    };
+    Ok(Match::Plain(signs.iter().map(letter).collect()))
 }
 
 // The regex, if the whole input is one between slashes.
@@ -810,56 +1062,77 @@ fn pattern_in(input: &str) -> Option<&str> {
     (!inside.is_empty()).then_some(inside)
 }
 
-// A bare `*` or `?` has nothing around it to stand in for, so it stays literal.
-fn is_wildcard_word(word: &str) -> bool {
-    let mut has_wildcard = false;
-    let mut has_other = false;
-    let mut chars = word.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-                has_other = true;
-            }
-            '*' | '?' => has_wildcard = true,
-            _ => has_other = true,
+#[derive(Clone, Copy, PartialEq)]
+enum Sign {
+    Letter(char),
+    Any,
+    One,
+}
+
+// A backslash before a wildcard makes a letter of it, and of a backslash there. In
+// a path it is no more than a backslash.
+fn signs(text: &str) -> Vec<Sign> {
+    let is_path = is_path(text);
+    let mut signs = Vec::new();
+    let mut slashes = 0usize;
+    for c in text.chars() {
+        let wildcard = match c {
+            '*' => Some(Sign::Any),
+            '?' => Some(Sign::One),
+            _ => None,
+        };
+        let is_escaped = wildcard.is_some() && !is_path && slashes % 2 == 1;
+        if wildcard.is_some() && !is_path {
+            signs.truncate(signs.len() - slashes.div_ceil(2));
         }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+        signs.push(match wildcard {
+            Some(wildcard) if !is_escaped => wildcard,
+            _ => Sign::Letter(c),
+        });
     }
-    has_wildcard && has_other
+    signs
+}
+
+// Whether it has a drive, or a name after a backslash.
+fn is_path(text: &str) -> bool {
+    let has_drive = |word: &str| {
+        let mut chars = word.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.as_str().starts_with(":\\")
+    };
+    let is_name = |c: char| !c.is_whitespace() && !matches!(c, '*' | '?');
+    text.split(' ').any(has_drive)
+        || text
+            .split('\\')
+            .skip(1)
+            .any(|name| name.starts_with(is_name))
+}
+
+// The words in that order, with any white space between them.
+pub(crate) fn words_pattern(text: &str) -> String {
+    any_i(&regex::escape(text).replace(' ', r"\s+"))
 }
 
 pub(crate) fn wildcard_pattern(pattern: &str) -> String {
-    let mut re = String::new();
-    let mut chars = pattern.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                let lit = match chars.peek().copied() {
-                    Some(l @ ('*' | '?')) => {
-                        chars.next();
-                        l
-                    }
-                    _ => '\\',
-                };
-                re.push_str(&regex::escape(&lit.to_string()));
-            }
-            '*' => re.push_str(".*"),
-            '?' => re.push('.'),
-            c => re.push_str(&regex::escape(&c.to_string())),
-        }
-    }
-    any_i(&re)
+    let part = |sign: &Sign| match sign {
+        Sign::Letter(c) => words_pattern(c.encode_utf8(&mut [0; 4])),
+        Sign::Any => ".*".to_string(),
+        Sign::One => ".".to_string(),
+    };
+    signs(pattern).iter().map(part).collect()
 }
 
-pub(crate) fn scan_regex(
-    pattern: &str,
-    dot_matches_newline: bool,
-) -> Result<meta::Regex, QueryError> {
+// For a pattern that a person typed, or for one that was made of their words.
+pub(crate) fn scan_regex(pattern: &str, is_words: bool) -> Result<meta::Regex, QueryError> {
     let syntax = syntax::Config::new()
         .case_insensitive(true)
-        .dot_matches_new_line(dot_matches_newline);
+        .dot_matches_new_line(is_words);
     let limits = meta::Config::new()
-        .nfa_size_limit(Some(REGEX_SIZE_LIMIT))
+        .nfa_size_limit(Some(if is_words {
+            LETTERS_SIZE_LIMIT
+        } else {
+            REGEX_SIZE_LIMIT
+        }))
         .hybrid_cache_capacity(REGEX_CACHE_LIMIT);
     meta::Builder::new()
         .syntax(syntax)
@@ -871,4 +1144,53 @@ pub(crate) fn scan_regex(
                 None => regex::Error::Syntax(e.to_string()),
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Added, Capture, Format, Origin};
+
+    #[test]
+    fn a_small_group_is_read_clip_by_clip() {
+        let mut store = Store::in_memory().unwrap();
+        let few = |store: &Store, input| {
+            let q = Query::parse(input, 0, 0).unwrap();
+            store.leaves_few_clips(&q).unwrap()
+        };
+        for i in 0..FEW_CLIPS {
+            let word = Capture {
+                formats: vec![Format {
+                    name: "text/plain".into(),
+                    data: format!("word {i}").into(),
+                }],
+                source_app: None,
+                at: i.into(),
+                origin: Origin::default(),
+            };
+            let Added::New(id) = store.add(&word).unwrap() else {
+                panic!("not new");
+            };
+            assert!(few(&store, "word is:kept app:x") && few(&store, "word in:bills"));
+            store.set_keep(&[id], true).unwrap();
+        }
+        assert!(!few(&store, "word is:kept app:x"));
+        assert!(!few(&store, "word") && !few(&store, "word app:x"));
+    }
+
+    #[test]
+    fn hits_come_out_of_the_index_newest_first() {
+        let store = Store::in_memory().unwrap();
+        for input in ["abc", "kind:text since:1d window:x abc"] {
+            let q = Query::parse(input, 0, 0).unwrap();
+            let sql = hits_sql(&q, "abc".into(), ALL_PLACES);
+            let text = format!("EXPLAIN QUERY PLAN {}", list_sql(HITS, "t.rowid", &sql, 10));
+            let mut stmt = store.conn.prepare(&text).unwrap();
+            let rows = stmt.query_map(params_from_iter(sql.values), |r| r.get::<_, String>(3));
+            let plan: Vec<String> = rows.unwrap().map(|r| r.unwrap()).collect();
+            assert_eq!(plan.len(), 2, "{plan:?}");
+            assert!(plan[0].starts_with("SCAN t VIRTUAL TABLE"), "{plan:?}");
+            assert!(plan[1].contains("clips_seq (seq=?)"), "{plan:?}");
+        }
+    }
 }

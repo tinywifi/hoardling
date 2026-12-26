@@ -3,7 +3,7 @@ use crate::organise::hotkey_owner;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
     BRING_BACK, add_in, format_from, index_clip, is_damage, is_plain, now_ms, recovered, row_from,
-    schema_version, set_meta, set_recovered, total_size,
+    schema_version, set_meta, set_recovered, total_size, unindex,
 };
 use crate::{Capture, ClipId, Format, HotkeyTarget, Origin};
 use rusqlite::types::Value;
@@ -83,6 +83,8 @@ pub struct Rescue {
     name: String,
     columns: Vec<Column>,
     has_groups: bool,
+    // See `Store::set_app_name`.
+    app_names: HashMap<String, String>,
 }
 
 struct Column {
@@ -150,6 +152,8 @@ impl Rescue {
             name: name.into(),
             columns,
             has_groups: both("group_id"),
+            // An older history has no table of them. The clips count for more.
+            app_names: names_of_apps(&old).unwrap_or_default(),
             old,
         })
     }
@@ -428,6 +432,9 @@ impl Rescue {
             set.push(assign(&column.name, i + 5, known.is_some()));
         }
         let first = [id.into(), self.next_seq.into(), group.into(), hotkey.into()];
+        // Its place in the list, its title or both can change here.
+        let place = "SELECT seq FROM clips WHERE id = ?1";
+        unindex(tx, tx.query_row(place, [id], |r| r.get(0))?)?;
         tx.prepare_cached(&format!(
             "UPDATE clips SET {} WHERE id = ?1",
             set.join(", ")
@@ -438,16 +445,19 @@ impl Rescue {
             tx.prepare_cached("UPDATE clips SET keep = 1 WHERE id = ?1 AND hotkey IS NULL")?
                 .execute([id])?;
         }
-        let mut set = self.columns.iter().zip(&rest.values);
-        if set.any(|(column, value)| column.name == "title" && *value != Value::Null) {
-            // It went into the search index before it had a title.
-            index_clip(tx, id)?;
-        }
+        index_clip(tx, id)?;
         // One row that cannot be read would spoil every list of the new history.
-        tx.prepare_cached(&format!(
-            "SELECT {ROW_COLUMNS} FROM clips c WHERE c.id = ?1"
-        ))?
-        .query_row([id], row_from)?;
+        let row = tx
+            .prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM clips c WHERE c.id = ?1"
+            ))?
+            .query_row([id], row_from)?;
+        let app = row.source_app.unwrap_or_default();
+        if let Some(name) = self.app_names.get(&app) {
+            // One that is there already was seen later.
+            tx.prepare_cached("INSERT OR IGNORE INTO apps (id, name) VALUES (?1, ?2)")?
+                .execute([&app, name])?;
+        }
 
         if known.is_none() {
             return Ok(true);
@@ -569,6 +579,12 @@ fn columns_of_clips(conn: &Connection) -> rusqlite::Result<Vec<Column>> {
                 can_be_null: r.get(2)?,
             })
         })?
+        .collect()
+}
+
+fn names_of_apps(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+    conn.prepare("SELECT id, name FROM apps")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
 }
 

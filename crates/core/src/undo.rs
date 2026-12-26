@@ -1,7 +1,7 @@
 use crate::ClipId;
 use crate::before_update;
 use crate::expire::UNPROTECTED;
-use crate::store::{Error, Store, count_deleted, is_damage, now_ms};
+use crate::store::{Error, Store, count_replaced, is_damage, now_ms};
 use rusqlite::{Connection, Params, Transaction};
 use std::ops::RangeInclusive;
 
@@ -196,7 +196,7 @@ fn purge_groups(conn: &Connection, span: &RangeInclusive<i64>) -> rusqlite::Resu
         .prepare_cached(&format!("DELETE FROM clip_groups WHERE {due}"))?
         .execute(span)?;
     if removed > 0 {
-        count_deleted(conn, removed)?;
+        count_replaced(conn)?;
     }
     Ok(())
 }
