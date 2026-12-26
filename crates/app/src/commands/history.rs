@@ -93,11 +93,13 @@ fn some_clip(_: &View, here: &Here) -> Applies {
     }
 }
 
+type Pending = (Change, Vec<Row>, Option<ClipId>);
+
 /// What the list has to remember between a command and the rows that show what it did.
 #[derive(Default)]
 pub(crate) struct Memory {
     /// A change that is on its way, with the rows and the highlighted clip from before it.
-    pending: RefCell<Option<(Change, Vec<Row>, Option<ClipId>)>>,
+    pending: RefCell<Option<Pending>>,
     /// The clip that the next rows highlight.
     land: Cell<Option<ClipId>>,
     /// The clip that the list without a search has to hold, however old it is.
