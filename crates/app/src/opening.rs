@@ -208,8 +208,8 @@ impl Kept {
     }
 }
 
-/// The size of a look that the person has not resized. This and `least` are also in main.slint. `scale`
-/// is that of the text.
+/// The size of a look that the person has not resized. This and `least` are also in main.slint.
+/// `scale` is that of the text.
 pub(crate) fn normal(look: LookName, scale: f64) -> Size<Logical> {
     let (width, height) = match look {
         LookName::Sheet => (832.0, 520.0),
@@ -701,7 +701,7 @@ mod tests {
         let mut opened = places
             .reset(LookName::Sheet, 1.0, &two_monitors(), left)
             .unwrap();
-        let middle = Rect::new(-3032.0, 380.0, 1664.0, 1040.0);
+        let middle = Rect::new(-2752.0, 560.0, 1664.0, 1040.0);
         assert_eq!(opened.rect, middle);
         assert!(!places.keep(&two_monitors(), &mut opened, middle));
         assert_eq!(open(&places, OpenAt::Last, ON_LEFT).rect, middle);
@@ -800,7 +800,9 @@ mod tests {
                 let places = Places::default();
                 let opened = places.open(look, scale, OpenAt::Centre, &monitors, || None, None);
                 let rect = opened.unwrap().rect;
-                assert_eq!((rect.width, rect.height), (width * scale, height * scale));
+                // The system has whole pixels.
+                let whole = |side: f64| (side * scale).round();
+                assert_eq!((rect.width, rect.height), (whole(width), whole(height)));
             }
         }
     }

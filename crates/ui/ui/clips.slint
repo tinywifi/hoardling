@@ -296,10 +296,13 @@ export global Clips {
         root.place-marked = to == KeysGoTo.places ? root.place : "";
     }
 
-    // The window goes out of sight, and opens again at the list.
+    // The window goes out of sight, and opens again at the list. Whoever asked hears that nobody agreed.
     public function forget() {
         root.previewing = false;
-        root.question = false;
+        if root.question {
+            root.answered(0);
+            root.question = false;
+        }
         root.go-to(KeysGoTo.clips);
         root.control-held = false;
         root.pointer-down = false;

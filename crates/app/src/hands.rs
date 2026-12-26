@@ -30,10 +30,11 @@ pub fn take(window: &MainWindow, text: &str, held: &KeyboardModifiers, repeated:
     }
 
     let at = clips.get_keys_go_to();
+    let look = window.global::<Theme>().get_look();
     if back || on {
         // The large preview covers what they would lead to.
         if !repeated && !clips.get_large() {
-            clips.invoke_go_to(next(&clips, at, on, window.global::<Theme>().get_look()));
+            clips.invoke_go_to(next(&clips, at, on, look));
         }
         return true;
     }
@@ -70,11 +71,11 @@ pub fn take(window: &MainWindow, text: &str, held: &KeyboardModifiers, repeated:
             return true;
         }
         KeysGoTo::Places if step != 0 => {
-            move_in_places(&clips, step, window.global::<Theme>().get_look());
+            move_in_places(&clips, step, look);
             return true;
         }
         KeysGoTo::Actions if step != 0 => {
-            move_in_actions(&clips, step);
+            move_in_actions(&clips, step, look);
             return true;
         }
         KeysGoTo::Places if chooses => {
@@ -115,7 +116,7 @@ fn next(clips: &Clips, at: KeysGoTo, on: bool, look: LookName) -> KeysGoTo {
     // The other looks have no preview that stays while the keys are somewhere else.
     let preview = look == LookName::Workbench && clips.get_rows().row_count() > 0;
     match (at, on) {
-        (KeysGoTo::Clips, true) if stops(clips).is_empty() => KeysGoTo::Clips,
+        (KeysGoTo::Clips, true) if stops(clips, look).is_empty() => KeysGoTo::Clips,
         (KeysGoTo::Clips, true) => KeysGoTo::Actions,
         (KeysGoTo::Clips, false) if clips.get_places().row_count() == 0 => KeysGoTo::Clips,
         (KeysGoTo::Clips, false) => KeysGoTo::Places,
@@ -153,15 +154,17 @@ enum Stop {
     Answer(i32),
 }
 
-fn stops(clips: &Clips) -> Vec<Stop> {
+fn stops(clips: &Clips, look: LookName) -> Vec<Stop> {
     let keys = clips.get_keys();
+    // A notice stands in the place of the actions there.
+    let covered = look == LookName::Glide && !clips.get_notice().is_empty();
     let mut stops = Vec::new();
     if !clips.get_primary().id.is_empty() {
         stops.push(Stop::Primary);
     }
     let actions = keys
         .iter()
-        .take_while(|key| clips.invoke_is_action(key.id.clone()))
+        .take_while(|key| !covered && clips.invoke_is_action(key.id.clone()))
         .count();
     stops.extend((0..actions as i32).map(Stop::Key));
     stops.extend((0..clips.get_answers().row_count() as i32).map(Stop::Answer));
@@ -176,8 +179,8 @@ fn stop(clips: &Clips) -> Stop {
     }
 }
 
-fn move_in_actions(clips: &Clips, step: i32) {
-    let stops = stops(clips);
+fn move_in_actions(clips: &Clips, step: i32, look: LookName) {
+    let stops = stops(clips, look);
     let now = stop(clips);
     let at = stops.iter().position(|other| *other == now);
     let Some(to) = moved(at, step, stops.len()).map(|at| stops[at]) else {
