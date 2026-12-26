@@ -30,6 +30,7 @@ use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, double_click_time, front, session_end,
     utc_offset_minutes, wake,
 };
+use images::Images;
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::Key;
 use slint::{
@@ -47,6 +48,7 @@ use std::time::{Duration, Instant};
 use std::{io, mem};
 use system::System;
 
+mod images;
 mod system;
 
 /// The hotkeys that open and close the window.
@@ -74,6 +76,9 @@ const TOO_LATE_TO_PASTE: &str =
     "The last clip was ready too late to be pasted, so it was only copied.";
 /// An import or a program that holds the clipboard does not keep Hoardling from ending.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
+/// The same while a picture is being saved, which takes long on a slow drive. A new copy of Hoardling
+/// waits longer than this for the old one.
+const PICTURE_WAIT: Duration = Duration::from_secs(30);
 /// Windows ends a program that keeps the end of the session waiting for 5 seconds, and `finish`
 /// waits up to twice as long as this.
 const FINISH_WAIT: Duration = Duration::from_secs(2);
@@ -203,6 +208,7 @@ pub struct Gate {
 pub struct View {
     platform: Box<dyn Platform>,
     system: System,
+    images: Images,
     post: Arc<dyn Fn(Call) + Send + Sync>,
     /// Where the settings are saved.
     dir: PathBuf,
@@ -321,8 +327,12 @@ impl View {
         let problem = recording.problem();
         let (answer, later) = (post.clone(), post.clone());
         let (end, ended) = mpsc::channel();
+        let images = Images::default();
+        let under_way = images.under_way.clone();
         let jobs = worker::spawn(store, &loaded.settings, move |reply| {
             if matches!(reply, Reply::Stopped) {
+                // The history is closed by now, so a slow drive holds up nothing but the end.
+                under_way.wait();
                 let _ = end.send(());
             }
             answer(Box::new(move |view| view.on_reply(reply)));
@@ -332,6 +342,7 @@ impl View {
         let view = Rc::new(View {
             platform,
             system: System::default(),
+            images,
             post: Arc::new(later),
             dir: dir.to_path_buf(),
             gate: Arc::new(Gate {
@@ -1246,6 +1257,11 @@ impl View {
     /// Copies that are already on their way are still saved.
     pub fn quit(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
+        let wait = if self.images.under_way.is_empty() {
+            QUIT_WAIT
+        } else {
+            PICTURE_WAIT
+        };
         self.close();
         if self.going.borrow().is_some() {
             // Behind what the open screen saves when it is left. Two timers for the same moment do not
@@ -1257,7 +1273,7 @@ impl View {
         } else {
             self.clipboard.stop(false);
         }
-        Timer::single_shot(QUIT_WAIT, || {
+        Timer::single_shot(wait, || {
             log::note("history", ENDED_EARLY);
             let _ = slint::quit_event_loop();
         });
