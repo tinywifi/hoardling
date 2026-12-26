@@ -216,6 +216,17 @@ impl EditorPage {
         self.clip.get() == clip
     }
 
+    pub(crate) fn is_unsaved(&self) -> bool {
+        self.unsaved.get()
+    }
+
+    /// Whether it was made from what the history has. Another history can have another clip under the
+    /// same number. Only for a page without a save under way, or this waits for the disk.
+    pub(crate) fn holds(&self, found: &Found) -> bool {
+        let known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        known.content == blake3::hash(&found.data)
+    }
+
     /// Whether the person can change the text now.
     pub(crate) fn is_editable(&self) -> bool {
         let is_outside = self.session.borrow().is_some() || self.is_opening.get();

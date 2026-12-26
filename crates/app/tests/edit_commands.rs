@@ -337,6 +337,19 @@ fn an_edit_without_a_history_stays_until_there_is_one() {
     assert!(app.has_no_page());
 }
 
+#[test]
+fn a_draft_is_not_shown_for_the_clip_of_another_history() {
+    let app = App::on_clips(&["one"], Settings::default());
+    app.edit("one");
+    app.type_text("not ");
+    app.close_the_history();
+    app.press(Key::Escape);
+    app.wait();
+    app.open_a_history(&["other"]);
+    app.edit("other");
+    assert_eq!(app.text(), "other");
+}
+
 // Nobody edits the clip again before the end.
 #[test]
 fn an_edit_that_was_not_saved_is_tried_again_at_the_end() {
