@@ -7,6 +7,7 @@ use hoardling::commands::Here;
 use hoardling::external;
 use hoardling::keymap::readable;
 use hoardling::lang::Lang;
+use hoardling::notice_queue::Cause;
 use hoardling::screens::editor::{self, EditorPage};
 use hoardling::settings::{OutsideEditor, Settings};
 use hoardling::worker::Job;
@@ -337,6 +338,19 @@ fn an_edit_without_a_history_stays_until_there_is_one() {
     assert!(app.has_no_page());
 }
 
+#[test]
+fn a_draft_is_not_shown_for_the_clip_of_another_history() {
+    let app = App::on_clips(&["one"], Settings::default());
+    app.edit("one");
+    app.type_text("not ");
+    app.close_the_history();
+    app.press(Key::Escape);
+    app.wait();
+    app.open_a_history(&["other"]);
+    app.edit("other");
+    assert_eq!(app.text(), "other");
+}
+
 // Nobody edits the clip again before the end.
 #[test]
 fn an_edit_that_was_not_saved_is_tried_again_at_the_end() {
@@ -479,7 +493,7 @@ fn a_command_tells_that_its_clip_is_gone() {
     let id = here.clips[0].id;
     app.change(move |store| store.delete(&[id]).unwrap());
     for command in ["edit", "qr-code", "counts"] {
-        app.window().set_notice("".into());
+        app.view.end_notice(Cause::NotDone);
         assert!(app.view.run_on(command, &here));
         app.until("the reason", |app| {
             app.notice() == "That clip is no longer there."
@@ -739,16 +753,10 @@ mod outside {
         app.close_the_history();
         app.view.close();
         app.in_time("the end", App::has_no_page);
-        let mut notice = app.notice_later();
-        // The refusal of the history was there first, and "more" leads to the file.
-        for _ in 0..3 {
-            if notice.contains("clip.txt") {
-                break;
-            }
-            app.window().global::<hoardling::Clips>().invoke_answered(0);
-            app.wait();
-            notice = app.notice();
-        }
+        // That the history is not open stands in front of it.
+        app.notice_later();
+        app.view.end_notice(Cause::HistoryTrouble);
+        let notice = app.notice();
         assert!(notice.contains("clip.txt"), "{notice}");
     }
 
