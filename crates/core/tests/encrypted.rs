@@ -1280,15 +1280,55 @@ fn only_a_finished_copy_is_offered() {
     }
 }
 
+fn damaged_copy() -> Vec<u8> {
+    let mut copy = sample().plain.clone();
+    let middle = copy.len() / 2 / 4096 * 4096;
+    copy[middle..][..20 * 4096].fill(0xff);
+    copy
+}
+
+// Turning the encryption off was tried twice after the key file was lost.
+#[test]
+fn a_damaged_copy_does_not_hide_a_good_one() {
+    let plain = &sample().plain;
+    let damaged = damaged_copy();
+    // SQLite describes the damage in the first one, and for this one the check itself fails.
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("copy.db");
+    fs::write(&copy, plain).unwrap();
+    damage(&copy, pages(&copy, "leaf")["clip_text_config"][0]);
+    let refused = fs::read(&copy).unwrap();
+    for (older, newer, is_good) in [
+        (plain, &damaged, true),
+        (plain, &refused, true),
+        (&refused, &damaged, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+        fs::write(dir.path().join("clips.db.old"), older).unwrap();
+        fs::write(dir.path().join("clips.db.new"), newer).unwrap();
+        let before = files_in(dir.path());
+        let done = lock::use_readable_copy(&path);
+        if is_good {
+            done.unwrap();
+            let store = Store::open(&path).unwrap().store;
+            assert_eq!(store.recent(1000, None).unwrap().len() as i64, CLIPS);
+            // It can have clips that the older one lacks.
+            assert!(holds(dir.path(), newer));
+        } else {
+            assert!(matches!(done, Err(LockError::Damaged)), "{done:?}");
+            assert!(files_in(dir.path()) == before);
+        }
+    }
+}
+
 #[test]
 fn a_copy_that_is_missing_unfinished_or_damaged_does_not_take_the_place_of_the_history() {
-    let mut damaged = sample().plain.clone();
-    let middle = damaged.len() / 2 / 4096 * 4096;
-    damaged[middle..][..20 * 4096].fill(0xff);
     for (copy, wanted) in [
         (None, LockError::CopyFailed),
         (Some(unfinished()), LockError::CopyFailed),
-        (Some(damaged), LockError::Damaged),
+        (Some(damaged_copy()), LockError::Damaged),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = encrypted(dir.path());

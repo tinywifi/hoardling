@@ -540,9 +540,9 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
 /// No store may be open on it. One that is still open has the key, and `Store::decrypt` is better
 /// there, because the copy lacks what came after it.
 ///
-/// `CopyFailed` means that there is no copy, or that it was never finished, and `Damaged` that it
-/// cannot be read completely. Nothing was changed then. After any other error the history can have its
-/// new name already, and the next opening or another call finishes this.
+/// `CopyFailed` means that there is no copy, or that it was never finished, and `Damaged` that no
+/// finished one can be read completely. Nothing was changed then. After any other error the history
+/// can have its new name already, and the next opening or another call finishes this.
 pub fn use_readable_copy(db: &Path) -> Result<(), LockError> {
     let _alone = alone(db)?;
     finish_or_undo(db)?;
@@ -550,17 +550,30 @@ pub fn use_readable_copy(db: &Path) -> Result<(), LockError> {
     if is_plain(db)? {
         return Ok(());
     }
-    let copy = readable_copy(db)?.ok_or(LockError::CopyFailed)?;
-    if !is_sound(&open(&copy, None)?)? {
-        return Err(LockError::Damaged);
+    let mut why = LockError::CopyFailed;
+    for copy in [".new", ".old"].map(|suffix| beside(db, suffix)) {
+        if !is_complete(&copy)? {
+            continue;
+        }
+        match open(&copy, None).and_then(|copy| Ok(is_sound(&copy)?)) {
+            // Nothing is renamed before one is found that can be used.
+            Ok(true) => {
+                keep_copies(db, Some(&copy))?;
+                set_aside(db, "kept")?;
+                step(7);
+                return Ok(fs::rename(copy, db)?);
+            }
+            Ok(false) | Err(LockError::Damaged) => why = LockError::Damaged,
+            Err(e) => return Err(e),
+        }
     }
-    set_aside(db, "kept")?;
-    step(7);
-    Ok(fs::rename(copy, db)?)
+    Err(why)
 }
 
-/// The copy that `use_readable_copy` would take. `plain_copy` also names one that was never finished,
-/// because that has readable clips too. Renames nothing, and an error counts as none.
+/// The copy that `use_readable_copy` tries first. Whether all of it can be read is only checked there,
+/// because that takes seconds. If not, it takes the one from an earlier try, if there is one.
+/// `plain_copy` also names one that was never finished, because that has readable clips too. Renames
+/// nothing, and an error counts as none.
 ///
 /// Only to be asked while the history is not open. `.old` can be a second name of it, and SQLite must
 /// never have one file open under two names.
