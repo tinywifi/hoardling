@@ -208,6 +208,7 @@ pub struct View {
     clipboard: Requests,
     /// Gets something once the history is closed.
     ended: Receiver<()>,
+    appearance: RefCell<Option<hoardling_sys::contrast::Watch>>,
     watches: RefCell<Option<(session_end::Watch, wake::Watch)>>,
     /// It stays for a while after it was closed.
     window: RefCell<Option<MainWindow>>,
@@ -332,6 +333,7 @@ impl View {
             jobs,
             clipboard,
             ended,
+            appearance: RefCell::default(),
             watches: RefCell::default(),
             window: RefCell::default(),
             put_away: Timer::default(),
@@ -553,6 +555,18 @@ impl View {
     /// Asks the system to tell when the session ends and when the computer wakes up. Belongs to the main thread, and nothing is
     /// told any more once the view is gone.
     pub fn watch_the_session(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let changed = move |_| {
+            if let Some(view) = weak.upgrade() {
+                (view.post)(Box::new(|view| {
+                    if let Some(window) = &*view.window.borrow() {
+                        crate::themes::apply(window, &view.loaded.borrow().settings);
+                    }
+                }));
+            }
+        };
+        self.appearance
+            .replace(hoardling_sys::contrast::watch(Box::new(changed)).ok());
         let view = Rc::downgrade(self);
         let finish = move || {
             if let Some(view) = view.upgrade() {
