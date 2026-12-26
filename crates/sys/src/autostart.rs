@@ -15,7 +15,8 @@ pub enum Entry {
     /// Starts another program or another copy that exists, or not hidden.
     Other,
     /// There is an entry, but it was switched off in the Windows settings or in
-    /// Task Manager. `set_autostart` does not switch it on again.
+    /// Task Manager, or from macOS 13 on in the System Settings.
+    /// `set_autostart` does not switch it on again.
     SwitchedOff,
 }
 
@@ -41,6 +42,16 @@ pub fn current() -> Result<Entry, Error> {
     Ok(Entry::Missing)
 }
 
+// macOS keeps the switch of the person apart from the entry. It counts only for one
+// that would start this program.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn with_switch(entry: Entry, is_off: impl FnOnce() -> bool) -> Entry {
+    if entry == Entry::Current && is_off() {
+        return Entry::SwitchedOff;
+    }
+    entry
+}
+
 // Whether the program of an entry has been deleted or moved away, so that the
 // entry starts nothing and may be taken over. A file on a drive that is not
 // there now may come back, and so may one that the system cannot be asked about.
@@ -56,6 +67,15 @@ pub(crate) fn is_gone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_that_the_person_has_switched_off_is_told_apart() {
+        assert_eq!(with_switch(Entry::Current, || true), Entry::SwitchedOff);
+        assert_eq!(with_switch(Entry::Current, || false), Entry::Current);
+        for entry in [Entry::Missing, Entry::Other] {
+            assert_eq!(with_switch(entry, || panic!("asked")), entry);
+        }
+    }
 
     #[test]
     fn only_a_file_that_is_really_gone_is_gone() {

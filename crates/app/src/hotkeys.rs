@@ -57,6 +57,10 @@ pub enum Refusal {
     Typing {
         keys: String,
     },
+    /// A key that moves or removes in a text field.
+    Editing {
+        keys: String,
+    },
     EnterOnly {
         keys: String,
     },
@@ -119,6 +123,7 @@ impl Refusal {
             Refusal::NumberPadEnter => lang.say("keys.refused.number-pad-enter", &[]),
             Refusal::Unsupported => lang.say("keys.refused.unsupported", &[]),
             Refusal::Typing { keys } => say("keys.refused.typing", keys),
+            Refusal::Editing { keys } => say("keys.refused.editing", keys),
             Refusal::EnterOnly { keys } => say("keys.refused.enter", keys),
             Refusal::Used { keys, holder: has } => lang.say(
                 "keys.refused.used",
@@ -325,6 +330,7 @@ impl Hotkeys {
                     keymap::normalize(text).ok_or_else(|| Refusal::NotAKey { keys: keys() })?;
                 match keymap::bar(id, &chord) {
                     Some(Bar::Typing) => return Err(Refusal::Typing { keys: keys() }),
+                    Some(Bar::Editing) => return Err(Refusal::Editing { keys: keys() }),
                     Some(Bar::Enter) => return Err(Refusal::EnterOnly { keys: keys() }),
                     Some(Bar::Reserved) => return Err(Refusal::Reserved { keys: keys() }),
                     None => chord,
@@ -700,6 +706,7 @@ pub fn record_window(id: &str, press: Press) -> Option<Result<Recorded, Refusal>
         let name = name_of(&chord, press.typed);
         match keymap::bar(id, &chord) {
             Some(Bar::Typing) => Err(Refusal::Typing { keys: name }),
+            Some(Bar::Editing) => Err(Refusal::Editing { keys: name }),
             Some(Bar::Enter) => Err(Refusal::EnterOnly { keys: name }),
             Some(Bar::Reserved) => Err(Refusal::Reserved { keys: name }),
             None => Ok(Recorded {
@@ -1762,6 +1769,7 @@ mod tests {
                 old: keys(),
             },
             Refusal::NotReleased { keys: keys() },
+            Refusal::Editing { keys: keys() },
         ];
         // A new reason does not compile here until it is in the list above.
         for why in &all {
@@ -1780,7 +1788,8 @@ mod tests {
                 | Refusal::System { .. }
                 | Refusal::StillHeld { .. }
                 | Refusal::Lost { .. }
-                | Refusal::NotReleased { .. } => {}
+                | Refusal::NotReleased { .. }
+                | Refusal::Editing { .. } => {}
             }
         }
         let german = Lang::new("de", &[]);

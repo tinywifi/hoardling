@@ -732,7 +732,7 @@ mod tests {
                     }));
                 }
                 Job::Used(ids) => ids.iter().for_each(|id| tell.0.send(*id).unwrap()),
-                Job::Capture(copied, _) => {
+                Job::Capture(copied, ..) => {
                     let text = copied.capture.text().unwrap_or_default();
                     let _ = tell.1.send(text.to_string());
                 }

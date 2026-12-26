@@ -223,6 +223,8 @@ pub struct View {
     going: RefCell<Option<Going>>,
     /// The number of the last change of screens.
     turns: Cell<u64>,
+    /// How often the window was closed, or was to be.
+    closings: Cell<u64>,
     /// Runs right after a change of screens.
     settling: Timer,
     /// The search in the list of clips while another screen has the field.
@@ -241,8 +243,8 @@ pub struct View {
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
-    /// The moves and the paste since the search began, each with the time of its key. They are meant for
-    /// its rows, not for the ones that happen to be there still.
+    /// The moves, the paste and the command list since the search began, each with the time of its key.
+    /// They are meant for its rows, not for the ones that happen to be there still.
     waiting: RefCell<Vec<(SharedString, Instant)>>,
     /// The key that is on its way through the window.
     pressed: RefCell<Option<Pressed>>,
@@ -348,6 +350,7 @@ impl View {
             kept: RefCell::default(),
             going: RefCell::default(),
             turns: Cell::default(),
+            closings: Cell::default(),
             settling: Timer::default(),
             searched: RefCell::default(),
             way_back: RefCell::default(),
@@ -683,13 +686,17 @@ impl View {
     }
 
     /// Now, or when the page of a window that was closed a moment ago has been left. A field in it hands
-    /// over what was typed before that.
+    /// over what was typed before that. Not at all if the window is to be closed again meanwhile.
     fn once_left(self: &Rc<Self>, call: impl FnOnce(&Rc<View>) + 'static) {
         if self.is_open() || self.going.borrow().is_none() {
             return call(self);
         }
-        let view = self.clone();
-        Timer::single_shot(Duration::ZERO, move || view.once_left(call));
+        let (view, closings) = (self.clone(), self.closings.get());
+        Timer::single_shot(Duration::ZERO, move || {
+            if view.closings.get() == closings {
+                view.once_left(call);
+            }
+        });
     }
 
     /// To ask something about clips. If they were chosen without our window, it opens for that.
@@ -710,10 +717,11 @@ impl View {
     }
 
     /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
-    /// so, the icon in the tray has its mark, and the window tells the reason once it opens.
-    pub fn start_hidden(self: &Rc<Self>) {
-        let is_told = !self.is_paused()
-            || notice::show(&self.lang().say("screens.not-recording", &[])).is_ok();
+    /// so, the icon in the tray has its mark, and the window tells the reason once it opens. `show`
+    /// is `notice::show`, which a Mac allows on no thread but the main one.
+    pub fn start_hidden(self: &Rc<Self>, show: impl FnOnce(&str) -> Result<(), Error>) {
+        let is_told =
+            !self.is_paused() || show(&self.lang().say("screens.not-recording", &[])).is_ok();
         if !is_told {
             self.open();
         }
@@ -794,6 +802,7 @@ impl View {
     /// Lets go of everything the window showed. If it opens again soon, nobody can tell it from a new
     /// one.
     pub fn close(self: &Rc<Self>) {
+        self.closings.set(self.closings.get() + 1);
         let Some(window) = self.window() else {
             return;
         };
@@ -868,9 +877,18 @@ impl View {
 
     /// `go` for a detour: Esc comes back to the screen that is open now, at `back_at`.
     pub fn go_and_back(self: &Rc<Self>, to: Screen, at: &str, back_at: &str) {
-        let here = (self.shown(), back_at.to_string());
-        self.way_back.borrow_mut().push(here);
+        self.come_back_here(back_at);
         self.set_out(Going::to(to, at));
+    }
+
+    fn come_back_here(&self, at: &str) {
+        let here = self.shown();
+        let mut way_back = self.way_back.borrow_mut();
+        // Two clicks can ask for the same detour twice, and a window that was closed a moment ago still
+        // has its page.
+        if self.is_open() && way_back.last().is_none_or(|(last, _)| *last != here) {
+            way_back.push((here, at.to_string()));
+        }
     }
 
     /// Asks something: which one, yes or no, or for one line of text. `rows` makes the answers for what
@@ -887,9 +905,8 @@ impl View {
         then: impl Fn(&Rc<View>, &str, &str) -> Result<(), String> + 'static,
     ) {
         // The next question goes back to where the first one was asked.
-        let asked = self.shown();
-        if !matches!(asked, Screen::Clips | Screen::Commands) {
-            self.way_back.borrow_mut().push((asked, String::new()));
+        if !matches!(self.shown(), Screen::Clips | Screen::Commands) {
+            self.come_back_here("");
         }
         self.set_out(Going {
             page: Some(Rc::new(Choice::new(hint, rows, then))),
@@ -1104,7 +1121,11 @@ impl View {
     pub(crate) fn done_with(self: &Rc<Self>, page: &Rc<impl Page>) {
         let same = |open: Rc<dyn Page>| std::ptr::addr_eq(Rc::as_ptr(&open), Rc::as_ptr(page));
         if self.page().is_some_and(same) && self.going.borrow().is_none() {
+            let Some(window) = self.window() else { return };
+            // The way back takes away what was said before it.
+            let told = window.get_notice();
             self.go_back();
+            window.set_notice(told);
         }
     }
 
@@ -1543,15 +1564,26 @@ impl View {
         recent.truncate(MOST_RECENT);
     }
 
+    /// Whether a command is for the rows of the search that is under way. It runs once they are there.
+    fn waits(&self, id: &str) -> bool {
+        let waits = !self.clicked.get() && self.search.get() == Search::UnderWay;
+        if waits {
+            let key = (id.into(), Instant::now());
+            self.waiting.borrow_mut().push(key);
+        }
+        waits
+    }
+
     fn run_in_list(&self, window: &MainWindow, id: &str) -> bool {
+        if id == "commands" {
+            return self.waits(id);
+        }
         let pastes = takes_found(id);
         // They count from the row on top, and that is still an old one when `waiting` runs.
         let row = id.starts_with("paste-row:");
         let clicked = self.clicked.get();
-        let waits = pastes || MOVES.contains(&id) && !id.starts_with("scroll");
-        if waits && !clicked && self.search.get() == Search::UnderWay {
-            let key = (id.into(), Instant::now());
-            self.waiting.borrow_mut().push(key);
+        if pastes || MOVES.contains(&id) && !id.starts_with("scroll") {
+            self.waits(id);
         }
         // What removes or changes clips is for the rows that the person sees, so it never waits.
         if (pastes || row) && !clicked && self.search.get() != Search::Done {
@@ -1622,8 +1654,14 @@ impl View {
         window.set_keys(ModelRc::new(VecModel::from(hints)));
     }
 
-    /// Goes back to the clips with another search than they had.
+    /// Shows the clips with another search than they had.
     pub(crate) fn search_clips(self: &Rc<Self>, text: &str) {
+        let is_there = self.shown() == Screen::Clips && self.going.borrow().is_none();
+        if let Some(window) = self.window().filter(|_| is_there) {
+            window.invoke_write_query(text.into());
+            window.invoke_focus_search();
+            return self.on_search();
+        }
         self.searched.replace(text.into());
         self.search.set(Search::UnderWay);
         self.clicked.set(false);
@@ -1642,7 +1680,9 @@ impl View {
                 return self.keys_changed();
             }
             if text.starts_with('>') {
-                self.run_on("commands", &self.marked());
+                if !self.waits("commands") {
+                    self.run_on("commands", &self.marked());
+                }
                 return;
             }
         }
@@ -1737,14 +1777,17 @@ impl View {
             });
     }
 
-    fn on_no_rows(&self, ticket: u64, why: &str) {
+    fn on_no_rows(self: &Rc<Self>, ticket: u64, why: &str) {
         if ticket != self.ticket.get() {
             return;
         }
         if self.search.get() == Search::UnderWay {
             self.search.set(Search::Failed);
         }
-        self.waiting.take();
+        if self.waiting.take().iter().any(|(id, _)| id == "commands") {
+            // The clip that it was meant for is not known.
+            self.run_on("commands", &Here::default());
+        }
         self.tell(&sentence(why));
     }
 
@@ -2189,6 +2232,13 @@ mod tests {
         fail(view.ticket.get());
         assert!(view.waiting.borrow().is_empty());
         assert!(!waits());
+        // The command list comes all the same.
+        view.search.set(Search::UnderWay);
+        assert!(view.run("commands", false));
+        assert_eq!(view.shown(), Screen::Clips);
+        fail(view.ticket.get());
+        assert_eq!(view.shown(), Screen::Commands);
+        assert!(!view.window().unwrap().get_notice().is_empty());
     }
 
     #[test]
@@ -2245,6 +2295,23 @@ mod tests {
         assert_eq!(*page.0.borrow(), [""; 0]);
         assert_eq!(view.window().unwrap().get_query(), "word");
         // So the rows start at the top, and their number is told.
+        assert!(view.search.get() == Search::UnderWay);
+    }
+
+    // As a command from the command list does it, which runs once the clips are back.
+    #[test]
+    fn a_search_that_starts_from_the_clips_is_made() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.open();
+        let before = view.ticket.get();
+        view.on_rows(before, Vec::new(), false, 0);
+        view.search_clips("word");
+        assert_eq!(view.window().unwrap().get_query(), "word");
+        assert!(view.ticket.get() > before);
         assert!(view.search.get() == Search::UnderWay);
     }
 

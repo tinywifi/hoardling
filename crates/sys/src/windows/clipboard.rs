@@ -23,16 +23,16 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_MESSAGE,
-    IsHungAppWindow, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW,
-    WM_CLIPBOARDUPDATE, WM_NULL, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetPropW, GetWindowLongPtrW,
+    HWND_MESSAGE, IsHungAppWindow, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetWindowLongPtrW, WM_CLIPBOARDUPDATE, WM_NULL, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
 use super::wake::Callback;
-use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, wait};
+use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, tell_private, wait};
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
 
@@ -184,12 +184,28 @@ pub(super) fn look_at_copy(title: bool) -> Look {
     same.unwrap_or_else(|| look(title))
 }
 
+/// Whether the copy is only promised so far, or has no text, picture or file yet. Some programs put
+/// the formats there one after the other, and what has only HTML then would be a clip of its own.
+///
+/// OLE keeps the promised data in a property of the owner's window, which Microsoft does not
+/// document. Without it `read` still waits until the owner answers.
+pub fn may_be_unfinished() -> bool {
+    // SAFETY: plain queries, and a stale window is allowed.
+    let is_promised = unsafe {
+        GetClipboardOwner()
+            .is_ok_and(|owner| !GetPropW(owner, w!("ClipboardDataObjectInterface")).is_invalid())
+    };
+    // SAFETY: plain query.
+    let has = |id: &u32| unsafe { IsClipboardFormatAvailable(*id) }.is_ok();
+    is_promised || ![CF_UNICODETEXT, CF_DIB, CF_HDROP].iter().any(has)
+}
+
 /// Meant for the worker thread: blocks for up to a few seconds (more if it
 /// has to wait out a stuck owner and retry) when another program holds the
 /// clipboard or renders slowly.
 ///
-/// `want` is asked before any data is, and only about copies that are not marked
-/// private. It does not know the address of a page yet, and it can be asked again.
+/// `want` is asked before any data is. It does not know the address of a page yet,
+/// and it can be asked again. Of a copy that is marked private it only hears.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
     find(want, with).map_err(Error::from)
 }
@@ -207,8 +223,17 @@ pub(super) fn find(
         let Some(private) = is_private(ids, sequence)? else {
             continue;
         };
+        if private {
+            // SAFETY: plain query.
+            let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+            // A newer copy has an event of its own, and perhaps another program.
+            if !is_ours && is_same_copy(sequence) {
+                tell_private(want, look.source(false));
+            }
+            return Ok(None);
+        }
         // SAFETY: plain query.
-        if private || unsafe { CountClipboardFormats() } == 0 {
+        if unsafe { CountClipboardFormats() } == 0 {
             return Ok(None);
         }
         let mut source = look.source(with.title);
@@ -306,6 +331,10 @@ pub(super) fn with_copy<T: Send + 'static>(
     let attempt = || {
         if !owner_answers(sequence) {
             return Err(Stuck);
+        }
+        // Opening it for a copy that is gone could only make the next one fail.
+        if !is_same_copy(sequence) {
+            return Ok(Ok(None));
         }
         let work = work.clone();
         run_with_deadline("clipboard-read", move |cancelled| {
