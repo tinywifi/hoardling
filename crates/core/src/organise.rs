@@ -1,8 +1,8 @@
 use crate::expire::UNPROTECTED;
 use crate::search::fold;
 use crate::store::{
-    Error, ROW_COLUMNS, Row, Store, add_formats, count_deleted, delete_content, delete_in,
-    format_set, index_clip, plain_text, row_from, total_size,
+    Error, ROW_COLUMNS, Row, Store, add_formats, count_deleted, count_replaced, delete_content,
+    delete_in, format_set, index_clip, plain_text, row_from, total_size, unindex,
 };
 use crate::{Capture, ClipId, Format, Origin};
 use rusqlite::types::Value;
@@ -100,7 +100,7 @@ impl Store {
         need_group(&tx, id)?;
         tx.prepare_cached("UPDATE clip_groups SET name = ?2 WHERE id = ?1")?
             .execute(params![id.0, name])?;
-        count_deleted(&tx, 1)?;
+        count_replaced(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -153,7 +153,7 @@ impl Store {
                 tx.prepare_cached(&format!("{BRANCH} {change} IN (SELECT id FROM branch)"))?
                     .execute([id.0])?;
             }
-            count_deleted(&tx, 1)?;
+            count_replaced(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -466,7 +466,8 @@ fn replace_formats(conn: &Connection, id: ClipId, formats: Vec<Format>) -> Resul
 
 // Removes clip `from` and hands what was set on it to clip `into`, which keeps
 // whatever it already has. Of two marks that remove a clip the stricter one wins,
-// unless `into` is protected: nobody has marked that one.
+// unless `into` is protected: nobody has marked that one. The caller puts `into`
+// back into the search index.
 fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
     let mut values: Vec<Value> = conn
         .prepare_cached(
@@ -477,6 +478,8 @@ fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
         .query_row([from.0], |r| (0..12).map(|i| r.get(i)).collect())?;
     values[0] = into.into();
     delete_in(conn, &[from])?;
+    let place = "SELECT seq FROM clips WHERE id = ?1";
+    unindex(conn, conn.query_row(place, [into], |r| r.get(0))?)?;
     // Every right-hand side sees the clip as it was before this update.
     conn.prepare_cached(&format!(
         "UPDATE clips SET

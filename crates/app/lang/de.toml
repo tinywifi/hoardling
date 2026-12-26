@@ -161,7 +161,7 @@ label = "Als Vorlage verwenden"
 text = "Füllt beim Einfügen dieses Clips Platzhalter wie das Datum aus und fügt nur seinen Text ein. Der gespeicherte Clip bleibt, wie er ist."
 [help.restore-original]
 label = "Original zurückholen"
-text = "Ersetzt bereinigten Text durch das Original mit allen seinen Formaten."
+text = "Ersetzt bereinigten Text durch das Original mit allen seinen Formaten. Wurden mehrere Kopien zum selben Text, ist es das der letzten."
 [help.save-image]
 label = "Bild als Datei speichern"
 text = "Schreibt das Bild in eine PNG-Datei Ihrer Wahl."

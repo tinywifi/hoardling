@@ -25,7 +25,8 @@ pub enum PresenceError {
     /// The person said no, or something else closed the question.
     Cancelled,
     /// It can work again later: the lid is closed, no finger is set up, there were too many wrong
-    /// tries, or another question is still open.
+    /// tries, another question is still open, or Windows Hello is in a state where it refuses every
+    /// key although the PIN is right. That one went away by itself on the PC where it was seen.
     NotNow(String),
     /// This blob does not give the key back: the fingers changed, Windows Hello was set up anew,
     /// or it comes from another computer. A damaged one can end here or in `Other`. After an
@@ -64,7 +65,7 @@ pub fn weak_on_this_pc() -> bool {
 /// Returns what `unguard` needs to give the key back, which is not a secret. It is only certain to
 /// work after `unguard` gave the key back once. `name` has to be different every time.
 ///
-/// Windows asks the person to make its key and asks again to use it. A Mac asks nothing here.
+/// Windows asks the person to make its key and may ask again to use it. A Mac asks nothing here.
 /// `window` is the HWND that the question belongs to. A Mac needs none. `reason` completes the
 /// sentence "Hoardling is trying to …" on a Mac. Windows has no place for it.
 pub fn guard(
