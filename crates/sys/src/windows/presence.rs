@@ -16,7 +16,7 @@ use windows::Security::Credentials::{
 };
 use windows::Storage::Streams::{DataWriter, IBuffer};
 use windows::UI::WindowId;
-use windows::Win32::Foundation::{FreeLibrary, HWND};
+use windows::Win32::Foundation::{ERROR_INVALID_STATE, FreeLibrary, HWND};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
@@ -35,7 +35,7 @@ const MARK: &[u8; 4] = b"whl1";
 // Every program of this login shares the names of the keys.
 const NAME: &str = "Hoardling history ";
 
-// The question belongs to a window since Windows 11 24H2 (build 26100). The windows crate does not
+// The question belongs to a window since an update of Windows 11 24H2. The windows crate does not
 // have these two yet. They are in windows.security.credentials.h of that SDK, and the first three
 // functions are those of IInspectable. The last ones are called RequestCreateForWindowAsync and
 // RequestSignForWindowAsync there.
@@ -74,7 +74,12 @@ interface_decl! {
 
 impl From<Error> for PresenceError {
     fn from(error: Error) -> Self {
-        PresenceError::Other(format!("{} ({:#x})", error.message(), error.code().0))
+        let why = format!("{} ({:#x})", error.message(), error.code().0);
+        // It comes after a right PIN, and a later try can work.
+        if error.code() == ERROR_INVALID_STATE.to_hresult() {
+            return PresenceError::NotNow(why);
+        }
+        PresenceError::Other(why)
     }
 }
 
@@ -346,6 +351,9 @@ mod tests {
             sorted(KeyCredentialStatus::UnknownError),
             Other(_)
         ));
+        let failed = |code| PresenceError::from(Error::from_hresult(HRESULT(code)));
+        assert!(matches!(failed(0x8007139f_u32 as i32), NotNow(_)));
+        assert!(matches!(failed(0x80004005_u32 as i32), Other(_)));
     }
 
     fn build() -> u32 {
