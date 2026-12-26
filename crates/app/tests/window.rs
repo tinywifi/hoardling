@@ -891,7 +891,8 @@ fn footer_follows_the_selected_clip() {
         fixture.set_rows(vec![of_kind(Prose), row]);
         fixture.window.set_selected(1);
         assert_eq!(fixture.actions(), format!("{actions}, {WAYS}"), "{kind:?}");
-        assert!(fixture.texts().contains(&format!("{ctrl}+K")));
+        let keep = fixture.hints().iter().find(|hint| hint.id == "keep");
+        assert_eq!(keep.unwrap().key, format!("{ctrl}+K"));
     }
 
     fixture.set_rows(Vec::new());
