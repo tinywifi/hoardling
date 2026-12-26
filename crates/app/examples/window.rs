@@ -52,6 +52,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut clips = sample_clips(count);
     for (id, clip) in clips.iter_mut().enumerate() {
         clip.id = id;
+        clip.row.id = id.to_string().into();
     }
     let first_recent = clips.iter().position(|clip| !clip.row.pinned);
     let first = first_recent.filter(|_| query.is_empty());
@@ -407,6 +408,8 @@ fn clip(kind: PreviewKind, source: &str, line: &str, detail: String) -> Clip {
         id: 0,
         row: ClipRow {
             line: line.trim().into(),
+            source: source.into(),
+            size: detail.as_str().into(),
             kind,
             ..Default::default()
         },
