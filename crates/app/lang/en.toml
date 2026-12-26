@@ -486,7 +486,7 @@ readable = "The old history stays as it is, so anyone who can open the folder ca
 plain = "The new history is not encrypted. You can turn encryption on for it afterwards."
 same-key = "The new history is encrypted with the password you have now."
 yes = "Start a new history"
-failed = "The new history could not be started, because the old one could not get another name. Close other programs that use it, check that Hoardling may write to its folder, and try again."
+failed = "The new history could not be started. Close other programs that use the old one, check that Hoardling may write to its folder and that the drive has room, and try again."
 
 [say.unlock.home]
 is-on = "The history is encrypted."
@@ -542,9 +542,9 @@ later = "This can take a while with a large history. Leave Hoardling running unt
 
 [say.unlock.message]
 encrypted = "The history is encrypted. Hoardling asks for the password at every start."
-changed = "The password was changed. Backups from before still open only with the old one."
+changed = "The password was changed. Encrypted backups from before still need the old one."
 decrypted = "The history is no longer encrypted. Anyone who can open its folder can read it."
-decrypted-backups = "Backups from before stay encrypted and still need their password."
+decrypted-backups = "Encrypted backups from before still need their password."
 backups-deleted = "The readable backups were deleted. Make a new one soon with “Back up now”."
 
 [say.unlock.message.backups]
@@ -567,7 +567,7 @@ copy = "The new file did not become a complete copy, so it was thrown away. Try 
 link = "The history is only a link to a file in another place, so it was not encrypted. Quit Hoardling, put the file itself where the link is, and try again."
 unexpected = "It did not work. Try again, and check that Hoardling may write to the folder of the history and that its drive has room."
 unchanged = "Nothing was changed. The history is as it was."
-last-key = "The history is closed now and its key file is lost, so only Hoardling still has the key. Do not quit it, or nobody can open the history again."
+last-key = "The history is closed now and its key file is lost, so only Hoardling still has the key. Do not quit this one, or nobody can open the history again."
 damaged-last-key = "A part of this history is damaged, so its encryption cannot be turned off, and its key file is lost. Put the right key file back, or export the clips before you quit Hoardling."
 password-unsure = "The password could not be saved. Try the new one at the next start, and the old one if that does not open the history."
 
