@@ -112,6 +112,11 @@ impl App {
         calls.iter().filter(|call| **call == "write").count()
     }
 
+    fn written_text(&self) -> String {
+        let written = self.fake.written();
+        String::from_utf8(written[0].data.clone()).unwrap()
+    }
+
     fn offered(&self) -> Vec<String> {
         let window = self.window();
         let rows = window.global::<Commands>().get_rows();
@@ -376,6 +381,49 @@ fn the_command_list_keeps_its_clip_when_its_key_is_pressed_again() {
         app.arrived(Screen::Commands);
         assert!(app.offered().contains(&"paste".to_string()));
     }
+}
+
+#[test]
+fn a_command_from_the_list_is_for_the_search_that_was_typed() {
+    let mut settings = Settings::default();
+    settings.keys.bind("commands", Some("F2")).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    for (n, text) in ["pear", "apple"].into_iter().enumerate() {
+        app.copy(text);
+        app.until("the copy", |app| app.lines().len() == n + 1);
+    }
+    app.select(0);
+    assert_eq!(app.selected_line(), "apple");
+    // Faster than the search.
+    for letter in ["p", "e", "a", "r"] {
+        app.hold(letter);
+    }
+    app.hold(Key::F2);
+    app.arrived(Screen::Commands);
+    let marked = app.window().global::<Commands>().get_marked_id();
+    assert_eq!(marked, "paste", "{:?}", app.offered());
+    pause();
+    app.press(Key::Return);
+    app.until("the paste", |app| app.pastes() == 1);
+    assert_eq!(app.written_text(), "pear");
+}
+
+#[test]
+fn the_command_list_has_a_clip_also_right_after_the_window_opened() {
+    let app = App::open_with(&["one"]);
+    app.view.close();
+    app.view.open();
+    app.activate(true);
+    for letter in ">paste".chars() {
+        app.hold(letter);
+    }
+    app.arrived(Screen::Commands);
+    assert_eq!(app.window().get_query(), ">paste");
+    pause();
+    app.press(Key::Return);
+    app.until("the paste", |app| app.pastes() == 1);
+    assert_eq!(app.written_text(), "one");
 }
 
 #[test]

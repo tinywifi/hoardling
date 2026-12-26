@@ -243,8 +243,8 @@ pub struct View {
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
-    /// The moves and the paste since the search began. They are meant for its rows, not for the
-    /// ones that happen to be there still.
+    /// The moves, the paste and the command list since the search began. They are meant for its rows,
+    /// not for the ones that happen to be there still.
     waiting: RefCell<Vec<SharedString>>,
     /// The key that is on its way through the window.
     pressed: RefCell<Option<Pressed>>,
@@ -1482,14 +1482,25 @@ impl View {
         recent.truncate(MOST_RECENT);
     }
 
+    /// Whether a command is for the rows of the search that is under way. It runs once they are there.
+    fn waits(&self, id: &str) -> bool {
+        let waits = !self.clicked.get() && self.search.get() == Search::UnderWay;
+        if waits {
+            self.waiting.borrow_mut().push(id.into());
+        }
+        waits
+    }
+
     fn run_in_list(&self, window: &MainWindow, id: &str) -> bool {
+        if id == "commands" {
+            return self.waits(id);
+        }
         let pastes = matches!(id, "paste" | "paste-plain");
         // They count from the row on top, and that is still an old one when `waiting` runs.
         let row = id.starts_with("paste-row:");
         let clicked = self.clicked.get();
-        let waits = pastes || MOVES.contains(&id) && !id.starts_with("scroll");
-        if waits && !clicked && self.search.get() == Search::UnderWay {
-            self.waiting.borrow_mut().push(id.into());
+        if pastes || MOVES.contains(&id) && !id.starts_with("scroll") {
+            self.waits(id);
         }
         // What removes or changes clips is for the rows that the person sees, so it never waits.
         if (pastes || row) && !clicked && self.search.get() != Search::Done {
@@ -1555,7 +1566,9 @@ impl View {
                 return self.keys_changed();
             }
             if text.starts_with('>') {
-                self.run_on("commands", &self.marked());
+                if !self.waits("commands") {
+                    self.run_on("commands", &self.marked());
+                }
                 return;
             }
         }
@@ -1586,7 +1599,7 @@ impl View {
         });
     }
 
-    fn on_rows(&self, ticket: u64, mut rows: Vec<Row>, cut_short: bool, clips: u64) {
+    fn on_rows(self: &Rc<Self>, ticket: u64, mut rows: Vec<Row>, cut_short: bool, clips: u64) {
         let Some(window) = self.window().filter(|_| ticket == self.ticket.get()) else {
             return;
         };
@@ -1624,7 +1637,12 @@ impl View {
         self.show_keys(&window);
         self.preview();
         for id in self.waiting.take() {
-            window.invoke_run(id);
+            if id != "commands" {
+                self.run(&id, false);
+            } else if self.is_open() {
+                // Not by `run`, which does nothing right after a change of screens: `>` is typed.
+                self.run_on(&id, &self.marked());
+            }
         }
     }
 
@@ -1647,14 +1665,17 @@ impl View {
             });
     }
 
-    fn on_no_rows(&self, ticket: u64, why: &str) {
+    fn on_no_rows(self: &Rc<Self>, ticket: u64, why: &str) {
         if ticket != self.ticket.get() {
             return;
         }
         if self.search.get() == Search::UnderWay {
             self.search.set(Search::Failed);
         }
-        self.waiting.take();
+        if self.waiting.take().iter().any(|id| id == "commands") {
+            // The clip that it was meant for is not known.
+            self.run_on("commands", &Here::default());
+        }
         self.tell(&sentence(why));
     }
 
@@ -2058,6 +2079,13 @@ mod tests {
         fail(view.ticket.get());
         assert!(view.waiting.borrow().is_empty());
         assert!(!waits());
+        // The command list comes all the same.
+        view.search.set(Search::UnderWay);
+        assert!(view.run("commands", false));
+        assert_eq!(view.shown(), Screen::Clips);
+        fail(view.ticket.get());
+        assert_eq!(view.shown(), Screen::Commands);
+        assert!(!view.window().unwrap().get_notice().is_empty());
     }
 
     #[test]
