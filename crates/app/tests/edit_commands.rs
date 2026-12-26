@@ -755,7 +755,7 @@ mod outside {
         app.in_time("the end", App::has_no_page);
         // That the history is not open stands in front of it.
         app.notice_later();
-        app.view.end_notice(Cause::NotDone);
+        app.view.end_notice(Cause::HistoryTrouble);
         let notice = app.notice();
         assert!(notice.contains("clip.txt"), "{notice}");
     }
