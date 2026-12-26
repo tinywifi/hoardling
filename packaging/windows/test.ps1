@@ -340,4 +340,15 @@ Check 'it has the program, both licence files and the marker' (($files -join ' '
 Check "its program is the $Arch one" ((BuiltFor "$work\bärbar\Hoardling\hoardling.exe") -eq $Arch)
 Check 'its program says its version' ((VersionOf "$work\bärbar\Hoardling\hoardling.exe") -eq "hoardling $Version")
 
+'== the program itself, which had a stand-in above'
+$exe = "$work\bärbar\Hoardling\hoardling.exe"
+$process = Start-Process $exe '--hidden' -PassThru
+$null = $process.Handle
+Start-Sleep 10
+Check 'it starts and stays' (-not $process.HasExited)
+Check 'the portable copy keeps its clips beside itself' (Test-Path "$work\bärbar\Hoardling\data\hoardling.db")
+Check 'it takes the command to quit' ((Run $exe 'quit') -eq 0)
+Check 'it has quit' ($process.WaitForExit(10000))
+if (-not $process.HasExited) { $process.Kill() }
+
 if ($failed) { throw "$failed checks failed" }
