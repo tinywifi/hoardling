@@ -189,7 +189,8 @@ pub trait Clipboard: Send {
     /// of the page is only known afterwards, so `Copied` still has to be judged.
     ///
     /// It also hears of a copy that is marked private, with `Source::private` and
-    /// without a title or an address. Its answer does not count then.
+    /// without a title or an address. Its answer does not count then. With `Fields::private` such a
+    /// copy is like any other.
     fn read(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields)
     -> Result<Option<Copied>, Error>;
     /// `read` for the end of the session, when the main thread waits for it. On macOS nothing
@@ -209,6 +210,8 @@ pub trait Clipboard: Send {
     }
     /// Without any formats it empties the clipboard.
     fn write(&self, formats: &[Format]) -> Result<(), Error>;
+    /// `write` with the marks that keep it out of every history and off the person's other devices.
+    fn write_private(&self, formats: &[Format]) -> Result<(), Error>;
     /// The system's count of clipboard changes, or 0 if it cannot be asked. It
     /// belongs to whatever is there at this moment, so for a copy that was read use
     /// `Copied::number`. After a write, take it first, and use it only if

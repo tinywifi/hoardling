@@ -1,5 +1,5 @@
 use super::paste::{self, Target};
-use super::{autostart, clipboard, memory, win_v};
+use super::{autostart, clipboard, keep, memory, win_v};
 use crate::keystroke::Keystroke;
 use crate::shell::Shell;
 use crate::type_text::{Typed, type_text};
@@ -116,6 +116,10 @@ impl Clipboard for System {
 
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         clipboard::write(formats)
+    }
+
+    fn write_private(&self, formats: &[Format]) -> Result<(), Error> {
+        keep::write_private(formats).map(drop)
     }
 
     fn number(&self) -> i64 {

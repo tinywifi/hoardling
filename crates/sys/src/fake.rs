@@ -61,6 +61,8 @@ struct State {
     /// The apps that can have made a copy that is marked private.
     private: Vec<Source>,
     written: Vec<Format>,
+    /// What we wrote last has the marks of a private copy.
+    is_marked: bool,
     number: i64,
     /// The number after our own last write.
     own: Option<i64>,
@@ -71,6 +73,7 @@ struct State {
     typed: String,
     target: Option<Target>,
     reads: u32,
+    asked: Option<Fields>,
     unfinished: bool,
     blocked: Option<Blocked>,
     busy: u32,
@@ -110,6 +113,14 @@ impl Fake {
         self.state().number -= 1;
     }
 
+    /// `copy` of something that is marked as private from the start.
+    pub fn copy_private(&self, capture: Capture, sources: Vec<Source>) {
+        let mut state = self.state();
+        state.copied = Some((capture, sources.clone()));
+        state.private = sources;
+        state.number += 1;
+    }
+
     /// Stands in for changes that nobody has told us about.
     pub fn set_clipboard_number(&self, number: i64) {
         self.state().number = number;
@@ -117,6 +128,11 @@ impl Fake {
 
     pub fn written(&self) -> Vec<Format> {
         self.state().written.clone()
+    }
+
+    /// Whether that was marked as private.
+    pub fn is_marked(&self) -> bool {
+        self.state().is_marked
     }
 
     /// Puts this app in front, or none, as when only the desktop is there.
@@ -133,6 +149,11 @@ impl Fake {
     /// How many reads have begun.
     pub fn reads(&self) -> u32 {
         self.state().reads
+    }
+
+    /// What the last read asked for.
+    pub fn asked(&self) -> Option<Fields> {
+        self.state().asked
     }
 
     /// The program that every target belongs to.
@@ -289,6 +310,7 @@ impl Clipboard for Fake {
         with: Fields,
     ) -> Result<Option<Copied>, Error> {
         self.state().reads += 1;
+        self.state().asked = Some(with);
         let _slow = self.hold_reads();
         let state = self.state();
         if state.refused == Some("read") {
@@ -298,8 +320,11 @@ impl Clipboard for Fake {
         let private = state.private.clone();
         // `want` may ask us something.
         drop(state);
-        for source in private {
-            tell_private(want, source);
+        if !with.private && !private.is_empty() {
+            for source in private {
+                tell_private(want, source);
+            }
+            return Ok(None);
         }
         let Some((capture, mut sources)) = copied else {
             return Ok(None);
@@ -381,10 +406,17 @@ impl Clipboard for Fake {
             return Err(Error::Busy);
         }
         state.written = formats.to_vec();
+        state.is_marked = false;
         state.copied = None;
         state.private.clear();
         state.number += 1;
         state.own = (!formats.is_empty()).then_some(state.number);
+        Ok(())
+    }
+
+    fn write_private(&self, formats: &[Format]) -> Result<(), Error> {
+        self.write(formats)?;
+        self.state().is_marked = true;
         Ok(())
     }
 
