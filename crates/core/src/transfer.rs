@@ -1014,7 +1014,7 @@ mod tests {
     fn open_encrypted(path: &Path, key: &DbKey) -> Store {
         let conn = Connection::open(path).unwrap();
         key.apply(&conn).unwrap();
-        Store::setup(conn, None).unwrap()
+        Store::setup(conn, None).unwrap().store
     }
 
     #[test]

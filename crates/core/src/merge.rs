@@ -46,7 +46,7 @@ pub fn open(path: &Path, password: Option<&str>, into: &Store) -> Result<Hoardli
         key.apply(&conn)?;
     }
     vet(&mut conn)?;
-    let store = Store::setup(conn, None)?;
+    let store = Store::setup(conn, None)?.store;
     let clips: i64 = store.conn.query_row(
         "SELECT (SELECT count(*) FROM clips WHERE deleted_at IS NULL)
             + (SELECT count(DISTINCT slot) FROM buffers)",

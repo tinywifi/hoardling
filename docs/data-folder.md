@@ -109,7 +109,8 @@ To restore a backup from an NTFS drive on another computer, make your account th
 and give it full control first.
 
 A backup holds no text that you have deleted. So Hoardling makes none while clips you deleted can
-still be brought back with undo, or are still being cleared out of the history.
+still be brought back with undo, or are still being cleared out of the history. Only if the file of
+the history is damaged can parts of deleted text stay in it for good, and then in a backup as well.
 
 A backup is first written into the data folder as `backup-copy` and copied from there, so that
 somebody who can change files in the backup folder never gets what is in it. The drive with the
