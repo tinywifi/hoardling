@@ -136,6 +136,7 @@ component Entry inherits Rectangle {
     in property <ClipRow> data;
     in property <int> index;
     in property <bool> selected;
+    in property <length> section-gap;
     callback picked(KeyboardModifiers);
     in property <string> number;
     property <bool> picture: selected && data.kind == PreviewKind.image;
@@ -145,6 +146,8 @@ component Entry inherits Rectangle {
     property <string> source: data.source + (data.source.is-empty || data.age.is-empty ? "" : ", ") + data.age + data.age-unit;
     changed data => { }
     if data.pinned && !Still.kept-only && TextTools.typed.is-empty: Rectangle {
+        y: 0;
+        height: parent.height + root.section-gap / 2;
         width: parent.width + 16px * root.s;
         background: Theme.list;
     }
@@ -183,7 +186,7 @@ component Entry inherits Rectangle {
         ink: root.selected && !Theme.bookmark ? Theme.found-on-accent : Theme.found;
     }
     property <length> line-end: (selected ? self.width - 14px * s : min(app.x - 8px * s, self.width - 132px * s))
-        - (data.pinned ? 26px * s : 0px);
+        - (data.pinned ? (selected ? 26px : 45px) * s : 0px);
     line := Label {
         x: root.picture ? min(286px * root.s, parent.width * 0.6) : 44px * root.s;
         y: root.selected ? (root.picture ? 12px : 7px) * root.s : 0px;
@@ -301,6 +304,13 @@ component History inherits Rectangle {
     property <int> last-index: Clips.rows.length - 1;
     property <int> current: root.last-index - Clips.selected;
     property <int> capacity: max(1, floor((root.height - root.extra) / Still.step));
+    property <bool> grouped: Still.kept > 0 && !Still.kept-only && TextTools.typed.is-empty;
+    property <int> slots: min(Clips.rows.length, root.capacity);
+    property <length> rows-height: root.slots * Still.step + root.extra;
+    // Opening shortcuts follow six recent clips. A smaller page drops them first.
+    property <int> recent: 6;
+    property <length> gap: root.grouped && root.slots > root.recent ? (self.height - root.rows-height).clamp(0px, 10px * Theme.scale) : 0px;
+
     // How many rows the list has built so far, and the same once they have their place.
     property <int> built;
     property <int> placed;
@@ -342,8 +352,13 @@ component History inherits Rectangle {
         }
     }
 
+    if root.grouped && Clips.rows.length >= root.capacity && Clips.rows[Clips.last-row].pinned: Rectangle {
+        y: 0;
+        height: max(0px, clips.y);
+        background: Theme.list;
+    }
     clips := ListView {
-        height: min(Clips.rows.length, root.capacity) * Still.step + root.extra;
+        height: root.rows-height + (Clips.first-row < root.recent ? root.gap : 0px);
         y: parent.height - self.height;
         accessible-role: list;
         accessible-label: @tr("Clips");
@@ -362,6 +377,8 @@ component History inherits Rectangle {
             property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
             property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == Clips.rows.length - 1) ? (self.top + entry.y + entry.height < clips.height + 1px ? index : index - 1) : -1;
             width: clips.width;
+            // The first kept clip in model order is last in its visual section.
+            padding-bottom: entry.section-gap;
             padding-left: 8px * Theme.scale;
             padding-right: 8px * Theme.scale;
             init => {
@@ -376,6 +393,7 @@ component History inherits Rectangle {
 
             entry := Entry {
                 data: row.item;
+                section-gap: row.position > 0 && row.item.starts-section && row.item.pinned ? root.gap : 0px;
                 index: row.position;
                 height: self.selected ? Still.open : Still.step;
                 selected: row.position == Clips.selected;
