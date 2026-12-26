@@ -660,8 +660,22 @@ impl Store {
         // After a crash the history can have only its other name.
         let _alone = clean_up(path)?;
         let copy = lock::readable_copy(path)?;
-        let kept = set_aside(path, "kept")?;
-        take_along(copy, &kept)?;
+        let kept = free_name(path, "kept");
+        let along = with_ending(&kept, ".readable");
+        lock::step(16);
+        // Before the history: after a crash in between, that is still in its place. The other way
+        // round the copy would take the place, and be opened without a word.
+        if let Some(copy) = &copy {
+            std::fs::rename(copy, &along)?;
+        }
+        lock::step(17);
+        let moved = move_aside(path, &kept);
+        if moved.is_err()
+            && let Some(copy) = copy
+        {
+            let _ = std::fs::rename(along, copy);
+        }
+        moved?;
         Ok(kept)
     }
 
@@ -1959,14 +1973,20 @@ fn free_space(path: &Path) {
 
 pub(crate) fn set_aside(path: &Path, why: &str) -> std::io::Result<PathBuf> {
     let kept = free_name(path, why);
-    if move_history(path, &kept, &ENDINGS)? == 0 {
-        return Err(ErrorKind::NotFound.into());
-    }
+    move_aside(path, &kept)?;
     Ok(kept)
 }
 
-// The next opening would take the copy for the history, or delete it beside the new
-// one. After a crash before this, it becomes the history, so nothing is lost.
+fn move_aside(path: &Path, kept: &Path) -> std::io::Result<()> {
+    match move_history(path, kept, &ENDINGS)? {
+        0 => Err(ErrorKind::NotFound.into()),
+        _ => Ok(()),
+    }
+}
+
+// The opening that follows would delete the copy beside the new history. After a crash
+// before this it becomes the history, and as the key file is still there, the next
+// start asks: `NotEncrypted`.
 fn take_along(copy: Option<PathBuf>, kept: &Path) -> std::io::Result<()> {
     lock::step(15);
     copy.map_or(Ok(()), |copy| {
@@ -2134,7 +2154,8 @@ pub(crate) fn free_name(path: &Path, why: &str) -> PathBuf {
     let mut ms = now_ms();
     loop {
         let name = with_ending(path, &format!(".{why}-{ms}"));
-        if ENDINGS.iter().all(|e| !with_ending(&name, e).exists()) {
+        let mut endings = ENDINGS.iter().chain(&[".readable"]);
+        if endings.all(|e| !with_ending(&name, e).exists()) {
             return name;
         }
         ms += 1;
@@ -2644,27 +2665,67 @@ mod tests {
                     false => drop(Store::set_aside(&path).unwrap()),
                     true => drop(Store::start_anew(&path, &key).unwrap()),
                 });
-                assert!(steps.iter().any(|(step, _)| *step == 15));
+                let between = if anew { 15 } else { 17 };
+                assert!(steps.iter().any(|(step, _)| *step == between));
                 for (step, files) in steps {
                     let dir = tempfile::tempdir().unwrap();
                     let path = lay_out(&files, dir.path());
-                    let said = Store::open(&path).map(|opened| previews(&opened.store).len());
-                    if step == 15 && !anew {
-                        assert_eq!(said.unwrap(), CLIPS);
+                    let said = Store::open(&path).err();
+                    if anew {
+                        assert!(said.is_some(), "{ending} {step}");
                     } else {
-                        assert!(said.is_err(), "{ending} {anew} {step}");
+                        // It is still in its place, and nothing readable has taken that.
+                        assert!(
+                            matches!(said, Some(Error::NeedsPassword { .. })),
+                            "{ending} {step}"
+                        );
+                        assert!(lock::is_encrypted(&path).unwrap(), "{ending} {step}");
                     }
                     let left: Vec<_> = files_in(dir.path()).into_values().collect();
-                    assert!(
-                        left.contains(&readable) || step == 15 && !anew,
-                        "{ending} {anew} {step}"
-                    );
+                    assert!(left.contains(&readable), "{ending} {anew} {step}");
                     let is_encrypted = |file: &Vec<u8>| {
                         file.len() >= 4096 && file[..16] != *PLAIN_START && file[..16] != [0; 16]
                     };
                     assert!(left.iter().any(is_encrypted), "{ending} {anew} {step}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_set_aside_with_its_readable_copy_stays_as_it_is() {
+        for fails_at in [16, 17] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = lay_out(&after_a_crash(true), dir.path());
+            drop(open_any(&path));
+            fs::remove_file(with_ending(&path, ".key")).unwrap();
+            let copy = with_ending(&path, ".new");
+            Connection::open(&copy)
+                .unwrap()
+                .execute_batch("CREATE TABLE t (x); PRAGMA user_version = 1")
+                .unwrap();
+            let before = files_in(dir.path());
+            let (folder, new) = (dir.path().to_owned(), copy.clone());
+            lock::MEANWHILE.set(Box::new(move |step| {
+                if step == 16 && fails_at == 16 {
+                    // Then there is nothing to rename.
+                    fs::remove_file(&new).unwrap();
+                }
+                if step == 17 && fails_at == 17 {
+                    // The history cannot get the name of a folder.
+                    let mut files = fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path());
+                    let along = files.find(|f| f.extension().is_some_and(|e| e == "readable"));
+                    fs::create_dir_all(along.unwrap().with_extension("").join("x")).unwrap();
+                }
+            }));
+            let said = Store::set_aside(&path);
+            lock::MEANWHILE.set(Box::new(|_| {}));
+            assert!(said.is_err());
+            let after = files_in(dir.path());
+            assert!(after.get("clips.db") == before.get("clips.db"));
+            assert_eq!(copy.exists(), fails_at == 17);
+            let readable = after.keys().any(|name| name.ends_with(".readable"));
+            assert!(!readable, "{:?}", after.keys());
         }
     }
 
