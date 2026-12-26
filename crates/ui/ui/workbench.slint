@@ -486,7 +486,9 @@ export component WorkbenchPage inherits Rectangle {
     }
     init => {
         root.align-search();
+        Clips.places-beside = root.wide;
     }
+    changed wide => { Clips.places-beside = root.wide; }
 
     property <length> unit: Workbench.pitch;
     property <length> head: Clips.search-height;

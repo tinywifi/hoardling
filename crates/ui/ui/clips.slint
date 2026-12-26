@@ -176,6 +176,14 @@ export global Clips {
     in-out property <bool> preview-beside;
     // It takes the place of the rows.
     out property <bool> large: root.previewing && !root.preview-beside && root.rows.length > 0;
+    // Workbench has the places beside the rows while it is wide.
+    in-out property <bool> places-beside;
+    // Something stands over the rows, so their digits are out of sight.
+    out property <bool> covered: root.large
+        || (root.keys-go-to == KeysGoTo.places && (Theme.look == LookName.sheet || Theme.look == LookName.menu
+            || (Theme.look == LookName.workbench && !root.places-beside)))
+        || (root.keys-go-to == KeysGoTo.actions && (Theme.look == LookName.menu || Theme.look == LookName.still
+            || Theme.look == LookName.inset));
     in-out property <bool> pointer-down;
     // Rows keep their places while a hand is on them. The app holds new rows and sentences back.
     out property <bool> held: root.control-held || root.pointer-down;

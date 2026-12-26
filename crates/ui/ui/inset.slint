@@ -215,6 +215,8 @@ export component InsetEntry inherits Rectangle {
 
 component History inherits Rectangle {
     out property <length> selection-bottom;
+    in property <length> over;
+    in property <length> under;
     property <length> pad: 6px * Theme.scale;
     property <length> slots: max(0, floor(root.height / Theme.row)) * Theme.row;
 
@@ -225,6 +227,8 @@ component History inherits Rectangle {
         width: parent.width - 2 * root.pad;
         extra: Clips.selected >= 0 && Clips.selected < Clips.rows.length && Clips.rows[Clips.selected].kind == PreviewKind.image ? 3 * Theme.row : 0px;
         overlap: 0;
+        over: root.over;
+        under: max(0px, root.under - (root.height - self.height));
 
         for clip[index] in Clips.rows: slot := Slot {
             place: index;
@@ -416,7 +420,12 @@ export component InsetBody inherits Rectangle {
         visible: !root.full && !root.actions;
         y: root.pad + (root.places ? Theme.row : 0px);
         height: root.places ? min(3, Clips.rows.length) * Theme.row : parent.height - 2 * root.pad;
+        over: Clips.notice.is-empty || !root.above ? 0px : max(0px, root.pad + root.covers - self.y);
+        under: Clips.notice.is-empty || root.above ? 0px : max(0px, self.y + self.height - (root.height - root.pad - root.covers));
     }
+    // The height of the notice, which lies over the rows, and whether it is at their upper end.
+    property <length> covers;
+    property <bool> above: !root.full && history.selection-bottom > root.height - 2 * root.pad - root.covers;
     if root.places: Rectangle {
         y: history.y + history.height + root.pad;
         height: parent.height - self.y;
@@ -561,7 +570,9 @@ export component InsetBody inherits Rectangle {
     if !Clips.notice.is-empty: notice := Rectangle {
         property <length> edge: 16px * Theme.scale;
         height: min(parent.height - 2 * root.pad, max(2, ceil(message.preferred-height / Theme.row) + 1) * Theme.row);
-        y: !root.full && history.selection-bottom > parent.height - 2 * root.pad - self.height ? root.pad : parent.height - root.pad - self.height;
+        y: root.above ? root.pad : parent.height - root.pad - self.height;
+        init => { root.covers = self.height; }
+        changed height => { root.covers = self.height; }
         background: Theme.list;
         TouchArea {
             changed has-hover => { Clips.notice-pointed = self.has-hover; }

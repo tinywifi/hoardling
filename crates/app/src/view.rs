@@ -2077,6 +2077,9 @@ impl View {
         let is_escape = text == SharedString::from(Key::Escape).as_str();
         let pressed = self.pressed.take();
         let on_clips = self.window().filter(|_| self.page().is_none());
+        // Before the key leads back to the rows.
+        let is_covered = |window: &MainWindow| window.global::<Clips>().get_covered();
+        let covered = on_clips.as_ref().is_some_and(is_covered);
         if on_clips.is_some_and(|window| hands::take(&window, text, held, repeated)) {
             return true;
         }
@@ -2093,6 +2096,10 @@ impl View {
         let Some(id) = command else {
             return self.type_in_search(text, held);
         };
+        // Nobody has seen which clip that is.
+        if covered && id.starts_with("paste-row:") {
+            return true;
+        }
         repeated && !MOVES.contains(&id.as_str())
             || self.run(&id, repeated)
             || self.type_in_search(text, held)
