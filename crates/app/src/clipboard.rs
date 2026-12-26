@@ -4,7 +4,7 @@ use hoardling_core::{Format, Source, Wanted};
 use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target};
 use std::cell::RefCell;
 use std::mem;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -68,6 +68,8 @@ struct Shared {
     /// The number of the last copy that is done with. Two reads can find the same one, and only the
     /// first of them counts.
     handled: Mutex<i64>,
+    /// The number of the last copy that a rule or a pause has left out.
+    left_out: AtomicI64,
 }
 
 impl Requests {
@@ -99,7 +101,9 @@ impl Requests {
         // Only the UI thread changes it.
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
         if pauses % 2 == 1 {
-            *handled = number;
+            if mem::replace(&mut *handled, number) != number {
+                self.shared.left_out.store(number, Ordering::SeqCst);
+            }
             self.shared.pauses.store(pauses + 1, Ordering::SeqCst);
         }
     }
@@ -149,6 +153,7 @@ pub fn spawn(
         openings: AtomicU64::default(),
         recording: Mutex::new(recording),
         handled: Mutex::default(),
+        left_out: AtomicI64::default(),
     });
     let turn = Turn {
         clipboard,
@@ -214,7 +219,7 @@ impl<F: Fn(Done)> Turn<F> {
 
     /// `pauses` is `Shared::pauses` when the read was asked for.
     fn read(&mut self, pauses: u64, main_waits: bool) {
-        if self.is_only_delivered() {
+        if self.stays_left_out() || self.is_only_delivered() {
             return;
         }
         let paused_since = || self.shared.pauses.load(Ordering::SeqCst) != pauses;
@@ -270,6 +275,7 @@ impl<F: Fn(Done)> Turn<F> {
             Ok(None) => {
                 self.looked_at = number;
                 if let Some(why) = refused.take() {
+                    self.shared.left_out.store(number, Ordering::SeqCst);
                     (self.done)(Done::LeftOut(why));
                 }
             }
@@ -279,6 +285,14 @@ impl<F: Fn(Done)> Turn<F> {
                 (self.done)(Done::NotRead(e));
             }
         }
+    }
+
+    /// Whether what a rule or a pause has left out last is still there. In doubt it is, for whoever
+    /// wants to keep something out is hurt more by a copy too many than by one too few.
+    fn stays_left_out(&self) -> bool {
+        let same = self.clipboard.same_since()..=self.clipboard.number();
+        let is_there = |number: i64| number != 0 && same.contains(&number);
+        is_there(self.shared.left_out.load(Ordering::SeqCst)) && !is_there(self.incomplete)
     }
 
     /// Whether the last change only was the delivery of a copy that is done with. Many programs on
@@ -639,6 +653,47 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_was_left_out_stays_out() {
+        let desk = desk();
+        let deliver = || {
+            let reads = desk.fake.reads();
+            // At once, or when the program ends, and then with nothing left to deliver.
+            for deliver in [Fake::deliver, Fake::deliver_again, Fake::deliver_again] {
+                deliver(&desk.fake);
+                assert_eq!(desk.read(), None);
+            }
+            assert_eq!(desk.fake.reads(), reads);
+            assert!(desk.done.try_recv().is_err(), "it was told again");
+        };
+        copy(&desk.fake, "secret", "Vault");
+        assert_eq!(desk.read(), None);
+        assert!(matches!(desk.next(), Done::LeftOut(_)));
+        deliver();
+        desk.requests.pause();
+        copy(&desk.fake, "secret", "Mail");
+        desk.requests.resume(desk.fake.number(), recording());
+        deliver();
+        // The system layer does not take a mark as private for the same copy, so it is heard. And
+        // the number is 0 when the system does not tell it. Then it starts over here.
+        for number in [desk.fake.number() + 1, 0] {
+            let reads = desk.fake.reads();
+            desk.fake.set_clipboard_number(number);
+            desk.read();
+            assert_eq!(desk.fake.reads(), reads + 1);
+        }
+
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        desk.fake.deliver_again();
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        // Nothing new was copied during this pause.
+        desk.requests.pause();
+        desk.requests.resume(desk.fake.number(), recording());
+        desk.fake.deliver_again();
+        assert_eq!(desk.read().as_deref(), Some("one"));
+    }
+
+    #[test]
     fn a_delivery_before_the_first_read_is_saved_once() {
         let desk = desk();
         copy(&desk.fake, "one", "Mail");
@@ -654,13 +709,19 @@ mod tests {
     #[test]
     fn a_delivery_is_the_second_chance_for_a_copy_that_could_not_be_read() {
         let desk = desk();
-        desk.fake.refuse("read");
-        copy(&desk.fake, "one", "Mail");
-        assert_eq!(desk.read(), None);
-        assert!(matches!(desk.next(), Done::NotRead(_)));
-        desk.fake.refuse_nothing();
-        desk.fake.deliver();
-        assert_eq!(desk.read().as_deref(), Some("one"));
+        for has_pause in [false, true] {
+            desk.fake.refuse("read");
+            copy(&desk.fake, "one", "Mail");
+            assert_eq!(desk.read(), None);
+            assert!(matches!(desk.next(), Done::NotRead(_)));
+            desk.fake.refuse_nothing();
+            if has_pause {
+                desk.requests.pause();
+                desk.requests.resume(desk.fake.number(), recording());
+            }
+            desk.fake.deliver();
+            assert_eq!(desk.read().as_deref(), Some("one"));
+        }
 
         let html = |name: &str| Format {
             name: name.into(),

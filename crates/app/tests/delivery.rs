@@ -131,7 +131,7 @@ fn a_delivery_brings_no_copy_and_a_copy_is_never_lost_for_one() {
     let desk = Desk::new();
     let mut wrong = Vec::new();
     // Goes on after a mistake, so that one run shows them all.
-    let mut check = |case: &str, allowed: &[&[&str]]| {
+    let mut check = |case: &str, expected: &[&str]| {
         let saved = desk.saved();
         let clipboard = desk.platform.clipboard();
         let line = format!(
@@ -141,7 +141,7 @@ fn a_delivery_brings_no_copy_and_a_copy_is_never_lost_for_one() {
             clipboard.may_be_unfinished()
         );
         eprintln!("delivery, {line}");
-        if !allowed.iter().any(|allowed| saved == *allowed) {
+        if saved != expected {
             wrong.push(line);
         }
     };
@@ -151,33 +151,33 @@ fn a_delivery_brings_no_copy_and_a_copy_is_never_lost_for_one() {
         ("all kinds", ole::all_kinds("one", false)),
     ] {
         let mut program = desk.start(&[&copy, ole::DELIVER]);
-        check(&format!("{kinds}, promised"), &[&["one"]]);
+        check(&format!("{kinds}, promised"), &["one"]);
         desk.go_on(&mut program);
-        check(&format!("{kinds}, delivered"), &[&[]]);
+        check(&format!("{kinds}, delivered"), &[]);
         desk.end(program);
-        check(&format!("{kinds}, ended"), &[&[]]);
+        check(&format!("{kinds}, ended"), &[]);
     }
 
     // It has delivered only what we asked for, and that stays there.
     let program = desk.start(&[&ole::text("not delivered", false)]);
-    check("not delivered", &[&["not delivered"]]);
+    check("not delivered", &["not delivered"]);
     desk.end(program);
-    check("not delivered, ended", &[&[]]);
+    check("not delivered, ended", &[]);
 
     for (first, second) in [(false, false), (false, true), (true, false), (true, true)] {
         let case = format!("at once {first}, then {second}");
         let (one, two) = (ole::text("first", first), ole::text("second", second));
         let mut program = desk.start(&[&one, &two, ole::DELIVER]);
-        check(&format!("{case}, first"), &[&["first"]]);
+        check(&format!("{case}, first"), &["first"]);
         desk.go_on(&mut program);
-        check(&format!("{case}, second"), &[&["second"]]);
+        check(&format!("{case}, second"), &["second"]);
         desk.go_on(&mut program);
-        // shortcut: a program that delivers once more with nothing left to deliver looks like one
-        // that changes its copy, so the same is saved again. That is better than to lose a change.
-        let again: &[&[&str]] = if second { &[&[], &["second"]] } else { &[&[]] };
+        // With nothing left to deliver it can as well have changed its copy, so that is saved again
+        // rather than lost.
+        let again: &[&str] = if second { &["second"] } else { &[] };
         check(&format!("{case}, delivered"), again);
         desk.end(program);
-        check(&format!("{case}, ended"), &[&[]]);
+        check(&format!("{case}, ended"), &[]);
     }
 
     // The next copy after a pause counts, but not what was copied during it.
@@ -190,17 +190,12 @@ fn a_delivery_brings_no_copy_and_a_copy_is_never_lost_for_one() {
             let step = if delivers { ole::DELIVER } else { &next };
             let mut program = desk.start(&[&secret, step]);
             desk.resume();
-            check(&format!("{case}, resumed"), &[&[]]);
+            check(&format!("{case}, resumed"), &[]);
             desk.go_on(&mut program);
-            let expected: &[&[&str]] = match (delivers, at_once) {
-                (false, _) => &[&["after the pause"]],
-                (true, false) => &[&[]],
-                // The same shortcut.
-                (true, true) => &[&[], &["secret"]],
-            };
+            let expected: &[&str] = if delivers { &[] } else { &["after the pause"] };
             check(&format!("{case}, went on"), expected);
             desk.end(program);
-            check(&format!("{case}, ended"), &[&[]]);
+            check(&format!("{case}, ended"), &[]);
         }
     }
 
@@ -209,16 +204,11 @@ fn a_delivery_brings_no_copy_and_a_copy_is_never_lost_for_one() {
     for at_once in [false, true] {
         let case = format!("left out, at once {at_once}");
         let mut program = desk.start(&[&ole::text("secret", at_once), ole::DELIVER]);
-        check(&format!("{case}, copied"), &[&["(left out)"]]);
+        check(&format!("{case}, copied"), &["(left out)"]);
         desk.go_on(&mut program);
-        let again: &[&[&str]] = if at_once {
-            &[&[], &["(left out)"]]
-        } else {
-            &[&[]]
-        };
-        check(&format!("{case}, delivered"), again);
+        check(&format!("{case}, delivered"), &[]);
         desk.end(program);
-        check(&format!("{case}, ended"), &[&[]]);
+        check(&format!("{case}, ended"), &[]);
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
