@@ -78,6 +78,8 @@ component Entry inherits Rectangle {
         height: parent.height - 2px;
         border-radius: Theme.radius;
         background: root.marked ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+        border-width: root.marked ? Theme.accent-border : 0px;
+        border-color: Theme.outline-ink;
     }
 
     // Screen readers get one name for the whole row, so its parts stay out of the tree.

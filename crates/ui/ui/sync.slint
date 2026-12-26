@@ -288,6 +288,8 @@ component Computers inherits Described {
                     width: parent.width + root.hang;
                     border-radius: Theme.radius;
                     background: line.chosen ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+                    border-width: line.chosen ? Theme.accent-border : 0px;
+                    border-color: Theme.outline-ink;
 
                     touch := TouchArea {
                         clicked => {
@@ -814,7 +816,7 @@ component Offering inherits Page {
                 width: 6px;
                 height: 6px;
                 border-radius: 3px;
-                background: Theme.accent;
+                background: Theme.outline ? Theme.focus : Theme.accent;
             }
         }
 

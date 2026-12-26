@@ -30,7 +30,7 @@ component Action inherits FocusScope {
     Rectangle {
         background: root.fill;
         border-radius: 8px;
-        border-width: root.primary && Theme.outline ? 1px : 0px;
+        border-width: root.primary ? Theme.accent-border : 0px;
         border-color: Theme.outline-ink;
     }
     if self.has-focus: Rectangle {
@@ -40,7 +40,8 @@ component Action inherits FocusScope {
     if toggle: Rectangle {
         x: 0; width: 38px; height: 21px; border-radius: 11px;
         background: Start.login ? Theme.accent : transparent;
-        border-width: 1.5px; border-color: root.track;
+        border-width: Start.login && Theme.outline ? 2px : 1.5px;
+        border-color: Start.login && Theme.outline ? Theme.outline-ink : root.track;
         Rectangle {
             x: Start.login ? 21px : 4px; width: 13px; height: 13px; border-radius: 7px;
             background: Start.login ? Theme.on-accent : root.track;
@@ -75,16 +76,17 @@ component Cap inherits Rectangle {
     accessible-label: name;
     accessible-action-default => { root.edit(); }
     border-radius: 16px;
-    background: Theme.hc ? Theme.text : last ? #314d66 : #97acbf;
+    property <bool> themed: Theme.hc || Theme.dyed || Theme.file.active;
+    background: themed ? (last ? Theme.focus : Theme.control-line) : last ? #314d66 : #97acbf;
     Rectangle {
         y: root.down ? 7px : 0px; height: parent.height - 10px; border-radius: 16px;
-        background: Theme.hc ? (root.last ? Theme.accent : Theme.sheet) : root.last ? #547590 : white;
-        border-color: Theme.hc ? Theme.text : root.last ? #314d66 : #7690a6; border-width: 2px;
+        background: root.themed ? (root.last ? Theme.accent : Theme.sheet) : root.last ? #547590 : white;
+        border-color: root.themed ? (root.last ? Theme.outline-ink : Theme.control-line) : root.last ? #314d66 : #7690a6; border-width: 2px;
         if root.last && !Theme.hc && root.name.character-count == 1: Rectangle {
             clip: true; border-radius: 16px;
             for pos in [{a:12,b:13},{a:83,b:24},{a:14,b:67},{a:69,b:71}]: Rectangle {
                 x: pos.a * parent.width / 104; y: pos.b * parent.height / 90;
-                width: 14px; height: 14px; border-radius: 7px; background: #efdfc5;
+                width: 14px; height: 14px; border-radius: 7px; background: root.themed ? Theme.on-accent : #efdfc5;
             }
         }
         Label {
@@ -93,7 +95,7 @@ component Cap inherits Rectangle {
             font-size: (root.last ? (root.name.character-count > 3 ? 18 : 42)
                 : root.name.character-count > 5 ? 26 : 34) * root.unit;
             font-weight: 600;
-            color: Theme.hc ? (root.last ? Theme.on-accent : Theme.text) : root.last ? white : #314d66;
+            color: root.themed ? (root.last ? Theme.on-accent : Theme.text) : root.last ? white : #314d66;
             horizontal-alignment: center;
         }
     }
@@ -108,7 +110,7 @@ component Shortcut inherits Rectangle {
     property <length> u: 1px * Theme.scale;
     property <length> gap: max(4px, min(38px, (self.height - 65px - heading.height - prompt.height
         - caps.height - hint.height - use.height - tray.height - 64px) / 4));
-    property <color> fine: Theme.hc || Start.dark ? Theme.focus : #345573;
+    property <color> fine: Theme.focus;
     property <color> dim: Theme.hc || Start.dark ? Theme.quiet : #415872;
     background: Theme.hc || Start.dark ? Theme.sheet : #f2f6fa;
 
@@ -160,8 +162,8 @@ component Shortcut inherits Rectangle {
         width: max((root.retry ? 224 : 198) * root.u, self.natural + 12px);
         primary: true;
         title: root.retry ? @tr("Use {}", Start.suggestion) : Start.takeover || Start.free ? @tr("Continue") : @tr("Use shortcut");
-        fill: Theme.hc || Start.dark ? Theme.accent : root.fine;
-        ink: Theme.hc || Start.dark ? Theme.on-accent : white;
+        fill: Theme.accent;
+        ink: Theme.on-accent;
         ring: root.fine;
         invoke => { Start.use-shortcut(root.retry); }
     }

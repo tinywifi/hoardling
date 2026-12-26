@@ -594,6 +594,8 @@ export component Clip inherits Rectangle {
         height: parent.height - 2px;
         border-radius: Theme.radius;
         background: root.selected ? Theme.accent : touch.has-hover && !root.data.marked ? Theme.hover : transparent;
+        border-width: root.selected ? Theme.accent-border : 0px;
+        border-color: Theme.outline-ink;
     }
 
     // Screen readers get one name for the whole row, so its parts stay out of the tree.
