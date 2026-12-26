@@ -1786,7 +1786,10 @@ impl View {
     pub fn tell(&self, cause: Cause, text: &str) {
         let _ = self.notices.put(notice_view::notice(cause, text));
         // The person has just asked for it.
-        if matches!(cause, Cause::Done | Cause::NotDone | Cause::Reading) {
+        if matches!(
+            cause,
+            Cause::Done | Cause::NotDone | Cause::Reading | Cause::CommandRefused
+        ) {
             self.notices.bring(cause);
         }
         self.draw_notice();
