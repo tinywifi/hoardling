@@ -90,7 +90,6 @@ struct State {
     refused: Option<&'static str>,
     hotkeys: BTreeMap<u32, String>,
     chosen: Option<PathBuf>,
-    win_v_waits: bool,
     calls: Vec<&'static str>,
     /// The answer to the question for administrator rights, if this account can have them.
     accepts: Option<bool>,
@@ -266,11 +265,6 @@ impl Fake {
     /// Makes every call work again.
     pub fn refuse_nothing(&self) {
         self.state().refused = None;
-    }
-
-    /// Windows keeps Win+V until the next sign-in.
-    pub fn hold_win_v(&self) {
-        self.state().win_v_waits = true;
     }
 
     /// Makes the person pick this file, or none.
