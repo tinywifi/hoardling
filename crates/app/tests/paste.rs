@@ -4,14 +4,14 @@ mod desk;
 
 use desk::*;
 use hoardling::commands::Here;
-use hoardling::settings::Settings;
+use hoardling::settings::{ClickDoes, DoubleClickDoes, EnterDoes, Settings};
 use hoardling::{Frame, Screen};
 use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::{Blocked, Event, Platform};
-use i_slint_backend_testing::mock_elapsed_time;
-use slint::Global;
-use slint::platform::Key;
+use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, Global};
 use std::time::Duration;
 
 const PASTE: &str = if cfg!(target_os = "macos") {
@@ -98,6 +98,25 @@ impl App {
         });
     }
 
+    /// With the pointer, in the middle of the row.
+    fn click(&self, row: usize) {
+        let window = self.window();
+        let rows = ElementHandle::find_by_element_type_name(&window, "Clip");
+        let row = rows.into_iter().nth(row).expect("a row");
+        let (at, size) = (row.absolute_position(), row.size());
+        let position =
+            slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            window.window().dispatch_event(event);
+        }
+        settle();
+    }
+
     /// A question has taken the place of the clips.
     fn asks(&self, hint: &str) {
         self.until(hint, |app| {
@@ -112,6 +131,105 @@ impl App {
         self.view.on_event(HOTKEY);
         self.until("the rows", |app| app.lines().len() == lines);
         pause();
+    }
+}
+
+#[test]
+fn enter_does_what_the_setting_says() {
+    for does in [
+        EnterDoes::Paste,
+        EnterDoes::PastePlain,
+        EnterDoes::PasteEnter,
+        EnterDoes::CopyOnly,
+    ] {
+        let app = open(with(|s| s.enter_does = does), &["one", "two"]);
+        app.press(Key::DownArrow);
+        app.press(Key::Return);
+        assert!(!app.view.is_open(), "{does:?}");
+        app.until("the clip", |app| !app.fake.written().is_empty());
+        app.wait();
+        let formats = if does == EnterDoes::PastePlain { 1 } else { 2 };
+        assert_eq!(app.fake.written().len(), formats, "{does:?}");
+        assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+        let sent: Vec<_> = app.fake.sent().into_iter().map(|sent| sent.keys).collect();
+        let expected = match does {
+            EnterDoes::CopyOnly => vec![],
+            EnterDoes::PasteEnter => vec![keys(PASTE), keys("Enter")],
+            _ => vec![keys(PASTE)],
+        };
+        assert_eq!(sent, expected, "{does:?}");
+    }
+}
+
+#[test]
+fn the_key_for_plain_text_and_the_number_of_a_row_paste_whatever_enter_does() {
+    let settings = with(|s| s.enter_does = EnterDoes::CopyOnly);
+    let app = open(settings, &["one", "two"]);
+    app.hold(Key::Shift);
+    app.press(Key::Return);
+    app.pastes(&["two"]);
+    assert_eq!(app.fake.written().len(), 1);
+    app.open_again(2);
+    app.hold(if cfg!(target_os = "macos") {
+        Key::Meta
+    } else {
+        Key::Control
+    });
+    app.press('2');
+    app.pastes(&["two", "one"]);
+}
+
+#[test]
+fn a_click_does_what_the_setting_says_and_an_arrow_key_only_moves() {
+    for does in [ClickDoes::Select, ClickDoes::CopyOnly, ClickDoes::Paste] {
+        let app = open(with(|s| s.click_does = does), &["one", "two", "three"]);
+        app.press(Key::DownArrow);
+        app.press(Key::DownArrow);
+        app.pastes_nothing();
+        app.click(1);
+        match does {
+            ClickDoes::Select => app.pastes_nothing(),
+            ClickDoes::CopyOnly => {
+                app.says("Copied.");
+                assert_eq!(app.fake.written()[0], format("text/plain", "two"));
+                assert!(app.fake.sent().is_empty());
+            }
+            ClickDoes::Paste => {
+                assert!(!app.view.is_open());
+                app.pastes(&["two"]);
+                continue;
+            }
+        }
+        // The next click has to find every clip in its place.
+        app.wait();
+        assert!(app.view.is_open());
+        assert_eq!(app.lines(), ["three", "two", "one"]);
+    }
+}
+
+#[test]
+fn a_double_click_does_what_the_setting_says_with_the_clip_that_was_clicked() {
+    for (click, twice) in [
+        (ClickDoes::Select, DoubleClickDoes::Paste),
+        (ClickDoes::CopyOnly, DoubleClickDoes::Paste),
+        (ClickDoes::Select, DoubleClickDoes::CopyOnly),
+    ] {
+        let settings = with(|s| {
+            s.click_does = click;
+            s.double_click_does = twice;
+        });
+        let app = open(settings, &["one", "two", "three"]);
+        app.click(1);
+        app.click(1);
+        assert!(!app.view.is_open());
+        if twice == DoubleClickDoes::Paste {
+            app.pastes(&["two"]);
+        } else {
+            app.until("the clip", |app| !app.fake.written().is_empty());
+            app.wait();
+            assert!(app.fake.sent().is_empty());
+        }
+        assert_eq!(app.fake.written()[0], format("text/plain", "two"));
     }
 }
 

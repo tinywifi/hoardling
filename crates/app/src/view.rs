@@ -1,6 +1,6 @@
 use crate::cli::Command;
 use crate::clipboard::{self, Chosen, Done, Order, Requests, is_late};
-use crate::commands::paste::Pastes;
+use crate::commands::paste::{Pastes, copy_and_stay};
 use crate::commands::{self, Here};
 use crate::cues;
 use crate::direction::is_rtl;
@@ -16,7 +16,7 @@ use crate::preview::{Content, Preview};
 use crate::recording::Recording;
 use crate::screens::commands::Choice;
 use crate::screens::{self, Head, News, Page};
-use crate::settings::{self, Loaded, Settings};
+use crate::settings::{self, ClickDoes, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
 use crate::worker::{self, Job, Reply, now_ms};
@@ -248,6 +248,9 @@ pub struct View {
     pressed: RefCell<Option<Pressed>>,
     /// The person has clicked a row since the search began, so the keys are for the rows they see.
     clicked: Cell<bool>,
+    /// The command that the window itself is doing. It reports a move by key like a click, and Enter
+    /// and the number of a row like a double click.
+    in_window: RefCell<String>,
     pub(crate) pastes: Pastes,
     saying: Timer,
     /// What to say when the window opens.
@@ -356,6 +359,7 @@ impl View {
             waiting: RefCell::default(),
             pressed: RefCell::default(),
             clicked: Cell::default(),
+            in_window: RefCell::default(),
             pastes: Pastes::default(),
             saying: Timer::default(),
             notice: RefCell::default(),
@@ -700,7 +704,7 @@ impl View {
         let view = with.clone();
         window.on_search(move |_| view(&|view| view.on_search()));
         let view = with.clone();
-        window.on_moved(move |_, _| view(&|view| view.on_moved()));
+        window.on_moved(move |index, held| view(&|view| view.on_moved(index, &held)));
         let view = with.clone();
         window.on_preview_resized(move || view(&|view| view.on_resized()));
         let view = with.clone();
@@ -732,7 +736,7 @@ impl View {
         self.size.set(Some(window.window().size()));
         let _ = window.hide();
         // Also makes the list follow the selection again, if the person has scrolled it.
-        window.invoke_run("first".into());
+        self.run_in_window(&window, "first");
         window.set_rows(ModelRc::default());
         window.set_preview(PreviewData::default());
         window.set_keys(ModelRc::default());
@@ -1416,16 +1420,32 @@ impl View {
         if (pastes || row) && !clicked && self.search.get() != Search::Done {
             return true;
         }
-        let known = window.invoke_run(id.into());
+        let known = self.run_in_window(window, id);
         // The window reports a move by key like a click.
         self.clicked.set(clicked);
         known
     }
 
-    fn on_moved(&self) {
+    fn run_in_window(&self, window: &MainWindow, id: &str) -> bool {
+        self.in_window.replace(id.into());
+        let known = window.invoke_run(id.into());
+        self.in_window.take();
+        known
+    }
+
+    fn on_moved(self: &Rc<Self>, index: i32, held: &KeyboardModifiers) {
         self.clicked.set(true);
         self.saying.stop();
         self.preview();
+        let is_click = self.in_window.borrow().is_empty() && *held == KeyboardModifiers::default();
+        let does = self.loaded.borrow().settings.click_does;
+        match does {
+            ClickDoes::CopyOnly if is_click => copy_and_stay(self, &self.row_at(index)),
+            ClickDoes::Paste if is_click => {
+                self.run_on("paste", &self.row_at(index));
+            }
+            _ => {}
+        }
     }
 
     /// What the footer shows depends on something in the open screen that has changed.
@@ -1541,7 +1561,7 @@ impl View {
         self.show_keys(&window);
         self.preview();
         for id in self.waiting.take() {
-            window.invoke_run(id);
+            self.run_in_window(&window, &id);
         }
     }
 
@@ -1629,8 +1649,17 @@ impl View {
     }
 
     fn on_chosen(self: &Rc<Self>, index: i32, plain: bool) {
-        let command = if plain { "paste-plain" } else { "paste" };
-        self.run_on(command, &self.row_at(index));
+        let (enter_does, double_click_does) = {
+            let settings = &self.loaded.borrow().settings;
+            (settings.enter_does, settings.double_click_does)
+        };
+        let command = self.in_window.borrow().clone();
+        match command.as_str() {
+            _ if plain => self.run_on("paste-plain", &self.marked()),
+            "paste" => self.run_on(enter_does.name(), &self.marked()),
+            "" => self.run_on(double_click_does.name(), &self.row_at(index)),
+            _ => self.run_on("paste", &self.row_at(index)),
+        };
     }
 
     fn on_removed(&self, index: i32) {

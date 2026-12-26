@@ -172,6 +172,15 @@ fn order(view: &View, clips: Vec<ClipId>, what: What) -> Order {
     }
 }
 
+/// `copy-only` for a click. The window stays, because a second click may follow.
+pub(crate) fn copy_and_stay(view: &Rc<View>, here: &Here) {
+    if !here.clips.is_empty() {
+        begin(view, here, What::Copy, |view, order| {
+            view.hand_over(order, view.paste_target(), false);
+        });
+    }
+}
+
 /// Asks first what has to be asked, as long as the window is there, and then goes on with `then`.
 fn begin(view: &Rc<View>, here: &Here, what: What, then: fn(&Rc<View>, Order)) {
     let begun = view.pastes.begun.get() + 1;
