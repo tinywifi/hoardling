@@ -767,6 +767,26 @@ mod outside {
     }
 
     #[test]
+    fn a_clip_in_another_program_is_not_taken_for_one_of_another_history() {
+        let (_dir, pencil) = program("exec sleep 5");
+        let app = App::on_clips(&["one"], with_programs(Some(&pencil), None));
+        assert!(app.run("edit-outside", &["one"]));
+        app.arrived(Screen::Editor);
+        app.until("the program", App::is_outside);
+        app.press(Key::Escape);
+        app.arrived(Screen::Clips);
+        app.edit("one");
+        assert!(app.is_outside());
+        app.press(Key::Escape);
+        app.arrived(Screen::Clips);
+
+        app.open_a_history(&["other"]);
+        app.edit("other");
+        assert!(!app.is_outside());
+        assert_eq!(app.text(), "other");
+    }
+
+    #[test]
     fn what_another_program_saved_is_named_when_there_was_no_history_for_it() {
         let (_dir, pencil) = program("sleep 1; printf outside > \"$1\"");
         let app = App::on_clips(&["one"], with_programs(Some(&pencil), None));

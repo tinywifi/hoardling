@@ -92,15 +92,16 @@ fn edit(view: &Rc<View>, here: &Here, way: Way) {
     let Some(clip) = here.clips.first().map(|clip| clip.id) else {
         return;
     };
-    // It has a text that could not be saved, or the clip is open in another program.
+    // What it saves is not in the history yet, so that cannot be compared.
     let kept = view.find_page::<EditorPage>(|page| page.is_about(clip));
-    if let Some(page) = kept.filter(|page| !page.is_unsaved()) {
+    if let Some(page) = kept.filter(|page| page.is_saving()) {
         return page.open(view, way);
     }
     look_up(
         view,
         move |store| Found::read(store, clip),
         move |view, found| {
+            // It has a text that could not be saved, or the clip is open in another program.
             let kept =
                 view.find_page(|page: &EditorPage| page.is_about(clip) && page.holds(&found));
             let page = kept.unwrap_or_else(|| Rc::new(EditorPage::new(found, view.lang())));

@@ -220,6 +220,10 @@ impl EditorPage {
         self.unsaved.get()
     }
 
+    pub(crate) fn is_saving(&self) -> bool {
+        self.waits.get() > 0 && !self.is_unsaved()
+    }
+
     /// Whether it was made from what the history has. Another history can have another clip under the
     /// same number. Only for a page without a save under way, or this waits for the disk.
     pub(crate) fn holds(&self, found: &Found) -> bool {
