@@ -179,6 +179,19 @@ fn the_end_does_not_wait_for_the_window_to_rest() {
     app.until("the file", is_written);
 }
 
+/// The computer shuts down, or an installer closes the program.
+#[test]
+fn a_place_is_kept_if_the_session_ends_at_once() {
+    for end in [View::finish, View::make_way_at_once] {
+        let app = app(at(OpenAt::Last));
+        app.view.on_event(HOTKEY);
+        drag(&app, 50.0, 60.0, 900.0, 600.0);
+        end(&app.view);
+        let file = fs::read_to_string(app.dir.path().join(FILE));
+        assert_eq!(file.unwrap_or_default(), "50 60 900 600 main\n");
+    }
+}
+
 #[test]
 fn a_paste_that_fails_brings_the_window_back_to_where_it_was() {
     let app = app(at(OpenAt::Caret));
@@ -266,6 +279,24 @@ fn reset_puts_the_window_in_the_middle_and_forgets_its_place() {
     assert!(app.view.run("reset-place", false));
     app.view.on_event(HOTKEY);
     assert_eq!(place(&app), middle);
+}
+
+#[test]
+fn reset_leaves_the_menu_of_an_empty_history_as_low_as_it_was() {
+    let app = app(Settings {
+        look: Look::Menu,
+        ..at(OpenAt::Last)
+    });
+    app.view.on_event(HOTKEY);
+    app.until("the low menu", |app| size_of(&app.window()).1 < 460);
+    let low = size_of(&app.window());
+    assert!(app.view.run("reset-place", false));
+    assert_eq!(size_of(&app.window()).1, 460);
+    app.until("it to be low again", |app| size_of(&app.window()) == low);
+    drag(&app, 50.0, 60.0, low.0.into(), low.1.into());
+    app.view.close();
+    app.view.on_event(HOTKEY);
+    assert_eq!(place(&app).height, 460.0, "nobody has chosen the low one");
 }
 
 /// The program was started with a double click there.
@@ -504,6 +535,27 @@ fn the_hotkey_steps_through_the_clips_and_shift_goes_back() {
         app.press(Key::Escape);
         assert!(!app.view.is_open());
     }
+}
+
+/// Windows can leave the keyboard to the app in front.
+#[test]
+fn the_hotkey_tries_again_if_the_window_did_not_get_the_keyboard() {
+    let app = stepping(Look::Menu, "Alt+V");
+    app.view.close();
+    app.fake.refuse("come_forward");
+    app.view.on_event(HOTKEY);
+    app.until("the clips", |app| app.lines().len() == 2);
+    app.fake.refuse_nothing();
+    let tries = |app: &App| {
+        let calls = app.fake.calls();
+        calls.iter().filter(|call| **call == "come_forward").count()
+    };
+    let before = tries(&app);
+    app.view.on_event(HOTKEY);
+    assert_eq!(tries(&app), before + 1);
+    assert_eq!(app.selected_line(), "two", "it did not step");
+    app.view.on_event(HOTKEY);
+    assert_eq!(app.selected_line(), "one");
 }
 
 #[test]

@@ -206,6 +206,8 @@ fn start(
     }
     if hidden && !first {
         view.start_hidden(notice::show);
+        #[cfg(windows)]
+        hoardling::fonts::read_ahead();
     } else {
         view.open();
     }

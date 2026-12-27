@@ -1167,7 +1167,7 @@ impl View {
     }
 
     /// Puts the window back in the middle at its normal size, now or when it opens the next time.
-    pub(crate) fn reset_place(&self) {
+    pub(crate) fn reset_place(self: &Rc<Self>) {
         let window = self.window();
         if let Some(window) = &window {
             close_preview_beside(window);
@@ -1176,6 +1176,14 @@ impl View {
         let look = themes::look_name(settings.look);
         self.desk.reset(&*self.platform, window.as_ref(), look);
         self.write_place();
+        // Not before the window tells its new size.
+        self.later(|view| view.follow_history());
+    }
+
+    fn follow_history(&self) {
+        if let Some(size) = self.window().and_then(|w| shape::follow_history(&w)) {
+            self.desk.resized(size);
+        }
     }
 
     /// For the next paste, and its name for the window.
@@ -1311,9 +1319,13 @@ impl View {
         }
         let _ = window.show();
         let on_top = self.loaded.borrow().settings.on_top;
-        note_window(opening::with_handle(window, |handle| {
-            self.platform.come_forward(handle, on_top)
-        }));
+        let came =
+            opening::with_handle(window, |handle| self.platform.come_forward(handle, on_top));
+        if let Some(Err(_)) = came {
+            // So the hotkey tries again. Once the window has the keyboard after all, it says so.
+            self.behind.set(true);
+        }
+        note_window(came);
         if comes {
             self.desk.settle(window);
         }
@@ -2045,6 +2057,8 @@ impl View {
     pub fn make_way_at_once(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.end_pages();
+        // Nothing waits until the window has come to rest.
+        self.write_place();
         self.images.cancel_reading();
         self.clipboard.stop(true);
         let mut ended = self.ended.recv_timeout(FINISH_WAIT);
@@ -2193,9 +2207,7 @@ impl View {
         match reply {
             Reply::Rows { ticket, listing } => {
                 self.on_rows(ticket, listing);
-                if let Some(size) = self.window().and_then(|w| shape::follow_history(&w)) {
-                    self.desk.resized(size);
-                }
+                self.follow_history();
             }
             Reply::Heads { ticket, .. } if ticket != self.ticket.get() => {}
             Reply::Heads { from, heads, .. } => {
