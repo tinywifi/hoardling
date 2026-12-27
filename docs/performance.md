@@ -5,7 +5,7 @@ much memory, processor time and disk space they use. There is one section for ea
 
 | Program | Version | Started with |
 |---|---|---|
-| Hoardling | release build of 26 December 2026, before the first release | `--hidden` |
+| Hoardling | release build of 27 December 2026, before the first release | `--hidden` |
 | Ditto | 3.25.113.0 of 27 September 2025, portable zip | nothing |
 | SparkClip | 0.2.0 of 26 December 2026, `sparkclip.exe` | `--minimized` |
 
@@ -14,11 +14,11 @@ All three ran with their default settings. Lower is better in every row of every
 
 ## GitHub runner
 
-Measured on 26 December 2026 (UTC), three rounds for each program, in turns.
+Measured on 27 December 2026 (UTC), three rounds for each program, in turns.
 
 | | |
 |---|---|
-| Processor | Intel Xeon 6973P-C, 2 cores, 4 logical processors |
+| Processor | AMD EPYC 9V74, 2 cores, 4 logical processors |
 | Memory | 16 GB |
 | Windows | Windows Server 2025 Datacenter 24H2, build 10.0.26100.34034 |
 | Power plan | High performance |
@@ -32,15 +32,15 @@ until its last part is in the history, so the time between the steps is part of 
 
 | What is copied: time until recorded (ms) | Hoardling | Ditto | SparkClip |
 |---|---|---|---|
-| Text from a .NET program | 5.1 (slowest 11) | 109.2 (slowest 122) | 6.6 (slowest 10) |
-| Plain text | 3.0 (slowest 10) | 109.0 (slowest 125) | 2.9 (slowest 5) |
-| Text through OLE | 5.1 (slowest 11) | 113.0 (slowest 123) | 6.6 (slowest 10) |
-| Text through OLE that is only promised | 55.0 (slowest 61) | 109.4 (slowest 124) | 3.0 (slowest 8) |
-| Text, then HTML at once | 5.0 (slowest 12) | 116.2 (slowest 132) | 30 of 30 without the HTML |
-| Text, then HTML 1 to 20 ms later | 8.8 (slowest 31) | 122.2 (slowest 143) | 30 of 30 without the HTML |
-| Text that comes 200 ms after it is asked for | 205.1 (slowest 211) | 315.7 (slowest 323) | 203.1 (slowest 207) |
-| Picture from a .NET program | 23.4 (slowest 169) | 141.1 (slowest 398) | 26.1 (slowest 120) |
-| Plain picture | 11.6 (slowest 54) | 122.0 (slowest 168) | 14.9 (slowest 72) |
+| Text from a .NET program | 4.0 (slowest 11) | 107.1 (slowest 116) | 6.2 (slowest 9) |
+| Plain text | 3.0 (slowest 9) | 106.6 (slowest 119) | 2.0 (slowest 5) |
+| Text through OLE | 3.1 (slowest 9) | 107.1 (slowest 134) | 6.5 (slowest 14) |
+| Text through OLE that is only promised | 53.8 (slowest 66) | 107.1 (slowest 121) | 2.0 (slowest 5) |
+| Text, then HTML at once | 3.0 (slowest 10) | 109.1 (slowest 122) | 30 of 30 without the HTML |
+| Text, then HTML 1 to 20 ms later | 7.0 (slowest 30) | 121.0 (slowest 143) | 30 of 30 without the HTML |
+| Text that comes 200 ms after it is asked for | 203.7 (slowest 210) | 307.2 (slowest 321) | 202.6 (slowest 206) |
+| Picture from a .NET program | 20.3 (slowest 119) | 127.6 (slowest 227) | 25.1 (slowest 131) |
+| Plain picture | 10.0 (slowest 50) | 117.3 (slowest 158) | 14.5 (slowest 74) |
 
 These are medians of 30 copies for each kind of text and 15 for each kind of picture. No program
 missed a copy. SparkClip recorded the text of the copies with HTML, but the HTML was nowhere in its
@@ -52,42 +52,42 @@ Medians of the three rounds, with the lowest and highest in brackets.
 
 | Figure | Hoardling | Ditto | SparkClip |
 |---|---|---|---|
-| Private working set, idle after start (MB) | 2.89 (2.88 to 3.04) | 2.25 (2.24 to 2.3) | 2.89 (2.85 to 2.9) |
-| Commit, idle after start (MB) | 3.96 (3.95 to 4.96) | 3.13 (3.13 to 3.19) | 3.82 (3.8 to 3.84) |
-| Private working set, idle after 80 copies (MB) | 9.41 (9.37 to 11.11) | 10.55 (10.54 to 10.64) | 11.66 (10.9 to 11.67) |
-| Commit, idle after 80 copies (MB) | 10.62 (10.58 to 12.51) | 11.7 (11.68 to 11.8) | 14.13 (13.13 to 14.13) |
-| Private working set, window open (MB) | 12.98 (12.76 to 13.49) | 11.55 (11.52 to 11.57) | 14.21 (14.16 to 14.25) |
-| Private working set, 5 s after closing the window (MB) | 11.46 (11.29 to 12.13) | 11.55 (11.53 to 11.59) | 13.68 (13.61 to 13.87) |
-| Private working set, 65 s after closing the window (MB) | 1.23 (1.09 to 1.24) | 11.06 (11.05 to 11.07) | 13.28 (13.21 to 13.46) |
-| Commit, 65 s after closing the window (MB) | 11.62 (11.61 to 12.28) | 12.95 (12.93 to 12.99) | 16.17 (15.98 to 16.31) |
-| Peak working set, start to last copy, shared pages included (MB) | 37.77 (37.58 to 37.85) | 51.02 (50.99 to 51.09) | 57.59 (56.7 to 57.6) |
-| Peak commit, start to last copy (MB) | 22.68 (22.66 to 22.71) | 37.48 (37.48 to 37.63) | 39.95 (38.84 to 39.96) |
-| Hotkey to window shown, first time (ms) | 42.95 (42.28 to 218.87) | 59.28 (56.93 to 123.41) | 8.42 (8.22 to 10.09) |
-| Hotkey to window shown, median of 5 more times (ms) | 3.77 (3.57 to 3.92) | 9.76 (9.35 to 9.89) | 4.79 (4.54 to 4.98) |
-| Hotkey to window shown, 65 s after closing it (ms) | 11.06 (10.7 to 11.83) | 9.7 (9.6 to 9.78) | 4.77 (4.73 to 5.01) |
-| Restart with 80 clips until it takes copies (ms) | 34.53 (33.37 to 34.81) | 66.42 (65.35 to 66.45) | 42.42 (41.61 to 42.88) |
-| CPU time in 20 s idle (ms) | 0 (0 to 0) | 0 (0 to 15.63) | 0 (0 to 0) |
-| CPU time per text copy (ms) | 4.46 (3.13 to 6.03) | 5.58 (4.69 to 6.25) | 2.01 (1.79 to 2.46) |
-| CPU time per picture copy (ms) | 23.44 (21.88 to 25) | 18.75 (18.75 to 23.44) | 29.69 (26.56 to 31.25) |
+| Private working set, idle after start (MB) | 2.88 (2.82 to 3.04) | 2.24 (2.23 to 2.25) | 2.9 (2.86 to 2.92) |
+| Commit, idle after start (MB) | 3.96 (3.83 to 4.25) | 3.14 (3.12 to 3.14) | 3.84 (3.79 to 3.9) |
+| Private working set, idle after 80 copies (MB) | 9.42 (9.35 to 9.43) | 10.61 (10.57 to 10.74) | 10.98 (10.94 to 11.06) |
+| Commit, idle after 80 copies (MB) | 10.64 (10.58 to 10.66) | 11.82 (11.78 to 11.93) | 13.05 (12.79 to 13.1) |
+| Private working set, window open (MB) | 12.7 (12.52 to 13.36) | 11.68 (11.58 to 11.74) | 14.34 (14.17 to 14.46) |
+| Private working set, 5 s after closing the window (MB) | 11.55 (11.24 to 11.91) | 11.66 (11.57 to 11.68) | 13.57 (13.48 to 13.58) |
+| Private working set, 65 s after closing the window (MB) | 1.13 (1.03 to 1.16) | 11.17 (11.04 to 11.19) | 13.16 (13.07 to 13.16) |
+| Commit, 65 s after closing the window (MB) | 11.59 (11.54 to 12.18) | 13.15 (12.94 to 13.18) | 16.01 (15.98 to 16.01) |
+| Peak working set, start to last copy, shared pages included (MB) | 37.62 (37.61 to 37.86) | 51.07 (51.05 to 51.17) | 64.57 (56.6 to 64.66) |
+| Peak commit, start to last copy (MB) | 22.82 (22.27 to 22.91) | 37.62 (37.59 to 37.75) | 46.75 (38.57 to 46.8) |
+| Hotkey to window shown, first time (ms) | 22.09 (21.97 to 197.65) | 59.84 (55.35 to 118.04) | 6.77 (6.63 to 6.85) |
+| Hotkey to window shown, median of 5 more times (ms) | 2.3 (2.3 to 2.38) | 2.01 (1.97 to 2.06) | 3.62 (3.62 to 3.66) |
+| Hotkey to window shown, 65 s after closing it (ms) | 10.06 (9.99 to 10.58) | 2.1 (1.87 to 2.16) | 3.77 (3.62 to 3.79) |
+| Restart with 80 clips until it takes copies (ms) | 25.94 (25.65 to 26.06) | 65.23 (58.57 to 73.05) | 34.95 (34.71 to 42.85) |
+| CPU time in 20 s idle (ms) | 0 (0 to 0) | 0 (0 to 0) | 0 (0 to 0) |
+| CPU time per text copy (ms) | 2.46 (2.46 to 3.35) | 3.35 (3.35 to 4.46) | 1.79 (1.79 to 2.68) |
+| CPU time per picture copy (ms) | 21.88 (20.31 to 25) | 15.63 (12.5 to 18.75) | 31.25 (31.25 to 34.38) |
 | Threads | 7 (7 to 7) | 5 (5 to 5) | 9 (9 to 9) |
-| Handles | 264 (264 to 266) | 240 (240 to 240) | 321 (321 to 321) |
-| History on disk after 80 copies (MB) | 12.01 (12.01 to 12.01) | 27.08 (27.08 to 27.08) | 7.02 (7.02 to 7.02) |
-| Program on disk (MB) | 22.25 | 12.95 | 12.47 |
+| Handles | 264 (264 to 266) | 240 (240 to 240) | 321 (321 to 322) |
+| History on disk after 80 copies (MB) | 12.01 (12.01 to 12.01) | 27.08 (27.08 to 27.08) | 7.03 (7.01 to 7.03) |
+| Program on disk (MB) | 22.68 | 12.95 | 12.47 |
 
 ### Where Hoardling is behind
 
-- **First opening of the window:** 42.95 ms, and 218.87 ms in one round. SparkClip needs 8.42 ms.
-- **Opening it again after 65 s:** 11.06 ms. SparkClip needs 4.77 ms and Ditto 9.7 ms.
-- **Text that is only promised through OLE:** 55.0 ms. SparkClip needs 3.0 ms.
-- **Plain text and late text:** 3.0 ms and 205.1 ms. SparkClip needs 2.9 ms and 203.1 ms.
-- **The slowest picture:** 169 ms. SparkClip needed 120 ms for its slowest.
-- **Memory right after the start:** a private working set of 2.89 MB, the same as SparkClip. Ditto
-  uses 2.25 MB. In commit both are lower than Hoardling.
-- **Memory with the window open:** 12.98 MB. Ditto uses 11.55 MB.
-- **CPU time per copy:** 4.46 ms for a text, 2.01 ms with SparkClip. 23.44 ms for a picture,
-  18.75 ms with Ditto.
-- **Size of the history on disk:** 12.01 MB. SparkClip uses 7.02 MB.
-- **Size of the program:** 22.25 MB. Ditto has 12.95 MB and SparkClip 12.47 MB.
+- **First opening of the window:** 22.09 ms, and 197.65 ms in one round. SparkClip needs 6.77 ms.
+- **Opening it again:** 2.3 ms. Ditto needs 2.01 ms.
+- **Opening it again after 65 s:** 10.06 ms. Ditto needs 2.1 ms and SparkClip 3.77 ms.
+- **Text that is only promised through OLE:** 53.8 ms. SparkClip needs 2.0 ms.
+- **Plain text and late text:** 3.0 ms and 203.7 ms. SparkClip needs 2.0 ms and 202.6 ms.
+- **Memory right after the start:** a private working set of 2.88 MB. Ditto uses 2.24 MB. In commit
+  Ditto and SparkClip are both lower than Hoardling.
+- **Memory with the window open:** 12.7 MB. Ditto uses 11.68 MB.
+- **CPU time per copy:** 2.46 ms for a text, 1.79 ms with SparkClip. 21.88 ms for a picture,
+  15.63 ms with Ditto.
+- **Size of the history on disk:** 12.01 MB. SparkClip uses 7.03 MB.
+- **Size of the program:** 22.68 MB. Ditto has 12.95 MB and SparkClip 12.47 MB.
 - **Threads and handles:** Ditto uses fewer of both.
 
 ## Windows 11 PC
@@ -123,14 +123,18 @@ This is how the figures of the GitHub runner were made. Each round starts with a
 
 The script reads each program's history database about every 2 ms through a read-only connection.
 Every text and every HTML part has a mark of its own to look for. A picture counts when its new row
-is there.
+is there. While a window opens, a thread of its own looks for it about four times in a millisecond.
 
 ## Limits
 
 - 80 clips is a small history. Searching and pasting were not timed.
 - A time until recorded can be about 2 ms too long, because the script looks only that often. Its
   reading can also delay a program that is writing.
-- A window counts as shown when Windows says that it is visible. Its contents can come later.
+- A window counts as shown when Windows says that it is visible. Its contents can come later. In a
+  separate test, where the window was opened again and again, Hoardling had finished its first
+  drawing 14 ms after the hotkey. The other two were not measured that way.
+- Until 27 December 2026 this page gave longer times for opening the window again. The script was held
+  up then while its own window lost the front, with all three programs.
 - Windows counts CPU time in steps of about 15.6 ms, so 0 does not prove that nothing ran.
 - The runner is a virtual server that nobody works on. Times on a PC in use can differ.
 - Ditto was measured in its portable form only.
