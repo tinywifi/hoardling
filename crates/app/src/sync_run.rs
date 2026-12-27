@@ -523,12 +523,12 @@ fn text_of(clip: &Capture, called: impl Fn(&Path) -> &OsStr) -> Option<String> {
 
 fn files_of(formats: &[Format]) -> Vec<PathBuf> {
     let lists = formats.iter().filter(|f| f.name == "text/uri-list");
-    lists
-        .flat_map(|f| {
-            let list = String::from_utf8_lossy(&f.data);
-            list.lines().filter_map(to_path).collect::<Vec<_>>()
-        })
-        .collect()
+    lists.flat_map(|f| files_in(&f.data)).collect()
+}
+
+fn files_in(list: &[u8]) -> Vec<PathBuf> {
+    let list = String::from_utf8_lossy(list);
+    list.lines().filter_map(to_path).collect()
 }
 
 /// Only for a clip that arrived, whose files are ours.
@@ -579,6 +579,23 @@ impl ReceivedFile {
     fn is_as_it_came(&self) -> bool {
         self.1.is_some() && hash_of(&self.0) == self.1
     }
+}
+
+/// Whether another clip has one of these files, for example because the person copied it from the
+/// folder.
+fn is_in_another(store: &Store, id: ClipId, files: &[ReceivedFile]) -> Result<bool, Error> {
+    if files.is_empty() {
+        return Ok(false);
+    }
+    let others = store.other_file_lists(id)?;
+    let mut others = others.iter().flat_map(|list| files_in(list));
+    // Windows and macOS do not tell the case of letters apart.
+    let is_same = |a: &Path, b: &Path| a.as_os_str().eq_ignore_ascii_case(b);
+    Ok(others.any(|other| {
+        files
+            .iter()
+            .any(|ReceivedFile(file, _)| is_same(file, &other))
+    }))
 }
 
 fn hash_of(file: &Path) -> Option<blake3::Hash> {
@@ -818,6 +835,7 @@ impl Arrived {
         match it.added {
             Added::New(id) => {
                 if !it.files.iter().all(ReceivedFile::is_as_it_came)
+                    || is_in_another(store, id, &it.files)?
                     || !store.take_back(id, &it.hash, &self.from.to_string())?
                 {
                     return Ok(false);
@@ -833,7 +851,8 @@ impl Arrived {
                 let Some(row) = store.row(id)? else {
                     return Ok(true);
                 };
-                let is_own = row.keep || row.pin.is_some() || row.group.is_some();
+                let is_own =
+                    row.keep || row.pin.is_some() || row.group.is_some() || row.title.is_some();
                 let now = Capture {
                     formats: store.formats(id)?,
                     source_app: None,
@@ -2362,6 +2381,39 @@ mod tests {
         until(&app, "the clip to go", || app.lines().len() == 1);
         assert_eq!(fs::read_to_string(changed).unwrap(), "my work");
         assert!(!same.exists());
+    }
+
+    /// The person has copied one of them from the folder.
+    #[test]
+    fn a_received_file_that_another_clip_names_stays_with_its_clip() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", false);
+        let clip = |files: &[PathBuf]| {
+            let list: Vec<String> = files.iter().map(|file| to_uri(file)).collect();
+            Capture {
+                formats: vec![desk::format("text/uri-list", &list.join("\n"))],
+                ..desk::capture("")
+            }
+        };
+        let theirs = ["a.txt", "b.txt"].map(|name| other._dir.path().join(name));
+        for file in &theirs {
+            fs::write(file, "theirs").unwrap();
+        }
+        assert_eq!(other.send_clip(clip(&theirs), 1), Ok(()));
+        until(&app, "the clip", || app.lines().len() == 1);
+        let file = app.dir.path().join(RECEIVED).join("a.txt");
+        let own = clip(std::slice::from_ref(&file));
+        in_store(&app, move |store| {
+            let Added::New(id) = store.add(&own).unwrap() else {
+                panic!("it was there before");
+            };
+            // An undo can bring it back.
+            store.delete(&[id]).unwrap();
+        });
+        assert_eq!(other.take_back(1), Err(SendError::Refused));
+        assert!(file.exists());
+        app.catch_up();
+        assert_eq!(app.lines().len(), 1);
     }
 
     /// Hoardling with sync on and a history in a file, which something else can open too.

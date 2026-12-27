@@ -905,6 +905,15 @@ impl Store {
         Ok(format_set(&self.conn, id, false)?)
     }
 
+    /// The lists of files in all other clips, also in those that an undo can bring back.
+    pub fn other_file_lists(&self, id: ClipId) -> Result<Vec<Vec<u8>>, Error> {
+        let mut lists = self
+            .conn
+            .prepare("SELECT data FROM formats WHERE name = 'text/uri-list' AND clip_id != ?1")?;
+        let lists = lists.query_map([id.0], |r| r.get(0))?;
+        Ok(lists.collect::<Result<_, _>>()?)
+    }
+
     /// The formats as copied, if the text was cleaned. Empty if not.
     pub fn original(&self, id: ClipId) -> Result<Vec<Format>, Error> {
         Ok(format_set(&self.conn, id, true)?)
