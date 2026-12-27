@@ -9,7 +9,7 @@ use crate::scripts::{self, Ran, Report, Said, Scripts, Switches, Use};
 use crate::settings::Settings;
 use crate::view::Call;
 use crate::worker::now_ms;
-use hoardling_core::script::{Outcome, ScriptClip};
+use hoardling_core::script::{Outcome, STACK, ScriptClip};
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -206,7 +206,9 @@ impl ScriptThread {
         }
         let (sender, receiver) = mpsc::channel();
         let this = self.clone();
-        let thread = thread::Builder::new().name("scripts".into());
+        let thread = thread::Builder::new()
+            .name("scripts".into())
+            .stack_size(STACK);
         if let Err(e) = thread.spawn(move || this.work(&receiver)) {
             *queue = None;
             log::note("scripts", &format!("the thread did not start: {e}"));
@@ -332,6 +334,19 @@ pub(crate) mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
         }
+    }
+
+    #[test]
+    fn lists_in_lists_fit_on_the_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = format!("{}a{}", "[".repeat(12), "]".repeat(12));
+        let script = format!(
+            "// use: copy\nlet a = 1; for i in 0..60 {{ a = {list}; }}\n\
+             if a == a {{ clip.text = `${{a}}`; }}"
+        );
+        let made = Arc::new(with_scripts(dir.path(), &[("a.rhai", &script)], &on()));
+        let asked = made.on_copy(clip("a"), Instant::now());
+        assert_eq!(text(asked.answer(PATIENCE).unwrap()).len(), 1441);
     }
 
     #[test]

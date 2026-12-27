@@ -11,6 +11,11 @@ use rhai::packages::{
 };
 use rhai::{AST, Dynamic, Engine, EvalAltResult, ParseError, Position, Scope};
 
+/// The stack for a thread that runs a script. Lists in lists are compared and written out by functions
+/// that call themselves. The limits below allow 10,000 lists and 10,000 maps in each other, of which each
+/// took up to 1.4 KiB in a release build.
+pub const STACK: usize = 32 << 20;
+
 const MAX_OPERATIONS: u64 = 1_000_000;
 const MAX_STRING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CALL_DEPTH: usize = 32;
@@ -132,6 +137,7 @@ impl Script {
         let end = EndCalls(&self.calls);
         thread::scope(move |scope| {
             let script = thread::Builder::new()
+                .stack_size(STACK)
                 .spawn_scoped(scope, move || {
                     let _end = end;
                     self.execute(clip)
@@ -826,6 +832,16 @@ mod tests {
         assert_eq!(c.text.map(|t| t.len()), Some(MAX_STRING_BYTES));
         let e = program_failure(script, &long(MAX_STRING_BYTES + 1));
         assert!(e.message.contains("answer is too long"), "{e}");
+    }
+
+    #[test]
+    fn lists_in_lists_fit_on_the_stack() {
+        let list = format!("{}a{}", "[".repeat(12), "]".repeat(12));
+        let script = format!(
+            "let a = 1; for i in 0..100 {{ a = {list}; }} if a == a {{ clip.text = `${{a}}`; }}"
+        );
+        let c = run_programs(&script, clip("a"), &|_, _| Err(String::new()));
+        assert_eq!(c.text.map(|text| text.len()), Some(2401));
     }
 
     #[test]
