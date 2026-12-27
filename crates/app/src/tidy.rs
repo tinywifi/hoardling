@@ -8,6 +8,9 @@ const LOCKED_PAUSE: Duration = Duration::from_millis(250);
 /// After this long the lock is there to stay for a while.
 const PATIENCE: Duration = Duration::from_secs(60);
 const LATER: Duration = Duration::from_secs(300);
+/// Copies and other use of the history put a clean-up off by this much in all, or a program that
+/// copies all the time would keep the limits from ever being applied.
+const MOST_PUT_OFF: Duration = Duration::from_secs(300);
 /// Getting a single clip out of the file rewrites the whole search index. This is also how often
 /// clips that got too old are looked for while nothing else happens.
 const HOUR: Duration = Duration::from_secs(3600);
@@ -22,6 +25,30 @@ pub enum Chore {
     Expire,
     /// Gets what was removed out of the file.
     Compact,
+}
+
+#[derive(Clone, Copy)]
+struct Date {
+    at: Instant,
+    /// Use of the history puts it off until then at most.
+    latest: Instant,
+}
+
+impl Date {
+    fn new(at: Instant) -> Date {
+        Date {
+            at,
+            latest: at + MOST_PUT_OFF,
+        }
+    }
+
+    fn move_to(self, at: Instant) -> Date {
+        let latest = self.latest.min(at + MOST_PUT_OFF);
+        Date {
+            at: at.min(latest),
+            latest,
+        }
+    }
 }
 
 struct UnderWay {
@@ -42,8 +69,8 @@ pub struct Tidy {
     has_age_limit: bool,
     under_way: Option<UnderWay>,
     purge_at: Option<Instant>,
-    expire_at: Option<Instant>,
-    compact_at: Option<Instant>,
+    expire_at: Option<Date>,
+    compact_at: Option<Date>,
     /// When the next clip expires on its own.
     own_time: Option<Instant>,
     own_time_from: Instant,
@@ -61,7 +88,7 @@ impl Tidy {
             has_age_limit,
             under_way: None,
             purge_at: None,
-            expire_at: Some(now + idle),
+            expire_at: Some(Date::new(now + idle)),
             compact_at: None,
             own_time: None,
             own_time_from: now,
@@ -87,11 +114,12 @@ impl Tidy {
                 _ => Some((at_work.chore, at_work.step_at)),
             };
         }
-        let expire_at = self.expire_at.into_iter().chain(self.own_time).min();
+        let expire_at = self.expire_at.map(|date| date.at);
+        let expire_at = expire_at.into_iter().chain(self.own_time).min();
         [
             (Chore::Purge, self.purge_at),
             (Chore::Expire, expire_at),
-            (Chore::Compact, self.compact_at),
+            (Chore::Compact, self.compact_at.map(|date| date.at)),
         ]
         .into_iter()
         .filter_map(|(chore, at)| Some((chore, at?)))
@@ -133,18 +161,22 @@ impl Tidy {
     pub fn clips_removed(&mut self, now: Instant) {
         match self.under_way.take().map(|work| work.chore) {
             Some(Chore::Purge) => self.purge_at = Some(now),
-            Some(Chore::Expire) => self.expire_at = Some(now),
+            Some(Chore::Expire) => self.apply_limits(now),
             Some(Chore::Compact) | None => {}
         }
         self.begin(Chore::Compact, now);
     }
 
     pub fn clip_added(&mut self, now: Instant) {
-        self.apply_limits(now + self.idle);
+        let at = now + self.idle;
+        self.expire_at = Some(
+            self.expire_at
+                .map_or(Date::new(at), |date| date.move_to(at)),
+        );
     }
 
     pub fn apply_limits(&mut self, at: Instant) {
-        self.expire_at = Some(at);
+        self.expire_at = Some(Date::new(at));
     }
 
     /// They count after a while without a job, as after a copy. So a number that the person mistyped
@@ -178,7 +210,7 @@ impl Tidy {
             .take_if(|w| w.chore == Chore::Expire)
             .is_some()
         {
-            self.expire_at = Some(now);
+            self.apply_limits(now);
         }
         self.begin(Chore::Purge, now);
     }
@@ -192,7 +224,7 @@ impl Tidy {
     /// The history is in use, so what has not begun can wait.
     pub fn disturbed(&mut self, now: Instant) {
         for at in [&mut self.expire_at, &mut self.compact_at] {
-            *at = at.map(|at| at.max(now + self.idle));
+            *at = at.map(|date| date.move_to(date.at.max(now + self.idle)));
         }
     }
 
@@ -236,12 +268,14 @@ impl Tidy {
                 self.own_time = None;
                 self.begin(Chore::Compact, now);
             }
-            Chore::Expire => self.compact_at = Some(now.max(self.last_compacted + HOUR)),
+            Chore::Expire => {
+                self.compact_at = Some(Date::new(now.max(self.last_compacted + HOUR)));
+            }
             Chore::Compact => {
                 self.last_compacted = now;
                 self.compact_at = None;
                 if self.has_age_limit {
-                    self.expire_at.get_or_insert(now + HOUR);
+                    self.expire_at.get_or_insert(Date::new(now + HOUR));
                 }
             }
         }
@@ -258,7 +292,7 @@ impl Tidy {
             Some(work) if work.chore == Chore::Expire => {
                 let urgent = work.urgent || self.own_time.is_some_and(|at| at <= now);
                 self.under_way = None;
-                self.expire_at = Some(at);
+                self.apply_limits(at);
                 if urgent {
                     // That clip waits too if it is still there. If it has gone, it is still in the file.
                     self.own_time = None;
@@ -546,6 +580,48 @@ mod tests {
         assert_eq!(next(&tidy, start), Some((Chore::Expire, 3 * IDLE)));
         tidy.apply_limits(start + 2 * IDLE);
         assert_eq!(next(&tidy, start), Some((Chore::Expire, 2 * IDLE)));
+    }
+
+    #[test]
+    fn copies_without_a_pause_put_the_limits_off_for_five_minutes_at_most() {
+        let every = Duration::from_secs(20);
+        for has_age_limit in [false, true] {
+            let (mut tidy, start) = tidy(has_age_limit);
+            // With an age limit the next date is an hour away then.
+            step(&mut tidy, start + IDLE, Done);
+            step(&mut tidy, start + HOUR, Done);
+            for n in 0..100 {
+                tidy.disturbed(start + HOUR + n * every);
+                tidy.clip_added(start + HOUR + n * every);
+            }
+            let first = HOUR + IDLE;
+            assert_eq!(
+                next(&tidy, start),
+                Some((Chore::Expire, first + MOST_PUT_OFF))
+            );
+            // The next one has the whole time again.
+            step(&mut tidy, start + first + MOST_PUT_OFF, Done);
+            let again = first + MOST_PUT_OFF + every;
+            tidy.clip_added(start + again);
+            assert_eq!(next(&tidy, start), Some((Chore::Expire, again + IDLE)));
+        }
+    }
+
+    #[test]
+    fn use_without_a_pause_puts_a_clean_up_off_for_five_minutes_at_most() {
+        let (mut tidy, start) = tidy(false);
+        let use_it = |tidy: &mut Tidy, from: Duration| {
+            for n in 0..100 {
+                tidy.disturbed(start + from + n * IDLE / 2);
+            }
+        };
+        use_it(&mut tidy, Duration::ZERO);
+        let expired = IDLE + MOST_PUT_OFF;
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, expired)));
+        step(&mut tidy, start + expired, Done);
+        use_it(&mut tidy, HOUR);
+        let compacted = HOUR + MOST_PUT_OFF;
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, compacted)));
     }
 
     #[test]

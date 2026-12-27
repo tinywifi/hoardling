@@ -791,7 +791,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 // It does not say what it did.
                 self.look_for_deleted();
-                self.tidy.apply_limits(Instant::now() + self.pace.idle);
+                self.tidy.clip_added(Instant::now());
                 (self.reply)(Reply::Then(call));
                 Ok(())
             }
@@ -804,7 +804,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 // next look.
                 if changed {
                     self.look_for_deleted();
-                    self.tidy.apply_limits(Instant::now() + self.pace.idle);
+                    self.tidy.clip_added(Instant::now());
                 }
                 (self.reply)(Reply::Then(call));
                 Ok(())
@@ -1044,7 +1044,6 @@ impl<F: Fn(Reply)> Worker<F> {
                 Err(e) => failed = Some(recording.not_saved(&e.to_string())),
             }
         }
-        self.tidy.apply_limits(Instant::now() + self.pace.idle);
         self.say(why);
         self.say(failed);
         (self.reply)(Reply::Changed);
