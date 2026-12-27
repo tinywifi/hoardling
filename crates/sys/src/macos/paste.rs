@@ -538,6 +538,9 @@ impl Desktop for System {
             focused_window(pid, ANSWER).map(Window)
         });
         let later = match answer {
+            // shortcut: a dialog that opens in these few milliseconds passes for the window.
+            // To tell takes a list of the windows before the question, which costs every
+            // opening 2 to 6 ms. Worth it only if the list gets much faster.
             Ok(window) => return named(window),
             Err(later) => later,
         };
