@@ -66,6 +66,9 @@ pasting" does not run it. Neither does a template that was filled in with the cl
 into a window that runs as administrator while Hoardling does too: what you chose goes there
 unchanged.
 
+On the command line, `hoardling paste` runs the scripts for pastes too. `hoardling copy` and
+`hoardling add` run none.
+
 To run a script on demand, mark one clip and choose "Run a script". Hoardling shows what would
 change and asks before it changes the clip. There is no undo for a changed clip; a clip that the
 script dropped comes back with "Undo delete".

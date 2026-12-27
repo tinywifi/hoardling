@@ -50,7 +50,8 @@ fn main() -> ExitCode {
         Command::Start { .. } | Command::Elevated(..) | Command::Show
     );
     if !starts {
-        return print(startup::send(&dir, &command), None);
+        let (answer, note) = cli_output::split_note(&command, startup::send(&dir, &command));
+        return print(answer, note);
     }
     let hidden = command == Command::Start { hidden: true };
     let (first, open_folder) = match &command {

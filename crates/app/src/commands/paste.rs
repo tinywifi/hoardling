@@ -3,6 +3,7 @@
 use super::{Command, Here};
 use crate::clipboard::{Aim, Line, Order, What, is_late};
 use crate::help;
+use crate::instance::Answer;
 use crate::notice_queue::Cause;
 use crate::palette::Applies;
 use crate::paste_run::{TypingQuestion, file_paths, questions, typing_question};
@@ -17,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -194,6 +196,7 @@ fn order(view: &View, clips: Vec<ClipId>, what: What) -> Order {
         lang: view.lang(),
         own_keys: true,
         scripts: Some(view.scripts.clone()),
+        report: None,
     }
 }
 
@@ -202,6 +205,24 @@ pub(crate) fn copy_and_stay(view: &Rc<View>, here: &Here) {
     if !here.clips.is_empty() {
         begin(view, here, What::Copy, Then::Stay);
     }
+}
+
+/// `copy-only` or `paste` for one clip, with the answer once the clipboard's thread is done. `aim`
+/// is from the moment when the command came.
+pub(crate) fn for_command_line(
+    view: &Rc<View>,
+    clip: ClipId,
+    what: What,
+    aim: Aim,
+    report: Sender<Answer>,
+) {
+    let mut order = order(view, vec![clip], what);
+    order.report = Some(report);
+    if matches!(order.what, What::Copy) {
+        // The window stays as it is.
+        return view.hand_over(order, aim, false);
+    }
+    send(view, order, aim);
 }
 
 /// What becomes of the clips once everything has been asked.
@@ -399,6 +420,13 @@ fn send(view: &Rc<View>, mut order: Order, aim: Aim) {
     };
     // If it is late by now, `hand_over` says so.
     if must_ask && !matches!(order.what, What::Copy) && !is_late(aim.at) {
+        // Nobody who sent a command waits for a question, and a later yes would paste after all.
+        if let Some(report) = &order.report {
+            let why =
+                "this needs a yes for an app that runs as administrator, so paste from the window";
+            let _ = report.send(Err(why.into()));
+            return;
+        }
         return ask_for_administrator(view, order, aim);
     }
     order.own_keys = !(elevated && administrator);

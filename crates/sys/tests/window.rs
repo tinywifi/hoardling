@@ -91,6 +91,7 @@ mod system {
     use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowHandle};
     use std::num::NonZeroIsize;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -100,6 +101,7 @@ mod system {
     use windows::Win32::UI::WindowsAndMessaging::*;
     use windows::core::{PCWSTR, w};
 
+    static STYLES_WRITTEN: AtomicUsize = AtomicUsize::new(0);
     const CLASS: PCWSTR = w!("HoardlingWindowTest");
     const IN_OURS: POINT = POINT { x: 300, y: 250 };
 
@@ -235,6 +237,9 @@ mod system {
     }
 
     unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if m == WM_STYLECHANGED {
+            STYLES_WRITTEN.fetch_add(1, Ordering::Relaxed);
+        }
         // SAFETY: passes on what the system sent.
         unsafe { DefWindowProcW(h, m, w, l) }
     }
@@ -412,7 +417,10 @@ mod system {
         ours.hide();
 
         prepare(ours.handle()).unwrap();
+        let written = STYLES_WRITTEN.load(Ordering::Relaxed);
         prepare(ours.handle()).expect("a second time does no harm");
+        let again = STYLES_WRITTEN.load(Ordering::Relaxed);
+        assert_eq!(again, written, "the second time has nothing to do");
         assert!(ours.is_out_of_the_taskbar());
         for _ in 0..2 {
             ours.show();

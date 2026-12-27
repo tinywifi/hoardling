@@ -796,7 +796,7 @@ fn typing_narrows_the_settings_and_says_where_they_belong() {
         [
             "start and updates",
             "on every copy",
-            "scripts",
+            "scripts and command line",
             "settings file"
         ]
     );

@@ -226,7 +226,8 @@ function Get-Traces {
         }
     }
     foreach ($one in @("$explorer\Explorer\Advanced", 'DisabledHotkeys'), @('HKCU:\Software\Microsoft\Clipboard', 'EnableClipboardHistory')) {
-        if (Test-Path $one[0]) { "registry $($one[0])\$($one[1])|$((Get-Item $one[0]).GetValue($one[1]))" }
+        # Windows itself can make the key meanwhile, without the value.
+        "registry $($one[0])\$($one[1])|$(if (Test-Path $one[0]) { (Get-Item $one[0]).GetValue($one[1]) })"
     }
 }
 
@@ -511,10 +512,9 @@ function Wait-Window([bool]$Shown, [int]$Milliseconds) {
 
 # Milliseconds from the hotkey until the window is shown.
 function Open-Window($Program) {
-    $began = [Bench]::Now()
-    if (-not [Bench]::Press($Program.Hotkey)) { throw 'the keys were not sent' }
-    if (-not (Wait-Window $true 3000)) { throw 'its window did not come within 3 s' }
-    [Bench]::Now() - $began
+    $took = [Bench]::Open($script:job, $Program.Hotkey, 3000)
+    if ($took -lt 0) { throw 'its window did not come within 3 s' }
+    $took
 }
 
 # Some close with Esc, some with the hotkey.

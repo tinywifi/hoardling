@@ -381,7 +381,7 @@ here = "Dieser Computer"
 each = "Jeder gekoppelte Computer"
 start = "Start und Updates"
 copying = "Bei jeder Kopie"
-programs = "Skripte"
+programs = "Skripte und Befehlszeile"
 settings = "Einstellungsdatei"
 more = "Weiteres"
 
@@ -1065,7 +1065,7 @@ label = "Ton beim Kopieren"
 text = "Spielt einen kurzen Systemton ab, wenn ein Clip gespeichert wird."
 [help.command-line]
 label = "Befehlszeile erlauben"
-text = "Lässt Befehle wie hoardling list den Verlauf lesen und ändern. Jedes Programm, das Sie ausführen, könnte dann dasselbe tun."
+text = "Lässt Befehle wie hoardling list den Verlauf nutzen. Jedes Programm dieses Benutzerkontos kann dann Ihre Clips lesen und in die App im Vordergrund einfügen."
 [help.update-check]
 label = "Nach Updates suchen"
 text = "Fragt einmal täglich den Download-Server nach einer neuen Version und installiert nichts von selbst. Der Server sieht Ihre IP-Adresse, aber keine Clips."
@@ -1094,9 +1094,9 @@ text = "Gibt einen Clip aus oder reicht ein Bild an eine Datei oder ein anderes 
 [help.cli-search]
 text = "Gibt die passenden Clips aus, mit derselben Syntax wie im Suchfeld."
 [help.cli-copy]
-text = "Legt den Clip an dieser Stelle der Liste in die Zwischenablage."
+text = "Legt den Clip mit dieser ID in die Zwischenablage."
 [help.cli-paste]
-text = "Fügt den Clip an dieser Stelle der Liste ein."
+text = "Fügt den Clip mit dieser ID ein. In einem Terminal können die Zeilen eines Clips als Befehle ausgeführt werden."
 [help.cli-add]
 text = "Speichert Text als neuen Clip; er steht hinter dem Befehl oder kommt von einem anderen Programm. Andere Programme können lesen, was hinter einem Befehl steht; übergeben Sie Geheimes deshalb über die Standardeingabe."
 [help.cli-export]
