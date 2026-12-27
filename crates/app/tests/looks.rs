@@ -449,12 +449,23 @@ fn the_keys_go_to_the_places_and_the_actions_and_back() {
         app.press(Key::Backtab);
         assert_eq!(clips.get_keys_go_to(), KeysGoTo::Places, "{look:?}");
         assert_eq!(clips.get_place_marked(), "all");
-        if matches!(look, Look::Sheet | Look::Still | Look::Inset) {
-            assert!(
-                ElementHandle::find_by_accessible_label(&window, "Open")
-                    .any(|e| e.accessible_role() == Some(AccessibleRole::Button)),
-                "{look:?}"
-            );
+        // Menu shows its places over the button.
+        if look != Look::Menu {
+            let enter = ElementQuery::from_root(&window)
+                .match_accessible_role(AccessibleRole::Button)
+                .find_all()
+                .into_iter()
+                .find(|e| {
+                    let label = e.accessible_label().unwrap_or_default();
+                    label.split(' ').any(|word| word == "Open")
+                });
+            enter
+                .unwrap_or_else(|| panic!("{look:?}"))
+                .mock_single_click(PointerEventButton::Left);
+            settle();
+            assert_eq!(visits.take(), ["all"], "{look:?}");
+            assert!(commands.take().is_empty(), "{look:?}");
+            app.press(Key::Backtab);
         }
         app.press(Key::DownArrow);
         let next = match look {

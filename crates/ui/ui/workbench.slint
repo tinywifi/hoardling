@@ -691,8 +691,12 @@ export component WorkbenchPage inherits Rectangle {
                     Action {
                         // It makes room for a marked action that has none.
                         visible: Clips.question || (!root.message && !root.short && Clips.action < 3) || Clips.action < 0;
-                        item: Clips.question ? Clips.answers[0] : Clips.primary;
+                        item: Clips.question ? Clips.answers[0] : Clips.enter-hint();
                         answer: Clips.question ? 0 : -1;
+                        acts => {
+                            if Clips.question { Clips.answered(0); }
+                            else { Clips.enter(); }
+                        }
                         current: Clips.question ? Clips.answer == 0 :
                             Clips.action < 0 && Clips.answer < 0 && Clips.keys-go-to != KeysGoTo.places;
                     }
