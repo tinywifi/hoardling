@@ -93,7 +93,8 @@ length of each format, before the receiver reads any further. If it does not wan
 clip, the connection ends there. By then the sender has shown that it holds the key of
 a paired machine, which a recorded message cannot do. If the clip is of a kind that is
 turned off there, Hoardling on the receiving machine tells its user, since the sender does not
-learn why. It stays silent about strangers and about a machine from which nothing is accepted.
+learn why. The same holds for a clip that is larger than its limits, which it refuses once the clip
+is there. It stays silent about strangers and about a machine from which nothing is accepted.
 
 **Cut short.** The size is encrypted and authenticated like everything else, so an
 early end is an error. The receiver returns nothing until it has the whole clip.
@@ -118,15 +119,19 @@ The receiver deletes what came from that machine under that number, but only if 
 
 - It came within the last 10 minutes. Since then sync was not turned off there, and the history was
   not closed.
-- The clip is as it came, and so are its files.
-- The user there has not copied the same thing since, and has not kept or pinned the clip, put it
-  in a group or given it a hotkey.
+- The clip is as it came, and so are its files. No other clip there names one of these files, not
+  even a deleted one that an undo can bring back.
+- The user there has not copied or imported the same thing since, and no edit and no tool has ended
+  in it. The clip was not kept, pinned, put in a group or given a hotkey or a title.
+- No other machine has sent the same clip since.
 
 Otherwise it refuses. A clip that was there before the sender sent the same one stays, because
 nothing has come with that number.
 
-A machine is asked once. If it refuses or does not answer, or if sync has been turned off by then,
-the user is told which machines may still have the clip, and the message stays until it is dismissed.
+A machine is asked once, and again only while it has no place for one more connection, for at most
+15 seconds. If it refuses or does not answer, or if sync has been turned off by then, the user is told
+which machines may still have the clip, and the message stays until it is dismissed. Nobody is asked
+or told if the machine did not let the clip in, because then no byte of it has left.
 The sender remembers what it has sent until Hoardling ends, up to 1,000 clips, also if sync is turned
 off or the history is closed. Nobody learns if the clip was pasted on the other machine before it was
 deleted there.
@@ -156,7 +161,9 @@ These are not sent by hand either:
 - A clip that was marked private and is still in the history because it could not be deleted yet.
 
 The other machine can take a while before it gives the go ahead. If the clip is deleted by then, or
-a rule, a switch or a change of the history keeps it here now, sending stops.
+a rule, a switch, a mark on the clip or a change of the history keeps it here now, sending stops. The
+other clips that were sent together with it still go. If only the picture beside a text is turned off
+by then, the text goes without it, over a new connection.
 
 ## Time limits
 
@@ -194,10 +201,11 @@ these functions away from the thread that draws the window.
   and pages do not apply, because a clip does not say where it was copied.
 - Refuse clips while recording is paused, and while the history is locked or closed. Nobody can pair
   while it is locked.
-- Give received clips a share of the limits of their own: half of the number and of the size. Above
-  that the oldest received ones go, and a clip that was copied here never goes because of them. A
-  received clip counts as an own one once the user has kept or pinned it, put it in a group, given it
-  a hotkey or copied the same thing.
+- Give received clips a share of the limits of their own: half of the number and of the size, and 2 GB
+  if the size has no limit. Above that the oldest received ones go, and a clip that was copied here
+  never goes because of them. Refuse a clip that is larger than the whole share. A received clip counts
+  as an own one once the user has kept or pinned it, put it in a group, given it a hotkey, copied or
+  imported the same thing, or made it with an edit or a tool.
 - Let a machine take back only what came from it, and only as said above.
 - Limit how many connections it handles at once, and let one that has not shown whose it
   is never keep a paired machine out.

@@ -143,11 +143,13 @@ A clip with its own expiry time stays on the other computer after that time. "Se
 it out, and Hoardling asks before you send it yourself.
 
 Clips from other computers can take up half as much as your limits for the history allow, on top of
-your own clips. Beyond that, the oldest of them go. Your own clips never go because of them.
+your own clips, and 2 GB if you have set no "Size of the history". Beyond that, the oldest of them go.
+Your own clips never go because of them. A clip that is larger than that share is not taken, and
+the computer that should get it says why.
 
 Deleting a clip here does not delete it there. Only a copy that its app marks as private too late is
 taken back from the computers that got it, and Hoardling tells you if one of them may still have it.
-What somebody has changed, kept or copied there stays. "Forget a
+What somebody has changed, kept, named or copied there stays. "Forget a
 computer" ends the pairing, but the other computer keeps what it has received. While sync is on,
 others in the same network can see that your computer is listening, but cannot read the clips. If the
 computers do not find each other, look if the firewall lets Hoardling through. [How sync works](sync.md)
