@@ -2660,6 +2660,29 @@ mod tests {
         app.catch_up();
     }
 
+    /// One step of a copy, with the time when it was made. The test says that itself, because a slow computer
+    /// needs longer for them than the half a second that two steps can be apart.
+    fn copy_step(app: &Hoardling, text: &str, source: Source, number: i64, at: Instant) {
+        let step = Copied {
+            capture: desk::capture(text),
+            source,
+            others: Vec::new(),
+            number,
+            too_large: Vec::new(),
+            missing: Vec::new(),
+        };
+        let recording = app.view.sync.door.rules().recording.clone();
+        app.view.send(Job::Capture(Box::new(step), recording, at));
+    }
+
+    /// Until this computer knows the end of all that it has sent.
+    fn until_all_ended(app: &Hoardling) {
+        until(app, "the end of what was sent", || {
+            let there = app.view.sync.there.borrow();
+            there.iter().all(|sent| sent.ended.is_some())
+        });
+    }
+
     #[test]
     fn other_computers_get_a_copy_as_its_scripts_left_it() {
         let app = on_with(&[]);
@@ -2691,23 +2714,14 @@ mod tests {
             let app = on_with(&[]);
             use_scripts(&app, &[("a.rhai", "// use: copy\nclip.text += \"!\";")]);
             let other = Other::of(&app, "Laptop", true);
-            let recording = app.view.sync.door.rules().recording.clone();
-            let at = Instant::now();
-            let copy = |number| {
-                let step = Copied {
-                    capture: desk::capture("one"),
-                    source: Source {
-                        stays_here: stays_here[number],
-                        ..desk::source("notepad.exe")
-                    },
-                    others: Vec::new(),
-                    number: number as i64,
-                    too_large: Vec::new(),
-                    missing: Vec::new(),
+            let start = Instant::now();
+            let copy = |number: usize| {
+                let source = Source {
+                    stays_here: stays_here[number],
+                    ..desk::source("notepad.exe")
                 };
-                let at = at + Duration::from_millis(number as u64);
-                app.view
-                    .send(Job::Capture(Box::new(step), recording.clone(), at));
+                let at = start + Duration::from_millis(number as u64);
+                copy_step(&app, "one", source, number as i64, at);
             };
             copy(0);
             app.until("the first step", |app| app.lines() == ["one!"]);
@@ -2873,6 +2887,8 @@ mod tests {
             other.texts() == ["one", "two"]
         });
         let number = other.numbers.borrow()[1];
+        // Otherwise the end of the sending can come after the mark, which is another way to be taken back.
+        until_all_ended(&app);
         mark_the_last(&app);
         until(&app, "the news there", || {
             other.texts();
@@ -2901,25 +2917,13 @@ mod tests {
         assert_eq!(app.lines(), ["one", "two"]);
     }
 
-    /// Steps belong together if they come within half a second. A slow computer needs longer than that
-    /// to send the first one here, so the test says itself when they came.
     #[test]
     fn every_step_of_a_copy_that_went_out_is_taken_back() {
         let app = on_with(&["one"]);
         let other = Other::of(&app, "Laptop", true);
-        let recording = app.view.sync.door.rules().recording.clone();
         let (program, at) = (desk::source("notepad.exe"), Instant::now());
         for number in 1..=2 {
-            let step = Copied {
-                capture: desk::capture("secret"),
-                source: program.clone(),
-                others: Vec::new(),
-                number,
-                too_large: Vec::new(),
-                missing: Vec::new(),
-            };
-            let step = Job::Capture(Box::new(step), recording.clone(), at);
-            app.view.send(step);
+            copy_step(&app, "secret", program.clone(), number, at);
             until(&app, "the copy there", || {
                 other.texts().len() == number as usize
             });
@@ -2932,6 +2936,63 @@ mod tests {
         let mut back = other.back();
         back.sort_unstable();
         assert_eq!(back, numbers);
+    }
+
+    /// The clip has gone out after the first step, and the mark comes before the later ones are saved.
+    #[test]
+    fn a_first_step_that_went_out_is_taken_back_while_a_script_has_the_later_ones() {
+        for before in [&["one"][..], &["secret", "one"]] {
+            let app = on_with(before);
+            use_scripts(&app, &[("a.rhai", "// use: copy\n")]);
+            let other = Other::of(&app, "Laptop", true);
+            let (program, first) = (desk::source("notepad.exe"), Instant::now());
+            copy_step(&app, "secret", program.clone(), 1, first);
+            until(&app, "the copy there", || other.texts() == ["secret"]);
+            until_all_ended(&app);
+            let (ended, held) = (Instant::now(), hold_scripts(&app));
+            // The last one is made after the clip was sent.
+            let (mut number, mut at) = (1, first);
+            while at <= ended {
+                number += 1;
+                at += Duration::from_millis(400);
+                copy_step(&app, "secret", program.clone(), number, at);
+            }
+            app.view
+                .send(Job::MarkedPrivate(Box::new(program), at, Some(number)));
+            until(&app, "the news there", || {
+                other.back() == *other.numbers.borrow()
+            });
+            drop(held);
+        }
+    }
+
+    /// It was here before, so it stays in the history, and nothing but the mark keeps it here.
+    #[test]
+    fn a_marked_copy_that_waits_behind_another_does_not_go() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        let between = Between::new(&app, &other);
+        copy(&app, "two");
+        let first = between.socket.connection(&app);
+        copy_from(&app, "one", "helper.exe");
+        app.until("the clip to wait", |app| {
+            let lines = app.view.sync.lines.borrow();
+            lines[&other.id].waiting.len() == 1
+        });
+        let reads = app.fake.reads();
+        mark_the_last(&app);
+        app.until("the mark", |app| app.fake.reads() > reads);
+        app.catch_up();
+        app.wait();
+        // Nothing would hold up the next one.
+        let peers = app.view.sync.peers().unwrap();
+        let machine = peers.find(&other.id).unwrap();
+        peers.add(machine.peer(), here(between.to));
+        between.pass(first, |_, _| {});
+        until(&app, "the first copy there", || !other.texts().is_empty());
+        until(&app, "the end", || app.view.sync.lines.borrow().is_empty());
+        assert_eq!(other.texts(), ["two"]);
+        assert_eq!(app.lines(), ["one", "two"]);
     }
 
     #[test]
