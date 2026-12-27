@@ -9,9 +9,10 @@ use toml_edit::{InlineTable, Value};
 
 const MAC: bool = cfg!(target_os = "macos");
 
-const DEFAULTS: [(&str, &str); 29] = [
+const DEFAULTS: [(&str, &str); 30] = [
     ("paste", "Enter"),
     ("paste-plain", "Shift+Enter"),
+    ("paste-paths", if MAC { "Cmd+Enter" } else { "Ctrl+Enter" }),
     ("delete", "Delete"),
     ("undo-delete", if MAC { "Cmd+Z" } else { "Ctrl+Z" }),
     ("clear", "Escape"),
@@ -41,6 +42,9 @@ const DEFAULTS: [(&str, &str); 29] = [
     ("paste-row:8", if MAC { "Cmd+8" } else { "Ctrl+8" }),
     ("paste-row:9", if MAC { "Cmd+9" } else { "Ctrl+9" }),
 ];
+
+/// Whose default key came with a later version. Somebody may have given it to another command before.
+const LATER: [&str; 1] = ["paste-paths"];
 
 /// The keys of the window, by command id. What follows a colon in an id says which one, as in
 /// `buffer-copy:2`.
@@ -159,7 +163,10 @@ impl Keymap {
     pub(crate) fn warnings(&self) -> Vec<String> {
         let conflicts = self.conflicts().into_iter();
         let mut found: Vec<String> = conflicts
-            .map(|(chord, ids)| format!("{chord} is bound to {}", ids.join(" and ")))
+            .filter_map(|(chord, mut ids)| {
+                ids.retain(|id| !LATER.contains(&&**id) || default_chord(id) != Some(&chord));
+                (ids.len() > 1).then(|| format!("{chord} is bound to {}", ids.join(" and ")))
+            })
             .collect();
         for id in self.unknown() {
             found.push(format!(
@@ -843,10 +850,19 @@ mod tests {
 
     #[test]
     fn default_key_table_is_complete() {
-        let (first, last, keep, preview, settings, undo) = if cfg!(target_os = "macos") {
-            ("Cmd+Up", "Cmd+Down", "Cmd+K", "Cmd+P", "Cmd+,", "Cmd+Z")
+        let (paths, first, last, keep, preview, settings, undo) = if cfg!(target_os = "macos") {
+            (
+                "Cmd+Enter",
+                "Cmd+Up",
+                "Cmd+Down",
+                "Cmd+K",
+                "Cmd+P",
+                "Cmd+,",
+                "Cmd+Z",
+            )
         } else {
             (
+                "Ctrl+Enter",
                 "Ctrl+Home",
                 "Ctrl+End",
                 "Ctrl+K",
@@ -858,6 +874,7 @@ mod tests {
         let expect = [
             ("paste", "Enter"),
             ("paste-plain", "Shift+Enter"),
+            ("paste-paths", paths),
             ("delete", "Delete"),
             ("undo-delete", undo),
             ("clear", "Escape"),

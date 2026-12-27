@@ -2084,6 +2084,28 @@ mod tests {
         assert!(problem.contains("copy-only"), "{problem}");
     }
 
+    // It was free when the person chose it.
+    #[test]
+    fn a_key_that_a_later_version_wants_stays_where_it_is_and_is_not_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let chord = if cfg!(target_os = "macos") {
+            "Cmd+Enter"
+        } else {
+            "Ctrl+Enter"
+        };
+        assert_eq!(Keymap::default().command(chord), Some("paste-paths"));
+        write(dir.path(), &format!("[keys]\ncopy_only = \"{chord}\"\n"));
+        let loaded = Settings::load(dir.path());
+        assert_eq!(loaded.settings.keys.command(chord), Some("copy-only"));
+        assert_eq!(loaded.problem, None);
+
+        let two = format!("[keys]\ncopy_only = \"{chord}\"\npaste_enter = \"{chord}\"\n");
+        write(dir.path(), &two);
+        let problem = Settings::load(dir.path()).problem.unwrap();
+        assert!(problem.contains("copy-only and paste-enter"), "{problem}");
+        assert!(!problem.contains("paste-paths"), "{problem}");
+    }
+
     #[test]
     fn every_setting_has_an_entry() {
         for key in Settings::KEYS {
