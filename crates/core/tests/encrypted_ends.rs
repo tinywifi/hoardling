@@ -160,6 +160,20 @@ fn a_restore_that_ended_early_does_not_cost_an_unfinished_copy() {
 }
 
 #[test]
+fn an_old_history_with_a_spoiled_beginning_counts_as_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let kept = dir.path().join("clips.db.damaged-1700000000000");
+    let mut bytes = mine().plain.clone();
+    bytes[..4096].fill(0xa5);
+    fs::write(&kept, bytes).unwrap();
+    let opened = Store::open(&path).unwrap();
+    assert_eq!(opened.recovered_from.as_ref(), Some(&kept));
+    let said = Rescue::open(&kept, &opened.store).err();
+    assert!(matches!(said, Some(Error::NotPlain)), "{said:?}");
+}
+
+#[test]
 fn a_readable_history_with_a_spoiled_beginning_is_not_called_encrypted() {
     let dir = tempfile::tempdir().unwrap();
     let path = put(dir.path(), "clips.db", mine(), false);

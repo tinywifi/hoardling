@@ -999,6 +999,10 @@ fn an_encrypted_history_is_not_copied_from_without_its_key() {
     assert!(Rescue::open(&old, &store).is_err());
     assert!(!old.exists());
     fs::write(&old, [1; 8192]).unwrap();
+    // No password can open it without its key file.
+    let lost = Rescue::open(&old, &store);
+    assert!(matches!(lost, Err(Error::NotPlain)));
+    fs::write(old.with_extension("db.key"), "a key file").unwrap();
     let encrypted = Rescue::open(&old, &store);
     assert!(matches!(encrypted, Err(Error::NeedsPassword { .. })));
 }

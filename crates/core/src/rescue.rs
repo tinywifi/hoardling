@@ -5,7 +5,7 @@ use crate::organise::hotkey_owner;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
     BRING_BACK, PRIVATE_KEY, add_in, format_from, index_clip, is_damage, is_plain, now_ms,
-    recovered, row_from, schema_version, set_meta, set_recovered, total_size, unindex,
+    recovered, row_from, schema_version, set_meta, set_recovered, total_size, unindex, with_ending,
 };
 use crate::{Capture, ClipId, Format, HotkeyTarget, Origin};
 use rusqlite::types::Value;
@@ -121,7 +121,8 @@ impl Rescue {
     /// An encrypted one is opened with the key of `into`. If that has none or
     /// another, this gives [`Error::NeedsPassword`], and `unlock` in
     /// [`lock`](crate::lock) makes the key for [`Rescue::open_with`] from `kept`
-    /// and its password.
+    /// and its password. Without a key file beside it no password can do that, and
+    /// it may just be a readable one with a damaged beginning: [`Error::NotPlain`].
     pub fn open(kept: &Path, into: &Store) -> Result<Rescue, Error> {
         if !lock::is_encrypted(kept)? {
             return Self::open_locked(kept, None, into);
@@ -132,6 +133,9 @@ impl Rescue {
                 Err(Error::Lock(LockError::KeyDoesNotFit)) => {}
                 opened => return opened,
             }
+        }
+        if !with_ending(kept, ".key").try_exists()? {
+            return Err(Error::NotPlain);
         }
         Err(Error::NeedsPassword {
             found: Found::Encrypted,
