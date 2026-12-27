@@ -190,7 +190,7 @@ last = "Where it was last"
 
 [say.choice.open-on]
 newest = "The newest clip"
-last = "The clip or group you used last"
+last = "The clip you used last"
 
 [say.choice.enter-does]
 paste = "Paste"
