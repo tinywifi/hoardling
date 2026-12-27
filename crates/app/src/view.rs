@@ -246,6 +246,10 @@ pub struct Gate {
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
     first: Cell<bool>,
+    /// What was chosen since the first start began. It counts and is saved once that has ended.
+    draft: RefCell<Option<Settings>>,
+    /// The keys for the window that were chosen before a detour from the first page, or none.
+    first_keys: RefCell<Option<String>>,
     pub(crate) platform: Box<dyn Platform>,
     system: System,
     images: Images,
@@ -428,6 +432,8 @@ impl View {
                 ending: AtomicBool::default(),
             }),
             first: Cell::new(false),
+            draft: RefCell::default(),
+            first_keys: RefCell::default(),
             loaded: RefCell::new(loaded),
             unsaved: Cell::default(),
             settings_screen: Lasting::with(held),
@@ -614,7 +620,8 @@ impl View {
     /// A copy. Whoever changes something in it hands it to `change_settings` right away, or it takes
     /// back what somebody else has changed since.
     pub fn settings(&self) -> Settings {
-        self.loaded.borrow().settings.clone()
+        let draft = self.draft.borrow().clone();
+        draft.unwrap_or_else(|| self.loaded.borrow().settings.clone())
     }
 
     /// A copy of the settings with what the app knows of the file that they came from.
@@ -639,8 +646,14 @@ impl View {
     /// The way in for every change that the person makes to the settings. It is saved, and
     /// everything that has read them at the start goes by the new ones from now on. `false` when they
     /// could not be saved, which is told here. Then the old limits stay in the place of stricter ones.
+    /// During the first start it waits for the end of that.
     pub fn change_settings(self: &Rc<Self>, settings: Settings) -> bool {
-        !self.first.get() && self.save_settings(settings)
+        if !self.first.get() {
+            return self.save_settings(settings);
+        }
+        self.draft.replace(Some(settings));
+        self.follow(News::Settings);
+        true
     }
 
     fn save_settings(self: &Rc<Self>, mut settings: Settings) -> bool {
@@ -668,6 +681,7 @@ impl View {
             }
             return false;
         }
+        self.draft.take();
         self.unsaved.set(unsaved);
         limits::keep(&self.dir, &settings);
         if let Err(e) = &saved {
@@ -1574,7 +1588,9 @@ impl View {
     }
 
     fn set_out(self: &Rc<Self>, going: Going) {
-        if screens::is_later(going.to) {
+        // The others have settings and clips to change, and the first page has to come before that.
+        let too_early = self.first.get() && !matches!(going.to, Screen::Start | Screen::Transfer);
+        if screens::is_later(going.to) || too_early {
             return;
         }
         if !self.is_open() {
@@ -1787,7 +1803,12 @@ impl View {
 
     fn one_back(&self) -> Going {
         let back = self.way_back.borrow_mut().pop();
-        let (screen, at) = back.unwrap_or((Screen::Clips, String::new()));
+        let home = if self.first.get() {
+            Screen::Start
+        } else {
+            Screen::Clips
+        };
+        let (screen, at) = back.unwrap_or((home, String::new()));
         Going::to(screen, &at)
     }
 

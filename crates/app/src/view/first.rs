@@ -30,12 +30,17 @@ const SUGGESTION: &str = "Alt+Shift+V";
 impl View {
     pub fn first_start(&self) {
         self.first.set(true);
+        // One that was cut short can have left Win+V taken.
+        if !cfg!(target_os = "macos")
+            && let Err(e) = self.platform.give_back_win_v()
+        {
+            self.tell(Cause::WinVNotChanged, &crate::startup::win_v_failed(&e));
+        }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Setup {
-    draft: RefCell<Settings>,
     old: RefCell<Accent>,
     chord: RefCell<String>,
     down: RefCell<String>,
@@ -69,6 +74,7 @@ impl Setup {
     }
     fn reset(&self, v: &View, w: &MainWindow) {
         self.release(v);
+        v.first_keys.take();
         self.down.take();
         self.chord.replace(SUGGESTION.into());
         let s = w.global::<Start>();
@@ -87,6 +93,8 @@ impl Setup {
         s.set_error(Default::default());
         s.set_shortcut(keys.replace('+', " + ").into());
         s.set_choosing(true);
+        let chosen = self.trial.get().map(|_| self.chord.borrow().clone());
+        v.first_keys.replace(Some(chosen.unwrap_or_default()));
         w.global::<KeyList>().set_recording(Default::default());
         resize(v, w, 1120., 686.);
         self.paint(v, w);
@@ -168,7 +176,7 @@ impl Setup {
         if !self.first.get() || !w.global::<Start>().get_choosing() {
             return;
         }
-        let mut settings = self.draft.borrow().clone();
+        let mut settings = v.settings();
         settings.win_v = self.trial.get() == Some(WIN_V);
         settings.hotkey = if self.trial.get() == Some(WINDOW_KEY) {
             self.chord.borrow().clone()
@@ -181,6 +189,7 @@ impl Setup {
         self.trial.take();
         self.first.set(false);
         v.first.set(false);
+        v.first_keys.take();
         // The system has these keys already, and now the table learns of them.
         v.look_after_keys();
         v.go(Screen::Clips, "");
@@ -189,26 +198,19 @@ impl Setup {
     }
 
     fn change(&self, v: &Rc<View>, w: &MainWindow, change: impl FnOnce(&mut Settings)) {
-        let mut settings = if self.first.get() {
-            self.draft.borrow().clone()
-        } else {
-            v.settings()
-        };
-        let old = settings.clone();
+        let old = v.settings();
+        let mut settings = old.clone();
         change(&mut settings);
         if settings == old {
             return;
         }
-        self.draft.replace(settings.clone());
-        if !self.first.get() {
-            v.change_settings(settings);
-        }
+        v.change_settings(settings);
         self.paint(v, w);
     }
 }
 
 fn import(v: &Rc<View>) {
-    v.go(Screen::Transfer, "ditto");
+    v.go_and_back(Screen::Transfer, "ditto", "");
 }
 
 impl Page for Setup {
@@ -225,9 +227,6 @@ impl Page for Setup {
     }
     fn leave(&self, v: &Rc<View>, w: &MainWindow) {
         self.hide(v, w);
-        if self.first.get() {
-            v.theme_fault(dress(w, &v.settings(), &v.lang()));
-        }
     }
     fn show(self: Rc<Self>, v: &Rc<View>, w: &MainWindow, _: &str) {
         let s = w.global::<Start>();
@@ -243,7 +242,6 @@ impl Page for Setup {
         s.set_suggestion(
             hotkeys::localized(&hotkeys::name(SUGGESTION, |_| None), &v.lang()).into(),
         );
-        self.draft.replace(v.settings());
         let weak = Rc::downgrade(v);
         let serial = v.serial(&*self).unwrap();
         let with = move |f: &dyn Fn(&Self, &Rc<View>, &MainWindow)| {
@@ -276,8 +274,8 @@ impl Page for Setup {
         s.on_choose_slips(move |on| call(&|p, v, w| p.change(v, w, |x| x.paper_slips = on)));
         let call = with.clone();
         s.on_remember_accent(move || {
-            call(&|p, _, _| {
-                p.old.replace(p.draft.borrow().accent.clone());
+            call(&|p, v, _| {
+                p.old.replace(v.settings().accent);
             })
         });
         let call = with.clone();
@@ -311,8 +309,9 @@ impl Page for Setup {
             self.paint(v, w);
             return;
         }
+        let keys = v.first_keys.take();
         self.reset(v, w);
-        s.set_login(false);
+        s.set_login(v.settings().autostart);
         s.set_ditto(crate::transfer_work::ditto_available(v.platform.app_data()));
         resize(v, w, 800., 550.);
         let call = with.clone();
@@ -346,14 +345,28 @@ impl Page for Setup {
         });
         let call = with.clone();
         s.on_set_login(move |on| {
-            call(&|p, _, w| {
-                p.draft.borrow_mut().autostart = on;
+            call(&|_, v, w| {
+                let mut settings = v.settings();
+                settings.autostart = on;
+                v.change_settings(settings);
                 w.global::<Start>().set_login(on);
             })
         });
         let call = with.clone();
         s.on_import_ditto(move || call(&|_, v, _| import(v)));
         s.on_start(move || with(&Self::finish));
+        // Back from the import. Another program can have taken the keys meanwhile, and then that is said.
+        match keys {
+            Some(keys) if keys.is_empty() => self.choose(v, w, ""),
+            Some(keys) => {
+                let name = hotkeys::name(&keys, |_| None);
+                s.set_caps(caps(&hotkeys::localized(&name, &v.lang())));
+                s.set_takeover(keys == "Win+V");
+                self.chord.replace(keys);
+                self.accept(v, w, false);
+            }
+            None => {}
+        }
     }
 
     fn record(&self, v: &Rc<View>, w: &MainWindow, stroke: Stroke) -> bool {
@@ -466,7 +479,7 @@ impl Setup {
     }
 
     fn paint(&self, v: &Rc<View>, w: &MainWindow) {
-        let settings = self.draft.borrow();
+        let settings = v.settings();
         let s = w.global::<Start>();
         if self.first.get() {
             v.theme_fault(dress(w, &settings, &v.lang()));
@@ -526,7 +539,7 @@ impl Setup {
                     return;
                 };
                 let Some(w) = v.window() else { return };
-                let mut style = page.draft.borrow().clone();
+                let mut style = v.settings();
                 style.look = LOOKS[ids[next]];
                 if next != 0 {
                     style.accent = Accent::Default;
