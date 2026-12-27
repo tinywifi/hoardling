@@ -1,9 +1,10 @@
 use aes::Aes256;
 use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::NoPadding};
+use hoardling_core::archive::{ArchiveError, Reader};
 use hoardling_core::lock::{self, DbKey, Found, LockError};
 use hoardling_core::{
-    Added, Capture, Changed, Checked, CleanUp, ClipId, Error, Format, Group, Limits, Origin, Pin,
-    Query, Rescue, Row, Store, Unlock, restore,
+    Added, Capture, Changed, Checked, CleanUp, ClipId, Clips, Error, Format, Group, Kind, Limits,
+    Origin, Outcome, Pin, Query, Rescue, Row, Store, Unlock, check_backup, restore,
 };
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2590,6 +2591,171 @@ fn the_key_is_wiped_once_the_history_is_closed() {
     }
 }
 
+fn import(store: &mut Store, file: &[u8]) -> Outcome {
+    let read = |each: &mut Clips<'_>| {
+        for entry in Reader::new(file)? {
+            each(Ok(entry?.into()));
+        }
+        Ok::<(), ArchiveError>(())
+    };
+    store.import(read, |_| true).unwrap()
+}
+
+// A copy with its key file, as the app makes it.
+fn backed_up(store: &Store, path: &Path, to: &Path) {
+    store.backup(to).unwrap();
+    if store.key().is_some() {
+        let [from, to] = [path, to].map(|history| format!("{}.key", history.display()));
+        fs::copy(from, to).unwrap();
+    }
+}
+
+#[test]
+fn an_encrypted_history_syncs_imports_and_backs_up_like_a_readable_one() {
+    let [plain, encrypted] = [false, true].map(|is_encrypted| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        if !is_encrypted {
+            fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+            fs::write(&path, &sample().plain).unwrap();
+        }
+        let open = |path: &Path| match is_encrypted {
+            true => open(path),
+            false => Store::open(path).unwrap().store,
+        };
+        let mut store = open(&path);
+        let mut done: Vec<String> = Vec::new();
+        let mut note = |what: &dyn std::fmt::Debug| done.push(format!("{what:?}"));
+
+        let received = text("theirs", 900);
+        let Added::New(id) = store.add_received(&received, "desk").unwrap() else {
+            panic!("it is new")
+        };
+        note(&store.details(id).unwrap().unwrap().received_from);
+        note(&store.head(id, Kind::Text, 3).unwrap());
+        note(&store.take_back(id, &received.hash(), "laptop").unwrap());
+        note(&store.add_made(&received).unwrap());
+        note(&store.take_back(id, &received.hash(), "desk").unwrap());
+        note(&store.holds(id).unwrap());
+        let received = text("taken back", 901);
+        let Added::New(id) = store.add_received(&received, "desk").unwrap() else {
+            panic!("it is new")
+        };
+        note(&store.take_back(id, &received.hash(), "desk").unwrap());
+        note(&store.holds(id).unwrap());
+        let mut image = text("an image", 902);
+        image.formats[0].name = "image/png".into();
+        let Added::New(id) = store.add(&image).unwrap() else {
+            panic!("it is new")
+        };
+        note(&store.set_image(id, b"another image").unwrap());
+        note(&store.clear_history().unwrap());
+        note(&store.take_cleared());
+        note(&(store.clips().unwrap(), store.clearable().unwrap()));
+        note(&store.deleted_waiting().unwrap());
+        note(&store.undo_delete().unwrap());
+        let mut usage = store.usage(&at_most(300), 1000).unwrap();
+        (usage.path, usage.file_bytes) = (None, 0);
+        note(&usage);
+
+        let mut file = Vec::new();
+        let ids: Vec<ClipId> = store
+            .recent(1000, None)
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        note(&store.export(&ids, &mut file).unwrap());
+        store.delete_now(&ids[..50]).unwrap();
+        note(&import(&mut store, &file));
+        note(&hits(&store, "filler"));
+        assert_eq!(compact_to_the_end(&mut store), CleanUp::Done);
+
+        let to = dir.path().join("backup.db");
+        backed_up(&store, &path, &to);
+        let key = store.key().map(DbKey::bytes).copied();
+        let key = key.map(|bytes| lock::unlock_with_login(&to, &bytes).unwrap());
+        note(&check_backup(&to, key.as_ref()).unwrap());
+        store.note_private(&[id]).unwrap();
+        store.add(&text("after the backup", 2000)).unwrap();
+        drop(store);
+        let kept = restore(&to, key.as_ref().map(Unlock::Key), &path).unwrap();
+        let mut store = open(&path);
+        note(&everything(&store));
+        let mut rescue = Rescue::open(&kept.unwrap(), &store).unwrap();
+        note(&rescue.holds_private());
+        while rescue.step(&mut store).unwrap() {}
+        note(&(rescue.copied, rescue.unreadable));
+        note(&previews(&store, 3));
+        assert_eq!(store.check(&Arc::default()).unwrap(), Checked::Fine);
+        drop(store);
+        assert_sound(&path);
+        done
+    });
+    for (plain, encrypted) in plain.iter().zip(&encrypted) {
+        assert_eq!(plain, encrypted);
+    }
+    assert_eq!(plain.len(), encrypted.len());
+}
+
+#[test]
+fn an_encrypted_backup_is_taken_if_no_more_than_its_search_index_is_damaged() {
+    let from = tempfile::tempdir().unwrap();
+    let mut leaves = pages(&encrypted(from.path()), "leaf");
+    leaves.remove("sqlite_schema");
+    for (table, pages) in leaves {
+        let backup = encrypted(from.path());
+        damage(&backup, pages[pages.len() / 2]);
+        let key = key(&backup);
+        let is_index = table.starts_with("clip_text");
+        let checked = check_backup(&backup, Some(&key));
+        assert_eq!(checked.is_ok(), is_index, "{table}: {checked:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let restored = restore(&backup, Some(Unlock::Key(&key)), &path);
+        assert_eq!(restored.is_ok(), is_index, "{table}: {restored:?}");
+        if is_index {
+            let mut store = open(&path);
+            store.set_search_budget(Duration::from_secs(60));
+            store.delete_now(&[ClipId(CLIPS)]).unwrap();
+            // It cannot always make the index again, and then the search reads the clips.
+            compact_to_the_end(&mut store);
+            assert_eq!(hits(&store, "filler") as i64, CLIPS - 3, "{table}");
+        } else {
+            assert!(names(dir.path()).is_empty(), "{table}");
+        }
+    }
+}
+
+#[test]
+fn an_import_goes_on_in_an_encrypted_history_with_a_damaged_search_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let mut file = Vec::new();
+    let store = open(&path);
+    let ids: Vec<ClipId> = (1..=CLIPS).map(ClipId).collect();
+    store.export(&ids, &mut file).unwrap();
+    drop(store);
+    for table in ["clip_text_data", "clip_text_docsize"] {
+        let path = encrypted(dir.path());
+        let mut store = open(&path);
+        store.delete_now(&ids[..CLIPS as usize / 2]).unwrap();
+        drop(store);
+        for page in &pages(&path, "leaf")[table] {
+            damage(&path, *page);
+        }
+        let mut store = open(&path);
+        store.set_search_budget(Duration::from_secs(60));
+        let came = import(&mut store, &file);
+        assert_eq!((came.added, came.merged), (200, 200), "{table}");
+        assert_eq!(store.recent(1000, None).unwrap().len() as i64, CLIPS);
+        for _ in 0..2 {
+            assert_eq!(hits(&store, SECRET), 1, "{table}");
+            compact_to_the_end(&mut store);
+        }
+    }
+}
+
 // The key file is lost and the history gone. A change has left this copy, and it has all the clips.
 #[test]
 fn a_restored_history_does_not_cost_an_unfinished_copy() {
@@ -2606,5 +2772,39 @@ fn a_restored_history_does_not_cost_an_unfinished_copy() {
         let opened = Store::open_with(&path, &key(&path)).unwrap();
         let copy = opened.plain_copy.expect("somebody has to tell the person");
         assert!(fs::read(copy).unwrap() == unfinished());
+    }
+}
+
+// What is at the place cannot be opened, and that is why the person restores a backup.
+#[test]
+fn a_restore_keeps_an_encrypted_history_that_nothing_opens_any_more() {
+    let from = tempfile::tempdir().unwrap();
+    let backup = encrypted(from.path());
+    let key = key(&backup);
+    for what in ["first page", "zeros", "another key", "no key file"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        let mut store = open(&path);
+        store.add(&text("newer than the backup", 1000)).unwrap();
+        drop(store);
+        let key_file = dir.path().join("clips.db.key");
+        match what {
+            "first page" => damage(&path, 1),
+            "zeros" => lose_the_first_page(&path),
+            "another key" => fs::write(&key_file, &other_key().0).unwrap(),
+            _ => fs::remove_file(&key_file).unwrap(),
+        }
+        let history = fs::read(&path).unwrap();
+        let key_file = fs::read(&key_file).ok();
+        let kept = restore(&backup, Some(Unlock::Key(&key)), &path).unwrap();
+        let opened = Store::open_with(&path, &key).unwrap();
+        assert_eq!(opened.store.clips().unwrap() as i64, CLIPS, "{what}");
+        // Without a beginning it was set aside before, and is still to be rescued.
+        assert_eq!(kept.is_none(), what == "zeros");
+        assert_eq!(opened.recovered_from.is_some(), what == "zeros");
+        let kept = kept.or(opened.recovered_from).unwrap();
+        assert!(fs::read(&kept).unwrap() == history, "{what}");
+        let kept_key = fs::read(format!("{}.key", kept.display())).ok();
+        assert!(kept_key == key_file, "{what}");
     }
 }
