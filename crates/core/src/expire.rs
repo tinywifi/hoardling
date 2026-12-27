@@ -6,6 +6,9 @@ use std::time::Instant;
 
 const DAY_MS: i64 = 86_400_000;
 const CLIPS_PER_STEP: usize = 100;
+// What clips from other computers may take without a limit on the size. A drive has an end
+// even if nobody has set one.
+const MOST_RECEIVED: u64 = 2 << 30;
 // Clips that nothing protects from the limits.
 pub(crate) const UNPROTECTED: &str =
     "deleted_at IS NULL AND keep = 0 AND pin IS NULL AND group_id IS NULL AND hotkey IS NULL";
@@ -14,7 +17,7 @@ pub(crate) const UNPROTECTED: &str =
 ///
 /// Clips that other computers sent count apart from those that were copied here. They may
 /// take up half as much, by number and by size, so none of them ever pushes out one of the
-/// person's own.
+/// person's own. Without a limit on the size they may take 2 GB.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Limits {
     pub max_clips: Option<u32>,
@@ -57,10 +60,10 @@ impl Limits {
 
     // For the clips that other computers sent.
     fn room_for_received(&self) -> Room {
-        let all = self.room();
+        let half = self.max_total_bytes.map(|bytes| bytes.div_ceil(2));
         Room {
-            clips: all.clips.div_ceil(2),
-            bytes: all.bytes.div_ceil(2),
+            clips: self.room().clips.div_ceil(2),
+            bytes: half.unwrap_or(MOST_RECEIVED),
         }
     }
 
@@ -124,9 +127,6 @@ impl Store {
 
     // The clips that are over the limits, the newest first.
     fn over(&self, limits: &Limits, now: i64) -> rusqlite::Result<Vec<Doomed>> {
-        if *limits == Limits::default() {
-            return Ok(Vec::new());
-        }
         let (mut own, mut received) = (limits.room(), limits.room_for_received());
         let (most_own, most_received) = (own.bytes, received.bytes);
         // Not along the index on `seq`: clips that were used again lie all over the
@@ -337,6 +337,19 @@ mod tests {
         let mut doomed = store.over(&limits, 0).unwrap();
         doomed.reverse();
         doomed
+    }
+
+    #[test]
+    fn received_clips_have_an_end_without_any_limit() {
+        let mut store = store_with(6);
+        // Half of a GB each, so four fit in, and the own one counts apart.
+        let change = "UPDATE clips SET size = 536870912;
+            UPDATE clips SET received_from = 'desk' WHERE id > 1";
+        store.conn.execute_batch(change).unwrap();
+        while store.expire(&Limits::default(), 9).unwrap() {}
+        let left = store.recent(9, None).unwrap();
+        let left: Vec<_> = left.iter().map(|row| row.id.0).collect();
+        assert_eq!(left, [6, 5, 4, 3, 1]);
     }
 
     #[test]

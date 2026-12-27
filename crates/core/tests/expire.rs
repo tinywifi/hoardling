@@ -245,7 +245,11 @@ fn received_clips_may_fill_half_of_each_limit_and_push_out_no_own_one() {
         assert_eq!(expire_all(&mut store, &limits, 0), 1);
         assert_eq!(previews(&store), ["o4", "o3", "r4", "r3", "o2", "o1"]);
     }
-    assert!(!four.is_too_much_received(2, u64::MAX / 2));
+    // Without a limit on the size they may take 2 GB.
+    for limits in [four.clone(), Limits::default()] {
+        assert!(!limits.is_too_much_received(2, 2 << 30));
+        assert!(limits.is_too_much_received(2, (2 << 30) + 1));
+    }
     assert!(four.is_too_much_received(3, 0));
     assert!(!bytes(8).is_too_much_received(u32::MAX / 2, 4));
     assert!(bytes(8).is_too_much_received(1, 5));
