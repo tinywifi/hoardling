@@ -12,9 +12,12 @@ use crate::lang::Lang;
 use crate::log;
 use crate::notice_queue::Cause;
 use crate::notices::Notices;
-use crate::startup::{LoginCheck, LoginEntry, check_writable, is_portable, start_problems};
+use crate::startup::{
+    LoginCheck, LoginEntry, check_writable, is_from_scoop, is_portable, start_problems,
+};
 use crate::status_view::{self, Act, Fact, Known, Point, Step, Words, copied, old_settings, steps};
 use crate::sync_run;
+use crate::update;
 use crate::view::View;
 use crate::worker::ENDED_EARLY;
 use crate::{Condition, Describe, Help, KeyHint, MainWindow, Screen, StatusFact, StatusPoint};
@@ -66,6 +69,7 @@ struct Found {
     history: Option<Result<(u64, u64), ()>>,
     removable: bool,
     portable: bool,
+    scoop: bool,
     has_log: bool,
 }
 
@@ -229,12 +233,14 @@ impl Status {
             prompt: view.rights().prompt,
             removable: found.removable,
             portable: found.portable,
+            scoop: found.scoop,
             history: found.history,
             sync: settings.sync,
             lends_rights: volume::lends_rights(),
             never_send_is_cut: loaded.never_send().is_none(),
             sync_faults: sync_run::faults(view),
             looks_for_updates: settings.update_check,
+            can_look: update::build_key().is_some(),
             newer: view.newer().map(|newer| newer.version),
             checked: view.checked(),
             has_log: found.has_log,
@@ -265,15 +271,7 @@ impl Status {
             page.found.borrow_mut().login = Some(login.map_err(drop));
             page.fill(view);
         });
-        let (data, folder) = (view.dir.clone(), view.settings().scheduled_backup.folder);
-        view.ask_outside(
-            self,
-            move || backup_plan::last(&data, Path::new(&folder)),
-            |view, page, made| {
-                page.found.borrow_mut().last_backup = Some(made.map_err(drop));
-                page.fill(view);
-            },
-        );
+        self.look_at_backup(view);
         let (data, old) = (view.dir.clone(), view.held.borrow().old_history.clone());
         view.ask_outside(
             self,
@@ -282,6 +280,7 @@ impl Status {
                     old_settings: Some(old_settings(&data)),
                     removable: volume::is_removable(&data).unwrap_or(false),
                     portable: is_portable(),
+                    scoop: is_from_scoop(),
                     has_log: data.join(log::FILE).is_file(),
                     ..Found::default()
                 };
@@ -294,6 +293,7 @@ impl Status {
                     old_settings: new.old_settings,
                     removable: new.removable,
                     portable: new.portable,
+                    scoop: new.scoop,
                     has_log: new.has_log,
                     login: found.login.take(),
                     ..*found
@@ -305,6 +305,18 @@ impl Status {
                     // Another one can wait there by now.
                     held.old_history.take_if(|old| gone.as_ref() == Some(&*old));
                 }
+                page.fill(view);
+            },
+        );
+    }
+
+    pub(crate) fn look_at_backup(&self, view: &View) {
+        let (data, folder) = (view.dir.clone(), view.settings().scheduled_backup.folder);
+        view.ask_outside(
+            self,
+            move || backup_plan::last(&data, Path::new(&folder)),
+            |view, page, made| {
+                page.found.borrow_mut().last_backup = Some(made.map_err(drop));
                 page.fill(view);
             },
         );

@@ -1003,3 +1003,23 @@ fn first_start_pictures() {
     turn();
     eprintln!("heap after close {}", used());
 }
+
+#[test]
+fn a_link_keeps_its_mark_when_a_match_hides_the_scheme() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    window.show().unwrap();
+    for look in [LookName::Still, LookName::Inset] {
+        window.global::<Theme>().set_look(look);
+        let draw = |host: &str| {
+            window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow {
+                line: "…/article".into(),
+                host: host.into(),
+                ..Default::default()
+            }])));
+            screen.draw();
+            screen.draw()
+        };
+        assert!(draw("example.org") != draw(""), "{look:?}");
+    }
+}

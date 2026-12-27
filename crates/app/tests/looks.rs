@@ -205,6 +205,10 @@ fn a_sentence_waits_while_a_button_is_down() {
         let button = PointerEventButton::Left;
         app.send(WindowEvent::PointerMoved { position });
         app.send(WindowEvent::PointerPressed { position, button });
+        if look == Look::Glide {
+            app.press_with(Key::Control, "p");
+            assert!(!app.window().global::<Clips>().get_previewing());
+        }
         app.view.tell(Cause::SettingsProblem, "Something happened.");
         settle();
         assert_eq!(app.window().get_notice(), "", "{look:?}");
@@ -415,6 +419,13 @@ fn the_keys_go_to_the_places_and_the_actions_and_back() {
         app.press(Key::Backtab);
         assert_eq!(clips.get_keys_go_to(), KeysGoTo::Places, "{look:?}");
         assert_eq!(clips.get_place_marked(), "all");
+        if matches!(look, Look::Sheet | Look::Still | Look::Inset) {
+            assert!(
+                ElementHandle::find_by_accessible_label(&window, "Open")
+                    .any(|e| e.accessible_role() == Some(AccessibleRole::Button)),
+                "{look:?}"
+            );
+        }
         app.press(Key::DownArrow);
         let next = match look {
             // Kept clips have a button of their own there.
@@ -821,9 +832,20 @@ fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
         assert!(small.width >= 200.0, "{look:?}: {small:?}");
         for times in [2, 4] {
             zoom();
+            let moved = (times == 4).then(|| {
+                let before = shown().1.y;
+                assert!(app.view.run("scroll-page-down", false));
+                settle();
+                let after = shown().1.y;
+                assert!(after < before - 20., "{look:?}");
+                after
+            });
             // Each size is rounded to whole pixels by itself.
             app.until("a sharper copy", |app| wide(app) > (pixels - 2) * times);
             let (size, at) = shown();
+            if let Some(y) = moved {
+                assert!((at.y - y).abs() < 8., "{look:?}: {y} to {at:?}");
+            }
             let expected = small.width * times as f32;
             assert!(
                 (size.width - expected).abs() < 8.0,
@@ -831,10 +853,6 @@ fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
             );
             assert!(at.x < place.x - 50.0, "{look:?}: its middle stays");
         }
-        let before = shown().1.y;
-        assert!(app.view.run("scroll-page-down", false));
-        settle();
-        assert!(shown().1.y < before - 20.0, "{look:?}");
 
         zoom();
         let (size, at) = shown();
@@ -1254,5 +1272,108 @@ fn esc_and_enter_are_named_for_what_they_do() {
             "{look:?}"
         );
         assert_eq!(esc().action, "Close", "{look:?}");
+    }
+}
+
+#[test]
+fn still_gives_a_long_question_room_above_cancel() {
+    let app = open(Look::Still, &["one"]);
+    for width in [380., 900.] {
+        app.resize_to([width, 560.]);
+        app.ask("Delete the clips? ".repeat(16).as_str());
+        let window = app.window();
+        let words = ElementHandle::find_by_element_id(&window, "Message::words")
+            .next()
+            .unwrap();
+        let cancel = ElementHandle::find_by_accessible_label(&window, "Cancel")
+            .next()
+            .unwrap();
+        assert!(words.size().height > 40.);
+        assert!(
+            words.absolute_position().y + words.size().height <= cancel.absolute_position().y + 0.5
+        );
+    }
+}
+
+#[test]
+fn small_pictures_grow_with_the_row() {
+    for look in Look::ALL {
+        let app = open(look, &["one", "two"]);
+        let window = app.window();
+        let image = slint::Image::from_rgb8(slint::SharedPixelBuffer::new(64, 64));
+        let mut rows: Vec<_> = window.get_rows().iter().collect();
+        rows[1].kind = PreviewKind::Image;
+        rows[1].thumbnail = image;
+        window.set_rows(ModelRc::new(VecModel::from(rows)));
+        let clips = window.global::<Clips>();
+        let height = |lines| {
+            clips.set_lines(lines);
+            settle();
+            let row = app
+                .rows()
+                .into_iter()
+                .find(|row| row.accessible_item_index() == Some(1))
+                .unwrap();
+            let photo = row
+                .query_descendants()
+                .match_inherits("Image")
+                .find_first()
+                .unwrap();
+            assert!(photo.size().height <= row.size().height);
+            photo.size().height
+        };
+        let one = height(1);
+        let three = height(3);
+        assert_eq!(three - one, clips.get_more_lines(), "{look:?}");
+    }
+}
+
+#[test]
+fn row_details_are_not_separate_screen_reader_stops() {
+    for look in [Look::Menu, Look::Glide, Look::Inset, Look::Workbench] {
+        let app = open(look, &["one", "two"]);
+        let window = app.window();
+        let mut rows: Vec<_> = window.get_rows().iter().collect();
+        for row in &mut rows {
+            row.age = "17".into();
+            row.age_unit = "m".into();
+            row.source = "Paint".into();
+        }
+        window.set_rows(ModelRc::new(VecModel::from(rows)));
+        app.hold(Key::Control);
+        for row in app.rows() {
+            for text in row
+                .query_descendants()
+                .match_accessible_role(AccessibleRole::Text)
+                .find_all()
+            {
+                let label = text.accessible_label().unwrap_or_default();
+                assert!(
+                    !label.contains("Paint") && !matches!(label.as_str(), "17m" | "1" | "2"),
+                    "{look:?}: {label}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn inset_ends_its_list_after_a_whole_tall_row() {
+    let app = open(Look::Inset, &["one"]);
+    let window = app.window();
+    window.global::<Clips>().set_lines(3);
+    window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default(); 40])));
+    for width in [380., 900.] {
+        app.resize_to([width, 560.]);
+        settle();
+        let list = app.list();
+        let bottom = list.absolute_position().y + list.size().height;
+        let end = app
+            .rows()
+            .iter()
+            .map(|r| r.absolute_position().y + r.size().height)
+            .filter(|y| *y <= bottom + 0.5)
+            .fold(0., f32::max);
+        assert!((bottom - end).abs() <= 6.5, "{end} of {bottom}");
     }
 }

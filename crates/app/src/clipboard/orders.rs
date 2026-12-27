@@ -165,12 +165,18 @@ impl<F: Fn(Done)> Turn<F> {
     ) -> Result<(), Error> {
         self.let_take();
         self.read_what_nobody_has(false);
+        let before = Cell::new(0);
+        let is_wanted = || {
+            before.set(self.clipboard.same_since());
+            is_wanted()
+        };
         // That can hold a private copy, also one that is only marked in a moment.
         self.write(formats, clipboard.is_some(), is_wanted)?;
         // Taken before the question, or a copy made in between would never be read.
         let change = self.clipboard.number();
         if self.clipboard.holds_own_copy() {
             self.looked_at.set(change);
+            self.keep_ours(before.get(), change);
             (self.done)(Done::NoCopy {
                 change,
                 own: true,
@@ -398,7 +404,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
         for id in self.order.clips.iter().take(1) {
             formats = self.formats(*id)?;
         }
-        if let Some(why) = self.is_over() {
+        if let Some(why) = self.is_over().or_else(|| self.is_replaced()) {
             return Err(self.given_up(why));
         }
         self.until.set(None);
@@ -528,10 +534,10 @@ impl<F: Fn(Done)> Desk<'_, F> {
         self.gone_on().or(is_moved.then_some("moved"))
     }
 
-    /// The key of the reason if there is another copy since one of several clips has arrived. A private
-    /// one would be nowhere else.
+    /// The key of the reason if there is another copy since the command. A private one would be nowhere
+    /// else.
     fn is_replaced(&self) -> Option<&'static str> {
-        let is_replaced = self.has_arrived.get() && !self.holds_own_copy();
+        let is_replaced = self.turn.is_replaced(self.aim.number);
         is_replaced.then_some("replaced")
     }
 
@@ -917,14 +923,18 @@ mod tests {
         }
 
         fn begin(&self, order: Order) {
-            let aim = self.requests.aim(Platform::target(&self.fake), true);
+            let aim = self
+                .requests
+                .aim(Platform::target(&self.fake), true, self.fake.number());
             self.requests.paste(order, aim);
         }
 
         /// Everything that is said about what has begun, in order.
         fn said(&self) -> Vec<String> {
             // A paste of long ago ends in its own words.
-            let mut aim = self.requests.aim(Platform::target(&self.fake), true);
+            let mut aim = self
+                .requests
+                .aim(Platform::target(&self.fake), true, self.fake.number());
             aim.at -= Duration::from_secs(3);
             self.requests.paste(order(What::Copy, &[1]), aim);
             let mut said = Vec::new();
@@ -1170,7 +1180,9 @@ mod tests {
     fn a_copy_sends_no_key_and_does_not_count_as_a_paste() {
         let thread = Thread::new(vec![text("one"), gone()]);
         // Whichever window is in front by then.
-        let aim = thread.requests.aim(Platform::target(&thread.fake), true);
+        let aim = thread
+            .requests
+            .aim(Platform::target(&thread.fake), true, thread.fake.number());
         thread.fake.put_in_front(Some(2));
         thread.fake.remember_target();
         thread.requests.paste(order(What::Copy, &[1]), aim);
@@ -1506,6 +1518,43 @@ mod tests {
         let replaced = "Not pasted, because another program changed the clipboard meanwhile.";
         assert_eq!(thread.said(), [replaced]);
         assert!(thread.sent().is_empty());
+    }
+
+    #[test]
+    fn a_copy_made_right_after_the_command_stays_and_ends_it() {
+        for (what, nothing) in [
+            (PASTE, "Not pasted"),
+            (What::Copy, "Not copied"),
+            (What::Type { agreed: true }, "Nothing was typed"),
+        ] {
+            let thread = Thread::slow(vec![text("one")], Duration::from_millis(400));
+            thread.begin(order(what, &[1]));
+            thread.copy("theirs");
+            let said = format!("{nothing}: something else was copied meanwhile.");
+            assert_eq!(thread.said(), [said]);
+            assert_eq!(thread.fake.written(), []);
+            assert_eq!(thread.fake.typed(), "");
+            thread.requests.read();
+            assert_eq!(thread.saved.recv_timeout(PATIENCE).as_deref(), Ok("theirs"));
+        }
+    }
+
+    #[test]
+    fn only_a_copy_of_the_person_ends_what_waits() {
+        let slow = Duration::from_millis(300);
+        let thread = Thread::slow(vec![text("one"), text("two")], slow);
+        thread.copy("theirs");
+        thread.begin(order(PASTE, &[1]));
+        thread.requests.write(|| "ours".into());
+        thread.begin(order(PASTE, &[2]));
+        // Its program delivers what it had only promised.
+        thread.fake.deliver();
+        assert_eq!(thread.said(), ["pasted", "pasted"]);
+
+        thread.requests.clear(thread.fake.number());
+        thread.begin(order(PASTE, &[1]));
+        assert_eq!(thread.said(), ["pasted"]);
+        assert_eq!(thread.sent(), ["one", "two", "one"].map(pasted));
     }
 
     #[test]

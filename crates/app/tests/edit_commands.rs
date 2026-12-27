@@ -337,6 +337,29 @@ fn an_edit_without_a_history_stays_until_there_is_one() {
 }
 
 #[test]
+fn the_notice_stays_as_long_as_one_text_is_not_saved() {
+    let app = App::on_clips(&["one", "two"], Settings::default());
+    for text in ["one", "two"] {
+        app.open_a_history(&["one", "two"]);
+        app.edit(text);
+        app.type_text("not ");
+        app.close_the_history();
+        app.press(Key::Escape);
+        app.wait();
+    }
+    app.open_a_history(&["one", "two"]);
+    for (text, stays) in [("one", true), ("two", false)] {
+        app.edit(text);
+        assert_eq!(app.text(), format!("not {text}"));
+        app.press(Key::Escape);
+        app.left();
+        // Another one can wait behind it.
+        assert_eq!(app.notice() == NOT_SAVED, stays, "{text}");
+    }
+    assert!(app.has_no_page());
+}
+
+#[test]
 fn a_draft_is_not_shown_for_the_clip_of_another_history() {
     let app = App::on_clips(&["one"], Settings::default());
     app.edit("one");
@@ -473,9 +496,11 @@ fn a_paste_that_comes_after_the_editor_was_left_is_saved() {
     let app = App::on_clips(&["one"], Settings::default());
     app.edit("one");
     app.fake.copy(capture("late "), vec![source("notepad.exe")]);
-    // Nothing that the clipboard answers is heard before the page is left.
+    let held = app.fake.hold_reads();
     app.chord('v');
     app.view.close();
+    app.until("the page is left", |app| app.view.shown() == Screen::Clips);
+    drop(held);
     app.left();
     assert_eq!(app.saved(), clips(&[("late one", "")]));
     assert!(app.has_no_page());
@@ -741,6 +766,26 @@ mod outside {
         assert!(!folder.exists());
         app.type_text("x");
         assert!(app.text().contains('x'));
+    }
+
+    #[test]
+    fn a_clip_in_another_program_is_not_taken_for_one_of_another_history() {
+        let (_dir, pencil) = program("exec sleep 5");
+        let app = App::on_clips(&["one"], with_programs(Some(&pencil), None));
+        assert!(app.run("edit-outside", &["one"]));
+        app.arrived(Screen::Editor);
+        app.until("the program", App::is_outside);
+        app.press(Key::Escape);
+        app.arrived(Screen::Clips);
+        app.edit("one");
+        assert!(app.is_outside());
+        app.press(Key::Escape);
+        app.arrived(Screen::Clips);
+
+        app.open_a_history(&["other"]);
+        app.edit("other");
+        assert!(!app.is_outside());
+        assert_eq!(app.text(), "other");
     }
 
     #[test]

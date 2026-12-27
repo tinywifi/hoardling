@@ -1632,10 +1632,12 @@ fn a_key_given_to_a_command_goes_before_the_field() {
     assert_eq!(app.lines().len(), 1);
     assert_eq!(app.window().get_query(), "on");
 
-    // Nothing can be deleted there, so its field gets the key.
+    // Nothing can be deleted there, so its field gets the key, for as long as it is held.
     app.go(Screen::Keys);
     pause();
-    assert!(!app.view.on_press(press, false));
+    for repeat in [false, true] {
+        assert!(!app.view.on_press(press, repeat), "{repeat}");
+    }
 }
 
 #[test]

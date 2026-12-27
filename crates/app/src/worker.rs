@@ -1193,8 +1193,10 @@ impl<F: Fn(Reply)> Worker<F> {
             return removed.err();
         }
         if removed.is_err() {
-            self.stuck
-                .extend(self.unwanted.iter().chain(&self.returned));
+            let left: Vec<ClipId> = [&self.unwanted[..], &self.returned].concat();
+            // For a history that gets the clips of this one after the next start.
+            let _ = store.note_private(&left);
+            self.stuck.extend(left);
         }
         if !mem::take(&mut self.unwanted).is_empty() {
             self.tidy.clips_removed(Instant::now());
@@ -1258,6 +1260,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 removed = remove();
             }
             if let Err(e) = removed {
+                let _ = store.note_private(&self.unwanted);
                 log::note("history", &format!("{left}: {e}"));
             }
         } else if !self.unwanted.is_empty() || !self.pasted.is_empty() {
