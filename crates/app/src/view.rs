@@ -3274,6 +3274,9 @@ impl View {
 
     /// Where the clips of a command go that is given now, or was with the key that is under way.
     pub(crate) fn aim(&self) -> Aim {
+        if let Some(aim) = &*self.system_keys.aim.borrow() {
+            return aim.clone();
+        }
         let target = self.paste_target();
         let number = self.platform.clipboard().number();
         let mut aim = self.clipboard.aim(target, self.is_in_front(), number);

@@ -40,6 +40,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(20);
 const CLEAR_WITHIN: Duration = Duration::from_secs(2);
 /// So much of it is for the scripts of the copies that are not saved yet.
 const SCRIPTS_WITHIN: Duration = Duration::from_secs(1);
+/// So long a command for the last clip waits for a copy that is not saved yet.
+const LAST_WITHIN: Duration = Duration::from_secs(2);
 const STEP_PAUSE: Duration = Duration::from_millis(5);
 const NOT_OPEN: &str = "the history is not open";
 const LOCKED: &str = "This was not done, because another program locks the history. Try it again.";
@@ -128,6 +130,9 @@ pub enum Job {
     /// Work that only looks, for a page that wants to know something. Unlike `With` it does not count as a
     /// change: a page that asks again after each `Changed` would never come to rest.
     Read(Look),
+    /// `Read` for whoever wants the last clip. A copy that waits, mostly for the scripts, is saved before.
+    /// If that takes too long, or if there is another copy meanwhile, this is called on the UI thread instead.
+    Last(Look, Call),
     /// The job in it, for a page that waits until it is done. If the job was refused, mostly because the
     /// history is not open, the reason is told and then this is called on the UI thread.
     OrElse(Box<Job>, Call),
@@ -235,6 +240,7 @@ fn spawn_with(
         undo_ended: None,
         expired_until: i64::MIN,
         unsaved: VecDeque::new(),
+        last: Vec::new(),
         not_kept: 0,
         fresh: Vec::new(),
         unwanted: Vec::new(),
@@ -294,6 +300,8 @@ struct Worker<F> {
     expired_until: i64,
     /// The copies that are not in the history yet.
     unsaved: VecDeque<Unsaved>,
+    /// `Job::Last`, until when each waits for them.
+    last: Vec<(Look, Call, Instant)>,
     /// How many there was no room for while the history was closed.
     not_kept: usize,
     /// The new clips that can still be marked as private.
@@ -404,6 +412,7 @@ impl<F: Fn(Reply)> Worker<F> {
         let mut held = VecDeque::new();
         loop {
             self.look_for_stuck();
+            self.look_for_last();
             waiting.extend(queue.try_iter());
             if self.at_work.as_ref().is_some_and(|w| w.done.is_finished()) {
                 self.end_work();
@@ -791,6 +800,11 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Then(work(self.store.as_ref())));
                 Ok(())
             }
+            Job::Last(look, too_late) => {
+                let until = Instant::now() + LAST_WITHIN;
+                self.last.push((look, too_late, until));
+                Ok(())
+            }
             Job::Compact(then) => {
                 if self.store.is_none() {
                     return Err(not_done());
@@ -920,6 +934,10 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 
     fn capture(&mut self, clip: Capture, remarks: Vec<String>, made: Made) {
+        // The last clip is not the one any more that was meant.
+        for (_, too_late, _) in self.last.drain(..) {
+            (self.reply)(Reply::Then(too_late));
+        }
         // A program can take several steps for one copy, and it marks what the last one left.
         let saved = self.fresh.iter_mut().map(|one| &mut one.made);
         let waiting = self.unsaved.iter_mut().map(|one| &mut one.made);
@@ -969,6 +987,21 @@ impl<F: Fn(Reply)> Worker<F> {
             try_until: Instant::now() + self.pace.keep_trying,
         });
         self.save();
+    }
+
+    fn look_for_last(&mut self) {
+        // Without a history nobody knows when they are saved, and the look says so.
+        let waits = self.store.is_some() && !self.unsaved.is_empty();
+        let now = Instant::now();
+        let ends = |one: &mut (Look, Call, Instant)| !waits || one.2 <= now;
+        for (look, too_late, _) in self.last.extract_if(.., ends).collect::<Vec<_>>() {
+            if waits {
+                (self.reply)(Reply::Then(too_late));
+            } else {
+                // It is never refused.
+                let _ = self.work(Job::Read(look));
+            }
+        }
     }
 
     // Each text is checked here, since a thousand of them take a while.
@@ -1675,12 +1708,6 @@ mod tests {
             };
             let files = [("a.rhai", script)];
             let scripts = Arc::new(with_scripts(dir.path(), &files, &settings));
-            let (free, held) = mpsc::channel::<()>();
-            scripts
-                .give(move |_| {
-                    let _ = held.recv();
-                })
-                .unwrap();
             let store = Store::open(&dir.path().join("clips.db")).unwrap().store;
             let (send, replies) = mpsc::channel();
             let reply = move |reply| {
@@ -1688,13 +1715,24 @@ mod tests {
             };
             let jobs = spawn_with(store, &settings, pace, reply).unwrap();
             jobs.send(Job::Scripts(scripts.clone())).unwrap();
-            Scripted {
+            let mut history = Scripted {
                 dir,
                 scripts,
-                free: Some(free),
+                free: None,
                 jobs,
                 replies,
-            }
+            };
+            history.hold();
+            history
+        }
+
+        fn hold(&mut self) {
+            let (free, held) = mpsc::channel::<()>();
+            let wait = move |_: &mut crate::scripts::Scripts| {
+                let _ = held.recv();
+            };
+            self.scripts.give(wait).unwrap();
+            self.free = Some(free);
         }
 
         /// What the history has once everything before is settled, the newest first.
@@ -1819,6 +1857,54 @@ mod tests {
         let row = history.rows().remove(0);
         assert_eq!(row.title.as_deref(), Some("seen"));
         assert_eq!(history.store().formats(row.id).unwrap(), formats);
+    }
+
+    #[test]
+    fn the_last_clip_is_a_copy_that_a_script_still_has() {
+        let script = "// use: copy\nif clip.text == \"drop\" { skip(); }";
+        let mut history = Scripted::new(script, Pace::default());
+        let (to, found) = mpsc::channel();
+        let ask = |history: &Scripted| {
+            let to = to.clone();
+            let look = move |store: Option<&Store>| -> Call {
+                let row = store.unwrap().recent(1, None).unwrap().pop();
+                to.send(row.unwrap().preview).unwrap();
+                Box::new(|_| {})
+            };
+            let last = Job::Last(Box::new(look), Box::new(|_| {}));
+            history.jobs.send(last).unwrap();
+        };
+        let next = || found.recv_timeout(Duration::from_secs(20)).unwrap();
+        let answered =
+            |history: &Scripted| while !matches!(next_of(&history.replies), Reply::Then(_)) {};
+
+        history.jobs.send(copy("one")).unwrap();
+        ask(&history);
+        assert!(found.recv_timeout(5 * LOOK_AGAIN).is_err());
+        history.free = None;
+        assert_eq!(next(), "one");
+        answered(&history);
+
+        // The command is not done after two seconds, and not for something that was copied later.
+        for (text, later) in [("two", None), ("three", Some("four"))] {
+            history.hold();
+            let start = Instant::now();
+            history.jobs.send(copy(text)).unwrap();
+            ask(&history);
+            if let Some(later) = later {
+                history.jobs.send(copy(later)).unwrap();
+            }
+            answered(&history);
+            assert_eq!(start.elapsed() >= LAST_WITHIN, later.is_none());
+            history.free = None;
+        }
+        assert_eq!(history.texts(), ["four", "three", "two", "one"]);
+        assert!(found.try_recv().is_err());
+
+        // One that a script drops is no clip.
+        history.jobs.send(copy("drop")).unwrap();
+        ask(&history);
+        assert_eq!(next(), "four");
     }
 
     #[test]
