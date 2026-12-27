@@ -153,7 +153,6 @@ pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
     if gate.ending.load(Ordering::SeqCst) {
         wait_for_the_end();
     }
-    let quits = command.quits();
     let call: Call = match command {
         Command::Start { hidden: true } => return Ok(Vec::new()),
         Command::Start { hidden: false } | Command::Show => Box::new(|view| view.open()),
@@ -179,8 +178,22 @@ pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
                 }));
             });
         }
-        Command::Quit => Box::new(|view| view.quit()),
-        Command::QuitForUpdate => Box::new(|view| view.make_way()),
+        Command::Quit | Command::QuitForUpdate => {
+            let is_update = command == Command::QuitForUpdate;
+            let (tell, told) = mpsc::channel();
+            post(Box::new(move |view| {
+                view.lock.tell_if_it_waits(tell);
+                match is_update {
+                    true => view.make_way(),
+                    false => view.quit(),
+                }
+            }));
+            // The other end goes away with Hoardling, or once nothing keeps it from ending.
+            if let Ok(why) = told.recv() {
+                return Err(why);
+            }
+            wait_for_the_end();
+        }
         command @ (Command::List
         | Command::Search(_)
         | Command::Print(_)
@@ -195,9 +208,6 @@ pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
         _ => return Err("this version of Hoardling cannot do that yet".into()),
     };
     post(call);
-    if quits {
-        wait_for_the_end();
-    }
     Ok(Vec::new())
 }
 

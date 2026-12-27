@@ -22,6 +22,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::SystemTime;
 use zeroize::Zeroizing;
@@ -46,6 +47,8 @@ pub struct LockRun {
     backups: RefCell<Found>,
     /// Hoardling ends once the change is made.
     then: Cell<Option<Then>>,
+    /// Who has asked Hoardling to end, for the reason why it does not do so yet.
+    asked_to_end: RefCell<Option<Sender<String>>>,
     /// Another file whose password the page asks for.
     other: RefCell<Option<OtherFile>>,
 }
@@ -92,6 +95,7 @@ impl Default for LockRun {
             reader_gone: Cell::default(),
             backups: RefCell::default(),
             then: Cell::default(),
+            asked_to_end: RefCell::default(),
             other: RefCell::default(),
         }
     }
@@ -141,6 +145,17 @@ impl LockRun {
             .borrow()
             .as_ref()
             .is_some_and(|shown| shown.wrong)
+    }
+
+    /// Gets a sentence if Hoardling cannot end at once. If it can, the other end hears nothing.
+    pub(crate) fn tell_if_it_waits(&self, tell: Sender<String>) {
+        self.asked_to_end.replace(Some(tell));
+    }
+
+    fn waits(&self, why: &str) {
+        if let Some(tell) = self.asked_to_end.take() {
+            let _ = tell.send(format!("Hoardling does not end yet: {why}"));
+        }
     }
 
     fn with(&self, change: impl FnOnce(&mut Shown)) {
@@ -956,6 +971,8 @@ pub(crate) fn before_quitting(view: &Rc<View>, then: Then) {
     );
     if view.lock.at_work.get() && is_changing {
         view.lock.then.set(Some(then));
+        view.lock
+            .waits("it changes the encryption of the history and ends after that");
         view.open();
         return unlock::refresh(view);
     }
@@ -973,7 +990,10 @@ fn unless_last_key(view: &Rc<View>, then: Then) {
     let ask = move |is_last| -> Call {
         Box::new(move |view| match is_last {
             false => then(view),
-            true => ask_to_quit(view, then),
+            true => {
+                view.lock.waits("it asks something in its window first");
+                ask_to_quit(view, then);
+            }
         })
     };
     let lock = work_of(view);
