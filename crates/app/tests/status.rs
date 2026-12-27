@@ -5,6 +5,7 @@ mod desk;
 use desk::*;
 use hoardling::health::{NotSaved, OpenFolder, Problem};
 use hoardling::keymap::readable;
+use hoardling::notice_queue::Cause;
 use hoardling::settings::{Loaded, PatternRule, Settings};
 use hoardling::startup::LoginEntry;
 use hoardling::worker::{ENDED_EARLY, Job};
@@ -426,6 +427,35 @@ fn what_we_wrote_ourselves_is_not_said_to_be_missed() {
     app.wait();
     app.see();
     assert_eq!(app.headline(), WELL);
+}
+
+#[test]
+fn a_listener_that_does_not_start_after_sleep_marks_the_icon() {
+    let app = app(Settings::default());
+    app.copy("one");
+    app.until("the copy", |app| app.fake.reads() > 0);
+    app.wait();
+    app.fake.copy(capture("two"), vec![source("notepad.exe")]);
+    app.fake.refuse("resume");
+    app.view.on_woke();
+    assert!(app.fake.calls().ends_with(&["resume", "pause"]));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    assert_eq!(
+        hoardling_sys::notice::last(),
+        "Nothing is recorded. The Hoardling icon says why."
+    );
+    app.view.on_event(Event::TrayOpen);
+    app.arrived(Screen::Status);
+    assert_eq!(app.points(), ["not-started"]);
+    // The menu takes the mark away, and does not pause what does not run.
+    app.fake.refuse_nothing();
+    app.view.on_event(Event::TrayPause);
+    assert!(!app.view.is_paused());
+    assert_eq!(app.fake.calls().last(), Some(&"resume"));
+    app.until("the end of it", |app| app.headline() == WELL);
+    app.until("the copy", |app| {
+        app.fact("history").starts_with("2 clips,")
+    });
 }
 
 #[test]

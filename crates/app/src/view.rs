@@ -794,7 +794,11 @@ impl View {
         self.do_what_is_due();
         backups::look(self);
         self.register_keys_again();
+        let was_deaf = self.is_deaf();
         self.look_for_missed(|change| health::Event::Woke { change });
+        if self.is_deaf() && !was_deaf && !self.is_open() {
+            let _ = notice::show(&self.lang().say("screens.not-recording", &[]));
+        }
     }
 
     /// Comes after each change of `timers`. Nothing runs while nothing is due later.
@@ -872,12 +876,21 @@ impl View {
             return;
         }
         let change = self.platform.clipboard().number();
-        if self.heard(look(change)) == Action::RestartListener && !self.listen_again() {
-            let missing = self.health.borrow().status().listener.clone();
-            if let Some(problem) = missing {
-                self.tell(Cause::RecordingNotResumed, &problem.sentence(&self.lang()));
-            }
+        if self.heard(look(change)) == Action::RestartListener {
+            self.try_to_listen();
         }
+    }
+
+    fn try_to_listen(&self) {
+        if !self.listen_again() {
+            let problem = Problem::Listener(ListenerFault::NotStarted);
+            self.tell(Cause::RecordingNotResumed, &problem.sentence(&self.lang()));
+        }
+    }
+
+    /// Nobody listens to the clipboard, because the system did not allow it.
+    fn is_deaf(&self) -> bool {
+        self.health.borrow().status().listener == Some(Problem::Listener(ListenerFault::NotStarted))
     }
 
     /// Starts the listener anew and reads what it may have missed. `false` when it does not start. A
@@ -894,6 +907,8 @@ impl View {
             self.clipboard.read();
             health::Event::ListenerStarted
         } else {
+            // For the mark of the icon.
+            let _ = self.platform.set_paused(true);
             health::Event::ListenerFailed(ListenerFault::NotStarted)
         });
         listens
@@ -1103,9 +1118,9 @@ impl View {
     /// Something is wrong, and not because the person has paused it. A locked history has a screen of
     /// its own.
     fn is_kept_from_recording(&self) -> bool {
-        let health = self.health.borrow();
-        let waits = health.status().waits() && !health.status().paused;
-        (waits || self.is_history_gone()) && !self.no_history.get()
+        let waits = self.health.borrow().status().waits();
+        let is_kept = (waits || self.is_deaf()) && !self.health.borrow().status().paused;
+        (is_kept || self.is_history_gone()) && !self.no_history.get()
     }
 
     pub fn gate(&self) -> Arc<Gate> {
@@ -1872,6 +1887,10 @@ impl View {
 
     /// What the tray menu does.
     pub fn switch_pause(&self) {
+        // The icon has a mark then, and its menu offers to go on.
+        if self.is_deaf() && !self.paused.get() {
+            return self.try_to_listen();
+        }
         self.pause(!self.paused.get() || self.resuming.get());
     }
 
