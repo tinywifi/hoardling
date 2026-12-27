@@ -662,8 +662,8 @@ mod tests {
         let hotkey_warns = !cfg!(target_os = "macos");
         let harmless: &[&str] = if hotkey_warns { &[] } else { &["hotkey"] };
         assert_eq!(ids(&plan), harmless);
-        assert_eq!(plan.left_out.len(), 21 - usize::from(!hotkey_warns));
-        assert_eq!(plan.unknown.len(), 6);
+        assert_eq!(plan.left_out.len(), 22 - usize::from(!hotkey_warns));
+        assert_eq!(plan.unknown.len(), 5);
         assert!(apply(&plan, &mut now).is_empty());
         if hotkey_warns {
             assert!(now == Settings::default());

@@ -21,9 +21,9 @@ const RETRY: Duration = Duration::from_millis(20);
 /// How long one message may take to send or to arrive.
 const MESSAGE_LIMIT: Duration = Duration::from_secs(2);
 
-/// How long a client waits for its turn. A stuck client can take two message
-/// limits, and the one after it should still be served.
-const TURN_LIMIT: Duration = Duration::from_secs(6);
+/// How long a client waits for its turn. The one before it can take two message limits and a
+/// command that waits 5 s for a busy history, and it should still be served.
+const TURN_LIMIT: Duration = Duration::from_secs(10);
 
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
@@ -166,9 +166,7 @@ fn converse(stream: &mut os::Stream, on: &impl Fn(Command) -> Answer) -> io::Res
         if fits("ok", &bytes) {
             Ok(bytes)
         } else {
-            Err("this is longer than 64 MB, which is too long to print. \
-                 Write the clip to a file with hoardling export --id <id> <file>"
-                .into())
+            Err("this is longer than 64 MB, which is too long to print".into())
         }
     });
     match &answer {
@@ -204,8 +202,12 @@ impl Client {
             )
         })?;
         let mut stream = self.connect()?;
-        // Its window would open where the person who asked cannot see it.
-        if matches!(command, Command::Start { .. } | Command::Show) && self.0.is_elsewhere(&stream)
+        // Its window would open where the person who asked cannot see it, and `copy` and `paste`
+        // would act on the clipboard and the screen over there.
+        if matches!(
+            command,
+            Command::Start { .. } | Command::Show | Command::Copy(_) | Command::Paste(_)
+        ) && self.0.is_elsewhere(&stream)
         {
             return Ok(Err(
                 "Hoardling is already running in another session of this user".into(),
@@ -414,8 +416,8 @@ mod tests {
         let controlled = [
             Command::Pause,
             Command::Resume,
-            Command::Copy(1),
-            Command::Paste(1),
+            Command::Copy(ClipId(1)),
+            Command::Paste(ClipId(1)),
             Command::Add("x".into()),
             Command::Search("x".into()),
             Command::List,
@@ -470,16 +472,16 @@ mod tests {
             .unwrap();
         let client = running(dir.path());
 
-        assert!(client.send(&Command::Paste(1)).unwrap().is_err());
+        assert!(client.send(&Command::Paste(ClipId(1))).unwrap().is_err());
         assert!(client.send(&Command::Quit).unwrap().is_ok());
         // Turning it on counts at once, but never for an elevated copy, which
         // is what the Windows runner tests.
         control.store(true, Relaxed);
-        let answer = client.send(&Command::Paste(2)).unwrap();
+        let answer = client.send(&Command::Paste(ClipId(2))).unwrap();
         assert_eq!(answer.is_err(), elevated());
 
         let mut want = vec![Command::Quit];
-        want.extend(answer.is_ok().then_some(Command::Paste(2)));
+        want.extend(answer.is_ok().then_some(Command::Paste(ClipId(2))));
         assert_eq!(told.try_iter().collect::<Vec<_>>(), want);
     }
 
@@ -631,7 +633,7 @@ mod tests {
         let server = first(dir.path());
         let client = running(dir.path());
         let started = Instant::now();
-        let error = client.send(&Command::Paste(1)).unwrap_err();
+        let error = client.send(&Command::Paste(ClipId(1))).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < TURN_LIMIT + Duration::from_secs(2));
 
@@ -692,14 +694,14 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_too_long_to_send_says_what_to_do() {
+    fn an_answer_too_long_to_send_says_so() {
         let dir = tempfile::tempdir().unwrap();
         first(dir.path())
             .serve(|_| Ok(vec![0; MAX_MESSAGE]))
             .unwrap();
         let answer = running(dir.path()).send(&Command::Print(ClipId(1)));
         let message = answer.unwrap().unwrap_err();
-        assert!(message.contains("export --id"), "{message}");
+        assert!(message.contains("64 MB"), "{message}");
     }
 
     #[test]

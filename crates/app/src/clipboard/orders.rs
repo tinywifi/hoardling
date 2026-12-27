@@ -1,6 +1,7 @@
 //! What the thread of the clipboard does for a command that pastes, copies or types clips.
 
 use super::{Aim, Chosen, Done, LATEST, Turn, lock};
+use crate::instance::Answer;
 use crate::lang::Lang;
 use crate::paste_run::{
     self, Filled, JoinError, Outcome, Queue, System, Then, Typing, Why, as_chosen, fill, questions,
@@ -36,6 +37,8 @@ pub struct Order {
     pub lang: Arc<Lang>,
     /// See `paste_run::Target::new`.
     pub own_keys: bool,
+    /// The command line, if it waits to hear what came of it.
+    pub report: Option<mpsc::Sender<Answer>>,
 }
 
 #[derive(Clone)]
@@ -69,6 +72,17 @@ impl Order {
             _ => "not-pasted",
         };
         self.lang.say(&format!("paste.{key}"), &[("why", why)])
+    }
+
+    /// What came of it, for the command line.
+    pub(super) fn tell_command_line(&self, done: &Done) {
+        let Some(report) = &self.report else { return };
+        let answer = match done {
+            Done::Pasted(Pasted::OnlyCopied(why), _) => Err(only_copied(&self.lang, *why)),
+            Done::Blocked(_, said, _) | Done::Failed(said, _) => Err(said.clone()),
+            _ => Ok(Vec::new()),
+        };
+        let _ = report.send(answer);
     }
 
     /// The part of a sentence after its colon.
@@ -827,6 +841,7 @@ mod tests {
             settings: Settings::default(),
             lang: Arc::new(Lang::new("en", &[])),
             own_keys: true,
+            report: None,
         }
     }
 
