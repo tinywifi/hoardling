@@ -3,7 +3,7 @@ use crate::data_folder::HISTORY;
 use crate::health::OpenFolder;
 use crate::instance::{self, Answer, Claim, Client, Server};
 use crate::log;
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::update::{Fetch, Update, UpdateError, latest};
 use hoardling_core::{Opened, Store};
 use hoardling_sys::rights::{self, Ended, Starter};
@@ -46,6 +46,7 @@ pub fn take_over(dir: &Path, old: impl Fn() -> Starter, limit: Duration) -> Firs
     let mut notice = None;
     loop {
         match old() {
+            Starter::Ended if is_switched_off(dir) => return (Err(Ok(Vec::new())), None),
             Starter::Ended => break,
             Starter::NotOurs => return (Err(Ok(Vec::new())), None),
             Starter::StillRunning => {}
@@ -58,6 +59,9 @@ pub fn take_over(dir: &Path, old: impl Fn() -> Starter, limit: Duration) -> Firs
             Err(_) => return (Err(Ok(Vec::new())), None),
         }
         if Instant::now() >= until {
+            if is_switched_off(dir) {
+                return (Err(Ok(Vec::new())), None);
+            }
             return (Err(Err(OLD_STAYS.into())), notice);
         }
         thread::sleep(LOOK);
@@ -65,6 +69,14 @@ pub fn take_over(dir: &Path, old: impl Fn() -> Starter, limit: Duration) -> Firs
     // Another start may have been faster.
     let (first, told) = first_or_sent(dir, &Command::Start { hidden: false });
     (first, notice.or(told))
+}
+
+/// The person has changed their mind while the new copy waited. If the file does not say so, or cannot be
+/// read, the new copy goes on: the old one may have ended for it.
+fn is_switched_off(dir: &Path) -> bool {
+    let loaded = Settings::load(dir);
+    let is_told = loaded.problem.is_none() && dir.join(settings::FILE).exists();
+    is_told && !loaded.settings.elevated_mode
 }
 
 /// Asks for administrator rights at a start if the person wants them, before the history is opened.
@@ -629,9 +641,22 @@ pub enum Checked {
 /// Whether this copy has its data beside it. Its download is a zip and not the setup, which would put
 /// another copy with an empty history on the computer.
 pub fn is_portable() -> bool {
-    let program = std::env::current_exe().ok();
-    let folder = program.as_deref().and_then(Path::parent);
-    folder.is_some_and(|folder| folder.join("portable").is_file())
+    program_folder().is_some_and(|folder| folder.join("portable").is_file())
+}
+
+/// Whether Scoop has put this copy here, which is then the one to update it.
+pub fn is_from_scoop() -> bool {
+    program_folder().is_some_and(|folder| is_of_scoop(&folder))
+}
+
+/// It leaves a note beside every program. Older versions of it call that by the second name.
+fn is_of_scoop(folder: &Path) -> bool {
+    let notes = ["scoop-install.json", "install.json"];
+    notes.iter().any(|name| folder.join(name).is_file())
+}
+
+fn program_folder() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.into())
 }
 
 /// `None` when no check is due, and then nothing is fetched. Blocks for as long as
@@ -963,6 +988,20 @@ mod tests {
         assert!(alone.unwrap().is_err());
     }
 
+    #[test]
+    fn a_new_copy_that_is_not_wanted_any_more_ends_without_a_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let _server = held(dir.path()).0;
+        let end = |old| ends_with(take_over(dir.path(), || old, Duration::ZERO));
+        let set = |text| fs::write(dir.path().join("settings.toml"), text).unwrap();
+        set("elevated_mode = true\n");
+        assert_eq!(end(Starter::StillRunning), Some(Err(OLD_STAYS.into())));
+        set("elevated_mode = false\n");
+        assert_eq!(end(Starter::StillRunning), Some(Ok(Vec::new())));
+        // Nor does it come when the person quits the old one.
+        assert_eq!(end(Starter::Ended), Some(Ok(Vec::new())));
+    }
+
     fn held(dir: &Path) -> (Server, PathBuf) {
         first_or_sent(dir, &Command::Show).0.unwrap()
     }
@@ -1204,6 +1243,17 @@ mod tests {
         let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
         let key = pair.pk.to_base64();
         (pair, key)
+    }
+
+    #[test]
+    fn a_copy_from_scoop_is_told_by_the_note_beside_it() {
+        for name in ["scoop-install.json", "install.json"] {
+            let folder = tempfile::tempdir().unwrap();
+            fs::write(folder.path().join("portable"), "").unwrap();
+            assert!(!is_of_scoop(folder.path()));
+            fs::write(folder.path().join(name), "{}").unwrap();
+            assert!(is_of_scoop(folder.path()), "{name}");
+        }
     }
 
     #[test]

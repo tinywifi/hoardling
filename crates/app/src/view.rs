@@ -332,6 +332,8 @@ pub struct View {
     /// The command that the window itself is doing, with the time of its key. The window reports a move
     /// by key like a click, and Enter and the number of a row like a double click.
     in_window: RefCell<Option<(String, Instant)>>,
+    /// When a click has pasted.
+    click_pasted: Cell<Option<Instant>>,
     pub(crate) pastes: Pastes,
     saying: Timer,
     /// What there is to say, and what of it is in the window.
@@ -474,6 +476,7 @@ impl View {
             pressed: RefCell::default(),
             clicked: Cell::default(),
             in_window: RefCell::default(),
+            click_pasted: Cell::default(),
             pastes: Pastes::default(),
             saying: Timer::default(),
             notices: NoticeView::default(),
@@ -794,7 +797,11 @@ impl View {
         self.do_what_is_due();
         backups::look(self);
         self.register_keys_again();
+        let was_deaf = self.is_deaf();
         self.look_for_missed(|change| health::Event::Woke { change });
+        if self.is_deaf() && !was_deaf && !self.is_open() {
+            let _ = notice::show(&self.lang().say("screens.not-recording", &[]));
+        }
     }
 
     /// Comes after each change of `timers`. Nothing runs while nothing is due later.
@@ -867,16 +874,26 @@ impl View {
 
     /// A clipboard whose number has changed without an event means that nobody listens any more.
     fn look_for_missed(&self, look: fn(i64) -> health::Event) {
-        if self.paused.get() {
+        // A copy that is about to be read was not missed.
+        if self.paused.get() || self.clipboard.read_waits() {
             return;
         }
         let change = self.platform.clipboard().number();
-        if self.heard(look(change)) == Action::RestartListener && !self.listen_again() {
-            let missing = self.health.borrow().status().listener.clone();
-            if let Some(problem) = missing {
-                self.tell(Cause::RecordingNotResumed, &problem.sentence(&self.lang()));
-            }
+        if self.heard(look(change)) == Action::RestartListener {
+            self.try_to_listen();
         }
+    }
+
+    fn try_to_listen(&self) {
+        if !self.listen_again() {
+            let problem = Problem::Listener(ListenerFault::NotStarted);
+            self.tell(Cause::RecordingNotResumed, &problem.sentence(&self.lang()));
+        }
+    }
+
+    /// Nobody listens to the clipboard, because the system did not allow it.
+    fn is_deaf(&self) -> bool {
+        self.health.borrow().status().listener == Some(Problem::Listener(ListenerFault::NotStarted))
     }
 
     /// Starts the listener anew and reads what it may have missed. `false` when it does not start. A
@@ -893,6 +910,8 @@ impl View {
             self.clipboard.read();
             health::Event::ListenerStarted
         } else {
+            // For the mark of the icon.
+            let _ = self.platform.set_paused(true);
             health::Event::ListenerFailed(ListenerFault::NotStarted)
         });
         listens
@@ -1102,9 +1121,9 @@ impl View {
     /// Something is wrong, and not because the person has paused it. A locked history has a screen of
     /// its own.
     fn is_kept_from_recording(&self) -> bool {
-        let health = self.health.borrow();
-        let waits = health.status().waits() && !health.status().paused;
-        (waits || self.is_history_gone()) && !self.no_history.get()
+        let waits = self.health.borrow().status().waits();
+        let is_kept = (waits || self.is_deaf()) && !self.health.borrow().status().paused;
+        (is_kept || self.is_history_gone()) && !self.no_history.get()
     }
 
     pub fn gate(&self) -> Arc<Gate> {
@@ -1883,6 +1902,10 @@ impl View {
 
     /// What the tray menu does.
     pub fn switch_pause(&self) {
+        // The icon has a mark then, and its menu offers to go on.
+        if self.is_deaf() && !self.paused.get() {
+            return self.try_to_listen();
+        }
         self.pause(!self.paused.get() || self.resuming.get());
     }
 
@@ -2265,6 +2288,23 @@ impl View {
         }
     }
 
+    /// It is open again. Its end had stopped the recording, which goes on unless the person had paused it.
+    pub(crate) fn on_history_back(&self) {
+        let is_paused = {
+            let mut held = self.held.borrow_mut();
+            if !mem::take(&mut held.closed) {
+                return;
+            }
+            held.paused
+        };
+        self.heard(health::Event::Saved);
+        self.end_notice(Cause::NotSaved);
+        self.end_notice(Cause::HistoryClosed);
+        if !is_paused {
+            self.pause(false);
+        }
+    }
+
     pub(crate) fn is_history_gone(&self) -> bool {
         let held = self.held.borrow();
         held.closed && !held.recovers
@@ -2340,11 +2380,10 @@ impl View {
                 self.heard(health::Event::Copied { change });
             }
             Done::NoCopy { change, own, rule } => {
-                self.heard(if own {
-                    health::Event::Seen { change }
-                } else {
-                    health::Event::Copied { change }
-                });
+                self.heard(health::Event::Seen { change });
+                if !own {
+                    self.heard(health::Event::Copied { change });
+                }
                 if let Some(rule) = rule {
                     self.tell(Cause::CopyLeftOut, &rule);
                 }
@@ -2360,6 +2399,10 @@ impl View {
             if self.permission.get() != Permission::Asked {
                 self.permission.set(Permission::AskNext);
             }
+        }
+        if why == Blocked::NoTarget {
+            // It was closed while our window stayed open, and no other app has come to the front since.
+            self.on_front();
         }
         self.explain(text, chosen, why == Blocked::NotInFront);
     }
@@ -2649,7 +2692,10 @@ impl View {
         match does {
             ClickDoes::Select => {}
             ClickDoes::CopyOnly => copy_and_stay(self, &self.row_at(index)),
-            ClickDoes::Paste => drop(self.run_on("paste", &self.row_at(index))),
+            ClickDoes::Paste => {
+                self.click_pasted.set(Some(Instant::now()));
+                self.run_on("paste", &self.row_at(index));
+            }
         }
     }
 
@@ -3239,6 +3285,14 @@ impl View {
         match command.as_ref().map(|(id, _)| id.as_str()) {
             _ if plain => self.run_on("paste-plain", &self.marked()),
             Some("paste") => self.run_on(enter_does.name(), &self.marked()),
+            // The window can stay open, and then the first half of a double click has pasted already.
+            None if self
+                .click_pasted
+                .take()
+                .is_some_and(|at| at.elapsed() < double_click_time()) =>
+            {
+                false
+            }
             None => self.run_on(double_click_does.name(), &self.row_at(index)),
             _ => self.run_on("paste", &self.row_at(index)),
         };
@@ -3789,6 +3843,33 @@ mod tests {
         assert_eq!(notice(), "Still stored.");
         view.on_answered(0);
         assert_eq!(notice(), "Trouble.");
+    }
+
+    #[test]
+    fn opening_the_window_asks_whether_other_apps_may_be_used() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let fake = Fake::default();
+        fake.let_use_apps(false);
+        let view = View::new(Path::new(""), store, loaded, Box::new(fake), |_| {}).unwrap();
+        view.open();
+        let missing = health::Problem::Pasting(Blocked::NeedsPermission);
+        assert_eq!(view.health.borrow().status().pasting, Some(missing));
+    }
+
+    #[test]
+    fn a_copy_that_was_saved_shows_that_the_history_is_open_again() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.open();
+        view.on_reply(Reply::NoHistory);
+        assert!(view.is_history_gone());
+        view.on_reply(Reply::Saved);
+        assert!(!view.is_history_gone());
     }
 
     #[test]

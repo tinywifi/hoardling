@@ -666,6 +666,26 @@ fn a_copy_that_was_cut_short_is_told_at_the_next_start() {
 }
 
 #[test]
+fn a_private_clip_that_could_not_be_deleted_is_known_to_the_next_history() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    let (one, two) = (text("one", 1), text("two", 2));
+    let (one, two) = (add(&mut store, &one), add(&mut store, &two));
+    let holds_private = || {
+        let rescue = Rescue::open(&old, &open(&new)).unwrap();
+        rescue.holds_private()
+    };
+    assert!(!holds_private());
+    store.note_private(&[one]).unwrap();
+    store.note_private(&[two]).unwrap();
+    assert!(holds_private());
+    store.delete_now(&[one]).unwrap();
+    assert!(holds_private());
+    store.delete_now(&[two]).unwrap();
+    assert!(!holds_private());
+}
+
+#[test]
 fn a_person_can_do_without_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");

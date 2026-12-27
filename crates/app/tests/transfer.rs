@@ -59,6 +59,13 @@ fn said(app: &App) -> Vec<String> {
     })
 }
 
+fn footer(app: &App) -> Vec<String> {
+    let keys = app.window().get_keys();
+    keys.iter()
+        .map(|key| format!("{} {}", key.key, key.action))
+        .collect()
+}
+
 /// What the work says at its end.
 fn outcome(app: &App) -> Vec<String> {
     arrive(app, TransferPage::Message);
@@ -375,6 +382,75 @@ fn restore_keeps_the_present_history() {
     assert!(lines[0].contains(kept.file_name().unwrap().to_str().unwrap()));
     let kept = Store::open(&kept).unwrap().store;
     assert_eq!(kept.clips().unwrap(), 2);
+}
+
+#[test]
+fn the_footer_names_the_keys_of_each_step() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = app_on(&["one"], weekly(folder.path()));
+    let esc = "Esc back";
+    assert_eq!(footer(&app), ["Enter open", "Tab next", esc]);
+    begin(&app, TransferAction::ExportFile);
+    arrive(&app, TransferPage::Export);
+    assert_eq!(footer(&app), ["\u{2190}\u{2192} choose", "Tab next", esc]);
+    with(&app, |data| data.invoke_back());
+
+    app.fake.choose(Some(
+        folder
+            .path()
+            .join("hoardling-backup-abc-000001-1700000000.db"),
+    ));
+    begin(&app, TransferAction::BackupNow);
+    outcome(&app);
+    assert_eq!(footer(&app), ["Enter Done", esc]);
+    begin(&app, TransferAction::Restore);
+    app.until("the backup", |app| {
+        with(app, |data| data.get_backups().row_count()) == 1
+    });
+    let keys = ["\u{2191}\u{2193} choose", "Enter Restore…", "Tab next", esc];
+    assert_eq!(footer(&app), keys);
+    let id = with(&app, |data| data.get_backups().row_data(0).unwrap().id);
+    with(&app, |data| data.invoke_ask_restore(id));
+    arrive(&app, TransferPage::Confirm);
+    assert_eq!(footer(&app), ["Enter choose", "Tab next", esc]);
+}
+
+#[test]
+fn a_restore_brings_back_a_history_that_was_closed_for_good() {
+    let app = app_on(&["old"], Settings::default());
+    let folder = tempfile::tempdir().unwrap();
+    app.fake.choose(Some(folder.path().join("mine.db")));
+    begin(&app, TransferAction::BackupNow);
+    assert_eq!(outcome(&app), ["The backup was made."]);
+    with(&app, |data| data.invoke_back());
+    // As after work on the history that could not open it again.
+    app.view
+        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+    app.wait();
+    app.copy("lost");
+    app.until("the end of the recording", |app| app.view.is_paused());
+
+    begin(&app, TransferAction::Restore);
+    arrive(&app, TransferPage::Restore);
+    app.until("the folder was looked at", |app| {
+        with(app, |data| data.get_why()).contains("No backups were found")
+    });
+    with(&app, |data| data.invoke_other_file());
+    arrive(&app, TransferPage::Confirm);
+    let lines = said(&app);
+    assert!(lines[0].contains("mine.db"), "{lines:?}");
+    assert!(!lines.join(" ").contains("clip"), "{lines:?}");
+    let asked = with(&app, |data| data.get_asked());
+    with(&app, |data| data.invoke_restore(asked, "".into()));
+    let lines = outcome(&app);
+    assert!(
+        lines[0].starts_with("The history was restored."),
+        "{lines:?}"
+    );
+    app.until("the recording", |app| !app.view.is_paused());
+    assert_eq!(clips(&app), ["old"]);
+    app.copy("new");
+    app.until("the copy", |app| app.lines() == ["new", "old"]);
 }
 
 fn kept(dir: &Path) -> PathBuf {

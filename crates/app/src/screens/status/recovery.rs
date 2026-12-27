@@ -31,6 +31,8 @@ pub(crate) struct Rescued {
     old: PathBuf,
     copied: u64,
     unreadable: u64,
+    /// A clip that should not be there any more was still in the old history.
+    private: bool,
 }
 
 /// There is only one at a time. It ends when this is dropped, in whatever way.
@@ -164,8 +166,9 @@ pub(super) fn get_back(view: &Rc<View>) {
 }
 
 fn start(view: &Rc<View>, old: PathBuf) {
+    // Also of what ran before this click.
+    tell(view, "running", &[]);
     if let Some(running) = Running::begin(view) {
-        tell(view, "running", &[]);
         Copying::of(old, running).go_on(view);
     }
 }
@@ -182,8 +185,11 @@ fn ask(view: &Rc<View>, hint: &str, rows: Vec<PickRow>, then: impl Fn(&Rc<View>,
 }
 
 fn ask_if_wanted(view: &Rc<View>, old: PathBuf) {
-    if !view.rests_on(Screen::Status) || view.held.borrow().recovers {
+    if !view.rests_on(Screen::Status) {
         return;
+    }
+    if view.held.borrow().recovers {
+        return tell(view, "running", &[]);
     }
     let (hint, rows) = {
         let lang = view.lang();
@@ -263,14 +269,12 @@ impl Copying {
                 Went::On(Box::new(self), PAUSE)
             }
             Ok(false) => {
-                let (copied, unreadable) = self
-                    .rescue
-                    .take()
-                    .map_or((0, 0), |rescue| (rescue.copied, rescue.unreadable));
+                let rescue = self.rescue.take();
                 let rescued = Rescued {
                     old: self.old,
-                    copied,
-                    unreadable,
+                    copied: rescue.as_ref().map_or(0, |rescue| rescue.copied),
+                    unreadable: rescue.as_ref().map_or(0, |rescue| rescue.unreadable),
+                    private: rescue.is_some_and(|rescue| rescue.holds_private()),
                 };
                 // Without an answer the next start names it.
                 Went::Done(rescued, store.recovered_from().ok().flatten())
@@ -305,7 +309,7 @@ impl Went {
                 });
             }
             Went::Done(rescued, next) => {
-                let stuck = view.held.borrow().private_stuck;
+                let stuck = view.held.borrow().private_stuck || rescued.private;
                 let said = told(&view.lang(), &rescued, stuck);
                 {
                     let mut held = view.held.borrow_mut();
@@ -401,10 +405,10 @@ struct Anew {
 
 /// "Begin a new history".
 pub(super) fn begin_anew(view: &Rc<View>) {
+    tell(view, "running", &[]);
     let Some(running) = Running::begin(view) else {
         return;
     };
-    tell(view, "running", &[]);
     let path = view.dir.join(HISTORY);
     let work = Job::Reopen(Box::new(move || {
         let anew = Anew::make(&path);
