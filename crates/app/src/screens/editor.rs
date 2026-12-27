@@ -325,7 +325,9 @@ impl EditorPage {
         match stored {
             Some((clip, _)) => {
                 self.clip.set(clip);
-                if is_last {
+                // Another page can still have a text that the history does not have.
+                let is_unsaved = view.find_page(EditorPage::is_unsaved).is_some();
+                if is_last && !is_unsaved {
                     view.end_notice(Cause::EditNotSaved);
                 }
                 view.follow(News::Clips);

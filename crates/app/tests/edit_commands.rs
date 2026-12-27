@@ -337,6 +337,29 @@ fn an_edit_without_a_history_stays_until_there_is_one() {
 }
 
 #[test]
+fn the_notice_stays_as_long_as_one_text_is_not_saved() {
+    let app = App::on_clips(&["one", "two"], Settings::default());
+    for text in ["one", "two"] {
+        app.open_a_history(&["one", "two"]);
+        app.edit(text);
+        app.type_text("not ");
+        app.close_the_history();
+        app.press(Key::Escape);
+        app.wait();
+    }
+    app.open_a_history(&["one", "two"]);
+    for (text, stays) in [("one", true), ("two", false)] {
+        app.edit(text);
+        assert_eq!(app.text(), format!("not {text}"));
+        app.press(Key::Escape);
+        app.left();
+        // Another one can wait behind it.
+        assert_eq!(app.notice() == NOT_SAVED, stays, "{text}");
+    }
+    assert!(app.has_no_page());
+}
+
+#[test]
 fn a_draft_is_not_shown_for_the_clip_of_another_history() {
     let app = App::on_clips(&["one"], Settings::default());
     app.edit("one");
