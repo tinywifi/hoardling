@@ -651,6 +651,28 @@ fn private_marker_is_skipped() {
 }
 
 #[test]
+fn a_copy_that_is_not_for_other_devices_is_read_and_says_so() {
+    let _turn = serial();
+    let cloud = format_id("CanUploadToCloudClipboard");
+    let text = (CF_UNICODETEXT, utf16z("only here"));
+    // Too short a mark cannot be read, so it counts as a no.
+    let marks = [
+        (Some(vec![0; 4]), true),
+        (Some(vec![0; 2]), true),
+        (Some(vec![1, 0, 0, 0]), false),
+        (None, false),
+    ];
+    for (mark, stays_here) in marks {
+        let marked = mark.clone().map(|mark| (cloud, mark));
+        let items: Vec<_> = Some(text.clone()).into_iter().chain(marked).collect();
+        raw_set(&items);
+        let copied = read().unwrap().expect("it is saved in any case");
+        assert_eq!(copied.source.stays_here, stays_here, "{mark:?}");
+        assert!(!copied.source.private);
+    }
+}
+
+#[test]
 fn a_mark_that_is_added_to_a_copy_is_a_change_by_the_same_program() {
     let _turn = serial();
     let owner = owner_window();

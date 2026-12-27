@@ -222,3 +222,16 @@ fn a_delivery_brings_no_copy_and_a_copy_is_never_lost_for_one() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn what_was_kept_goes_back_through_the_platform() {
+    let desk = Desk::new();
+    let program = desk.start(&[&ole::text("kept", true)]);
+    let clipboard = desk.platform.clipboard();
+    let kept = clipboard.keep().unwrap().expect("a text can be kept");
+    clipboard.write(&[]).unwrap();
+    let number = clipboard.put_back(&kept).unwrap();
+    assert!(clipboard.same(number) && clipboard.holds_own_copy());
+    assert_eq!(clipboard.text(100).unwrap().as_deref(), Some("kept"));
+    desk.end(program);
+}

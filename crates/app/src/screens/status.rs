@@ -16,6 +16,7 @@ use crate::startup::{
     LoginCheck, LoginEntry, check_writable, is_from_scoop, is_portable, start_problems,
 };
 use crate::status_view::{self, Act, Fact, Known, Point, Step, Words, copied, old_settings, steps};
+use crate::sync_run;
 use crate::update;
 use crate::view::View;
 use crate::worker::ENDED_EARLY;
@@ -234,9 +235,10 @@ impl Status {
             portable: found.portable,
             scoop: found.scoop,
             history: found.history,
-            sync: false,
+            sync: settings.sync,
+            lends_rights: volume::lends_rights(),
             never_send_is_cut: loaded.never_send().is_none(),
-            sync_faults: Vec::new(),
+            sync_faults: sync_run::faults(view),
             looks_for_updates: settings.update_check,
             can_look: update::build_key().is_some(),
             newer: view.newer().map(|newer| newer.version),

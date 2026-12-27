@@ -477,7 +477,7 @@ fn replace_formats(conn: &Connection, id: ClipId, formats: Vec<Format>) -> Resul
 }
 
 // Removes clip `from` and hands what was set on it to clip `into`, which keeps
-// whatever it already has. Of two marks that remove a clip the stricter one wins,
+// whatever it already has, but is not one that another computer sent any more. Of two marks that remove a clip the stricter one wins,
 // unless `into` is protected: nobody has marked that one. The caller puts `into`
 // back into the search index.
 fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
@@ -508,7 +508,8 @@ fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
                 ELSE expires_at END,
             wipe_after_paste = CASE WHEN {UNPROTECTED}
                 THEN MAX(wipe_after_paste, ?11) ELSE wipe_after_paste END,
-            template = MAX(template, ?12)
+            template = MAX(template, ?12),
+            received_from = NULL
          WHERE id = ?1"
     ))?
     .execute(params_from_iter(values))?;

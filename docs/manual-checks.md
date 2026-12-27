@@ -4,15 +4,15 @@ These are the checks that only a person at a real desktop can make. Make them
 before each release, with the release build.
 
 They take more than half an hour for each system. Each system starts with "First":
-the checks where a fault would lose or leak something. If time is short, do those,
-and write down what was left out.
+the checks where a fault would lose or leak something. If time is short, do those
+and the sync checks, and write down what was left out.
 
 A feature that the build does not have yet cannot be checked. Write that beside
 the box.
 
 ## You need
 
-- A Windows 10 or 11 computer and a Mac, each with a second
+- A Windows 10 or 11 computer and a Mac, on the same network, each with a second
   monitor set to a different scaling.
 - A password manager, a phone or second Apple device for the Mac, and a USB stick
   formatted as FAT or exFAT.
@@ -133,6 +133,17 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Press the paste key with an administrator window in front, with elevated
   mode off. **Expected:** the clip is on the clipboard and Hoardling says to press
   Ctrl+V.
+- [ ] Give keys to "Copy to buffer 1" and "Paste from buffer 1". Copy a word, select another one in
+  Notepad, the browser, the word processor and an app that shows pages with WebView2, such as Teams
+  or the new Outlook, and press the first key in each. **Expected:** Ctrl+V still pastes the first
+  word, the second key pastes the other one, and only the first is in the list.
+- [ ] Press the first key and then Ctrl+C with another selection in the same app, as fast as you can.
+  **Expected:** the copy is on the clipboard and in the list.
+- [ ] Run `ping -t localhost` in Windows Terminal and in a console window, and press the first key with
+  nothing selected. **Expected:** it goes on, and Hoardling says that nothing was copied. Then select
+  a few lines and press it again. **Expected:** the lines are in the buffer.
+  **Known:** a console window that another program has opened, such as Python, gets Ctrl+C, which
+  ends that program.
 
 ## First: keys, sleep and nothing lost
 
@@ -323,6 +334,12 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   refusal; Escape stops it; a change of app stops it.
 - [ ] Turn on one input source per document, have a Japanese input method in the
   target, and type a clip. **Expected:** refused before the first key.
+- [ ] Give keys to "Copy to buffer 1" and "Paste from buffer 1". Copy a word, select another one in
+  TextEdit, Safari, the word processor and Terminal, and press the first key in each. **Expected:**
+  Cmd+V still pastes the first word, the second key pastes the other one, and only the first is in
+  the list.
+- [ ] Press the first key and then Cmd+C with another selection in the same app, as fast as you can.
+  **Expected:** the copy is on the clipboard and in the list.
 
 ## First: sleep, login and nothing lost
 
@@ -427,3 +444,36 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   nothing is recorded, the icon has its mark, and a click on it says why.
 - [ ] Measure the size of the program and the time until the window opens for the
   first time. **Expected:** close to the numbers in `docs/performance.md`.
+
+# Sync, with both machines
+
+- [ ] Turn sync on on both. **Expected:** Windows asks about the firewall and
+  macOS about the local network, each with a clear reason.
+- [ ] Pair with the code. Try a wrong code first. **Expected:** the wrong one
+  fails and is used up; a new one pairs.
+- [ ] Send a text each way. **Expected:** it arrives once. Nothing is accepted on
+  a machine where accepting is off.
+- [ ] Copy a password, copy from an app on the never-send list, and copy from a
+  left-out window, with "Send every copy" on. **Expected:** none arrives.
+- [ ] With "Send every copy" on, copy a password from each password manager you have,
+  on both systems. Look at the other machine for ten seconds. **Expected:** it never
+  shows up, or it goes away again by itself.
+- [ ] With "Send every copy" on, use one script for copies that adds a word and one that
+  drops what holds a certain word. Copy a text of each kind, and send one back from the
+  other machine. **Expected:** the first arrives with the added word, the second does not
+  arrive, and the one that comes back is not changed.
+- [ ] Pause recording on one machine and send it a text. **Expected:** it does not arrive, and the
+  message on the other one names the pause as a possible cause.
+- [ ] Turn images and files off and copy a picture with text. **Expected:** no
+  picture arrives.
+- [ ] Send a picture and several files. Open a received program or script.
+  **Expected:** they arrive whole, and Windows or macOS warns before opening.
+- [ ] Forget the other machine during a large send. **Expected:** the send stops
+  and nothing more arrives.
+- [ ] Put one machine to sleep, send, wake it, send again. **Expected:** first a
+  message that names the cause, then it works.
+- [ ] Change the address of one machine. **Expected:** the message says what to do.
+- [ ] Keep the Mac's data folder on the stick and turn sync on. **Expected:** it
+  refuses and says why.
+- [ ] Quit Hoardling on one machine while a large clip is on its way. **Expected:** it
+  ends within a few seconds, and the other machine keeps no part of the clip.

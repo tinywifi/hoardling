@@ -57,6 +57,9 @@ sentences!(why_key, why_keys, WhyNot {
     WhyNot::Received => WhyNot::Received => "sync.why.received",
     WhyNot::OnlyByHand => WhyNot::OnlyByHand => "sync.why.only-by-hand",
     WhyNot::Wipe => WhyNot::Wipe => "sync.why.wipe",
+    WhyNot::Expires => WhyNot::Expires => "sync.why.expires",
+    WhyNot::Rule => WhyNot::Rule => "sync.why.rule",
+    WhyNot::NotRead => WhyNot::NotRead => "sync.why.not-read",
     WhyNot::PublicAddress => WhyNot::PublicAddress => "sync.why.public-address",
     WhyNot::TooLarge => WhyNot::TooLarge => "sync.why.too-large",
     WhyNot::TooManyFiles => WhyNot::TooManyFiles => "sync.why.too-many-files",
@@ -318,7 +321,7 @@ impl Reach {
         faults
     }
 
-    /// The history here did not take a clip that the sender was told had arrived.
+    /// A clip was larger than the limits here allow. The sender hears at most that it was refused.
     pub fn too_large(
         &mut self,
         lang: &Lang,
@@ -427,7 +430,7 @@ pub fn machines(lang: &Lang, peers: &Peers, reach: &Reach, now: SystemTime) -> V
         .collect()
 }
 
-fn others(peers: &Peers) -> impl Iterator<Item = Machine> {
+pub(crate) fn others(peers: &Peers) -> impl Iterator<Item = Machine> {
     let me = peers.identity().public();
     let machines = peers.list().into_iter();
     machines.filter(move |machine| machine.peer().public != me)
@@ -524,6 +527,8 @@ pub struct Selected {
     /// Every app it may come from: one for a clip from the history, none if that is not known.
     pub apps: Vec<App>,
     pub wipe: bool,
+    /// It has an expiry time of its own.
+    pub expires: bool,
     /// It came from another computer.
     pub received: bool,
     /// It holds `image/png`.
@@ -555,7 +560,7 @@ pub fn send_to(lang: &Lang, peers: &Peers, clips: &[Selected]) -> Vec<Target> {
 
 fn target(lang: &Lang, machine: &Machine, name: String, clips: &[Selected]) -> Target {
     let mut goes = Vec::new();
-    let (mut reasons, mut pictures, mut unsure) = (Vec::new(), false, 0);
+    let (mut reasons, mut pictures, mut unsure, mut expire) = (Vec::new(), false, 0, 0);
     for (at, clip) in clips.iter().enumerate() {
         match check(&machine.switches, clip) {
             Err(not) => {
@@ -569,6 +574,7 @@ fn target(lang: &Lang, machine: &Machine, name: String, clips: &[Selected]) -> T
                 pictures |=
                     clip.kind == Kind::Text && clip.picture && !machine.switches.send.images;
                 unsure += u64::from(app == AppCheck::Unsure);
+                expire += u64::from(clip.expires);
             }
         }
     }
@@ -592,17 +598,21 @@ fn target(lang: &Lang, machine: &Machine, name: String, clips: &[Selected]) -> T
         lang.say(key, &[])
     });
     let left_out: Vec<String> = skipped.into_iter().chain(picture).collect();
-    let warning = (unsure > 0).then(|| match clips.len() {
-        1 => lang.say("sync.target.unsure-clip", &[]),
-        _ => lang.count("sync.target.unsure", unsure, &[]),
-    });
+    let warning = |key: &str, count| {
+        (count > 0).then(|| match clips.len() {
+            1 => lang.say(&format!("sync.target.{key}-clip"), &[]),
+            _ => lang.count(&format!("sync.target.{key}"), count, &[]),
+        })
+    };
+    let warnings = [warning("unsure", unsure), warning("expires", expire)];
+    let warnings: Vec<String> = warnings.into_iter().flatten().collect();
     Target {
         id: machine.id,
         name,
         goes,
         blocked,
         left_out: (!left_out.is_empty()).then(|| left_out.join(" ")),
-        warning,
+        warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
     }
 }
 
@@ -616,7 +626,9 @@ fn check(switches: &Switches, clip: &Selected) -> Result<AppCheck, WhyNot> {
             origin: Origin::default(),
         },
         apps: clip.apps.clone(),
+        number: 0,
         wipe: clip.wipe,
+        expires: clip.expires,
         received: clip.received,
         by_hand: true,
     };
@@ -720,9 +732,8 @@ pub fn waiting_step(lang: &Lang) -> PairStep {
 pub fn ended_step(lang: &Lang, peers: &Peers, result: &Result<PeerId, PairError>) -> PairStep {
     match result {
         Ok(id) => {
-            // A portable copy takes its key along, and `others` leaves such a machine out.
-            let me = peers.identity().public();
-            if peers.find(id).is_some_and(|m| m.peer().public == me) {
+            // A portable copy takes its key along, and such a machine is not in the list.
+            if *id == peers.own_id() {
                 return PairStep::Failed(lang.say("sync.step.same-folder", &[]));
             }
             let name = name_of(lang, peers, id).unwrap_or_default();
@@ -760,6 +771,11 @@ pub fn offer_ended_step(
         Err(PairError::Sync(_)) => "sync.offer.stranger",
     };
     PairStep::Failed(lang.say(key, &[]))
+}
+
+/// Nobody pairs while the history is locked.
+pub fn locked_step(lang: &Lang) -> PairStep {
+    PairStep::Failed(lang.say("sync.step.locked", &[]))
 }
 
 /// The offer was dropped because nobody used it in time.
@@ -901,6 +917,9 @@ mod tests {
         ("sync.why.received", "came from another computer", "kam von einem anderen"),
         ("sync.why.only-by-hand", "to the other computer only when you send", "nur dann an den anderen Computer"),
         ("sync.why.wipe", "stay on both computers", "auf beiden Computern bleiben"),
+        ("sync.why.expires", "has its own expiry time", "eine eigene Ablaufzeit"),
+        ("sync.why.rule", "rule for recording", "Regel für das Aufzeichnen"),
+        ("sync.why.not-read", "not in the history any more", "nicht mehr im Verlauf"),
         ("sync.why.public-address", "address of the other computer is not on a local", "Adresse des anderen Computers"),
         ("sync.why.too-large", "64 MB", "64 MB"),
         ("sync.why.too-many-files", "1,000", "1.000"),
@@ -1264,6 +1283,7 @@ mod tests {
             kind,
             apps: vec![app_in_history(Some("editor.exe"))],
             wipe: false,
+            expires: false,
             received: false,
             picture: false,
         }
@@ -1346,6 +1366,36 @@ mod tests {
             .warning
             .unwrap();
         assert!(two.contains("2 of these clips"), "{two}");
+    }
+
+    #[test]
+    fn a_clip_with_its_own_expiry_time_goes_after_a_question() {
+        let lang = lang("en");
+        let (_dir, peers, _machine) = paired("Desk");
+        peers.set_never_send(Some(&["vault.exe".to_string()]));
+        let expires = || Selected {
+            expires: true,
+            ..selected(Kind::Text)
+        };
+        let to = |clips: &[Selected]| send_to(&lang, &peers, clips).remove(0);
+        let one = to(&[expires()]);
+        assert_eq!((one.goes, one.blocked), (vec![0], None));
+        let warned = one.warning.unwrap();
+        assert!(
+            warned.contains("the other computer will keep it"),
+            "{warned}"
+        );
+        let both = to(&[
+            expires(),
+            expires(),
+            Selected {
+                apps: Vec::new(),
+                ..selected(Kind::Text)
+            },
+        ]);
+        let warned = both.warning.unwrap();
+        assert!(warned.contains("2 of these clips have"), "{warned}");
+        assert!(warned.contains("1 of these clips comes"), "{warned}");
     }
 
     #[test]
@@ -1877,7 +1927,7 @@ mod tests {
         ] {
             assert_eq!(open_folder_button(&lang, why), None, "{why:?}");
         }
-        let large = "A clip from Desk was larger than your limit and was not kept. Raise “Maximum clip size” to keep such clips.";
+        let large = "A clip from Desk was larger than your limits allow and was not kept. Raise “Maximum clip size” or “Size of the history” to keep such clips.";
         assert_eq!(
             Reach::default()
                 .too_large(&lang, &peers, &id, at(0))
@@ -1996,6 +2046,7 @@ mod tests {
                 "en",
                 [
                     "excluded or unknown",
+                    "asks for it",
                     "wiped",
                     "64 MB",
                     "folder",
@@ -2006,6 +2057,7 @@ mod tests {
                 "de",
                 [
                     "ausgeschlossen oder unbekannt",
+                    "verlangt",
                     "gelöscht",
                     "64 MB",
                     "Ordner",

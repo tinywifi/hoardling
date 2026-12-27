@@ -2,8 +2,9 @@
 
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
-use crate::clipboard::{Taken, assemble, reads_for_all, tell_private, too_much_text};
-use crate::keystroke::Keystroke;
+use crate::clipboard::{NotSaved, Taken, assemble, reads_for_all, tell_private, too_much_text};
+use crate::keep::{self, Content, Whole};
+use crate::keystroke::{self, Keystroke};
 use crate::place::{Monitor, Native, Point, Rect};
 use crate::rights::Ended;
 use crate::type_text::{Keys, Piece, Typed, drive};
@@ -13,6 +14,7 @@ use crate::{
 };
 use hoardling_core::{App, Capture, Format, Seen, Source, Wanted};
 use raw_window_handle::WindowHandle;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::mem;
 use std::path::PathBuf;
@@ -39,6 +41,16 @@ pub struct Sent {
     pub clipboard: Vec<Format>,
 }
 
+/// A copy, with the apps that can have made it.
+type Copy = (Capture, Vec<Source>);
+
+/// What the fake clipboard keeps of itself.
+struct Kept {
+    copied: Option<Copy>,
+    written: Vec<Format>,
+    is_marked: bool,
+}
+
 /// Clones share one clipboard.
 #[derive(Clone)]
 pub struct Fake {
@@ -61,8 +73,12 @@ impl Default for Fake {
 
 #[derive(Default)]
 struct State {
-    /// With the apps that can have made the copy.
-    copied: Option<(Capture, Vec<Source>)>,
+    copied: Option<Copy>,
+    /// What the app in front copies when it gets the keys for that, and whether it marks it as
+    /// private.
+    selected: Option<(Copy, bool)>,
+    /// A program that copies for the one in front.
+    helper: Option<String>,
     /// The apps that can have made a copy that is marked private.
     private: Vec<Source>,
     written: Vec<Format>,
@@ -151,6 +167,22 @@ impl Fake {
         state.copied = Some((capture, sources.clone()));
         state.private = sources;
         state.number += 1;
+    }
+
+    /// Stands in for the person selecting something in one of these apps. An app that answers late
+    /// is one where nothing is selected, and a `copy` that comes later.
+    pub fn select(&self, capture: Capture, sources: Vec<Source>) {
+        self.state().selected = Some(((capture, sources), false));
+    }
+
+    /// The same for something that the app marks as private when it copies it.
+    pub fn select_private(&self, capture: Capture, sources: Vec<Source>) {
+        self.state().selected = Some(((capture, sources), true));
+    }
+
+    /// Stands in for an app in front that has started this program, and has it do the copying.
+    pub fn copies_through(&self, helper: &str) {
+        self.state().helper = Some(helper.into());
     }
 
     /// Stands in for changes that nobody has told us about.
@@ -325,6 +357,104 @@ impl Fake {
         }
         Ok(())
     }
+
+    fn assembled(
+        &self,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Option<Copied>, NotSaved> {
+        let _slow = self.hold_reads();
+        let state = self.state();
+        if state.refused == Some("read") {
+            return Err(Error::Os("refused for a test".into()).into());
+        }
+        let (copied, number) = (state.copied.clone(), state.number);
+        let private = state.private.clone();
+        let lost = state.lost.clone();
+        // `want` may ask us something.
+        drop(state);
+        if !with.private && !private.is_empty() {
+            for source in private {
+                tell_private(want, source);
+            }
+            return Ok(None);
+        }
+        let Some((capture, mut sources)) = copied else {
+            return Ok(None);
+        };
+        if sources.is_empty() {
+            return Err(Error::Os("nobody said where this copy came from".into()).into());
+        }
+        let formats = capture.formats.iter();
+        let offered: Vec<&str> = formats.map(|format| &*format.name).collect();
+        let mut wants = Vec::new();
+        let mut addresses = Vec::new();
+        for source in &mut sources {
+            if !with.title {
+                source.window_title = Seen::Missing;
+            }
+            addresses.push(mem::replace(&mut source.page_address, Seen::Missing));
+            let wanted = want(source);
+            if matches!(wanted, Wanted::Nothing { .. }) {
+                return Ok(None);
+            }
+            wants.push(wanted);
+        }
+        let reads = reads_for_all(&wants, &offered, with.judged);
+        if with.address {
+            for (source, address) in sources.iter_mut().zip(addresses) {
+                source.page_address = address;
+            }
+        }
+        let mut formats = capture.formats;
+        formats.retain(|format| !lost.contains(&format.name));
+        let mut left = with.max_bytes;
+        let mut too_large = Vec::new();
+        formats.retain(|format| {
+            let bytes = format.data.len();
+            let is_wanted = reads.contains(&format.name);
+            let is_kept = is_wanted && bytes <= left;
+            if is_kept {
+                left -= bytes;
+            } else if is_wanted {
+                too_large.push(TooLarge {
+                    format: format.name.clone(),
+                    bytes: Some(bytes),
+                });
+            }
+            is_kept
+        });
+        let taken = Taken {
+            formats,
+            reads,
+            wants,
+            too_large,
+            number,
+        };
+        let source = sources.remove(0);
+        let mut copied = assemble(taken, with, source, sources)?;
+        if let Some(copied) = &mut copied {
+            copied.capture.at = capture.at;
+        }
+        Ok(copied)
+    }
+
+    /// Why no keys get to this window.
+    fn blocked(&self, target: &Target) -> Option<Blocked> {
+        let state = self.state();
+        let away = (state.front.as_ref() != Some(target)).then_some(Blocked::NotInFront);
+        state.blocked.or(away)
+    }
+
+    fn send(&self, target: &Target, keys: &[Keystroke]) {
+        let mut state = self.state();
+        let sent = Sent {
+            to: target.clone(),
+            keys: keys.to_vec(),
+            clipboard: state.written.clone(),
+        };
+        state.sent.push(sent);
+    }
 }
 
 impl Platform for Fake {
@@ -479,80 +609,7 @@ impl Clipboard for Fake {
     ) -> Result<Option<Copied>, Error> {
         self.state().reads += 1;
         self.state().asked = Some(with);
-        let _slow = self.hold_reads();
-        let state = self.state();
-        if state.refused == Some("read") {
-            return Err(Error::Os("refused for a test".into()));
-        }
-        let (copied, number) = (state.copied.clone(), state.number);
-        let private = state.private.clone();
-        let lost = state.lost.clone();
-        // `want` may ask us something.
-        drop(state);
-        if !with.private && !private.is_empty() {
-            for source in private {
-                tell_private(want, source);
-            }
-            return Ok(None);
-        }
-        let Some((capture, mut sources)) = copied else {
-            return Ok(None);
-        };
-        if sources.is_empty() {
-            return Err(Error::Os("nobody said where this copy came from".into()));
-        }
-        let formats = capture.formats.iter();
-        let offered: Vec<&str> = formats.map(|format| &*format.name).collect();
-        let mut wants = Vec::new();
-        let mut addresses = Vec::new();
-        for source in &mut sources {
-            if !with.title {
-                source.window_title = Seen::Missing;
-            }
-            addresses.push(mem::replace(&mut source.page_address, Seen::Missing));
-            let wanted = want(source);
-            if matches!(wanted, Wanted::Nothing { .. }) {
-                return Ok(None);
-            }
-            wants.push(wanted);
-        }
-        let reads = reads_for_all(&wants, &offered, with.judged);
-        if with.address {
-            for (source, address) in sources.iter_mut().zip(addresses) {
-                source.page_address = address;
-            }
-        }
-        let mut formats = capture.formats;
-        formats.retain(|format| !lost.contains(&format.name));
-        let mut left = with.max_bytes;
-        let mut too_large = Vec::new();
-        formats.retain(|format| {
-            let bytes = format.data.len();
-            let is_wanted = reads.contains(&format.name);
-            let is_kept = is_wanted && bytes <= left;
-            if is_kept {
-                left -= bytes;
-            } else if is_wanted {
-                too_large.push(TooLarge {
-                    format: format.name.clone(),
-                    bytes: Some(bytes),
-                });
-            }
-            is_kept
-        });
-        let taken = Taken {
-            formats,
-            reads,
-            wants,
-            too_large,
-            number,
-        };
-        let source = sources.remove(0);
-        let mut copied = assemble(taken, with, source, sources)?;
-        if let Some(copied) = &mut copied {
-            copied.capture.at = capture.at;
-        }
-        Ok(copied)
+        Ok(self.assembled(want, with)?)
     }
 
     fn read_last(
@@ -649,18 +706,10 @@ impl Clipboard for Fake {
 
     fn paste_if_in_front(&self, target: &Target, keys: &[Keystroke]) -> Result<Pasted, Error> {
         self.note("paste");
-        let mut state = self.state();
-        let is_in_front = state.front.as_ref() == Some(target);
-        let away = (!is_in_front).then_some(Blocked::NotInFront);
-        if let Some(why) = state.blocked.or(away) {
+        if let Some(why) = self.blocked(target) {
             return Ok(Pasted::OnlyCopied(why));
         }
-        let sent = Sent {
-            to: target.clone(),
-            keys: keys.to_vec(),
-            clipboard: state.written.clone(),
-        };
-        state.sent.push(sent);
+        self.send(target, keys);
         Ok(Pasted::Sent)
     }
 
@@ -673,8 +722,7 @@ impl Clipboard for Fake {
     ) -> Result<Typed, Error> {
         self.note("type");
         let mut keyboard = Keyboard { fake: self, target };
-        if !keyboard.may_go_on() {
-            let why = self.state().blocked.unwrap_or(Blocked::NotInFront);
+        if let Some(why) = self.blocked(target) {
             return Err(Error::Blocked(why));
         }
         drive(text, delay, stop, &mut keyboard)
@@ -682,6 +730,99 @@ impl Clipboard for Fake {
 
     fn wait_for_modifiers_up(&self, _limit: Duration) -> bool {
         !self.state().keys_held
+    }
+
+    fn keep(&self) -> Result<Option<Whole>, Error> {
+        self.try_to("keep")?;
+        let state = self.state();
+        let kept = Kept {
+            copied: state.copied.clone(),
+            written: state.written.clone(),
+            is_marked: state.is_marked,
+        };
+        let is_free = state.private.is_empty();
+        Ok(is_free.then(|| Whole(Box::new(kept))))
+    }
+
+    fn put_back(&self, kept: &Whole) -> Result<i64, Error> {
+        let kept: &Kept = kept.as_kept();
+        let copied = kept.copied.as_ref();
+        self.write(copied.map_or(&kept.written, |(capture, _)| &capture.formats))?;
+        let mut state = self.state();
+        state.is_marked = copied.is_none() && kept.is_marked;
+        Ok(state.number)
+    }
+
+    fn same(&self, number: i64) -> bool {
+        number == 0 || number >= self.same_since() && number <= self.number()
+    }
+
+    fn take(
+        &self,
+        target: &Target,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<keep::Taken, Error> {
+        self.try_to("take")?;
+        let state = self.state();
+        let number = state.number;
+        let copied = state.copied.as_ref().map(|(_, sources)| sources);
+        let source = copied.unwrap_or(&state.private).first().cloned();
+        let is_empty = source.is_none() && state.written.is_empty();
+        let helper = state.helper.clone();
+        drop(state);
+        let is_wanted = Cell::new(false);
+        let ask = |source: &Source| {
+            let wanted = want(source);
+            is_wanted.set(!source.private && !matches!(wanted, Wanted::Nothing { .. }));
+            wanted
+        };
+        let content = match self.assembled(&ask, with) {
+            Ok(Some(copied)) => Content::Copied(Box::new(copied)),
+            Ok(None) if is_wanted.get() || is_empty => Content::Nothing,
+            Ok(None) => Content::Private,
+            Err(NotSaved::TooLarge(_)) => Content::TooLarge,
+            Err(NotSaved::Other(error)) => return Err(error),
+        };
+        // As `keep::Taken` says, it is spelled as in `app_of`.
+        let app = source.and_then(|source| {
+            if helper.is_some() && source.program == helper {
+                return self.app_of(target);
+            }
+            let Source { program, path, .. } = source;
+            Some(App { program, path })
+        });
+        let program = app.and_then(|app| {
+            if cfg!(target_os = "macos") {
+                app.path
+            } else {
+                app.program
+            }
+        });
+        let now = self.number();
+        if !self.same(number) {
+            return Err(Error::Busy);
+        }
+        Ok(keep::Taken {
+            content,
+            program,
+            number: now,
+        })
+    }
+
+    fn copy_from(&self, target: &Target, keys: &[Keystroke]) -> Result<keystroke::Copied, Error> {
+        self.note("copy");
+        if let Some(why) = self.blocked(target) {
+            return Ok(keystroke::Copied::NotSent(why));
+        }
+        self.send(target, keys);
+        let selected = self.state().selected.clone();
+        match selected {
+            Some(((capture, sources), false)) => self.copy(capture, sources),
+            Some(((capture, sources), true)) => self.copy_private(capture, sources),
+            None => return Ok(keystroke::Copied::Nothing),
+        }
+        Ok(keystroke::Copied::Changed)
     }
 }
 
@@ -692,8 +833,7 @@ struct Keyboard<'a> {
 
 impl Keys for Keyboard<'_> {
     fn may_go_on(&mut self) -> bool {
-        let state = self.fake.state();
-        state.blocked.is_none() && state.front.as_ref() == Some(self.target)
+        self.fake.blocked(self.target).is_none()
     }
 
     fn press(&mut self, piece: Piece) -> Result<(), Error> {
@@ -729,6 +869,7 @@ mod tests {
             guessed: false,
             remote: false,
             private: false,
+            stays_here: false,
         }
     }
 
@@ -929,5 +1070,95 @@ mod tests {
         assert_eq!(fake.text(100).unwrap().unwrap().as_bytes(), text.data);
         assert_eq!(fake.written(), vec![text]);
         assert!(fake.text(0).is_err());
+    }
+
+    fn take(fake: &Fake) -> keep::Taken {
+        let target = Target::made_up(1);
+        fake.take(&target, &|_| Wanted::All, Fields::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn what_was_kept_comes_back_as_our_own() {
+        let fake = Fake::default();
+        fake.copy(capture(), vec![source("Mail")]);
+        let theirs = fake.number();
+        let kept = fake.keep().unwrap().unwrap();
+        fake.copy(capture(), vec![source("Vault")]);
+        assert!(!fake.same(theirs));
+
+        fake.keep_busy(1);
+        assert!(matches!(fake.put_back(&kept), Err(Error::Busy)));
+        let number = fake.put_back(&kept).unwrap();
+        assert!(fake.same(number) && fake.holds_own_copy());
+        assert_eq!(fake.written(), [text()]);
+        assert!(!fake.is_marked());
+
+        // Our own marks come back too, and what somebody else has marked is not kept.
+        fake.write_private(&[text()]).unwrap();
+        let kept = fake.keep().unwrap().unwrap();
+        fake.copy_private(capture(), vec![source("Vault")]);
+        assert!(fake.keep().unwrap().is_none());
+        fake.put_back(&kept).unwrap();
+        assert!(fake.is_marked());
+    }
+
+    #[test]
+    fn a_number_from_before_a_delivery_is_about_the_same_copy() {
+        let fake = Fake::default();
+        fake.set_clipboard_number(7);
+        fake.copy(capture(), vec![source("Mail")]);
+        let first = fake.number();
+        fake.deliver();
+        assert!(fake.same(first) && fake.same(fake.number()) && fake.same(0));
+        assert!(!fake.same(first - 1) && !fake.same(fake.number() + 1));
+    }
+
+    #[test]
+    fn a_copy_that_is_taken_says_what_it_is() {
+        let fake = Fake::default();
+        assert!(matches!(take(&fake).content, Content::Nothing));
+
+        let mut mail = source("Mail");
+        mail.path = Some("Mail".into());
+        fake.copy(capture(), vec![mail.clone()]);
+        let taken = take(&fake);
+        assert!(
+            matches!(taken.content, Content::Copied(copied) if names(&copied) == ["text/plain"])
+        );
+        assert_eq!(taken.program.as_deref(), Some("Mail"));
+
+        let refuse = |_: &Source| Wanted::Nothing {
+            rule: "Mail".into(),
+        };
+        let target = Target::made_up(1);
+        let taken = fake.take(&target, &refuse, Fields::default()).unwrap();
+        assert!(matches!(taken.content, Content::Private));
+        fake.copy_private(capture(), vec![mail]);
+        let taken = take(&fake);
+        assert!(matches!(taken.content, Content::Private));
+        assert_eq!(taken.program.as_deref(), Some("Mail"));
+        fake.write(&[text()]).unwrap();
+        assert!(matches!(take(&fake).content, Content::Private));
+    }
+
+    #[test]
+    fn an_app_copies_what_is_selected_in_it() {
+        let fake = Fake::default();
+        let keys = [Keystroke::parse("Ctrl+C").unwrap()];
+        let [front, other] = [1, 2].map(Target::made_up);
+        let copy_from = |target| fake.copy_from(target, &keys).unwrap();
+        assert_eq!(copy_from(&front), keystroke::Copied::Nothing);
+        fake.select(capture(), vec![source("Mail")]);
+        assert_eq!(copy_from(&front), keystroke::Copied::Changed);
+        assert!(read(&fake).unwrap().is_some());
+        fake.select_private(capture(), vec![source("Mail")]);
+        assert_eq!(copy_from(&front), keystroke::Copied::Changed);
+        assert!(read(&fake).unwrap().is_none());
+
+        let sent = fake.sent().len();
+        let away = keystroke::Copied::NotSent(Blocked::NotInFront);
+        assert_eq!(copy_from(&other), away);
+        assert_eq!(fake.sent().len(), sent);
     }
 }

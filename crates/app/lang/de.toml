@@ -679,7 +679,7 @@ label = "Kopier- und Einfügetasten je App"
 text = "Verwendet in den aufgeführten Apps andere Tasten, zum Beispiel Umschalt+Einfg in einem Terminal. Einige Terminals bekommen die richtigen Tasten, auch ohne aufgeführt zu sein."
 [help.buffer-copy]
 label = "In Puffer 1, 2 oder 3 kopieren"
-text = "Legt die Auswahl in eine von drei zusätzlichen Zwischenablagen (Puffer), wo sie auch nach einem Neustart oder dem Leeren des Verlaufs bleibt, bis Sie wieder in diesen Puffer kopieren. Die Zwischenablage des Systems behält ihren Inhalt, auf einem Mac können Ihre anderen Geräte ihn aber nicht mehr einfügen."
+text = "Speichert die Auswahl in einer von drei zusätzlichen Zwischenablagen (Puffer), auch bei angehaltener Aufzeichnung und über einen Neustart oder das Leeren des Verlaufs hinweg, bis Sie wieder in diesen Puffer kopieren. Die Zwischenablage des Systems behält ihren Inhalt, auf einem Mac können Ihre anderen Geräte ihn aber nicht mehr einfügen."
 [help.buffer-paste]
 label = "Aus Puffer 1, 2 oder 3 einfügen"
 text = "Fügt ein, was in diesem Puffer liegt. Danach liegt es auch in der Zwischenablage des Systems."
@@ -823,7 +823,7 @@ label = "Text in diesem Bild lesen"
 text = "Findet die Wörter in einem Bild und macht daraus einen neuen Clip. Alles geschieht auf diesem Computer."
 [help.pause]
 label = "Aufzeichnung anhalten"
-text = "Speichert nichts mehr, was Sie kopieren, bis Sie die Aufzeichnung fortsetzen. Kopieren und Einfügen in anderen Apps geht weiterhin."
+text = "Speichert nichts mehr, was Sie kopieren oder was Ihre anderen Computer senden, bis Sie die Aufzeichnung fortsetzen. Kopieren und Einfügen in anderen Apps geht weiterhin, und was Sie in einen Puffer kopieren, wird auch dann gespeichert."
 [help.skip-next]
 label = "Nächste Kopie auslassen"
 text = "Was Sie als Nächstes kopieren, wird nicht gespeichert, wenn Sie es innerhalb einer Minute kopieren. Danach wird wieder aufgezeichnet."
@@ -871,13 +871,13 @@ label = "Bereinigten Text überall verwenden"
 text = "Legt den bereinigten Text auch in die Zwischenablage des Systems, sodass ein normales Einfügen ihn verwendet. Die Formatierung geht verloren."
 [help.max-clips]
 label = "Anzahl der Clips"
-text = "Löscht die ältesten Clips oberhalb dieser Anzahl endgültig und zählt nur solche, die gelöscht werden dürfen. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
+text = "Löscht die ältesten Clips oberhalb dieser Anzahl endgültig, solche von anderen Computern oberhalb der Hälfte, und zählt nur Clips, die gelöscht werden dürfen. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.max-age-days]
 label = "Verlauf aufbewahren"
 text = "Löscht Clips endgültig, die so viele Tage lang nicht benutzt wurden. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.max-history-mb]
 label = "Größe des Verlaufs"
-text = "Löscht die ältesten Clips oberhalb dieser Datenmenge endgültig und zählt nur solche, die gelöscht werden dürfen. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
+text = "Löscht die ältesten Clips oberhalb dieser Datenmenge endgültig, solche von anderen Computern oberhalb der Hälfte, und zählt nur Clips, die gelöscht werden dürfen. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.kind-limits]
 label = "Grenzen nach Art"
 text = "Löscht Bilder, Dateien oder andere Clips nach einer eigenen Zahl von Tagen endgültig, die statt „Verlauf aufbewahren“ gilt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
@@ -1021,10 +1021,10 @@ label = "Regelmäßig sichern"
 text = "Schreibt täglich oder wöchentlich eine Kopie des Verlaufs in einen Ordner Ihrer Wahl und behält nur die neuesten davon. Schrumpft der Verlauf stark, bleibt außerdem eine Sicherung von vorher erhalten; wenn Sie ihn aus Datenschutzgründen leeren, löschen Sie deshalb auch die Sicherungen."
 [help.export-settings]
 label = "Einstellungen exportieren"
-text = "Schreibt Einstellungen, Tasten und Regeln in eine Datei. Was zu diesem Computer gehört, etwa Ordner und Programme, bleibt außen vor."
+text = "Schreibt Einstellungen, Tasten und Regeln in eine Datei. Gekoppelte Computer und was zu diesem Computer gehört, etwa Ordner und Programme, bleiben außen vor."
 [help.import-settings]
 label = "Einstellungen importieren"
-text = "Übernimmt Einstellungen aus einer Datei und zeigt vorher, was sich ändert. Was Programme ausführt oder von selbst tippt, wird dabei nicht eingeschaltet."
+text = "Übernimmt Einstellungen aus einer Datei und zeigt vorher, was sich ändert. Die Synchronisierung und was Programme ausführt, von selbst tippt oder diesen Computer für andere öffnet, wird dabei nicht eingeschaltet."
 [help.sync]
 label = "Clips synchronisieren"
 text = "Damit können Sie Clips verschlüsselt über das lokale Netzwerk an Ihre gekoppelten Computer senden. Solange die Synchronisierung eingeschaltet ist, wartet dieser Computer auf Verbindungen, und andere im Netzwerk können den offenen Port sehen."
@@ -1072,7 +1072,7 @@ label = "Nach Updates suchen"
 text = "Fragt einmal täglich den Download-Server nach einer neuen Version und installiert nichts von selbst. Der Server sieht Ihre IP-Adresse, aber keine Clips."
 [help.elevated-mode]
 label = "In Administratorfenster einfügen"
-text = "Führt Hoardling als Administrator aus, um auch in Fenster von Programmen einzufügen, die als Administrator laufen (nur unter Windows); damit vertrauen Sie diese Rechte auch Ihren anderen Programmen an. Windows fragt nur nach, wenn Sie Hoardling selbst starten, nie beim Anmelden; regelmäßige Sicherungen und das Bearbeiten in anderen Programmen sind dann ausgeschaltet."
+text = "Führt Hoardling als Administrator aus, um auch in Fenster von Programmen einzufügen, die als Administrator laufen (nur unter Windows); damit vertrauen Sie diese Rechte auch Ihren anderen Programmen an. Windows fragt nur nach, wenn Sie Hoardling selbst starten, nie beim Anmelden; regelmäßige Sicherungen, die Synchronisierung und das Bearbeiten in anderen Programmen sind dann ausgeschaltet."
 [help.status]
 label = "Status"
 text = "Zeigt, ob Aufzeichnung, Tastenkürzel und Einfügen funktionieren, und was zu tun ist, wenn etwas davon nicht funktioniert."
@@ -1113,7 +1113,7 @@ text = "Beendet Hoardling."
 
 [say.sync.send]
 not-found = "Der andere Computer ist unter seiner Adresse nicht erreichbar. Prüfen Sie, ob er eingeschaltet und im selben Netzwerk ist. Hat er eine neue Adresse, koppeln Sie ihn neu."
-refused = "Der andere Computer hat den Clip nicht angenommen. Vielleicht ist die Synchronisierung dort ausgeschaltet oder beschäftigt, oder diese Art von Clips wird dort nicht angenommen; das ist anfangs auch bei Dateien so. Ließen sich Dateien nicht speichern, nennt Hoardling dort den Grund."
+refused = "Der andere Computer hat den Clip nicht angenommen. Vielleicht ist dort die Aufzeichnung angehalten, die Synchronisierung ausgeschaltet oder beschäftigt, oder diese Art von Clips wird nicht angenommen; das ist anfangs auch bei Dateien so. War der Clip zu groß oder ließen sich Dateien nicht speichern, nennt Hoardling dort den Grund."
 no-answer = "Der andere Computer hat nicht geantwortet. Vielleicht ist er im Ruhezustand, oder seine Firewall sperrt Port {port}: Wecken Sie ihn und erlauben Sie Hoardling in der Firewall. Hat er eine neue Adresse, koppeln Sie ihn neu."
 wrong-key = "Die beiden Computer sind vielleicht nicht mehr gekoppelt. Versuchen Sie es noch einmal. Bleibt der Fehler, koppeln Sie sie neu."
 cancelled = "Das Senden wurde abgebrochen. Senden Sie den Clip erneut, wenn er doch dorthin soll."
@@ -1125,16 +1125,19 @@ no-kind = "Gesendet werden nur Text, Bilder und Dateien, und dieser Clip enthäl
 app = "Der Clip stammt aus einer App, die unter „Nie aus diesen Apps senden“ steht, deshalb bleibt er hier. Nehmen Sie die App von der Liste, können alle ihre Clips gesendet werden, nicht nur dieser."
 only-by-hand = "Clips gehen nur dann an den anderen Computer, wenn Sie sie senden. Senden Sie den Clip selbst, oder schalten Sie für den anderen Computer „Jeden neuen Clip senden“ ein."
 wipe = "Der Clip soll nach dem Einfügen gelöscht werden, deshalb wird keine Kopie gesendet. Schalten Sie das nur aus, wenn der Clip auf beiden Computern bleiben darf."
+expires = "Der Clip hat eine eigene Ablaufzeit, und der andere Computer würde ihn behalten. Deshalb wird er nicht automatisch gesendet. Senden Sie ihn selbst, wenn er dort bleiben darf."
 public-address = "Die Adresse des anderen Computers liegt nicht in einem lokalen Netzwerk. Koppeln Sie ihn über Ihr eigenes Netzwerk neu."
 too-large = "Der Clip ist größer als 64 MB. Übertragen Sie ihn auf anderem Weg, oder senden Sie weniger Dateien auf einmal."
 too-many-files = "Ein Clip fasst höchstens 1.000 Dateien. Kopieren Sie weniger Dateien auf einmal."
-file-kind = "Eine der Dateien ist eine Verknüpfung, ein Design oder eine Einstellungsdatei, und solche werden nie gesendet. Kopieren Sie die anderen Dateien ohne sie."
+file-kind = "Eine der Dateien ist eine Verknüpfung, ein Design oder eine Einstellungsdatei oder gehört zu Hoardling selbst, und solche werden nie gesendet. Kopieren Sie die anderen Dateien ohne sie."
 unreadable = "Eine der Dateien ist nicht mehr da, lässt sich nicht lesen oder ist ein Ordner. Kopieren Sie die Dateien erneut, ohne Ordner."
 kind-off-text = "Das Senden von Text an den anderen Computer ist hier ausgeschaltet. Schalten Sie es unter „Was gesendet wird“ ein."
 kind-off-images = "Das Senden von Bildern an den anderen Computer ist hier ausgeschaltet. Schalten Sie es unter „Was gesendet wird“ ein."
 kind-off-files = "Das Senden von Dateien an den anderen Computer ist hier ausgeschaltet. Schalten Sie es unter „Was gesendet wird“ ein."
 app-unknown = "Es lässt sich nicht erkennen, ob der Clip aus einer App stammt, aus der nie gesendet wird. Deshalb wird er nicht automatisch gesendet; senden Sie ihn selbst, wenn er gesendet werden darf."
 received = "Der Clip kam von einem anderen Computer, deshalb wird er nicht automatisch weitergesendet. Senden Sie ihn selbst, wenn er dorthin soll."
+rule = "Eine Regel für das Aufzeichnen lässt Clips wie diesen aus oder kann ihn nicht prüfen, deshalb bleibt er hier. Sehen Sie unter „Ausgeschlossener Text“ und „Ausgeschlossene Apps“ nach."
+not-read = "Der Clip ist nicht mehr im Verlauf oder konnte dort nicht gelesen werden. Wählen Sie ihn noch einmal aus."
 
 [say.sync.refusal]
 file-kind = "Eine der Dateien ist eine Verknüpfung, ein Design oder eine Einstellungsdatei, und solche werden nie angenommen. Senden Sie die anderen Dateien ohne sie."
@@ -1177,9 +1180,16 @@ sending = "Wird an {name} gesendet. Mit Esc brechen Sie ab."
 [say.sync.notice]
 not-reached = "Clips haben {name} nicht erreicht."
 refused = "Dateien von {name} wurden nicht gespeichert."
-too-large = "Ein Clip von {name} war größer als Ihre Grenze und wurde nicht gespeichert. Erhöhen Sie „Maximale Clipgröße“, um solche Clips zu speichern."
+too-large = "Ein Clip von {name} war größer, als Ihre Grenzen erlauben, und wurde nicht gespeichert. Erhöhen Sie „Maximale Clipgröße“ oder „Größe des Verlaufs“, um solche Clips zu speichern."
 not-saved = "Die Änderung ließ sich nicht speichern und geht beim nächsten Start verloren. Prüfen Sie, ob in den Datenordner geschrieben werden kann."
 kind-off = "Clips von {name} wurden nicht gespeichert."
+not-started = "Die Synchronisierung funktioniert nicht: {why}."
+left-out = "Ein Clip von {name} wurde wegen Ihrer Regeln nicht gespeichert."
+left-out-as = "{name} hat einen Clip gesendet. {why}"
+not-kept = "Ein Clip von {name} wurde nicht gespeichert: {why}."
+not-deleted = "{name} hat einen Clip zurückgenommen, er ließ sich hier aber nicht löschen: {why}. Löschen Sie ihn in der Liste."
+not-taken-back = "Ein Programm hat eine Kopie erst als privat gekennzeichnet, als sie schon an {name} gesendet war, und sie ließ sich nicht zurücknehmen. Vielleicht ist sie noch dort: Suchen Sie sie und löschen Sie sie."
+not-opened = "Der Ordner für empfangene Dateien ließ sich nicht öffnen: {why}."
 
 [say.sync.kind]
 text = "Text"
@@ -1193,7 +1203,7 @@ not-sent = "Wird nicht an ihn gesendet: {kinds}."
 accepts = "Wird von ihm angenommen: {kinds}."
 accepts-nothing = "Von ihm wird nichts angenommen."
 not-accepted = "Wird nicht von ihm angenommen: {kinds}."
-every-copy = "Neue Clips dieser Arten werden automatisch an ihn gesendet. Ein Clip bleibt hier, wenn seine App ausgeschlossen oder unbekannt ist, wenn er nach dem Einfügen gelöscht wird oder wenn er größer als 64 MB, ein Ordner oder eine Verknüpfung ist."
+every-copy = "Neue Clips dieser Arten werden automatisch an ihn gesendet. Ein Clip bleibt hier, wenn seine App ausgeschlossen oder unbekannt ist oder es verlangt, wenn er nach dem Einfügen gelöscht wird oder wenn er größer als 64 MB, ein Ordner oder eine Verknüpfung ist."
 by-hand = "Clips werden nur dann an ihn gesendet, wenn Sie es selbst tun."
 never-reached = "Seit dem Start von Hoardling nicht erreicht."
 reached-now = "Gerade eben erreicht."
@@ -1218,6 +1228,7 @@ question = "{name} vergessen? Dann wird nichts mehr an ihn gesendet und nichts m
 [say.sync.target]
 no-picture = "Nur der Text wird gesendet. Das Bild bleibt auf diesem Computer."
 no-pictures = "Enthält ein Clip Text und ein Bild, wird nur der Text gesendet."
+expires-clip = "Dieser Clip hat eine eigene Ablaufzeit. Er verschwindet dann von diesem Computer, aber der andere Computer behält ihn."
 unsure-clip = "Hoardling kann nicht erkennen, ob dieser Clip aus einer App stammt, aus der nie gesendet wird. Prüfen Sie ihn, bevor Sie ihn senden."
 
 [say.sync.step]
@@ -1226,6 +1237,7 @@ no-address = "Dieser Computer hat keine Adresse in einem lokalen Netzwerk. Verbi
 waiting = "Die Verbindung zum anderen Computer wird hergestellt."
 done = "{name} ist gekoppelt. Prüfen Sie, was an ihn gesendet und von ihm angenommen wird."
 expired = "Der Code wurde nicht rechtzeitig verwendet. Starten Sie das Koppeln neu, um einen neuen zu bekommen."
+locked = "Solange der Verlauf gesperrt ist, lässt sich nichts koppeln. Entsperren Sie ihn und starten Sie das Koppeln neu."
 same-name = "Ein anderer Computer in der Liste hat denselben Namen. Ist es derselbe Computer wie früher, entfernen Sie den anderen Eintrag mit „Computer vergessen“."
 offering-one = "Geben Sie diese Adresse, den Port und den Code auf dem anderen Computer ein. Kann er sich nicht verbinden, erlauben Sie Hoardling in der Firewall dieses Computers."
 connected = "Jemand hat sich verbunden. Der Code wird geprüft."
@@ -1262,6 +1274,10 @@ other = "{count} von {total} Clips können nicht dorthin."
 [say.sync.target.unsure]
 one = "Hoardling kann nicht erkennen, ob {count} dieser Clips aus einer App stammt, aus der nie gesendet wird. Prüfen Sie ihn vor dem Senden."
 other = "Hoardling kann nicht erkennen, ob {count} dieser Clips aus Apps stammen, aus denen nie gesendet wird. Prüfen Sie sie vor dem Senden."
+
+[say.sync.target.expires]
+one = "{count} dieser Clips hat eine eigene Ablaufzeit. Er verschwindet dann von diesem Computer, aber der andere Computer behält ihn."
+other = "{count} dieser Clips haben eine eigene Ablaufzeit. Sie verschwinden dann von diesem Computer, aber der andere Computer behält sie."
 
 [say.sync.button]
 open-folder = "Ordner öffnen"
@@ -2479,7 +2495,7 @@ not-saved-not-writable = "Neue Kopien werden nicht gespeichert, weil Hoardling n
 damaged-in-use = "Der Verlauf ist beschädigt. Gelöschte Clips können noch in seiner Datei stehen, und manche Änderungen schlagen vielleicht fehl."
 data-folder = "Hoardling kann nicht in seinem Datenordner speichern."
 records-without = "Hoardling zeichnet ohne {what} auf und speichert daher auch, was Sie ausschließen wollten."
-old-settings = "Hoardling konnte die alte Einstellungsdatei nicht lesen und hat eine neue begonnen. Daher wird womöglich gespeichert, was Sie ausschließen wollten."
+old-settings = "Hoardling konnte die alte Einstellungsdatei nicht lesen und hat eine neue begonnen. Daher wird womöglich gespeichert oder an Ihre anderen Computer gesendet, was Sie ausschließen wollten."
 rules-not-allowed = "Die Regeln unter {what} bewirken nichts, weil Hoardling andere Apps nicht ansehen darf."
 settings = "Die Aufzeichnung ist angehalten, weil Hoardling {what} nicht lesen konnte."
 settings-unread = "Hoardling konnte {what} nicht lesen."
@@ -2570,8 +2586,8 @@ removable = "Der Verlauf liegt auf einem Wechseldatenträger."
 ended-early = "Hoardling wurde beim letzten Mal beendet, während es noch am Verlauf arbeitete."
 
 [say.status.choice-todo]
-paused = "Was Sie kopieren, wird erst wieder gespeichert, wenn Sie die Aufzeichnung fortsetzen."
-administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, öffnet keine Clips in anderen Programmen, startet keine Programme für Skripte und verwendet in Administratorfenstern weder Ihre Skripte noch Ihre eigenen Tasten zum Einfügen."
+paused = "Bis Sie die Aufzeichnung fortsetzen, wird nur gespeichert, was Sie in einen Puffer kopieren."
+administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, synchronisiert nicht, öffnet keine Clips in anderen Programmen, startet keine Programme für Skripte und verwendet in Administratorfenstern weder Ihre Skripte noch Ihre eigenen Tasten zum Einfügen."
 login-rights = "Um in Administratorfenster einzufügen, beenden Sie es und starten Sie es neu."
 declined = "Daher kann es nicht in Administratorfenster einfügen. Um das zu erlauben, beenden Sie es und starten Sie es neu."
 removable = "Beenden Sie Hoardling, bevor Sie ihn entfernen."
@@ -2784,6 +2800,9 @@ administrator-yes = "Dort einfügen"
 administrator-no = "Nicht einfügen"
 no-path = "Dieser Clip hat keinen Pfad zu einer Datei auf diesem Computer."
 not-opened = "Nicht geöffnet: {why}."
+buffer = "Puffer {number}"
+buffer-copy = "In welchen Puffer kopieren?"
+buffer-paste = "Aus welchem Puffer einfügen?"
 no-programs = "Hoardling läuft als Administrator und startet keine anderen Programme. Beenden Sie es und starten Sie es ohne Administratorrechte, um sie zu nutzen."
 
 [say.paste.type-long]
@@ -2819,6 +2838,8 @@ folder-linked = "der Ordner „pasted“ für Dateien mit Bildern ist eine Verkn
 no-rights = "Hoardling darf nicht in seinen Ordner „pasted“ für Dateien mit Bildern schreiben. Prüfen Sie die Rechte dieses Ordners"
 no-room = "auf dem Datenträger ist kein Platz für eine Datei mit dem Bild"
 not-private = "auf dem Laufwerk des Datenordners lässt sich eine Datei mit dem Bild nicht vor anderen schützen"
+rules = "Ihre Regeln lassen sich gerade nicht verwenden, deshalb weiß Hoardling nicht, was sie auslassen"
+no-copy-keys = "für diese App sind keine Kopiertasten bekannt. Tragen Sie sie in den Einstellungen unter „{setting}“ ein"
 
 [say.history]
 no-clip = "Es ist kein Clip ausgewählt. Wählen Sie zuerst einen Clip aus."
@@ -3070,14 +3091,14 @@ other = "{count} Clips laufen nicht mehr zu einer festen Zeit ab."
 "A Hoardling window is in front. Click into the window to copy from and try again." = "Ein Fenster von Hoardling ist vorne. Klicken Sie in das Fenster, aus dem kopiert werden soll, und versuchen Sie es erneut."
 "The selection is larger than a buffer may be, so the buffer was not changed." = "Die Auswahl ist zu groß für einen Puffer, der Puffer wurde nicht geändert."
 "This copy is private or your rules leave it out. Buffers are saved to disk, so it was not put into one." = "Diese Kopie ist privat oder Ihre Regeln lassen sie aus. Puffer werden auf dem Datenträger gespeichert, deshalb kam sie in keinen."
+"That copy turned out to be private, or your rules leave it out. So the buffer was emptied." = "Diese Kopie ist doch privat oder Ihre Regeln lassen sie aus. Deshalb wurde der Puffer geleert."
+"That copy turned out to be private, or your rules leave it out, but it is still in the buffer. Copy something else into it." = "Diese Kopie ist doch privat oder Ihre Regeln lassen sie aus, sie ist aber noch im Puffer. Kopieren Sie etwas anderes hinein."
 "The buffer could not be saved, so it was not changed." = "Der Puffer ließ sich nicht speichern und wurde nicht geändert."
 "The buffer could not be read, so nothing was pasted." = "Der Puffer ließ sich nicht lesen, nichts wurde eingefügt."
 "Your clipboard could not be put back yet. Hoardling still has it. If it does not come back by itself, close the program that is using the clipboard and press a buffer key again." = "Ihre Zwischenablage ließ sich noch nicht wiederherstellen. Hoardling hat den Inhalt noch. Kommt er nicht von selbst zurück, schließen Sie das Programm, das die Zwischenablage benutzt, und drücken Sie erneut eine Puffertaste."
 "The buffer was not changed, and your clipboard could not be put back yet. Hoardling still has it. If it does not come back by itself, press a buffer key again." = "Der Puffer wurde nicht geändert, und Ihre Zwischenablage ließ sich noch nicht wiederherstellen. Hoardling hat den Inhalt noch. Kommt er nicht von selbst zurück, drücken Sie erneut eine Puffertaste."
 "Your clipboard could not be put back before Hoardling closed." = "Ihre Zwischenablage ließ sich vor dem Schließen von Hoardling nicht wiederherstellen."
 "The app answered late or copied again. That is in the buffer now and the clipboard is as it was." = "Die App hat spät geantwortet oder erneut kopiert. Das steht jetzt im Puffer, und die Zwischenablage ist wie vorher."
-"The buffer is on the clipboard but was not pasted. Paste it yourself." = "Der Puffer liegt in der Zwischenablage, wurde aber nicht eingefügt. Fügen Sie ihn selbst ein."
-"The buffer could not be put on the clipboard, and what was there may be gone. Try again." = "Der Puffer ließ sich nicht in die Zwischenablage legen, und ihr früherer Inhalt ist vielleicht weg. Versuchen Sie es erneut."
 "Buffer {} is empty. Use Copy to buffer {} first." = "Puffer {} ist leer. Verwenden Sie zuerst „In Puffer {} kopieren“."
 "Text from image" = "Text aus Bild"
 "Windows has no language installed for reading text. Open Settings, Time & language, Language & region, and add the language of the text with its text recognition feature." = "In Windows ist keine Sprache zur Texterkennung installiert. Öffnen Sie Einstellungen, Zeit und Sprache, Sprache und Region und fügen Sie die Sprache des Textes mit ihrer Texterkennung hinzu."

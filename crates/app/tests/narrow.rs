@@ -5,18 +5,23 @@ mod desk;
 use desk::{App, HOTKEY, capture, say_yes, settle};
 use hoardling::{
     Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Rules, Screen, ScriptList,
-    TextTools, Transfer, TransferPage,
+    SyncField, SyncPage, SyncRow, Syncing, TextTools, Transfer, TransferPage,
     commands::Here,
+    lang::Lang,
     notice_queue::Cause,
+    peers::{Kinds, Switches},
     settings::{Look, Settings},
+    sync_view::{self, PairStep},
 };
 use hoardling_core::{Added, Store};
+use hoardling_sync::Peer;
 use i_slint_core::{
     item_rendering::{PlainOrStyledText, RenderString},
     items::{ComplexText, Flickable, ItemRc, SimpleText, StyledTextItem, TextInput},
     window::WindowInner,
 };
-use slint::{ComponentHandle, Model, PhysicalSize};
+use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, VecModel};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
 
@@ -58,7 +63,13 @@ fn check(item: ItemRc, scroll: bool, height: f32, errors: &mut Vec<String>) {
     } else if let Some(t) = item.downcast::<TextInput>() {
         check_text(t.as_pin_ref());
     }
-    let scroll = scroll || item.downcast::<Flickable>().is_some();
+    let view = item.downcast::<Flickable>();
+    if let Some(view) = &view
+        && view.as_pin_ref().content_y().0 > 0.
+    {
+        errors.push("a page is above its top".into());
+    }
+    let scroll = scroll || view.is_some();
     let mut child = item.first_child();
     while let Some(c) = child {
         child = c.next_sibling();
@@ -291,6 +302,113 @@ fn pages(app: &App, mut here: Here, backup: &Path, mut draw: impl FnMut(&str)) {
     draw("script-log");
 }
 
+/// Every page of sync, with the longest that can stand there.
+fn sync_pages(app: &App, mut draw: impl FnMut(&str)) {
+    let (window, lang) = (app.window(), app.view.lang());
+    let data = window.global::<Syncing>();
+    let mut draw = |name: &str| {
+        // What a page is made of comes when somebody asks for it.
+        for _ in 0..3 {
+            i_slint_backend_testing::ElementQuery::from_root(&window).find_all();
+            settle();
+        }
+        draw(&format!("sync {name}"));
+    };
+    app.view.go(Screen::Sync, "");
+    app.until("the screen for sync", |a| a.view.shown() == Screen::Sync);
+    draw("off");
+    app.view.sync.port.set(0);
+    app.view.change_settings(Settings {
+        sync: true,
+        ..app.view.settings()
+    });
+    app.until("sync", |a| a.view.sync.listens().is_some());
+    draw("empty");
+
+    let peers = app.view.sync.peers().unwrap();
+    let ids = [
+        (
+            1,
+            "Computer in the reading room of the library, second floor",
+        ),
+        (2, "Laptop"),
+    ]
+    .map(|(key, name)| {
+        let public = [key; 32];
+        let peer = Peer {
+            name: name.into(),
+            public,
+        };
+        let id = peers.add(peer, SocketAddr::from(([192, 168, 1, key], 47_000)));
+        let all = Kinds {
+            text: true,
+            images: true,
+            files: false,
+        };
+        let mut switches = Switches::default();
+        (switches.send, switches.receive, switches.every_copy) = (all, all, true);
+        peers.set_switches(&id, switches);
+        id
+    });
+    app.view.go(Screen::Clips, "");
+    app.until("the clips", |a| a.view.shown() == Screen::Clips);
+    app.view.go(Screen::Sync, "");
+    app.until("the computers", |_| data.get_computers().row_count() == 2);
+    draw("list");
+    let not_opened = [("why", "Hoardling has no permission to open that folder")];
+    data.set_notice(lang.say("sync.notice.not-opened", &not_opened).into());
+    draw("notice");
+    let id = ids[0].to_string();
+    data.invoke_open_computer(id.as_str().into());
+    draw("computer");
+    data.invoke_ask_forget(id.as_str().into());
+    draw("forget");
+    data.invoke_pair();
+    draw("role");
+    data.invoke_show_code();
+    app.until("the code", |_| data.get_page() == SyncPage::Offering);
+    draw("offering");
+    data.invoke_back();
+    data.invoke_enter_code();
+    data.set_address("192.168.178.300".into());
+    data.set_port("99999".into());
+    data.set_code("1234 567 89".into());
+    for field in [SyncField::Address, SyncField::Port, SyncField::Code] {
+        data.invoke_typed(field, "".into());
+    }
+    assert!(!data.get_address_wrong().is_empty() && !data.get_port_wrong().is_empty());
+    draw("typing");
+    let PairStep::Failed(late) = sync_view::expired_step(&lang) else {
+        panic!("it does not fail");
+    };
+    data.set_message(late.into());
+    data.set_again_help(hoardling::screens::sync::words(&lang, "again", ""));
+    data.set_page(SyncPage::Message);
+    draw("message");
+    send_pages(&data, &lang, &id);
+    for page in [SyncPage::SendTo, SyncPage::Warning, SyncPage::Sending] {
+        data.set_page(page);
+        draw(&format!("{page:?}"));
+    }
+}
+
+/// What the pages for sending show.
+fn send_pages(data: &Syncing, lang: &Lang, id: &str) {
+    let name = "Computer in the reading room of the library, second floor";
+    let row = SyncRow {
+        id: id.into(),
+        title: name.into(),
+        note: "".into(),
+        off: false,
+        below: lang.say("sync.target.no-picture", &[]).into(),
+    };
+    data.set_targets(ModelRc::new(VecModel::from(vec![row])));
+    data.set_warning_to(lang.say("sync.screen.send-to", &[("name", name)]).into());
+    data.set_warning(lang.say("sync.target.unsure-clip", &[]).into());
+    data.set_asked(id.into());
+    data.set_sending(lang.say("sync.sending", &[("name", name)]).into());
+}
+
 const SCRIPTS: [(&str, &str); 4] = [
     (
         "correspondence.rhai",
@@ -333,7 +451,7 @@ fn narrow_pages_fit() {
             let backup = folder.join("hoardling-backup-abc-000001-1700000000.db");
             let (app, here) = fixture(look, lang, &backup);
             let window = app.window();
-            let draw = |name: &str| {
+            let mut draw = |name: &str| {
                 for h in [370, 560] {
                     if h != 370 && pictures.is_none() {
                         continue;
@@ -356,7 +474,8 @@ fn narrow_pages_fit() {
                     }
                 }
             };
-            pages(&app, here, &backup, draw);
+            pages(&app, here, &backup, &mut draw);
+            sync_pages(&app, &mut draw);
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

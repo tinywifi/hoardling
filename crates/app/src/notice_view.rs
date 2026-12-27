@@ -16,11 +16,10 @@ pub fn notice(cause: Cause, text: &str) -> Notice {
     let kind = match cause {
         Paused | Skipping => Kind::Pause,
         UnreadSettings | BrokenRule | RecordingNotResumed | NotSaved | SettingsNotSaved
-        | EditNotSaved | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved => {
-            Kind::Failure
-        }
+        | EditNotSaved | NewHistory | HistoryClosed | HistoryDamaged | PrivateNotRemoved
+        | NotTakenBack => Kind::Failure,
         CopyNotSaved | Script | HistoryTrouble | NotDone | NotPasted | Hotkey(_)
-        | WinVNotChanged | EditedFile | LoginNotChecked | SearchFailed | Backup => {
+        | WinVNotChanged | EditedFile | LoginNotChecked | SearchFailed | Backup | Sync => {
             Kind::FailedOperation
         }
         SearchCutShort | Reading | ThemeFile => Kind::Standing,
@@ -33,7 +32,7 @@ pub fn notice(cause: Cause, text: &str) -> Notice {
         | OpenFolder | CommandLine | Backup => Some("status"),
         Script => Some("script-log"),
         LoginEntry | HeldLimit => Some("settings"),
-        PrivateNotRemoved => Some("dismiss"),
+        PrivateNotRemoved | NotTakenBack => Some("dismiss"),
         _ => None,
     };
     Notice {

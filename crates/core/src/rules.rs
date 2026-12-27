@@ -95,6 +95,9 @@ pub struct Source {
     /// The program marks the copy as private, so nothing of it is read whatever the
     /// rules say.
     pub private: bool,
+    /// The program asks not to pass the copy on to other devices of the person, for which only
+    /// Windows has a mark.
+    pub stays_here: bool,
 }
 
 /// Everywhere but in patterns, `*` and `?` stand for any letters, case does not matter

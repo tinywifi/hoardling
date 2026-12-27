@@ -4,7 +4,7 @@
 
 The names and descriptions of the commands and settings, the windows, the menu in the tray and
 the notices. A new language shows at once. Some reasons for a failure are still in English, among
-them those of sync, the programs that scripts start and a key combination that cannot be read. So is
+them those of the programs that scripts start and a key combination that cannot be read. So is
 whatever stops Hoardling before it has read the settings. The log, the answers of the command
 line, and what the system or another program reports stay as they are. The translations have not been checked by native speakers.
 
@@ -36,7 +36,7 @@ In the file:
   reason.
 - Where a text names another command, use the name you gave that command.
 - The first word after `say` names the screen or the part of the program, such as
-  `[say.rules]`.
+  `[say.rules]` or `[say.sync.pair]`.
 - `[say.choice.open-at]` holds the values of the setting `open-at` as the screen lists them, and
   so on. `[say.choice.every]` holds how often backups are made. `[say.part]` holds the names of
   the fields of a setting with several of them, and `[say.note]` the short remarks under a

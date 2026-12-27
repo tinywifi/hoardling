@@ -6,8 +6,9 @@ use hoardling_sync::{Announced, MAX_FORMATS, Peer, SyncError, accept_pairing, of
 use hoardling_sys::network::{self, Address};
 use hoardling_sys::volume::NotPrivate;
 #[cfg(not(test))]
-use hoardling_sys::volume::lends_rights;
+pub(crate) use hoardling_sys::volume::lends_rights;
 use std::{
+    cell::Cell,
     collections::HashMap,
     ffi::OsStr,
     fmt::{self, Write as _},
@@ -24,7 +25,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 #[cfg(test)]
-use tests::lends_rights;
+pub(crate) use tests::lends_rights;
 
 /// Where a machine listens for clips. Nothing is registered for this port, and it is below the
 /// range that Windows and macOS give out by themselves.
@@ -57,12 +58,19 @@ const ANSWER: Duration = Duration::from_secs(30);
 const STRANGER: Duration = Duration::from_secs(5);
 /// How long a paired machine waits for its place.
 const PLACE: Duration = Duration::from_secs(5);
+/// How long we ask for a place to take back a clip, while others of ours have it.
+const ASK_AGAIN: Duration = Duration::from_secs(15);
+const ASK_PAUSE: Duration = Duration::from_millis(250);
 const LONGEST_PAUSE: Duration = Duration::from_millis(20);
 
 /// A copied file travels as a format with this in front of its name, and what is in the file
 /// as its data. Paths never travel.
 const FILE: &str = "file:";
 const FILE_LIST: &str = "text/uri-list";
+/// With every clip goes a number under which its sender can take it back.
+const NUMBER: &str = "hoardling:number";
+/// Comes alone, with the number of a clip that is taken back.
+const TAKE_BACK: &str = "hoardling:take-back";
 /// Everything else a clip can hold stays where it is.
 const KNOWN: [(&str, Kind); 4] = [
     ("text/plain", Kind::Text),
@@ -98,7 +106,7 @@ impl fmt::Display for SendError {
                 "the other machine cannot be reached at its address. It may be off, or it may have a new address. Pairing again takes that over"
             }
             SendError::Refused => {
-                "the other machine did not take the clip. Sync may be off or busy there, it may accept nothing from this machine, or it may run another version of Hoardling. If it does not accept this kind of clip, or could not save the files, Hoardling on that machine says why"
+                "the other machine did not take the clip. Recording may be paused there, sync may be off or busy, it may accept nothing from this machine, or it may run another version of Hoardling. If it does not accept this kind of clip, or the clip was too large or its files could not be saved, Hoardling on that machine says why"
             }
             SendError::NoAnswer => {
                 "the other machine did not answer. It may be asleep, a firewall may be in the way, or it may have a new address. Pairing again takes that over"
@@ -122,9 +130,17 @@ pub enum PairError {
 // Has no `Debug`, because it holds a clip.
 pub struct Received {
     pub from: PeerId,
+    pub what: What,
+}
+
+pub enum What {
+    /// With the number under which that machine can take it back.
+    Clip(Capture, Option<i64>),
     /// Why a clip was not taken from a machine that may send something here. The user should hear
     /// it, since the machine that sent the clip learns only that it was refused.
-    pub clip: Result<Capture, Refusal>,
+    Refused(Refusal),
+    /// That machine takes back the clip that it sent under this number.
+    TakenBack(i64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,20 +210,71 @@ fn not_elevated() -> Result<(), WhyNot> {
 }
 
 /// Sends one clip on a thread of its own, where `done` is called too. Only if the system has no
-/// thread to give, it is called right here. `Ok` means that the other machine kept the clip.
+/// thread to give, it is called right here. `Ok` means that the other machine kept the clip. `done`
+/// also hears whether any of the clip itself went out: if not, nothing of it can be there.
 pub fn send(
     peers: &Peers,
     to: &PeerId,
     c: Outgoing,
     cancel: Arc<AtomicBool>,
+    done: impl FnOnce((Result<(), SendError>, bool)) + Send + 'static,
+) {
+    let (peers, to, may) = (peers.clone(), *to, not_elevated());
+    let work = move || {
+        let began = Cell::new(false);
+        let may = may.map_err(SendError::NotAllowed);
+        let sent = may.and_then(|()| deliver(&peers, &to, c, &cancel, &began));
+        (sent, began.get())
+    };
+    in_background(work, (Err(SendError::CutOff), false), done);
+}
+
+/// Has a machine delete the clip that went there under this number. No switch of ours stops that.
+/// `Ok` means that nothing of it is there any more. The threads are those of `send`.
+pub fn take_back(
+    peers: &Peers,
+    to: &PeerId,
+    number: i64,
     done: impl FnOnce(Result<(), SendError>) + Send + 'static,
 ) {
     let (peers, to, may) = (peers.clone(), *to, not_elevated());
     let work = move || {
         may.map_err(SendError::NotAllowed)?;
-        deliver(&peers, &to, c, &cancel)
+        let formats = [numbered(TAKE_BACK, number)];
+        let stop = || peers.find(&to).is_none();
+        let until = Instant::now() + ASK_AGAIN;
+        loop {
+            let machine = peers.find(&to);
+            let machine = machine.ok_or(SendError::NotAllowed(WhyNot::NotPaired))?;
+            let began = Cell::new(false);
+            let mut wire = connect(machine.address, &stop)?;
+            wire.began = Some(&began);
+            let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
+            match sent.map_err(|e| wire.why(&e)) {
+                // A machine lets in two of our connections at once, and puts out others before they
+                // have shown whose they are. More clips can be on their way or be taken back just now.
+                Err(SendError::Refused | SendError::WrongKey)
+                    if !began.get() && Instant::now() < until => {}
+                sent => return sent,
+            }
+            drop(wire);
+            thread::sleep(ASK_PAUSE);
+        }
     };
     in_background(work, Err(SendError::CutOff), done);
+}
+
+fn numbered(name: &str, number: i64) -> Format {
+    Format {
+        name: name.into(),
+        data: number.to_le_bytes().to_vec(),
+    }
+}
+
+fn number_in(formats: &[Format], name: &str) -> Option<i64> {
+    let format = formats.iter().find(|f| f.name == name)?;
+    let bytes = format.data.as_slice().try_into().ok()?;
+    Some(i64::from_le_bytes(bytes))
 }
 
 fn deliver(
@@ -215,6 +282,7 @@ fn deliver(
     to: &PeerId,
     mut c: Outgoing,
     cancel: &AtomicBool,
+    began: &Cell<bool>,
 ) -> Result<(), SendError> {
     let find = || {
         let machine = peers.find(to);
@@ -225,58 +293,79 @@ fn deliver(
     allowed(&machine.switches, &c).map_err(SendError::NotAllowed)?;
     let kind = c.clip.kind();
     let formats = std::mem::take(&mut c.clip.formats);
-    let formats = outgoing(machine.switches.send, kind, formats, &cancelled);
-    let formats = formats.map_err(|why| {
+    let formats = outgoing(peers, machine.switches.send, kind, formats, &cancelled);
+    let mut formats = formats.map_err(|why| {
         if cancelled() {
             SendError::Cancelled
         } else {
             SendError::NotAllowed(why)
         }
     })?;
+    // shortcut: a clip of a thousand files has no room for it and cannot be taken back. Raise
+    // `MAX_FORMATS` if somebody needs that.
+    if formats.len() < MAX_FORMATS {
+        formats.push(numbered(NUMBER, c.number));
+    }
 
-    let stop = || cancelled() || peers.find(to).is_none();
-    let sent = connect(machine.address, &stop).and_then(|mut wire| {
+    loop {
         let machine = find()?;
-        let formats = still_allowed(&machine.switches, kind, &c, formats);
-        let formats = formats.map_err(SendError::NotAllowed)?;
-        let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
-        sent.map_err(|e| wire.why(&e))
-    });
-    match sent {
-        Err(SendError::Cancelled) if !cancelled() => Err(SendError::NotAllowed(WhyNot::NotPaired)),
-        sent => sent,
+        let first = &machine.switches;
+        formats = still_allowed(first, kind, &c, formats).map_err(SendError::NotAllowed)?;
+        // The other machine can take its time before it lets the clip in, so this is asked until the end.
+        let has_changed = || {
+            let Ok(now) = find().map(|machine| machine.switches) else {
+                return true;
+            };
+            let stays = || !began.get() && formats.iter().any(|f| !is_on(&now, f));
+            now != *first && (may_go(&now, kind, &c).is_err() || stays())
+        };
+        let stop = || cancelled() || has_changed();
+        let sent = connect(machine.address, &stop).and_then(|mut wire| {
+            wire.began = Some(began);
+            let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
+            sent.map_err(|e| wire.why(&e))
+        });
+        match sent {
+            // Nothing of it has left, so it starts once more with what may still go.
+            Err(SendError::Cancelled) if !cancelled() && !began.get() => {}
+            sent => return sent,
+        }
     }
 }
 
-/// Files were read and a connection was opened, so the rules may have changed. `formats` have
+/// Files were read or the other machine was slow, so the rules may have changed. `formats` have
 /// been taken out of `c`.
 fn still_allowed(
     sw: &Switches,
     kind: Kind,
     c: &Outgoing,
-    formats: Vec<Format>,
+    mut formats: Vec<Format>,
 ) -> Result<Vec<Format>, WhyNot> {
     may_go(sw, kind, c)?;
-    Ok(if kind == Kind::Files {
-        formats
-    } else {
-        keep(sw.send, formats)
-    })
+    formats.retain(|f| is_on(sw, f));
+    Ok(formats)
+}
+
+fn is_on(sw: &Switches, format: &Format) -> bool {
+    kind_of(&format.name).is_none_or(|kind| sw.send.holds(kind))
 }
 
 fn outgoing(
+    peers: &Peers,
     kinds: Kinds,
     kind: Kind,
     formats: Vec<Format>,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Vec<Format>, WhyNot> {
     let formats = if kind == Kind::Files {
-        read_files(&formats, stopped)?
+        read_files(peers, &formats, stopped)?
     } else {
         keep(kinds, formats)
     };
+    let number = numbered(NUMBER, 0);
     let size: usize = formats
         .iter()
+        .chain([&number])
         .map(|f| 10 + f.name.len() + f.data.len())
         .sum();
     if size as u64 > MAX_BYTES {
@@ -297,7 +386,11 @@ fn keep(kinds: Kinds, mut formats: Vec<Format>) -> Vec<Format> {
         .collect()
 }
 
-fn read_files(formats: &[Format], stopped: &dyn Fn() -> bool) -> Result<Vec<Format>, WhyNot> {
+fn read_files(
+    peers: &Peers,
+    formats: &[Format],
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<Format>, WhyNot> {
     let list = formats.iter().find(|f| f.name == FILE_LIST);
     let list = list.and_then(|f| std::str::from_utf8(&f.data).ok());
     let uris = list
@@ -320,7 +413,7 @@ fn read_files(formats: &[Format], stopped: &dyn Fn() -> bool) -> Result<Vec<Form
         }
         let name = path.file_name().and_then(OsStr::to_str);
         let name = name.ok_or(WhyNot::Unreadable)?;
-        if acts_when_seen(name) {
+        if peers.is_own_file(&path) || acts_when_seen(name) {
             return Err(WhyNot::FileKind);
         }
         let name = format!("{FILE}{name}");
@@ -352,30 +445,23 @@ fn read_file(path: &Path, most: u64, stopped: &dyn Fn() -> bool) -> io::Result<V
     Err(io::Error::other("stopped"))
 }
 
-/// Listens for clips from paired machines until the listener is stopped or dropped. Received
-/// files are saved in `folder`, which is made when the first one comes. If it is there already, it
-/// is made private before the first connection is taken.
+/// Listens for clips from paired machines until the listener is stopped or dropped, on this port
+/// or, for 0, on any that is free. Received files are saved in `folder`, which is made when the
+/// first one comes. If it is there already, it is made private before the first connection is taken.
 ///
 /// `on` is called on other threads, for one clip at a time. It has to return soon, because the
-/// sender waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`.
-/// It may call these itself, but it must never wait for another thread that does.
+/// sender waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`. Only for
+/// a clip that is taken back it may take some seconds.
+/// It may call these itself, but it must never wait for another thread that does. It says whether
+/// the app takes what came, and the sender hears of a clip that is not taken that it was refused.
 ///
 /// While Hoardling runs as administrator this fails with `PermissionDenied`, and so does
 /// `offer_pair`. `send` and `join_pair` hand `WhyNot::Elevated` to `done` then.
-pub fn start(
-    peers: Peers,
-    folder: PathBuf,
-    on: impl Fn(Received) + Send + 'static,
-) -> io::Result<Listener> {
-    listen(PORT, peers, folder, on)
-}
-
-/// `start` on another port, where 0 means any that is free.
 pub fn listen(
     port: u16,
     peers: Peers,
     folder: PathBuf,
-    on: impl Fn(Received) + Send + 'static,
+    on: impl Fn(Received) -> bool + Send + 'static,
 ) -> io::Result<Listener> {
     let inbox = Arc::new(Inbox {
         // The addresses of received files need the whole path.
@@ -408,7 +494,7 @@ fn take_clip(
     guest: &Guest,
     peers: &Peers,
     inbox: &Inbox,
-    on: &Mutex<impl Fn(Received)>,
+    on: &Mutex<impl Fn(Received) -> bool>,
 ) -> Option<()> {
     let known: Vec<Peer> = peers.list().iter().map(|m| m.peer()).collect();
     let receives = |id: &PeerId| peers.switches(id).receive;
@@ -454,13 +540,22 @@ fn take_clip(
         if kinds == Kinds::default() || stopped() {
             return None;
         }
-        let clip = match formats {
-            Ok(formats) => incoming(kinds, inbox, formats, &stopped)?,
-            Err(why) => Err(why),
+        let what = match formats {
+            Ok(formats) => match number_in(&formats, TAKE_BACK) {
+                Some(number) => What::TakenBack(number),
+                None => {
+                    let number = number_in(&formats, NUMBER);
+                    match incoming(kinds, inbox, formats, &stopped)? {
+                        Ok(clip) => What::Clip(clip, number),
+                        Err(why) => What::Refused(why),
+                    }
+                }
+            },
+            Err(why) => What::Refused(why),
         };
-        let kept = clip.is_ok();
-        on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
-        if !kept {
+        let refused = matches!(what, What::Refused(_));
+        let taken = on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, what });
+        if refused || !taken {
             return None;
         }
         // This goes past `Wire`, which writes nothing after a stop. The app has the clip, so the
@@ -1020,6 +1115,12 @@ struct Wire<'a> {
     answer: Duration,
     wrote: bool,
     heard: bool,
+    /// The other side has shown whose it is: only after that we write once more.
+    proved: bool,
+    /// The other side has let the clip in, so what we write from now on is the clip itself.
+    let_in: bool,
+    /// Learns that some of the clip has been written.
+    began: Option<&'a Cell<bool>>,
 }
 
 impl<'a> Wire<'a> {
@@ -1039,6 +1140,9 @@ impl<'a> Wire<'a> {
             answer,
             wrote: false,
             heard: false,
+            proved: false,
+            let_in: false,
+            began: None,
         })
     }
 
@@ -1082,7 +1186,8 @@ impl<'a> Wire<'a> {
             SyncError::TimedOut if !self.heard => SendError::NoAnswer,
             // It closes without a word when it cannot read our first message or does not know us.
             SyncError::Closed if !self.heard => SendError::WrongKey,
-            SyncError::Rejected | SyncError::UnknownPeer => SendError::WrongKey,
+            // Later on somebody in between can spoil what comes, and the clip may be there already.
+            SyncError::Rejected | SyncError::UnknownPeer if !self.proved => SendError::WrongKey,
             // A refusal can also come while the clip is under way.
             SyncError::Closed | SyncError::Version => SendError::Refused,
             _ => SendError::CutOff,
@@ -1095,6 +1200,7 @@ impl Read for Wire<'_> {
         let most = if self.heard { self.answer } else { SILENCE };
         let count = self.wait(most, |s| s.read(buf))?;
         self.heard |= count > 0;
+        self.let_in |= self.proved && count > 0;
         Ok(count)
     }
 }
@@ -1103,6 +1209,10 @@ impl Write for Wire<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let count = self.wait(SILENCE, |s| s.write(buf))?;
         self.wrote = true;
+        self.proved |= self.heard;
+        if let Some(began) = self.began.filter(|_| self.let_in) {
+            began.set(true);
+        }
         Ok(count)
     }
 
@@ -1168,9 +1278,9 @@ impl Listener {
     /// through, it takes a second, and the port stays open until the next one from outside. So
     /// this and dropping do not belong on the thread that draws the window.
     ///
-    /// Right after `start`, the folder for received files may still be made private, which can take
+    /// Right after `listen`, the folder for received files may still be made private, which can take
     /// a while on Windows if it holds much. The port is only free once that is done, even if this
-    /// has returned. A `start` that finds the port taken should therefore be tried again for a few
+    /// has returned. A `listen` that finds the port taken should therefore be tried again for a few
     /// seconds.
     pub fn stop(self) {}
 }
@@ -1358,7 +1468,7 @@ mod tests {
     }
 
     /// Whatever rights the tests have, so that all others can run.
-    pub(super) fn lends_rights() -> bool {
+    pub(crate) fn lends_rights() -> bool {
         ELEVATED.get()
     }
 
@@ -1369,8 +1479,19 @@ mod tests {
 
     fn machine() -> Machine {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), Some(&["keepass*".to_string()])).unwrap();
+        let data = dir.path().join("data");
+        let peers = Peers::load(&data, Some(&["keepass*".to_string()])).unwrap();
         Machine { dir, peers }
+    }
+
+    impl Received {
+        fn clip(self) -> Result<Capture, Refusal> {
+            match self.what {
+                What::Clip(clip, _) => Ok(clip),
+                What::Refused(why) => Err(why),
+                What::TakenBack(_) => panic!("a clip was taken back"),
+            }
+        }
     }
 
     impl Machine {
@@ -1389,7 +1510,7 @@ mod tests {
 
         fn listen(&self) -> (Listener, mpsc::Receiver<Received>) {
             let (tell, got) = mpsc::channel();
-            let on = move |r| tell.send(r).unwrap();
+            let on = move |r| tell.send(r).is_ok();
             let listener = listen(0, self.peers.clone(), self.folder(), on);
             (listener.unwrap(), got)
         }
@@ -1407,7 +1528,7 @@ mod tests {
             cancel: Arc<AtomicBool>,
         ) -> mpsc::Receiver<Result<(), SendError>> {
             let (tell, told) = mpsc::channel();
-            send(&self.peers, to, clip, cancel, move |r| {
+            send(&self.peers, to, clip, cancel, move |(r, _)| {
                 tell.send(r).unwrap();
             });
             told
@@ -1475,7 +1596,9 @@ mod tests {
                 origin: Origin::default(),
             },
             apps: vec![app_in_history(Some("notes.exe"))],
+            number: 7,
             wipe: false,
+            expires: false,
             received: false,
             by_hand: true,
         }
@@ -1512,7 +1635,7 @@ mod tests {
 
     /// Why clips were refused since the last look, none of which was taken.
     fn refusals(got: &mpsc::Receiver<Received>) -> Vec<Refusal> {
-        got.try_iter().map(|r| r.clip.err().unwrap()).collect()
+        got.try_iter().map(|r| r.clip().err().unwrap()).collect()
     }
 
     fn free_port() -> u16 {
@@ -1541,10 +1664,10 @@ mod tests {
         let m = machine();
         let port = free_port();
         assert!(refuses(port));
-        let listener = listen(port, m.peers.clone(), m.folder(), |_| {}).unwrap();
+        let listener = listen(port, m.peers.clone(), m.folder(), |_| true).unwrap();
         assert_eq!(listener.port(), port);
         let mut open = TcpStream::connect(here(port)).unwrap();
-        assert!(listen(port, m.peers.clone(), m.folder(), |_| {}).is_err());
+        assert!(listen(port, m.peers.clone(), m.folder(), |_| true).is_err());
 
         let started = Instant::now();
         listener.stop();
@@ -1555,7 +1678,7 @@ mod tests {
             Ok(count) => assert_eq!(count, 0),
             Err(e) => assert_eq!(e.kind(), io::ErrorKind::ConnectionReset),
         }
-        drop(listen(port, m.peers.clone(), m.folder(), |_| {}).unwrap());
+        drop(listen(port, m.peers.clone(), m.folder(), |_| true).unwrap());
         assert!(refuses(port));
     }
 
@@ -1584,7 +1707,7 @@ mod tests {
         assert_eq!(desk.send(&to, sent), Ok(()));
         let received = got.recv_timeout(LONG).unwrap();
         assert_eq!(received.from, from);
-        let clip = received.clip.unwrap();
+        let clip = received.clip().unwrap();
         assert_eq!(clip.source_app, None);
         assert!(clip.at > 1_700_000_000_000);
         assert_eq!(
@@ -1594,6 +1717,41 @@ mod tests {
                 format("text/html", b"<b>hej</b>"),
             ]
         );
+    }
+
+    #[test]
+    fn a_clip_that_the_app_does_not_take_is_refused() {
+        let (desk, laptop) = (machine(), machine());
+        laptop.knows(&desk, 1);
+        let listener = listen(0, laptop.peers.clone(), laptop.folder(), |_| false).unwrap();
+        let to = desk.knows(&laptop, listener.port());
+        assert_eq!(desk.send(&to, text("hello")), Err(SendError::Refused));
+    }
+
+    #[test]
+    fn a_clip_can_be_taken_back_under_its_number() {
+        let (desk, to, laptop, from, _listener, got) = pair_of();
+        let take_back = |number| {
+            let (tell, told) = mpsc::channel();
+            super::take_back(&desk.peers, &to, number, move |r| tell.send(r).unwrap());
+            told.recv_timeout(LONG).unwrap()
+        };
+        let mut sent = text("hello");
+        sent.number = -5;
+        assert_eq!(desk.send(&to, sent), Ok(()));
+        let received = got.recv_timeout(LONG).unwrap();
+        assert!(matches!(received.what, What::Clip(_, Some(-5))));
+
+        // Whatever the switches say by now.
+        send_kinds(&desk, &to, Kinds::default());
+        assert_eq!(take_back(-5), Ok(()));
+        let received = got.recv_timeout(LONG).unwrap();
+        assert_eq!(received.from, from);
+        assert!(matches!(received.what, What::TakenBack(-5)));
+
+        laptop.peers.remove(&from);
+        assert_eq!(take_back(-5), Err(SendError::WrongKey));
+        assert!(got.try_recv().is_err());
     }
 
     #[test]
@@ -1732,11 +1890,14 @@ mod tests {
             public: desk.peers.identity().public(),
         }];
         let (go_on, until) = mpsc::channel();
+        let passed = Arc::new(AtomicUsize::new(0));
+        let most = 200_000;
+        let stalls = passed.clone();
         let receiving = thread::spawn(move || {
             let stream = Stalls {
                 stream: socket.accept().unwrap().0,
-                passed: Arc::default(),
-                most: 200_000,
+                passed: stalls,
+                most,
                 until,
             };
             hoardling_sync::receive(stream, laptop.peers.identity(), &known, MAX_BYTES).is_ok()
@@ -1744,9 +1905,13 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let large = "x".repeat(32 << 20);
         let told = desk.start_send(&to, text(&large), cancel.clone());
-        assert!(told.recv_timeout(Duration::from_secs(1)).is_err());
+        while passed.load(Ordering::Relaxed) < most {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(told.try_recv().is_err());
         end(&desk, &to, &cancel);
-        let result = told.recv_timeout(Duration::from_secs(1));
+        // By itself it would end after `SILENCE`.
+        let result = told.recv_timeout(SILENCE / 2);
         drop(go_on);
         assert!(!receiving.join().unwrap());
         result.unwrap()
@@ -1778,14 +1943,48 @@ mod tests {
     #[test]
     fn removing_a_machine_ends_what_is_sent_to_it() {
         let result = end_half_way(|desk, to, _| desk.peers.remove(to));
-        assert_eq!(result, Err(SendError::NotAllowed(WhyNot::NotPaired)));
+        // By then nobody can say that nothing has arrived.
+        assert_eq!(result, Err(SendError::Cancelled));
+    }
+
+    #[test]
+    fn a_change_of_the_rules_ends_a_send_that_waits_for_an_answer() {
+        type Change = dyn Fn(&Machine, &PeerId);
+        let no_text = |desk: &Machine, to: &PeerId| {
+            send_kinds(desk, to, Kinds::default());
+        };
+        let never = |desk: &Machine, _: &PeerId| {
+            desk.peers.set_never_send(Some(&["notes.exe".to_string()]));
+        };
+        let forget = |desk: &Machine, to: &PeerId| desk.peers.remove(to);
+        let changes: [(&Change, WhyNot); 3] = [
+            (&no_text, WhyNot::Kind(Kind::Text)),
+            (&never, WhyNot::App),
+            (&forget, WhyNot::NotPaired),
+        ];
+        for (change, why) in changes {
+            let (desk, laptop) = (machine(), machine());
+            let silent = TcpListener::bind(here(0)).unwrap();
+            let to = desk.knows(&laptop, silent.local_addr().unwrap().port());
+            let told = desk.start_send(&to, text("hello"), Arc::default());
+            let _open = silent.accept().unwrap();
+            // It does not end by itself, nor for a change that lets the clip through.
+            desk.peers.set_never_send(Some(&["other.exe".to_string()]));
+            assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+            change(&desk, &to);
+            let result = told.recv_timeout(Duration::from_secs(1));
+            assert_eq!(result, Ok(Err(SendError::NotAllowed(why))));
+        }
     }
 
     #[test]
     fn sender_waits_while_the_clip_is_taken_in() {
         let (desk, laptop) = (machine(), machine());
         laptop.knows(&desk, 1);
-        let on = |_: Received| thread::sleep(SILENCE + Duration::from_secs(1));
+        let on = |_: Received| {
+            thread::sleep(SILENCE + Duration::from_secs(1));
+            true
+        };
         let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
         let to = desk.knows(&laptop, listener.port());
         assert_eq!(desk.send(&to, text("hello")), Ok(()));
@@ -1912,10 +2111,11 @@ mod tests {
         let (tell, got) = mpsc::channel();
         let (go_on, until) = mpsc::channel::<()>();
         let on = move |r: Received| {
-            if r.clip.is_ok() {
+            if matches!(r.what, What::Clip(..)) {
                 tell.send(r.from).unwrap();
                 let _ = until.recv();
             }
+            true
         };
         let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
         let port = listener.port();
@@ -1973,7 +2173,7 @@ mod tests {
             peers.set_switches(&r.from, peers.switches(&r.from));
             peers.remove(&r.from);
             listener.recv().unwrap().stop();
-            tell.send(r.from).unwrap();
+            tell.send(r.from).is_ok()
         };
         let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
         let to = desk.knows(&laptop, listener.port());
@@ -1982,6 +2182,30 @@ mod tests {
         assert!(told.recv_timeout(Duration::from_secs(5)).unwrap() == from);
         // The clip was kept, so sending it again would give it twice.
         assert_eq!(sending.recv_timeout(LONG), Ok(Ok(())));
+    }
+
+    #[test]
+    fn many_clips_can_be_taken_back_at_once() {
+        let (desk, laptop) = (machine(), machine());
+        laptop.knows(&desk, 1);
+        let (tell, got) = mpsc::channel();
+        let on = move |r: Received| {
+            thread::sleep(Duration::from_millis(200));
+            matches!(r.what, What::TakenBack(number) if tell.send(number).is_ok())
+        };
+        let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
+        let to = desk.knows(&laptop, listener.port());
+        let (done, ends) = mpsc::channel();
+        for number in 0..5 {
+            let done = done.clone();
+            take_back(&desk.peers, &to, number, move |r| done.send(r).unwrap());
+        }
+        for _ in 0..5 {
+            assert_eq!(ends.recv_timeout(LONG), Ok(Ok(())));
+        }
+        let mut numbers: Vec<i64> = got.try_iter().collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, [0, 1, 2, 3, 4]);
     }
 
     #[test]
@@ -2154,7 +2378,7 @@ mod tests {
         };
         let sent = |formats: &[Format]| {
             assert_eq!(desk.send(&to, clip(formats)), Ok(()));
-            got.recv_timeout(LONG).unwrap().clip.unwrap().formats
+            got.recv_timeout(LONG).unwrap().clip().unwrap().formats
         };
         assert_eq!(sent(&both), both);
         receive_kinds(&laptop, &from, only_text);
@@ -2211,7 +2435,7 @@ mod tests {
         assert!(!folder.exists());
 
         assert_eq!(desk.send(&to, files()), Ok(()));
-        let formats = got.recv_timeout(LONG).unwrap().clip.unwrap().formats;
+        let formats = got.recv_timeout(LONG).unwrap().clip().unwrap().formats;
         assert_eq!(formats.len(), 1);
         assert_eq!(formats[0].name, FILE_LIST);
         let list = String::from_utf8(formats[0].data.clone()).unwrap();
@@ -2254,7 +2478,8 @@ mod tests {
             .unwrap();
         let uri = String::from_utf8(out.stdout).unwrap();
         assert!(uri.starts_with("file:///.file/id="), "{uri}");
-        let files = read_files(&[format(FILE_LIST, uri.as_bytes())], &|| false);
+        let files = [format(FILE_LIST, uri.as_bytes())];
+        let files = read_files(&machine().peers, &files, &|| false);
         assert_eq!(files, Err(WhyNot::Unreadable));
     }
 
@@ -2275,13 +2500,47 @@ mod tests {
     }
 
     #[test]
+    fn files_of_hoardling_itself_stay_here() {
+        let (desk, to, laptop, from, _listener, _got) = pair_of();
+        receive_kinds(&laptop, &from, all());
+        let data = desk.dir.path().join("data");
+        for folder in ["scripts", "received"] {
+            fs::create_dir(data.join(folder)).unwrap();
+        }
+        let stays = Err(SendError::NotAllowed(WhyNot::FileKind));
+        for (name, sent) in [
+            ("scripts/a.rhai", stays),
+            ("scripts-agreed", stays),
+            ("settings.toml", stays),
+            ("sync.key", stays),
+            ("received/a.rhai", Ok(())),
+        ] {
+            let file = data.join(name);
+            if !file.exists() {
+                fs::write(&file, "x").unwrap();
+            }
+            let around = data.join("received/../../data").join(name);
+            for file in [&file, &around] {
+                assert_eq!(desk.send(&to, clip_of_files(&[file])), sent, "{name}");
+            }
+        }
+        #[cfg(unix)]
+        {
+            let link = desk.dir.path().join("a.txt");
+            std::os::unix::fs::symlink(data.join("settings.toml"), &link).unwrap();
+            assert_eq!(desk.send(&to, clip_of_files(&[&link])), stays);
+        }
+    }
+
+    #[test]
     fn number_of_files_has_a_limit() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a");
         fs::write(&file, "x").unwrap();
+        let machine = machine();
         let read = |count| {
             let c = clip_of_files(&vec![file.as_path(); count]);
-            read_files(&c.clip.formats, &|| false)
+            read_files(&machine.peers, &c.clip.formats, &|| false)
         };
         assert_eq!(read(1000).unwrap().len(), 1000);
         assert_eq!(read(1001), Err(WhyNot::TooManyFiles));
@@ -2343,7 +2602,7 @@ mod tests {
         ]
         .map(|name| format(name, b"theirs"));
         desk.send_raw(&laptop, listener.port(), &hostile).unwrap();
-        let formats = got.recv_timeout(LONG).unwrap().clip.unwrap().formats;
+        let formats = got.recv_timeout(LONG).unwrap().clip().unwrap().formats;
         assert_eq!(formats[0].data.split(|&b| b == b'\n').count(), 5);
         assert_eq!(names_in(laptop.dir.path()), before);
         let expect = ["absolute", "down", "file", "passwd", "passwd (2)", "up"];
@@ -2367,7 +2626,7 @@ mod tests {
         let formats = [plain.clone(), shell, plain.clone()];
         desk.send_raw(&laptop, listener.port(), &formats).unwrap();
         assert_eq!(
-            got.recv_timeout(LONG).unwrap().clip.unwrap().formats,
+            got.recv_timeout(LONG).unwrap().clip().unwrap().formats,
             [plain]
         );
     }
@@ -2429,12 +2688,12 @@ mod tests {
         let send = |files: &[Format]| desk.send_raw(&laptop, listener.port(), files);
         let (small, large) = (format("file:small", b"x"), format("file:large", &[1; 9000]));
         send(&[small.clone(), small.clone()]).unwrap();
-        assert!(got.recv_timeout(LONG).unwrap().clip.is_ok());
+        assert!(got.recv_timeout(LONG).unwrap().clip().is_ok());
 
         let before = names_in(&folder);
         for files in [vec![large], vec![small.clone(), small.clone()]] {
             assert!(matches!(send(&files), Err(SyncError::Closed)));
-            let refused = got.recv_timeout(LONG).unwrap().clip.err().unwrap();
+            let refused = got.recv_timeout(LONG).unwrap().clip().err().unwrap();
             assert_eq!(refused, Refusal::FolderFull);
             assert!(refused.to_string().contains("2 GB"));
             assert_eq!(names_in(&folder), before);
@@ -2451,11 +2710,11 @@ mod tests {
         let dir = tempfile::tempdir_in(".").unwrap();
         let folder = Path::new(dir.path().file_name().unwrap()).join("received");
         let (tell, got) = mpsc::channel();
-        let on = move |r| tell.send(r).unwrap();
+        let on = move |r| tell.send(r).is_ok();
         let listener = listen(0, laptop.peers.clone(), folder.clone(), on).unwrap();
         desk.send_raw(&laptop, listener.port(), &[format("file:a", b"1")])
             .unwrap();
-        let clip = got.recv_timeout(LONG).unwrap().clip.unwrap();
+        let clip = got.recv_timeout(LONG).unwrap().clip().unwrap();
         let path = to_path(std::str::from_utf8(&clip.formats[0].data).unwrap()).unwrap();
         assert_eq!(path, std::path::absolute(folder.join("a")).unwrap());
         assert_eq!(fs::read(path).unwrap(), b"1");
@@ -2535,7 +2794,7 @@ mod tests {
         // Windows goes through every file for this, so it must not happen while a clip waits.
         let laptop = machine();
         let (tell, got) = mpsc::channel();
-        let on = move |r| tell.send(r).unwrap();
+        let on = move |r| tell.send(r).is_ok();
         let listener = listen(0, laptop.peers.clone(), folder.clone(), on).unwrap();
         let desk = machine();
         laptop.knows(&desk, 1);
@@ -2646,7 +2905,7 @@ mod tests {
         ];
         let sent = desk.send_raw(&laptop, listener.port(), &files);
         assert!(matches!(sent, Err(SyncError::Closed)), "{sent:?}");
-        let clip = got.recv_timeout(LONG).unwrap().clip;
+        let clip = got.recv_timeout(LONG).unwrap().clip();
         assert_eq!(clip.err(), Some(Refusal::FileKind));
         assert!(!laptop.folder().exists());
 
@@ -2775,7 +3034,7 @@ mod tests {
         let joined = joined.recv_timeout(LONG).unwrap();
         assert!(matches!(joined, Err(PairError::Net(why)) if why == elevated));
         let offered = offer_pair(&desk.peers, "desk", &code, || {}, |_| {});
-        let started = listen(0, desk.peers.clone(), desk.folder(), |_| {});
+        let started = listen(0, desk.peers.clone(), desk.folder(), |_| true);
         for refused in [offered.err(), started.err()] {
             assert_eq!(refused.unwrap().kind(), io::ErrorKind::PermissionDenied);
         }
