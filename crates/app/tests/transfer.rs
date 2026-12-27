@@ -81,6 +81,14 @@ fn import(app: &App, file: &Path) -> Vec<String> {
     outcome(app)
 }
 
+/// What is asked before this file is imported.
+fn question(app: &App, file: &Path) -> Vec<String> {
+    app.fake.choose(Some(file.to_path_buf()));
+    begin(app, TransferAction::ImportFile);
+    arrive(app, TransferPage::Ask);
+    said(app)
+}
+
 fn clips(app: &App) -> Vec<String> {
     app.view.go(Screen::Clips, "");
     app.until("the clips", |app| {
@@ -317,11 +325,28 @@ fn what_was_exported_can_be_imported() {
     with(&app, |data| data.invoke_back());
 
     let other = app_on(&["two"], Settings::default());
+    assert_eq!(question(&other, &file)[0], "2 clips were found.");
+    with(&other, |data| data.invoke_no());
+    arrive(&other, TransferPage::Home);
     let lines = import(&other, &file);
     assert!(
         lines[0].starts_with("Added 1 clip. Merged 1 clip"),
         "{lines:?}"
     );
+}
+
+#[test]
+fn the_question_before_an_import_names_the_clips_of_another_history() {
+    let app = app_on(&["mine"], Settings::default());
+    let folder = tempfile::tempdir().unwrap();
+    let store = history(folder.path());
+    let file = folder.path().join(HISTORY);
+    // As long as it is in use, the newest clips are in the file beside it.
+    assert!(!question(&app, &file)[0].contains("found"));
+    with(&app, |data| data.invoke_no());
+    arrive(&app, TransferPage::Home);
+    drop(store);
+    assert_eq!(question(&app, &file)[0], "3 clips were found.");
 }
 
 #[test]

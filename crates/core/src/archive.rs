@@ -1,5 +1,5 @@
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::{Capture, Format, Incoming, Origin};
 
@@ -15,6 +15,8 @@ const FLAG_TITLE: u8 = 4;
 const FLAGS_KNOWN: u8 = FLAG_KEEP | FLAG_SOURCE | FLAG_TITLE;
 
 const MAX_FORMAT_BYTES: u64 = 1 << 30;
+/// One without a format, a name and a group.
+const MIN_ENTRY_BYTES: u64 = 45;
 pub(crate) const MAX_FORMATS: usize = 256;
 pub(crate) const MAX_GROUP_LEVELS: usize = 64;
 pub(crate) const MAX_NAME_BYTES: u32 = 64 * 1024;
@@ -190,6 +192,20 @@ impl<'a, W: Write> Hashed<'a, W> {
     fn finish(self) -> io::Result<()> {
         self.w.write_all(self.hash.finalize().as_bytes())
     }
+}
+
+/// How many entries a file has by what its end says, without reading them. `None` if it has none or is
+/// cut off.
+pub fn count(mut file: impl Read + Seek) -> Option<u64> {
+    let mut end = [0; 9];
+    let end_at = file.seek(SeekFrom::End(-(end.len() as i64))).ok()?;
+    file.read_exact(&mut end).ok()?;
+    let [TAG_END, count @ ..] = end else {
+        return None;
+    };
+    let count = u64::from_le_bytes(count);
+    let possible = 1..=end_at / MIN_ENTRY_BYTES;
+    possible.contains(&count).then_some(count)
 }
 
 pub struct Reader<R: Read> {
@@ -445,6 +461,22 @@ mod tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(got, entries);
+    }
+
+    #[test]
+    fn the_end_of_a_file_says_how_many_entries_it_has() {
+        let count = |bytes: &[u8]| count(io::Cursor::new(bytes.to_vec()));
+        let bytes = write_all(&[bare(), bare(), sample(1)]);
+        assert_eq!(count(&bytes), Some(3));
+        let least = Entry {
+            formats: Vec::new(),
+            ..bare()
+        };
+        assert_eq!(count(&write_all(&vec![least; 9])), Some(9));
+        assert_eq!(count(&write_all(&[])), None);
+        for cut in 0..bytes.len() {
+            assert_eq!(count(&bytes[..cut]), None, "{cut}");
+        }
     }
 
     #[test]
