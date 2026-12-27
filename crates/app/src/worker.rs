@@ -374,6 +374,8 @@ struct Unsaved {
     /// From a script.
     title: Option<String>,
     group: Option<String>,
+    /// The group for new copies when it was made.
+    collects: Option<GroupId>,
     /// What to say once it is saved.
     remarks: Vec<String>,
     try_until: Instant,
@@ -564,6 +566,10 @@ impl<F: Fn(Reply)> Worker<F> {
         self.pasted.retain(|wipe| is_same(wipe.id));
         self.store = Some(store);
         self.find_collects();
+        // There the number of a group can be the one of another.
+        for one in &mut self.unsaved {
+            one.collects = self.collects;
+        }
         self.told_of_damage = false;
         // What stopped the clean-up of the one before does not have to stop this one.
         self.tidy = new_tidy(&self.pace, &self.settings);
@@ -983,6 +989,7 @@ impl<F: Fn(Reply)> Worker<F> {
             asked,
             title: None,
             group: None,
+            collects: self.collects,
             remarks,
             try_until: Instant::now() + self.pace.keep_trying,
         });
@@ -1132,7 +1139,8 @@ impl<F: Fn(Reply)> Worker<F> {
             }
             (self.reply)(match added {
                 Ok(Added::New(id) | Added::Moved(id) | Added::Restored(id)) => {
-                    let placed = place(store, id, next.title, next.group, &mut self.collects);
+                    let of_script = (next.title, next.group);
+                    let placed = place(store, id, of_script, next.collects, &mut self.collects);
                     if let Err(e) = placed {
                         let why =
                             format!("The last copy was saved, but not put into its group: {e}");
@@ -1264,7 +1272,8 @@ impl<F: Fn(Reply)> Worker<F> {
                     .add(&next.clip)
                     .and_then(|added| match added {
                         Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
-                            place(store, id, next.title, next.group, &mut self.collects)
+                            let of_script = (next.title, next.group);
+                            place(store, id, of_script, next.collects, &mut self.collects)
                         }
                         Added::TooLarge => Ok(()),
                     })
@@ -1434,16 +1443,16 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 }
 
-/// With what a script said of it. A clip that was there already keeps its title and its group.
+/// With the title and the group that a script gave it. A clip that was there already keeps its own.
 fn place(
     store: &mut Store,
     id: ClipId,
-    title: Option<String>,
-    group: Option<String>,
+    (title, group): (Option<String>, Option<String>),
+    into: Option<GroupId>,
     collects: &mut Option<GroupId>,
 ) -> Result<(), Error> {
     if title.is_none() && group.is_none() {
-        return collect(store, id, collects);
+        return collect(store, id, into, collects);
     }
     let Some(row) = store.row(id)? else {
         return Ok(());
@@ -1457,17 +1466,22 @@ fn place(
             store.set_group(&[id], group)
         }
         Some(_) => Ok(()),
-        None => collect(store, id, collects),
+        None => collect(store, id, into, collects),
     }
 }
 
 // Into the group for new clips, also a clip that was there and came to the top again. A group
 // that another process removed stops the collecting, and the view tells of it.
-fn collect(store: &mut Store, id: ClipId, group: &mut Option<GroupId>) -> Result<(), Error> {
-    let Some(into) = *group else { return Ok(()) };
+fn collect(
+    store: &mut Store,
+    id: ClipId,
+    into: Option<GroupId>,
+    collects: &mut Option<GroupId>,
+) -> Result<(), Error> {
+    let Some(into) = into else { return Ok(()) };
     match store.set_group(&[id], Some(into)) {
         Err(Error::Missing) => {
-            *group = None;
+            collects.take_if(|group| *group == into);
             Ok(())
         }
         other => other,
@@ -1735,6 +1749,17 @@ mod tests {
             self.free = Some(free);
         }
 
+        /// Every job until now. A copy among them can still wait for the script.
+        fn has_seen_all(&self) {
+            let (to, reached) = mpsc::channel();
+            let here = Job::Read(Box::new(move |_| {
+                to.send(()).unwrap();
+                Box::new(|_| {})
+            }));
+            self.jobs.send(here).unwrap();
+            reached.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+
         /// What the history has once everything before is settled, the newest first.
         fn rows(&self) -> Vec<hoardling_core::Row> {
             let (to, rows) = mpsc::channel();
@@ -1860,6 +1885,28 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_goes_into_the_group_that_was_chosen_when_it_was_made() {
+        // A title does not keep it out of the group.
+        let mut history = Scripted::new("// use: copy\nclip.title = \"a title\";", Pace::default());
+        for name in ["first", "second"] {
+            let choose = Job::Group(Box::new(move |store, collects| {
+                *collects = store.group_at(&[name.to_string()]).unwrap();
+                (Box::new(|_| {}), true)
+            }));
+            history.jobs.send(choose).unwrap();
+            history.jobs.send(copy(&format!("the {name}"))).unwrap();
+        }
+        history.has_seen_all();
+        history.free = None;
+        let groups = history.store().groups().unwrap();
+        for row in history.rows() {
+            let group = groups.iter().find(|one| Some(one.id) == row.group).unwrap();
+            assert_eq!(row.preview, format!("the {}", group.name));
+            assert_eq!(row.title.as_deref(), Some("a title"));
+        }
+    }
+
+    #[test]
     fn the_last_clip_is_a_copy_that_a_script_still_has() {
         let script = "// use: copy\nif clip.text == \"drop\" { skip(); }";
         let mut history = Scripted::new(script, Pace::default());
@@ -1927,13 +1974,7 @@ mod tests {
         let mark = Job::MarkedPrivate(Box::default(), Instant::now(), Some(0));
         history.jobs.send(mark).unwrap();
         history.jobs.send(copy("one")).unwrap();
-        let (to, reached) = mpsc::channel();
-        let here = Job::Read(Box::new(move |_| {
-            to.send(()).unwrap();
-            Box::new(|_| {})
-        }));
-        history.jobs.send(here).unwrap();
-        reached.recv().unwrap();
+        history.has_seen_all();
         history.free = None;
         assert_eq!(history.texts(), ["one"]);
         assert!(history.messages().is_empty());
