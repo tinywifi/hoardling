@@ -18,6 +18,8 @@ pub struct Vault {
     /// A key that does not fit the history, for the page that says so.
     pub spare: Option<DbKey>,
     pub was_encrypted: WasEncrypted,
+    /// The person has locked it since it was open, so the login alone does not open it.
+    pub was_locked: bool,
 }
 
 impl From<Store> for Vault {
@@ -50,6 +52,7 @@ impl Vault {
             store,
             recovered_from,
             plain_copy,
+            created,
             ..
         } = opened.map_err(|e| {
             let error = Some(e.to_string());
@@ -57,9 +60,11 @@ impl Vault {
         })?;
         self.store = Some(store);
         self.spare = None;
+        self.was_locked = false;
         Ok(Beside {
             recovered_from,
             plain_copy,
+            created,
         })
     }
 }
@@ -71,6 +76,8 @@ pub struct Beside {
     pub recovered_from: Option<PathBuf>,
     /// A readable copy of an encrypted history.
     pub plain_copy: Option<PathBuf>,
+    /// The history is new and empty.
+    pub created: bool,
 }
 
 /// It gives back what to go on with.

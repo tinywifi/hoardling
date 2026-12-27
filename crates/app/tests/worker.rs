@@ -1,3 +1,6 @@
+mod desk;
+
+use desk::alone;
 use hoardling::clipboard::Stored;
 use hoardling::lang::Lang;
 use hoardling::listing::Wanted;
@@ -772,7 +775,7 @@ fn the_end_of_a_clean_up_that_was_asked_for_is_told_when_the_file_is_small() {
     let (is_open, small) = told.recv().unwrap();
     assert!(is_open && small < 500_000, "{small}");
 
-    worker.send(Job::Reopen(Box::new(|| (None, nothing()))));
+    worker.send(Job::Reopen(alone(|| (None, nothing()))));
     worker.send(look());
     while !matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")) {}
     assert!(told.try_recv().is_err());
@@ -789,7 +792,7 @@ fn copies_wait_while_the_history_is_closed() {
     let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
     worker.store(&[("text/plain", b"before")]);
     let (go_on, may_go_on) = mpsc::channel::<()>();
-    worker.send(Job::Reopen(Box::new(move || {
+    worker.send(Job::Reopen(alone(move || {
         let _ = may_go_on.recv();
         // Nobody else has it open.
         let alone = rusqlite::Connection::open(&path).unwrap();
@@ -806,7 +809,7 @@ fn copies_wait_while_the_history_is_closed() {
     assert!(worker.read(ClipId(1)).is_err());
     worker.send(Job::With(Box::new(|_| panic!("there is no history"))));
     assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")));
-    let second = Job::Reopen(Box::new(|| panic!("there is one at work")));
+    let second = Job::Reopen(alone(|| panic!("there is one at work")));
     worker.send(Job::OrElse(Box::new(second), nothing()));
     assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")));
     assert!(matches!(worker.next(), Reply::Then(_)));
@@ -823,7 +826,7 @@ fn copies_wait_while_the_history_is_closed() {
 fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
     let worker = Worker::new(&Settings::default());
     let (go_on, may_go_on) = mpsc::channel::<()>();
-    worker.send(Job::Reopen(Box::new(move || {
+    worker.send(Job::Reopen(alone(move || {
         let _ = may_go_on.recv();
         (None, nothing())
     })));
@@ -838,12 +841,12 @@ fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
     // From here on the window says that nothing is recorded.
     worker.send(copy(&[("text/plain", b"a password")]));
     assert!(matches!(worker.next(), Reply::NoHistory));
-    worker.send(Job::Reopen(Box::new(|| (None, nothing()))));
+    worker.send(Job::Reopen(alone(|| (None, nothing()))));
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));
     assert!(matches!(worker.next(), Reply::Problem(_, why) if why.ends_with("wait for it: 1")));
     let (go_on, may_go_on) = mpsc::channel::<()>();
-    worker.send(Job::Reopen(Box::new(move || {
+    worker.send(Job::Reopen(alone(move || {
         let _ = may_go_on.recv();
         (Store::in_memory().ok(), nothing())
     })));
@@ -961,7 +964,7 @@ fn a_history_that_did_not_open_again_keeps_its_store_and_the_copies() {
     assert!(matches!(worker.next(), Reply::Changed));
     assert!(matches!(worker.next(), Reply::Problem(_, why) if why.ends_with("wait for it: 1")));
 
-    worker.send(Job::Reopen(Box::new(|| panic!("it would drop the key"))));
+    worker.send(Job::Reopen(alone(|| panic!("it would drop the key"))));
     assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")));
     worker.send(on_the_lock(|vault| Vault {
         store: vault.shut,
@@ -980,7 +983,7 @@ fn work_on_the_lock_waits_for_other_work_and_gets_what_that_has_left() {
     fs::write(dir.path().join("clips.db.key"), "damaged").unwrap();
     let worker = Worker::new(&Settings::default());
     let (go_on, may_go_on) = mpsc::channel::<()>();
-    worker.send(Job::Reopen(Box::new(move || {
+    worker.send(Job::Reopen(alone(move || {
         let _ = may_go_on.recv();
         (Store::in_memory().ok(), nothing())
     })));
@@ -1023,7 +1026,7 @@ fn a_damaged_history_is_told_and_a_new_one_ends_it() {
     assert!(matches!(next(), Reply::Damaged(true)));
     for damaged in [true, false] {
         let path = path.clone();
-        worker.send(Job::Reopen(Box::new(move || {
+        worker.send(Job::Reopen(alone(move || {
             let store = match damaged {
                 true => Store::open(&path).unwrap().store,
                 false => Store::in_memory().unwrap(),
@@ -1042,7 +1045,7 @@ fn a_damaged_history_is_told_and_a_new_one_ends_it() {
 #[test]
 fn work_that_breaks_off_does_not_take_the_worker_with_it() {
     let worker = Worker::new(&Settings::default());
-    worker.send(Job::Reopen(Box::new(|| panic!("on purpose"))));
+    worker.send(Job::Reopen(alone(|| panic!("on purpose"))));
     assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("broke off")));
     assert!(matches!(worker.next(), Reply::Changed));
     worker.send(copy(&[("text/plain", b"lost")]));
@@ -1073,7 +1076,7 @@ fn the_end_waits_for_the_work_on_the_history() {
     let path = dir.path().join("clips.db");
     let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
     let again = path.clone();
-    worker.send(Job::Reopen(Box::new(move || {
+    worker.send(Job::Reopen(alone(move || {
         thread::sleep(Duration::from_millis(300));
         (Some(Store::open(&again).unwrap().store), nothing())
     })));
@@ -1292,7 +1295,7 @@ fn reopen_as(path: &Path) -> (Sender<()>, Job) {
         let _ = may_go_on.recv();
         (Some(Store::open(&path).unwrap().store), nothing())
     };
-    (go_on, Job::Reopen(Box::new(work)))
+    (go_on, Job::Reopen(alone(work)))
 }
 
 #[test]
@@ -1364,7 +1367,7 @@ fn settled_work_waits_until_no_copy_can_be_marked_any_more() {
 fn a_mark_reaches_a_copy_that_waits_for_the_closed_history() {
     let worker = Worker::new(&Settings::default());
     let (go_on, may_go_on) = mpsc::channel::<()>();
-    worker.send(Job::Reopen(Box::new(move || {
+    worker.send(Job::Reopen(alone(move || {
         let _ = may_go_on.recv();
         (Store::in_memory().ok(), nothing())
     })));
@@ -1391,14 +1394,14 @@ fn work_on_the_history_does_not_begin_while_a_private_clip_is_in_it() {
     let lock = rusqlite::Connection::open(&path).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     worker.send(marked_by("Vault", start));
-    worker.send(Job::Reopen(Box::new(|| panic!("it would find the clip"))));
+    worker.send(Job::Reopen(alone(|| panic!("it would find the clip"))));
     // The window has taken its clips away for the work.
     assert!(matches!(worker.next(), Reply::Changed));
     assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("was not done")));
     lock.execute_batch("COMMIT").unwrap();
     assert!(matches!(worker.next(), Reply::Changed));
     let (tell, seen) = mpsc::channel();
-    worker.send(Job::Reopen(Box::new(move || {
+    worker.send(Job::Reopen(alone(move || {
         let store = Store::open(&path).unwrap().store;
         let _ = tell.send(store.recent(9, None).unwrap().len());
         (Some(store), nothing())
@@ -1427,7 +1430,7 @@ fn work_on_the_history_begins_if_only_a_fault_keeps_a_private_clip_in_it() {
     let file = fs::File::options().write(true).open(&log).unwrap();
     file.set_len(end).unwrap();
     worker.send(marked_by("Vault", start));
-    worker.send(Job::Reopen(Box::new(move || {
+    worker.send(Job::Reopen(alone(move || {
         fs::write(&log, whole).unwrap();
         (Some(Store::open(&path).unwrap().store), nothing())
     })));

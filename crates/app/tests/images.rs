@@ -2,7 +2,7 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, capture};
+use desk::{App, HOTKEY, alone, capture};
 use hoardling::commands::Here;
 use hoardling::images::{SaveError, save};
 use hoardling::settings::{PatternRule, Settings};
@@ -186,7 +186,7 @@ fn the_text_of_a_picture_that_something_else_deleted_does_not_come_back() {
 
 /// Another picture has the same id in it.
 fn open_the_next_history(app: &App) {
-    app.view.send(Job::Reopen(Box::new(|| {
+    app.view.send(Job::Reopen(alone(|| {
         let mut next = Store::in_memory().unwrap();
         next.add(&picture()).unwrap();
         (Some(next), Box::new(|_| {}))

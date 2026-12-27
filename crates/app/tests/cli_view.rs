@@ -2,7 +2,7 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, capture};
+use desk::{App, HOTKEY, alone, capture};
 use hoardling::cli::Command;
 use hoardling::cli_output::{report, split_note};
 use hoardling::settings::{PatternRule, Settings};
@@ -136,7 +136,7 @@ fn a_closed_history_gives_and_takes_nothing() {
     store.add(&capture("secret")).unwrap();
     let app = App::with(store, Settings::default());
     app.view
-        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+        .send(Job::Reopen(alone(|| (None, Box::new(|_| {})))));
     app.wait();
     for command in [
         Command::List,

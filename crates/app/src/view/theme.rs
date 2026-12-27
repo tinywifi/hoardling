@@ -6,6 +6,8 @@ use std::time::Duration;
 use slint::{ComponentHandle, TimerMode};
 
 use super::View;
+use crate::help;
+use crate::log;
 use crate::notice_queue::Cause;
 use crate::themes;
 
@@ -67,5 +69,19 @@ impl View {
         let words = ["Open", "Pause recording", "Quit"].map(|word| lang.english(word));
         let words = words.each_ref().map(|word| &**word);
         self.platform.set_tray_words(words);
+        self.show_lock();
+    }
+
+    /// The menu has "Lock the history now" while there is something to lock.
+    pub(crate) fn show_lock(&self) {
+        let lang = self.lang();
+        let can_lock = self.lock.is_encrypted() && !self.no_history.get();
+        let entry = help::entry("lock-history").filter(|_| can_lock);
+        if let Err(e) = self
+            .platform
+            .set_tray_lock(entry.map(|entry| lang.label(entry)))
+        {
+            log::note("history", &format!("the menu does not have the lock: {e}"));
+        }
     }
 }

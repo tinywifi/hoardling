@@ -17,7 +17,7 @@ use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
 use crate::limits;
 use crate::listing::{self, Listing, MOST_ROWS, Wanted};
-use crate::lock_run::LockRun;
+use crate::lock_run::{self, LockRun};
 use crate::log;
 use crate::notice_queue::{Cause, Notice};
 use crate::notice_view::{self, NoticeView};
@@ -1110,6 +1110,7 @@ impl View {
             Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
             Event::Hotkey(id) => self.on_hotkey(id),
             Event::TrayPause => self.switch_pause(),
+            Event::TrayLock => lock_run::lock(self),
             Event::TrayQuit => self.quit(),
         }
     }
@@ -1176,7 +1177,8 @@ impl View {
     }
 
     fn on_left(self: &Rc<Self>) {
-        if !self.loaded.borrow().settings.stay_open {
+        // The question of the system has the keyboard, and the window has to be there after it.
+        if !self.loaded.borrow().settings.stay_open && !self.lock.is_asking() {
             self.close();
         }
     }
@@ -1251,15 +1253,20 @@ impl View {
     fn show_first(self: &Rc<Self>, find: fn(&Desk, &dyn Platform, &MainWindow, OpenAt)) {
         let was_open = self.is_open();
         self.show(find);
-        if !was_open && self.lock.has_page() {
+        if was_open {
+            return;
+        }
+        if self.lock.has_page() {
             self.going.replace(Some(Going::to(Screen::Unlock, "")));
             self.arrive();
+        } else {
+            lock_run::look_after_key(self);
         }
     }
 
     /// Now, or when the page of a window that was closed a moment ago has been left. A field in it hands
     /// over what was typed before that. Not at all if the window is to be closed again meanwhile.
-    fn once_left(self: &Rc<Self>, call: impl FnOnce(&Rc<View>) + 'static) {
+    pub(crate) fn once_left(self: &Rc<Self>, call: impl FnOnce(&Rc<View>) + 'static) {
         let nothing_waits = self.going.borrow().is_none() && self.wishes.borrow().is_empty();
         if self.is_open() || nothing_waits {
             return call(self);
@@ -1546,7 +1553,7 @@ impl View {
         }
     }
 
-    fn put_window_away(self: &Rc<Self>) {
+    pub(crate) fn put_window_away(self: &Rc<Self>) {
         if self.is_open() {
             return;
         }
@@ -1998,7 +2005,7 @@ impl View {
         }));
     }
 
-    fn stop_recording(&self) {
+    pub(crate) fn stop_recording(&self) {
         if self.paused.replace(true) {
             return;
         }
@@ -2023,11 +2030,19 @@ impl View {
             return;
         }
         self.held.borrow_mut().paused = false;
-        let again = self.record_again();
+        self.record_since(None);
+    }
+
+    /// Records again, also what was copied since this change of the clipboard if there is one.
+    pub(crate) fn record_since(&self, number: Option<i64>) {
+        let again = self.record_again(number);
         self.tell_recording();
         match again {
             Ok(change) => {
                 self.heard(health::Event::Seen { change });
+                if number.is_some() && self.platform.clipboard().number() != change {
+                    self.clipboard.read();
+                }
                 for cause in [
                     Cause::Paused,
                     Cause::UnreadSettings,
@@ -2047,8 +2062,8 @@ impl View {
         }
     }
 
-    /// Gives the number of the last change that belongs to the pause.
-    fn record_again(&self) -> Result<i64, (Cause, String)> {
+    /// Goes on with what comes after the change with this number, or after the last one. Gives the number.
+    fn record_again(&self, since: Option<i64>) -> Result<i64, (Cause, String)> {
         let loaded = self.loaded.borrow();
         if loaded.pause_recording {
             let why = self.lang().say("screens.unread-settings", &[]);
@@ -2070,7 +2085,7 @@ impl View {
             return Err((Cause::BrokenRule, problem));
         }
         // Taken after the start it could be that of a copy whose event is on its way.
-        let number = self.platform.clipboard().number();
+        let number = since.unwrap_or_else(|| self.platform.clipboard().number());
         if let Err(e) = self.platform.set_paused(false) {
             self.held.borrow_mut().paused = true;
             self.heard(health::Event::ListenerFailed(ListenerFault::NotStarted));
@@ -2095,13 +2110,19 @@ impl View {
 
     /// For the person.
     pub fn quit(self: &Rc<Self>) {
-        self.send(Job::Quitting);
-        self.make_way();
+        lock_run::before_quitting(self, |view| {
+            view.send(Job::Quitting);
+            view.end();
+        });
     }
 
     /// `quit` for another copy of Hoardling, which goes on with the history. Copies that are already on
     /// their way are still saved.
     pub fn make_way(self: &Rc<Self>) {
+        lock_run::before_quitting(self, View::end);
+    }
+
+    fn end(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.sync.end();
         self.stop_reading();
@@ -2131,7 +2152,7 @@ impl View {
     }
 
     /// What they have not saved by now goes to the worker before it stops.
-    fn end_pages(&self) {
+    pub(crate) fn end_pages(&self) {
         let (page, kept) = (self.page.try_borrow(), self.kept.try_borrow());
         let page = page.iter().flat_map(|page| page.iter());
         for open in page.chain(kept.iter().flat_map(|kept| kept.iter())) {
@@ -2329,6 +2350,11 @@ impl View {
             }
             Reply::Then(call) => call(self),
             Reply::Open(open) => self.sync.set_history_open(open),
+            // The page says that it is closed, and why.
+            Reply::Problem(Cause::HistoryTrouble, text)
+                if self.no_history.get()
+                    && text == worker::not_done()
+                    && (!self.is_open() || self.shown() == Screen::Unlock) => {}
             Reply::Problem(cause, text) => {
                 if cause == Cause::PrivateNotRemoved {
                     self.held.borrow_mut().private_stuck = true;
@@ -2640,7 +2666,9 @@ impl View {
         let Some(window) = self.window() else {
             return self.run_on(id, &Here::default());
         };
-        let settling = self.is_too_soon() && id != "clear" && !MOVES.contains(&id);
+        // Whoever locks the history goes away without a second look.
+        let at_once = matches!(id, "clear" | "lock-history") || MOVES.contains(&id);
+        let settling = self.is_too_soon() && !at_once;
         let Some(page) = self.page() else {
             if id == "clear" && self.stop_reading() {
                 self.tell(Cause::Done, &self.lang().say("images.stopped", &[]));
@@ -2772,6 +2800,10 @@ impl View {
 
     /// With the pointer and nothing held, and it was not the second half of a double click.
     fn on_clicked(self: &Rc<Self>, index: i32) {
+        // Meant for a button that was here a moment ago.
+        if self.is_too_soon() {
+            return;
+        }
         let does = self.loaded.borrow().settings.click_does;
         match does {
             ClickDoes::Select => {}
@@ -3364,6 +3396,9 @@ impl View {
     }
 
     fn on_chosen(self: &Rc<Self>, index: i32, plain: bool) {
+        if self.is_too_soon() {
+            return;
+        }
         let (enter_does, double_click_does) = {
             let settings = &self.loaded.borrow().settings;
             (settings.enter_does, settings.double_click_does)

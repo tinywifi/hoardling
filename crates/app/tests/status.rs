@@ -2,6 +2,7 @@
 
 mod desk;
 
+use desk::keeper::Keep;
 use desk::*;
 use hoardling::health::{NotSaved, OpenFolder, Problem};
 use hoardling::keymap::readable;
@@ -10,7 +11,7 @@ use hoardling::notice_queue::Cause;
 use hoardling::settings::{Every, Loaded, PatternRule, ScheduledBackup, Settings};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::worker::{ENDED_EARLY, Job};
-use hoardling::{Commands, Condition, Frame, Screen};
+use hoardling::{Commands, Condition, Frame, Screen, Unlock};
 use hoardling_core::{Rescue, Seen, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event};
@@ -19,7 +20,7 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::TempDir;
 
@@ -698,7 +699,7 @@ fn a_click_on_the_icon_opens_the_clips_as_long_as_only_the_person_has_paused() {
 fn a_history_that_is_gone_marks_the_icon_and_is_not_recorded_into() {
     let app = app(Settings::default());
     let (tell, told) = mpsc::channel();
-    app.view.send(Job::Reopen(Box::new(move || {
+    app.view.send(Job::Reopen(alone(move || {
         (None, Box::new(move |_| _ = tell.send(())))
     })));
     // A copy from before that waits for the next history.
@@ -780,7 +781,7 @@ impl Old {
     /// The start of the app on this folder.
     fn start(self) -> App {
         let loaded = Settings::load(self.dir.path());
-        let (vault, went) = open_history(&self.path, Instant::now());
+        let (vault, went) = open_history(&self.path, Instant::now(), Arc::new(Keep::default()));
         let app = App::in_dir(self.dir, Fake::default(), vault, loaded);
         lock_run::came(&app.view, went, self.began);
         app
@@ -1014,10 +1015,11 @@ fn a_history_that_cannot_be_set_aside_stays_in_use() {
     app.until("the answer", |app| {
         app.notice().starts_with("No new history was begun: ")
     });
+    app.arrived(Screen::Unlock);
     drop(lock);
-    app.copy("two");
-    app.press(Key::Escape);
+    app.window().global::<Unlock>().invoke_again();
     app.arrived(Screen::Clips);
+    app.copy("two");
     app.until("both", |app| app.lines() == ["two", "one"]);
     let saving = app.view.health.borrow().status().saving.clone();
     assert_ne!(saving, Some(Problem::NotSaved(NotSaved::Other)));
@@ -1105,7 +1107,7 @@ fn a_new_history_after_one_that_was_gone_records_again() {
     app.until("the news", |app| app.points() == ["damaged-in-use"]);
     // As after work on the history that could not open it again.
     let (done, closed) = mpsc::channel();
-    app.view.send(Job::Reopen(Box::new(move || {
+    app.view.send(Job::Reopen(alone(move || {
         (
             None,
             Box::new(move |_| {

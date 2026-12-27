@@ -3,11 +3,13 @@
 // Each test program uses only some of it.
 #![allow(dead_code)]
 
+pub mod keeper;
+
 use hoardling::cli::Command;
 use hoardling::instance::Answer;
 use hoardling::scripts::{Scripts, Switches};
 use hoardling::settings::{Loaded, Look, Settings};
-use hoardling::vault::Vault;
+use hoardling::vault::{Vault, VaultWork};
 use hoardling::view::{self, Call, View};
 use hoardling::worker::Job;
 use hoardling::{Clips, MainWindow};
@@ -314,4 +316,13 @@ pub fn format(name: &str, text: &str) -> Format {
         name: name.into(),
         data: text.into(),
     }
+}
+
+/// Work that needs nothing of the history as it was.
+pub fn alone(work: impl FnOnce() -> (Option<Store>, Call) + Send + 'static) -> VaultWork {
+    Box::new(move |vault: Vault| {
+        drop(vault.store);
+        let (store, call) = work();
+        (Vault { store, ..vault }, call)
+    })
 }

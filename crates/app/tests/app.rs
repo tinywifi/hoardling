@@ -2,6 +2,7 @@
 
 mod desk;
 
+use desk::keeper::Keep;
 use desk::*;
 use hoardling::cli::Command;
 use hoardling::commands;
@@ -27,7 +28,7 @@ use std::cell::Cell;
 use std::fs;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -1559,7 +1560,9 @@ fn a_history_that_cannot_be_opened_is_tried_again() {
     // A folder in its place looks like a file that another program does not share.
     fs::create_dir(&path).unwrap();
     let again = path.clone();
-    let opening = thread::spawn(move || open_history(&again, Instant::now() + PATIENCE));
+    let opening = thread::spawn(move || {
+        open_history(&again, Instant::now() + PATIENCE, Arc::new(Keep::default()))
+    });
     thread::sleep(Duration::from_millis(1500));
     assert!(!opening.is_finished());
     fs::remove_dir(&path).unwrap();
@@ -1569,7 +1572,7 @@ fn a_history_that_cannot_be_opened_is_tried_again() {
 
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    let (vault, went) = open_history(&path, Instant::now());
+    let (vault, went) = open_history(&path, Instant::now(), Arc::new(Keep::default()));
     assert!(vault.store.is_none() && !went.is_open);
     assert_eq!(went.page, Some(State::Shut(Shut::Unreadable)));
 }
@@ -1748,7 +1751,7 @@ fn a_read_without_a_copy_leaves_no_copy_missed() {
 fn a_copy_that_a_closed_history_does_not_get_is_told() {
     let app = App::open_with(&["one"]);
     let stays_closed = || -> (Option<Store>, view::Call) { (None, Box::new(|_| {})) };
-    app.view.send(Job::Reopen(Box::new(stays_closed)));
+    app.view.send(Job::Reopen(alone(stays_closed)));
     app.wait();
     app.window().set_notice("".into());
     // Somebody has locked it, and the window asks for the key.

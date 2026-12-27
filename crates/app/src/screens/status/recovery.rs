@@ -1,9 +1,9 @@
 //! Gets the clips of a damaged history back. The person decides whether that happens, and what becomes
 //! of the old file.
 
-use crate::data_folder::HISTORY;
 use crate::health::{Event, NotSaved};
 use crate::lang::Lang;
+use crate::lock_run;
 use crate::notice_queue::Cause;
 use crate::screens::News;
 use crate::screens::commands::{answer, fitting};
@@ -11,13 +11,11 @@ use crate::status_view::{Act, is_update_copy};
 use crate::view::{Call, View};
 use crate::worker::Job;
 use crate::{PickRow, Screen};
-use hoardling_core::lock::{self, Found};
-use hoardling_core::{Error, Opened, Rescue, Store};
+use hoardling_core::{Error, Rescue, Store};
 use slint::Timer;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Between two steps, so that copies and searches get their turn.
@@ -173,7 +171,12 @@ fn start(view: &Rc<View>, old: PathBuf) {
     }
 }
 
-fn ask(view: &Rc<View>, hint: &str, rows: Vec<PickRow>, then: impl Fn(&Rc<View>, &str) + 'static) {
+pub(crate) fn ask(
+    view: &Rc<View>,
+    hint: &str,
+    rows: Vec<PickRow>,
+    then: impl Fn(&Rc<View>, &str) + 'static,
+) {
     view.choose(
         hint,
         move |typed| fitting(&rows, typed),
@@ -394,44 +397,32 @@ fn delete(view: &View, old: PathBuf) {
     })));
 }
 
-/// What came of `begin_anew` while the history was closed.
-struct Anew {
-    opened: Option<Opened>,
-    old: Option<PathBuf>,
-    readable_copy: Option<PathBuf>,
-    /// Why there is no new history, or why the old one is still in use.
-    why: Option<String>,
-}
-
 /// "Begin a new history".
 pub(super) fn begin_anew(view: &Rc<View>) {
     tell(view, "running", &[]);
     let Some(running) = Running::begin(view) else {
         return;
     };
-    let path = view.dir.join(HISTORY);
-    let work = Job::Reopen(Box::new(move || {
-        let anew = Anew::make(&path);
-        let (store, next) = match anew.opened {
-            Some(opened) => (Some(opened.store), opened.recovered_from),
-            None => (None, None),
+    let lock = lock_run::work_of(view);
+    let work = Job::Reopen(Box::new(move |mut vault| {
+        let began = SystemTime::now();
+        let (mut went, aside) = lock.begin_anew(&mut vault);
+        // Opening the same file again can set it aside as well.
+        let next = went.beside.as_mut().and_then(|it| it.recovered_from.take());
+        let (old, why) = match aside {
+            Ok(old) => (Some(old), String::new()),
+            Err(why) => (None, why),
         };
-        let mut copying = anew.old.map(|old| Copying::of(old, running));
-        if let (Some(store), Some(copying)) = (&store, &mut copying) {
+        let mut copying = old.map(|old| Copying::of(old, running));
+        if let (Some(store), Some(copying)) = (&vault.store, &mut copying) {
             // From here on the next start knows the old one too. An error comes again in the first step.
             copying.rescue = Rescue::open(&copying.old, store).ok();
         }
-        let (is_open, readable_copy) = (store.is_some(), anew.readable_copy);
-        let why = anew.why.unwrap_or_default();
         let call: Call = Box::new(move |view| {
-            // The history was gone, which stopped the recording for nobody.
-            let is_stopped;
+            let is_open = went.is_open;
+            lock_run::came(view, went, began);
             {
                 let mut held = view.held.borrow_mut();
-                is_stopped = held.closed && is_open && !held.paused;
-                held.closed = !is_open;
-                held.readable_copy = readable_copy.or(held.readable_copy.take());
-                // Opening the same file again can set it aside as well.
                 held.damaged_now |= next.is_some();
                 let old = copying.as_ref().map(|copying| copying.old.clone());
                 held.old_history = old.or(next).or(held.old_history.take());
@@ -439,71 +430,17 @@ pub(super) fn begin_anew(view: &Rc<View>) {
             match copying {
                 Some(copying) if is_open => {
                     view.heard(Event::Saved);
-                    if is_stopped {
-                        view.pause(false);
-                    }
                     copying.go_on(view);
                 }
-                Some(copying) => {
-                    view.on_history_gone();
-                    let file = name(&copying.old);
-                    tell(view, "closed", &[("file", &file), ("reason", &why)]);
-                }
-                None => {
-                    if !is_open {
-                        view.on_history_gone();
-                    }
-                    tell(view, "not-begun", &[("reason", &why)]);
-                }
+                Some(copying) => tell(view, "closed", &[("file", &name(&copying.old))]),
+                None => tell(view, "not-begun", &[("reason", &why)]),
             }
         });
-        (store, call)
+        (vault, call)
     }));
     // A refusal answers a click, so it goes before the notice of the damage.
     view.send(Job::OrElse(
         Box::new(work),
         Box::new(|view| view.bring_notice(Cause::HistoryTrouble)),
     ));
-}
-
-impl Anew {
-    fn make(path: &Path) -> Anew {
-        // Its last step can have been missing since an interrupted change of the encryption.
-        let found = lock::clean_up(path);
-        let is_plain = matches!(found, Ok(Found::Plain));
-        let readable_copy = (!is_plain).then(|| lock::plain_copy(path)).flatten();
-        let aside = match found {
-            Ok(_) => Store::set_aside(path).map_err(|e| reason(&e)),
-            Err(e) => Err(reason(&e)),
-        };
-        let (old, why) = match aside {
-            Ok(old) => (Some(old), None),
-            Err(why) => (None, Some(why)),
-        };
-        // It was in use until now, so the old one is right too. Only an empty one must not come in its
-        // place.
-        let may_open = old.is_some() || path.is_file();
-        let opened = may_open.then(|| open(path)).transpose();
-        let (opened, why) = match opened {
-            Ok(opened) => (opened, why),
-            Err(e) => (None, Some(why.unwrap_or(reason(&e)))),
-        };
-        Anew {
-            opened,
-            old,
-            readable_copy,
-            why,
-        }
-    }
-}
-
-/// A virus scanner or a backup program can hold the file for a moment.
-fn open(path: &Path) -> Result<Opened, Error> {
-    let until = Instant::now() + PATIENCE;
-    loop {
-        match Store::open(path) {
-            Err(e) if e.may_pass() && Instant::now() < until => thread::sleep(TRY_AGAIN),
-            opened => return opened,
-        }
-    }
 }

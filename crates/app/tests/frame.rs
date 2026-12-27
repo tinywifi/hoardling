@@ -232,7 +232,7 @@ fn hold_up(app: &App) -> mpsc::Sender<()> {
 /// `next` is there once the sender is dropped.
 fn reopen(app: &App, next: Store) -> mpsc::Sender<()> {
     let (go_on, may_go_on) = mpsc::channel::<()>();
-    app.view.send(Job::Reopen(Box::new(move || {
+    app.view.send(Job::Reopen(alone(move || {
         let _ = may_go_on.recv();
         (Some(next), nothing())
     })));
@@ -967,7 +967,7 @@ fn a_page_hears_that_its_work_was_refused() {
     let app = App::open_with(&["one"]);
     let page = probe(&app);
     app.view
-        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+        .send(Job::Reopen(alone(|| (None, Box::new(|_| {})))));
     app.wait();
     app.view.ask(
         &*page,
@@ -1019,7 +1019,7 @@ fn nothing_meant_for_a_clip_of_the_old_history_reaches_the_new_one() {
         before(&app);
         pause();
         let new = history_with("of the new one");
-        let reopen = Job::Reopen(Box::new(move || (Some(new), nothing())));
+        let reopen = Job::Reopen(alone(move || (Some(new), nothing())));
         app.view.send(Job::OrElse(Box::new(reopen), nothing()));
         assert_eq!((app.lines(), app.previewed()), (vec![], "".into()));
         app.hold(Key::Return);

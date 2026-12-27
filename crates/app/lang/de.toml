@@ -910,6 +910,9 @@ text = "Schützt die Verlaufsdatei mit einem Passwort, das beim Start abgefragt 
 [help.change-password]
 label = "Passwort ändern"
 text = "Legt ein neues Passwort fest. Wer das alte Passwort und eine frühere Kopie der Dateien von Hoardling hat, kann den Verlauf weiterhin öffnen."
+[help.lock-history]
+label = "Verlauf jetzt sperren"
+text = "Schließt den verschlüsselten Verlauf, bis Sie ihn wieder entsperren, und zeichnet bis dahin nichts auf. Kopieren und Einfügen in anderen Apps geht weiterhin."
 [help.hotkey]
 label = "Tastenkürzel für das Fenster"
 text = "Öffnet Hoardling aus jeder App."
@@ -1314,7 +1317,8 @@ cancelled = "Der Import wurde abgebrochen. Ihr Verlauf ist wie vorher."
 again = "Um die Listen von Dateien auf anderen Computern zu übernehmen, importieren Sie dieselbe Datei noch einmal und schalten Sie diese Auswahl ein."
 limits = "Ihre Grenzen gelten auch für diese Clips. Was darüber hinausgeht, wird bald danach gelöscht, und das können auch Clips sein, die Sie jetzt haben. Um alles zu behalten, brechen Sie ab und heben Sie zuerst die Grenzen in den Einstellungen an."
 drive-full = "Es ist alles übernommen, aber jetzt ist das Laufwerk voll. Schaffen Sie sofort Platz: Bis dahin lässt sich nichts speichern, was Sie kopieren, und der Verlauf öffnet sich beim nächsten Start vielleicht nicht."
-not-open = "Der Verlauf ließ sich nicht wieder öffnen: {why}. Beenden Sie Hoardling und starten Sie es neu."
+not-open = "Der Verlauf lässt sich nicht öffnen. Hoardling zeigt, warum, und was Sie tun können."
+key-lost = "Es wurde nichts getan, weil die Schlüsseldatei des Verlaufs fehlt, sich nicht lesen lässt oder zu einem anderen Verlauf gehört. Beenden Sie Hoardling nicht, und öffnen Sie „Verlauf verschlüsseln“ in den Einstellungen."
 
 [say.transfer.why]
 too-large = "zu groß: {count}"
@@ -1342,7 +1346,7 @@ too-new = "Diese Datei stammt von einer neueren Version von Hoardling. Aktualisi
 damaged = "Die Datei ist beschädigt, deshalb wurde nichts geändert. Verwenden Sie eine andere Kopie oder eine ältere Sicherung."
 altered = "Die Datei enthält etwas, das nicht von Hoardling stammt, deshalb wurde nichts geändert. Verwenden Sie eine andere Kopie oder eine ältere Sicherung."
 too-slow = "Die Prüfung der Datei hat zu lange gedauert, deshalb wurde nichts geändert. Verwenden Sie eine andere Kopie oder eine ältere Sicherung."
-encrypted = "Diese Datei scheint verschlüsselt zu sein und kann nicht gelesen werden. Exportieren Sie die Clips auf dem Computer, auf dem sie entstanden ist, und importieren Sie den Export."
+encrypted = "Diese Datei scheint verschlüsselt zu sein und kann nicht gelesen werden. Wenn sie ein Verlauf von Hoardling ist, legen Sie seine Schlüsseldatei daneben, die genauso heißt, mit „.key“ dahinter. Sonst exportieren Sie die Clips dort, wo sie entstanden ist, und importieren Sie den Export."
 ditto-encrypted = "Diese Datenbank von Ditto ist verschlüsselt. Schalten Sie die Verschlüsselung in Ditto aus und importieren Sie die Datenbank erneut."
 ditto-version = "Diese Datenbank stammt von einer Version von Ditto, die Hoardling nicht kennt. Aktualisieren Sie Ditto und Hoardling und versuchen Sie es erneut."
 unexpected = "Das hat nicht geklappt. Versuchen Sie es erneut oder wählen Sie eine andere Datei oder einen anderen Ordner."
@@ -1350,6 +1354,7 @@ own-history = "Diese Datei gehört zu dem Verlauf, der gerade offen ist. Wählen
 still-open = "Ein anderes Hoardling hat den Verlauf geöffnet. Schließen Sie es und versuchen Sie es erneut."
 not-closed = "Dies ist die Kopie eines Verlaufs, der in Benutzung war, und seine neuesten Clips liegen in einer zweiten Datei daneben. Übernehmen Sie seine Clips stattdessen mit „Hoardling-Datei importieren“."
 not-encrypted = "Diese Sicherung ist nicht verschlüsselt, Ihr Verlauf aber schon. Schalten Sie zum Wiederherstellen die Verschlüsselung aus."
+key-lost = "Die zugehörige Schlüsseldatei fehlt, lässt sich nicht lesen oder gehört zu einem anderen Verlauf. Sie heißt genauso, mit „.key“ dahinter, und muss im selben Ordner liegen."
 not-a-backup = "Diese Datei ist kein Verlauf von Hoardling und lässt sich nicht wiederherstellen. Wählen Sie eine Sicherung oder einen aufbewahrten Verlauf."
 deleted-text = "Was Sie gelöscht haben, ließ sich noch nicht aus dem Verlauf entfernen, deshalb wurde keine Sicherung erstellt. Versuchen Sie es in einigen Minuten erneut."
 
@@ -1889,7 +1894,7 @@ other = "{count} Dateien vom Bearbeiten in einem anderen Programm enthalten Änd
 [say.unlock]
 locked = "Der Verlauf ist gesperrt. Geben Sie sein Passwort ein, um ihn zu öffnen."
 gone = "Der Verlauf ist weg: Seine Datei fehlt, oder ihr Anfang ist beschädigt. Eine beschädigte Datei wurde im selben Ordner unter einem anderen Namen aufgehoben."
-gone-backup = "Wenn Sie eine Sicherung haben, kopieren Sie sie nach {file} und klicken Sie auf „Erneut versuchen“. Lässt sich diese Sicherung ohne Passwort lesen, ist der Verlauf danach nicht verschlüsselt."
+gone-backup = "Wenn Sie eine verschlüsselte Sicherung haben, wählen Sie sie aus und geben Sie ihr Passwort ein. Die Clips einer Sicherung, die sich ohne Passwort öffnen lässt, können Sie importieren, nachdem Sie einen neuen Verlauf begonnen haben."
 gone-new = "Ohne Sicherung beginnt mit dem Passwort des verlorenen Verlaufs ein neuer, leerer, der genauso verschlüsselt ist."
 all-gone = "Der Verlauf ist weg und seine Schlüsseldatei auch. Schließen Sie das Laufwerk an, falls es fehlt, oder legen Sie beide zurück, falls Sie sie verschoben haben, sodass der Verlauf wieder {file} ist. Klicken Sie dann auf „Erneut versuchen“."
 all-gone-new = "Wenn Sie eine Sicherung haben, wählen Sie sie aus. Ohne Sicherung können Sie einen neuen, leeren Verlauf beginnen. Er ist nicht verschlüsselt, und Sie können die Verschlüsselung danach für ihn einschalten."
@@ -1907,6 +1912,7 @@ back = "Zurück"
 done = "Fertig"
 login-refused = "Ihre Anmeldung konnte den Verlauf diesmal nicht öffnen."
 plain-copy = "Eine lesbare Kopie des Verlaufs ließ sich nicht löschen: {file}. Schließen Sie das Programm, das sie geöffnet hat. Hoardling versucht es beim nächsten Start noch einmal."
+damaged-left = "Ein beschädigter Verlauf, der beiseitegelegt wurde, ließ sich nicht löschen: {file}. Er lässt sich weiterhin ohne Passwort lesen. Schließen Sie das Programm, das ihn geöffnet hat, und löschen Sie ihn selbst."
 aside-copy = "Eine lesbare Kopie, die mit einem früheren Verlauf beiseitegelegt wurde, ist noch da: {file}. Wer ihren Ordner öffnen kann, kann sie lesen. Löschen Sie sie, sobald Sie sie nicht mehr brauchen."
 
 [say.unlock.shut]
@@ -1999,6 +2005,24 @@ other = "{count} beschädigte Verläufe, die beiseitegelegt wurden, werden beim 
 encrypting = "Der Verlauf wird verschlüsselt."
 decrypting = "Die Verschlüsselung des Verlaufs wird entfernt."
 later = "Das kann bei einem großen Verlauf eine Weile dauern. Lassen Sie Hoardling laufen, bis es fertig ist. Was Sie inzwischen kopieren, wird danach gespeichert."
+quits = "Hoardling wird beendet, sobald das fertig ist."
+
+[say.unlock.quit]
+question = "Nur dieses laufende Hoardling kann den Verlauf noch öffnen. Wenn es jetzt beendet wird, kann niemand den Verlauf je wieder öffnen, und die Clips sind endgültig verloren."
+stay = "Nicht beenden"
+stay-text = "Zeigt, was Sie dagegen tun können."
+quit = "Beenden und die Clips verlieren"
+quit-text = "Die Dateien bleiben, wo sie sind, aber nichts öffnet sie mehr."
+
+[say.unlock.key]
+start = "Neu beginnen"
+unlock = "Entsperren"
+again = "Erneut versuchen"
+switch = "Ein- oder ausschalten"
+encrypt = "Verschlüsseln"
+change = "Ändern"
+off = "Ausschalten"
+next = "Weiter"
 
 [say.unlock.message]
 encrypted = "Der Verlauf ist verschlüsselt. Hoardling fragt bei jedem Start nach dem Passwort."
@@ -2034,6 +2058,15 @@ damaged-last-password = "Ein Teil dieses Verlaufs ist beschädigt, deshalb läss
 damaged-last-key = "Ein Teil dieses Verlaufs ist beschädigt, deshalb lässt sich seine Verschlüsselung nicht ausschalten, und seine Schlüsseldatei ist verloren. Legen Sie die richtige Schlüsseldatei zurück oder exportieren Sie die Clips, bevor Sie Hoardling beenden."
 last-key = "Der Verlauf ist jetzt geschlossen und seine Schlüsseldatei verloren. Nur Hoardling hat noch den Schlüssel. Beenden Sie dieses hier nicht, sonst kann niemand den Verlauf je wieder öffnen."
 password-unsure = "Das Passwort konnte nicht gespeichert werden. Versuchen Sie beim nächsten Start das neue, und das alte, falls das neue den Verlauf nicht öffnet."
+
+[say.unlock.other]
+backup = "Diese Sicherung ist verschlüsselt. Geben Sie das Passwort ein, das der Verlauf hatte, als sie entstand."
+backup-after = "Danach öffnet dieses Passwort den Verlauf und nicht mehr Ihr jetziges."
+restore = "Wiederherstellen"
+import = "Dieser Verlauf ist verschlüsselt. Geben Sie sein Passwort ein, um seine Clips zu Ihren hinzuzufügen."
+go-on = "Weiter"
+old = "Der alte Verlauf ist mit einem anderen Passwort verschlüsselt. Geben Sie es ein, um seine Clips zu kopieren."
+copy = "Clips kopieren"
 
 [say.unlock.change]
 old = "Jetziges Passwort"
@@ -2131,6 +2164,7 @@ backup-damaged = "Die Datei Ihres Verlaufs ist beschädigt, deshalb kann gelösc
 back-up = "Sichern"
 encrypted = "verschlüsselt, diese Version kann sie nicht öffnen"
 restored-only = "Der Verlauf wurde wiederhergestellt."
+restored-password = "Ab jetzt öffnet ihn das Passwort dieser Sicherung."
 kept = "Der bisherige Verlauf liegt als {file} daneben."
 keep-yes = "Weniger behalten"
 keep-unknown = "Wenn nur {keep} Sicherungen bleiben, können ältere nach der nächsten Sicherung entfernt werden. Wie viele, ließ sich nicht feststellen."
@@ -2601,7 +2635,7 @@ failed = "Nicht alle Clips des alten Verlaufs konnten kopiert werden: {reason}."
 unreadable = "Aus {file} war nichts zu lesen. Die Datei bleibt im Datenordner."
 unreadable-copy = "Aus {file} war nichts zu lesen. Hoardling löscht diese Kopie später selbst."
 not-begun = "Es wurde kein neuer Verlauf begonnen: {reason}."
-closed = "Der beschädigte Verlauf heißt jetzt {file}, aber es konnte kein neuer geöffnet werden: {reason}. Beenden Sie Hoardling und starten Sie es neu."
+closed = "Der beschädigte Verlauf heißt jetzt {file}, aber es konnte kein neuer geöffnet werden."
 ask-empty = "Dieser Verlauf ist leer. Möchten Sie die Clips des alten zurückhaben?"
 leave = "Weglassen"
 leave-text = "Die alte Datei bleibt im Datenordner, und Hoardling bietet sie nicht mehr an."

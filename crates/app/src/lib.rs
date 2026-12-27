@@ -22,6 +22,7 @@ pub mod history_view;
 pub mod hotkeys;
 pub mod images;
 pub mod instance;
+pub mod keeper;
 pub mod keymap;
 pub mod keys;
 pub mod lang;

@@ -269,6 +269,17 @@ pub enum State {
     /// How many could not be deleted.
     BackupsKept(u64),
     Failed(Failed, Left),
+    /// Asks for the password of another file.
+    Other(Other),
+}
+
+/// The file that has a password of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Other {
+    Backup,
+    Import,
+    /// A history that was set aside, whose clips the person wants back.
+    Old,
 }
 
 impl State {
@@ -332,6 +343,20 @@ impl WasEncrypted {
         }
     }
 
+    /// "Go on without encryption". `Store::open` opens it then.
+    pub fn go_on(&mut self, history: &Path) -> Result<(), LockError> {
+        lock::stay_readable(history)?;
+        self.0 = false;
+        Ok(())
+    }
+
+    /// "Use the readable copy". `Store::open` opens it then, and `Shut::after_copy` knows the errors.
+    pub fn use_copy(&mut self, history: &Path) -> Result<(), LockError> {
+        lock::use_readable_copy(history)?;
+        self.0 = false;
+        Ok(())
+    }
+
     /// `Store::set_aside`, for a new history that anyone can read. Returns the name of the old one.
     pub fn set_aside(&mut self, history: &Path) -> Result<PathBuf, Error> {
         let kept = Store::set_aside(history)?;
@@ -390,10 +415,19 @@ pub fn may_open(shown: State, found: State, by: OpenedBy) -> bool {
 /// After `Store::open` and its kin.
 pub fn after_opening(error: Error) -> State {
     State::Shut(match error {
+        // The file has changed since `look` saw it.
+        Error::NotEncrypted { .. } => return State::Readable,
+        Error::NeedsPassword { found, .. } => {
+            return match found {
+                Found::KeyOnly => State::Gone,
+                _ => State::Locked,
+            };
+        }
         Error::NewerSchema { .. } => Shut::Newer,
         Error::Db(e) => Shut::after(&e.into()).unwrap_or(Shut::Unreadable),
         Error::Io(e) | Error::NotCopied(e) => Shut::after(&e.into()).unwrap_or(Shut::Unreadable),
-        Error::Lock(e) => Shut::after(&e).unwrap_or(Shut::Unreadable),
+        // The password was right, so this is damage to the line that recognises the key.
+        Error::Lock(e) => Shut::after(&e).unwrap_or(Shut::KeyDamaged),
         Error::NotPlain => Shut::Damaged,
         Error::Query(_)
         | Error::Missing
@@ -404,10 +438,8 @@ pub fn after_opening(error: Error) -> State {
         | Error::NoSuchBuffer(_)
         | Error::EmptyText
         | Error::NotSetAside
-        | Error::NeedsPassword { .. }
         | Error::OtherNeedsPassword
         | Error::NotOurs
-        | Error::NotEncrypted { .. }
         | Error::BackupNotEncrypted
         | Error::StillOpen
         | Error::NotClosed
@@ -685,7 +717,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         State::KeyLost => Page::KeyLost,
         State::On => Page::On,
         State::Change => Page::Change,
-        State::Off => Page::Off,
+        State::Off | State::Other(_) => Page::Off,
         State::Encrypting | State::Decrypting => Page::Running,
         State::AsideFailed { .. }
         | State::Encrypted
@@ -704,7 +736,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         ],
         State::Gone => vec![
             say("gone"),
-            named("gone-backup", facts.history),
+            say("gone-backup"),
             say("gone-new"),
             say("not-recording"),
         ],
@@ -815,6 +847,9 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         State::PasswordUnsure => vec![say("fail.password-unsure")],
         State::BackupsDeleted => vec![say("message.backups-deleted")],
         State::BackupsKept(kept) => vec![count("message.backups-kept", kept)],
+        State::Other(Other::Backup) => vec![say("other.backup"), say("other.backup-after")],
+        State::Other(Other::Import) => vec![say("other.import")],
+        State::Other(Other::Old) => vec![say("other.old")],
         State::Failed(why, left) => {
             let why = match why {
                 // Whatever went wrong, and nobody knows about the key file.
@@ -923,7 +958,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         folder: words_if(matches!(state, State::Shut(_) | State::Gone), "shut.folder"),
         use_copy: words_if(offers_copy, "shut.use-copy"),
         copy_is_best: offers_copy && !may_open,
-        backup: words_if(state == State::AllGone, "shut.backup"),
+        backup: words_if(matches!(state, State::Gone | State::AllGone), "shut.backup"),
         aside: words_if(
             matches!(state, State::Shut(why) if why.offers_new()),
             "shut.aside",
@@ -974,14 +1009,18 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         change: words("change.start", ""),
         off: words("home.off", "home.off-about"),
 
-        old_needed: !facts.password_damaged
-            && match opened_by {
-                OpenedBy::Password => true,
-                // Setting a new password needs none, and that is enough to turn the encryption off.
-                OpenedBy::Login => page != Page::Change,
-                OpenedBy::Reader => false,
-            },
-        old: words("change.old", ""),
+        old_needed: matches!(state, State::Other(_))
+            || !facts.password_damaged
+                && match opened_by {
+                    OpenedBy::Password => true,
+                    // Setting a new password needs none, and that is enough to turn the encryption off.
+                    OpenedBy::Login => page != Page::Change,
+                    OpenedBy::Reader => false,
+                },
+        old: match state {
+            State::Other(_) => words("password", ""),
+            _ => words("change.old", ""),
+        },
         new: words(
             if page == Page::Change {
                 "change.new"
@@ -993,7 +1032,12 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         repeat: words("on.repeat", ""),
         encrypt: words("on.start", ""),
         change_yes: words("change.start", ""),
-        off_yes: words("off.start", ""),
+        off_yes: match state {
+            State::Other(Other::Backup) => words("other.restore", ""),
+            State::Other(Other::Import) => words("other.go-on", ""),
+            State::Other(Other::Old) => words("other.copy", ""),
+            _ => words("off.start", ""),
+        },
 
         checking: say("checking"),
         empty: say("empty"),
@@ -1025,7 +1069,10 @@ mod tests {
         ..LAST_KEY
     };
 
-    const EVERY: [State; 40] = [
+    const EVERY: [State; 43] = [
+        State::Other(Other::Backup),
+        State::Other(Other::Import),
+        State::Other(Other::Old),
         State::Locked,
         State::Gone,
         State::AllGone,

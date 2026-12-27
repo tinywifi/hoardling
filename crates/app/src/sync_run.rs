@@ -1746,7 +1746,7 @@ mod tests {
     use super::*;
     use crate::cli::Command;
     use crate::commands::{self, Here};
-    use crate::desk::{self, App as Hoardling, HOTKEY, PATIENCE};
+    use crate::desk::{self, App as Hoardling, HOTKEY, PATIENCE, alone};
     use crate::palette::Applies;
     use crate::peers::Kinds;
     use crate::scripts::Scripts;
@@ -1999,7 +1999,7 @@ mod tests {
 
     /// Puts another history with these clips in the place of this one.
     fn change_history(app: &Hoardling, texts: &'static [&'static str]) {
-        app.view.send(Job::Reopen(Box::new(move || {
+        app.view.send(Job::Reopen(alone(move || {
             let mut store = Store::in_memory().unwrap();
             for text in texts {
                 store.add(&desk::capture(text)).unwrap();
@@ -2599,7 +2599,7 @@ mod tests {
     fn a_clip_is_refused_while_no_history_is_open() {
         let app = on_with(&["one"]);
         let other = Other::of(&app, "Laptop", false);
-        app.view.send(Job::Reopen(Box::new(|| {
+        app.view.send(Job::Reopen(alone(|| {
             let nothing: Call = Box::new(|_| {});
             (None, nothing)
         })));
@@ -3466,7 +3466,7 @@ mod tests {
         let silent = Silent::new();
         add(&app, "Laptop", [7; 32], silent.port(), true);
         copy(&app, "two");
-        app.view.send(Job::Reopen(Box::new(|| {
+        app.view.send(Job::Reopen(alone(|| {
             let mut other = Store::in_memory().unwrap();
             for text in ["not this", "nor this"] {
                 other.add(&desk::capture(text)).unwrap();

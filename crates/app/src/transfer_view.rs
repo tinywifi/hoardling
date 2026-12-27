@@ -122,6 +122,8 @@ pub enum Failure {
     /// `OperationInterrupted` from `holds_only_ours`.
     TooSlow,
     Encrypted,
+    /// The key file of the history, or of the backup, is missing or opens nothing.
+    KeyLost,
     DittoEncrypted,
     DittoUnknownVersion,
     /// The file is the history that is open here, or belongs to it.
@@ -179,7 +181,7 @@ impl Failure {
         use rusqlite::ErrorCode::*;
         match error {
             Error::Io(e) | Error::Lock(LockError::Io(e)) => Failure::from_io(e),
-            Error::Db(e) => match e.sqlite_error_code() {
+            Error::Db(e) | Error::Lock(LockError::Db(e)) => match e.sqlite_error_code() {
                 Some(DiskFull) => Failure::Full,
                 Some(DatabaseBusy | DatabaseLocked) => Failure::Locked,
                 Some(CannotOpen | ReadOnly | PermissionDenied) => Failure::NotAllowed,
@@ -193,10 +195,15 @@ impl Failure {
             Error::StillOpen | Error::Lock(LockError::InUse | LockError::Busy) => {
                 Failure::StillOpen
             }
-            // shortcut: this version opens no encrypted history. Ask for its password once it can.
-            Error::OtherNeedsPassword | Error::NeedsPassword { .. } | Error::Lock(_) => {
-                Failure::Encrypted
-            }
+            Error::OtherNeedsPassword | Error::NeedsPassword { .. } => Failure::Encrypted,
+            Error::Lock(LockError::DriveFull) => Failure::Full,
+            Error::Lock(LockError::Damaged) => Failure::Damaged,
+            Error::Lock(
+                LockError::KeyFileMissing
+                | LockError::KeyFileDamaged
+                | LockError::KeyDoesNotFit
+                | LockError::WrongKey,
+            ) => Failure::KeyLost,
             Error::BackupNotEncrypted => Failure::NotEncrypted,
             Error::NotClosed => Failure::NotClosed,
             Error::HoldsDeletedText => Failure::DeletedText,
@@ -217,6 +224,7 @@ impl Failure {
             Failure::Altered => "altered",
             Failure::TooSlow => "too-slow",
             Failure::Encrypted => "encrypted",
+            Failure::KeyLost => "key-lost",
             Failure::DittoEncrypted => "ditto-encrypted",
             Failure::DittoUnknownVersion => "ditto-version",
             Failure::OwnHistory => "own-history",

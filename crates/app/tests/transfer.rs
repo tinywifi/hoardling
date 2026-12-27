@@ -25,7 +25,7 @@ fn app_on(texts: &[&str], settings: Settings) -> App {
     let app = App::with(Store::in_memory().unwrap(), settings);
     let path = app.dir.path().join(HISTORY);
     let clips: Vec<_> = texts.iter().map(|text| capture(text)).collect();
-    app.view.send(Job::Reopen(Box::new(move || {
+    app.view.send(Job::Reopen(alone(move || {
         let mut store = Store::open(&path).unwrap().store;
         for clip in &clips {
             store.add(clip).unwrap();
@@ -160,7 +160,7 @@ fn a_damaged_history_from_before_does_not_stop_an_import() {
     let app = app_on(&["mine"], Settings::default());
     let path = app.dir.path().join(HISTORY);
     let (tell, told) = mpsc::channel();
-    app.view.send(Job::Reopen(Box::new(move || {
+    app.view.send(Job::Reopen(alone(move || {
         let old = format!("{HISTORY}.damaged-1700000000000");
         fs::write(path.with_file_name(&old), "damaged").unwrap();
         let db = Connection::open(&path).unwrap();
@@ -450,7 +450,7 @@ fn a_restore_brings_back_a_history_that_was_closed_for_good() {
     with(&app, |data| data.invoke_back());
     // As after work on the history that could not open it again.
     app.view
-        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+        .send(Job::Reopen(alone(|| (None, Box::new(|_| {})))));
     app.wait();
     app.copy("lost");
     app.until("the end of the recording", |app| app.view.is_paused());
@@ -745,11 +745,15 @@ fn a_backup_holds_nothing_that_was_deleted() {
     store.delete(&[first]).unwrap();
     let to = tempfile::tempdir().unwrap();
     let file = to.path().join("backup.db");
-    let stopped = work::back_up(&mut store, &file, &mut |_, _| false);
+    let stopped = work::back_up(&mut store, &dir.path().join(HISTORY), &file, &mut |_, _| {
+        false
+    });
     assert_eq!(stopped, Err(Stopped::Cancelled));
     assert_eq!(names(&to), [""; 0]);
     assert_eq!(
-        work::back_up(&mut store, &file, &mut |_, _| true),
+        work::back_up(&mut store, &dir.path().join(HISTORY), &file, &mut |_, _| {
+            true
+        }),
         Ok(false)
     );
     let bytes = fs::read(&file).unwrap();
@@ -766,10 +770,10 @@ fn a_failed_restore_leaves_the_history_in_its_place() {
     fs::write(&backup, "SQLite format 3\0 and then nothing").unwrap();
     // One that an earlier restore has kept is not the history that was there.
     fs::write(dir.path().join(format!("{HISTORY}.kept-1")), "older").unwrap();
-    let done = work::restore(&backup, &path);
+    let done = work::restore(&backup, None, &path);
     assert!(done.failed.is_some() && done.kept.is_none());
     assert_eq!(Store::open(&path).unwrap().store.clips().unwrap(), 3);
     let missing = io::Error::from(ErrorKind::NotFound);
-    let done = work::restore(&dir.path().join("none"), &path);
+    let done = work::restore(&dir.path().join("none"), None, &path);
     assert_eq!(done.failed, Some(Failure::from_io(&missing)));
 }

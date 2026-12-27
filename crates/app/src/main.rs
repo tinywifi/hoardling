@@ -6,6 +6,7 @@ use hoardling::cli_output;
 use hoardling::data_folder::{HISTORY, told};
 use hoardling::health::OpenFolder;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
+use hoardling::keeper;
 use hoardling::lock_run;
 use hoardling::lock_work::Went;
 use hoardling::log;
@@ -112,7 +113,7 @@ fn run(
         let until = Instant::now() + patience;
         let opening = thread::Builder::new().name("opening".into());
         let opening = opening.spawn(move || {
-            let opened = open_history(&folder.join(HISTORY), until);
+            let opened = open_history(&folder.join(HISTORY), until, Arc::new(keeper::System));
             let _ = slint::invoke_from_event_loop(move || {
                 let started = start(&folder, hidden, opened, open_folder, began, rights);
                 // It may exist only this once.

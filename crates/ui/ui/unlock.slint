@@ -766,6 +766,12 @@ component Locked inherits Page {
             chosen => { Unlock.open-folder(); }
         }
 
+        if !Unlock.backup-help.label.is-empty: Button {
+            help: Unlock.backup-help;
+            locked: Unlock.checking;
+            chosen => { Unlock.choose-backup(); }
+        }
+
         if !Unlock.again-help.label.is-empty: Button {
             help: Unlock.again-help;
             locked: Unlock.checking;

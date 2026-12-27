@@ -3,36 +3,45 @@
 use super::status::recovery;
 use super::{Head, News, Page};
 use crate::backup_plan::Trouble;
-use crate::backups::count_removed;
-use crate::data_folder::HISTORY;
+use crate::backups::{count_removed, own_key};
 use crate::help::{self, Cost};
 use crate::keymap::readable;
 use crate::lang::Lang;
+use crate::lock_run;
+use crate::lock_work::{LockWork, Went};
+use crate::log;
 use crate::notice_queue::Cause;
 use crate::settings::{Every, KindLimits, ScheduledBackup, Settings};
 use crate::transfer_view::{
     BackupFile, BackupRow, Failure, Form, Import, What, age, export_choices, export_done,
     export_name, export_notes, restore_list, restore_question,
 };
-use crate::transfer_work::{self as work, Export, Exported, Found, GoesOn, Stopped, open_again};
+use crate::transfer_work::{self as work, Export, Exported, Found, GoesOn, Stopped};
+use crate::unlock_view::{OpenedBy, Other};
+use crate::vault::Vault;
 use crate::view::{Call, View, sentence};
 use crate::worker::{Job, max_clip_bytes, now_ms};
 use crate::{BackupLine, Help, KeyHint, MainWindow, Screen, TransferAction, TransferPage};
 use hoardling_core::ditto::usual_places;
+use hoardling_core::lock::{self, DbKey};
 use hoardling_core::transform::timestamp;
-use hoardling_core::{ClipId, Opened, Outcome, Store};
+use hoardling_core::{ClipId, Outcome, Rescue, Store};
 use hoardling_sys::{Chosen, utc_offset_minutes};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 
 /// How often a running work says how far it is.
 const BETWEEN: Duration = Duration::from_millis(50);
+/// How long another program may keep the history from being opened again.
+const KEEP_TRYING: Duration = Duration::from_secs(60);
 /// In the order of the choice.
 const FORMS: [Form; 3] = [Form::Hoard, Form::Text, Form::Csv];
 const EVERY: [(Every, &str); 3] = [
@@ -51,6 +60,8 @@ pub struct Transfer {
     first: Cell<Option<TransferAction>>,
     /// The person has a dialog of the system in front of them.
     choosing: Cell<bool>,
+    /// Another page asks for the password of a file, and this one goes on after it.
+    asks: Cell<bool>,
     /// Tells the running work to stop.
     stop: RefCell<Arc<AtomicBool>>,
 }
@@ -74,6 +85,8 @@ enum Step {
     Restore(Option<Backups>),
     Confirm {
         file: PathBuf,
+        /// It needs its password first.
+        encrypted: bool,
         lines: Vec<String>,
         restoring: bool,
     },
@@ -290,9 +303,45 @@ impl Transfer {
             }
             let look = move || work::look(&path, ditto);
             page.aside(view, look, move |page, view, found| match found {
+                Ok(Found::Encrypted(path, _)) => {
+                    page.ask_password(
+                        view,
+                        Other::Import,
+                        path,
+                        move |page, view, path, password| {
+                            let found = Found::Encrypted(path, Some(password));
+                            page.ask_to_import(view, found, present);
+                        },
+                    );
+                }
                 Ok(found) => page.ask_to_import(view, found, present),
                 Err(failure) => page.failed(view, failure),
             });
+        });
+    }
+
+    /// Asks for the password of this file on a page of its own.
+    fn ask_password(
+        &self,
+        view: &Rc<View>,
+        what: Other,
+        path: PathBuf,
+        then: impl FnOnce(&Rc<Transfer>, &Rc<View>, PathBuf, Zeroizing<String>) + 'static,
+    ) {
+        self.enter(view, Step::Home);
+        let Some(serial) = view.serial(self) else {
+            return;
+        };
+        self.asks.set(true);
+        let file = path.clone();
+        lock_run::ask_other(view, what, path, move |view, password| {
+            let Some(page) = view.still_open::<Transfer>(serial) else {
+                return;
+            };
+            match password {
+                Ok(password) => then(&page, view, file, password),
+                Err(failure) => page.failed(view, failure),
+            }
         });
     }
 
@@ -407,9 +456,10 @@ impl Transfer {
         // Not like one of the regular ones, which are counted and removed.
         let name = format!("hoardling-{}.db", today());
         self.choose(view, Some(&name), |page, view, to| {
+            let history = view.history();
             page.work(view, Doing::BackUp, move |store, goes_on, lang| {
                 let mut lines = Vec::new();
-                match work::back_up(store, &to, goes_on) {
+                match work::back_up(store, &history, &to, goes_on) {
                     Ok(is_damaged) => {
                         lines.push(lang.say("transfer.screen.backed-up", &[]));
                         if is_damaged {
@@ -428,22 +478,28 @@ impl Transfer {
     fn list(&self, view: &Rc<View>) {
         self.enter(view, Step::Restore(None));
         let folder = view.settings().scheduled_backup.folder;
-        let look = move || {
-            if folder.is_empty() {
-                return Ok(Vec::new());
-            }
-            work::backups_in(Path::new(&folder)).map_err(|e| Failure::from_io(&e))
-        };
-        self.aside(view, look, |page, view, files| {
-            let (files, failure) = match files {
-                Ok(files) => (files, None),
-                Err(failure) => (Vec::new(), Some(failure)),
+        let history = view.history();
+        let key = move |store: &Store| own_key(Some(store), &history);
+        self.ask_for_restore(view, key, move |page, view, key| {
+            let look = move || {
+                if folder.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let key = key.flatten();
+                let files = work::backups_in(Path::new(&folder), key.as_ref());
+                files.map_err(|e| Failure::from_io(&e))
             };
-            let mut found = Backups::of(&view.lang(), files, SystemTime::now());
-            if let Some(failure) = failure {
-                found.why = failure.sentence(&view.lang());
-            }
-            page.enter(view, Step::Restore(Some(found)));
+            page.aside(view, look, |page, view, files| {
+                let (files, failure) = match files {
+                    Ok(files) => (files, None),
+                    Err(failure) => (Vec::new(), Some(failure)),
+                };
+                let mut found = Backups::of(&view.lang(), files, SystemTime::now());
+                if let Some(failure) = failure {
+                    found.why = failure.sentence(&view.lang());
+                }
+                page.enter(view, Step::Restore(Some(found)));
+            });
         });
     }
 
@@ -495,6 +551,7 @@ impl Transfer {
             lines.extend(about_limits(&lang, &view.settings(), file.clips));
             let step = Step::Confirm {
                 file: file.path,
+                encrypted: file.encrypted,
                 lines,
                 restoring: false,
             };
@@ -504,22 +561,45 @@ impl Transfer {
 
     /// Only the one that the question was about.
     fn restore(&self, view: &Rc<View>, id: &str) {
-        let backup = match &mut *self.step.borrow_mut() {
+        let (backup, encrypted) = match &mut *self.step.borrow_mut() {
             Step::Confirm {
-                file, restoring, ..
+                file,
+                encrypted,
+                restoring,
+                ..
             } if !*restoring && file.to_string_lossy() == id => {
-                *restoring = true;
-                file.clone()
+                *restoring = !*encrypted;
+                (file.clone(), *encrypted)
             }
             _ => return,
         };
+        if encrypted {
+            return self.ask_password(view, Other::Backup, backup, |page, view, file, password| {
+                let step = Step::Confirm {
+                    file: file.clone(),
+                    encrypted: true,
+                    lines: Vec::new(),
+                    restoring: true,
+                };
+                page.enter(view, step);
+                page.put_back(view, file, Some(password));
+            });
+        }
         if let Some(window) = shown(view) {
             self.draw(view, &window);
             view.keys_changed();
         }
-        let (lang, most) = (view.lang(), max_clip_bytes(&view.settings()));
-        self.reopen(view, move |history, _| {
-            let done = work::restore(&backup, history);
+        self.put_back(view, backup, None);
+    }
+
+    /// `password` is that of the backup, if it is encrypted.
+    fn put_back(&self, view: &Rc<View>, backup: PathBuf, password: Option<Zeroizing<String>>) {
+        let lang = view.lang();
+        let waits = view.held.borrow().old_history.clone();
+        self.reopen(view, move |lock, vault, mut key, _| {
+            let password = password.as_ref().map(|password| password.as_str());
+            let done = work::restore(&backup, password, &lock.history);
+            let is_done = done.failed.is_none();
             let mut lines = Vec::new();
             let kept = done.kept.map(|kept| {
                 let name = kept.file_name().unwrap_or_default();
@@ -536,18 +616,24 @@ impl Transfer {
                     lines.extend(kept.map(still));
                 }
             }
-            match open_again(history) {
-                Ok(mut opened) => {
-                    opened.store.set_max_clip_bytes(most);
-                    let old = set_aside_now(&opened);
-                    lines.extend(old.map(|old| recovery::why_new(&lang, &old)));
-                    (Some(opened), lines)
-                }
-                Err(e) => {
-                    lines.push(not_open(&lang, &e));
-                    (None, lines)
-                }
+            let mut old_key = None;
+            if let Some(password) = password.filter(|_| is_done) {
+                lines.push(lang.say("transfer.screen.restored-password", &[]));
+                old_key = mem::replace(&mut key, lock::unlock(&lock.history, password).ok());
             }
+            let mut went = lock.reopen_restored(vault, key, KEEP_TRYING);
+            if is_done && password.is_some() {
+                went.opened_by = Some(OpenedBy::Password);
+            }
+            if let (Some(store), Some(old)) = (&vault.store, waits.filter(|_| is_done)) {
+                go_on_waiting(store, &old, old_key.as_ref());
+            }
+            match set_aside_now(&went) {
+                Some(old) => lines.push(recovery::why_new(&lang, &old)),
+                None if !went.is_open => lines.push(lang.say("transfer.not-open", &[])),
+                None => {}
+            }
+            (went, lines)
         });
     }
 
@@ -562,18 +648,18 @@ impl Transfer {
     ) {
         self.enter(view, Running::step(doing));
         let (lang, most) = (view.lang(), max_clip_bytes(&view.settings()));
-        self.reopen(view, move |history, goes_on| {
-            let mut opened = match open_again(history) {
-                Ok(opened) => opened,
-                Err(e) => return (None, vec![not_open(&lang, &e)]),
+        self.reopen(view, move |lock, vault, key, goes_on| {
+            let went = lock.reopen(vault, key, KEEP_TRYING);
+            let Some(store) = &mut vault.store else {
+                return (went, vec![lang.say("transfer.not-open", &[])]);
             };
-            opened.store.set_max_clip_bytes(most);
-            let lines = match set_aside_now(&opened) {
+            store.set_max_clip_bytes(most);
+            let lines = match set_aside_now(&went) {
                 // The person did not mean an empty one.
                 Some(old) => vec![recovery::why_new(&lang, &old)],
-                None => work(&mut opened.store, goes_on, &lang),
+                None => work(store, goes_on, &lang),
             };
-            (Some(opened), lines)
+            (went, lines)
         });
     }
 
@@ -581,15 +667,17 @@ impl Transfer {
     fn reopen(
         &self,
         view: &Rc<View>,
-        work: impl FnOnce(&Path, &mut GoesOn<'_>) -> (Option<Opened>, Vec<String>) + Send + 'static,
+        work: impl FnOnce(&LockWork, &mut Vault, Option<DbKey>, &mut GoesOn<'_>) -> (Went, Vec<String>)
+        + Send
+        + 'static,
     ) {
         let Some(serial) = view.serial(self) else {
             return;
         };
         let stop = Arc::new(AtomicBool::new(false));
         self.stop.replace(stop.clone());
-        let (post, history) = (view.post.clone(), view.dir.join(HISTORY));
-        let job = Job::Reopen(Box::new(move || {
+        let (post, lock, lang) = (view.post.clone(), lock_run::work_of(view), view.lang());
+        let job = Job::Reopen(Box::new(move |mut vault| {
             let mut told: Option<Instant> = None;
             let mut goes_on = move |done, all| {
                 if told.is_none_or(|told| told.elapsed() >= BETWEEN) {
@@ -603,21 +691,23 @@ impl Transfer {
                 !stop.load(Ordering::SeqCst)
             };
             let began = SystemTime::now();
-            let (opened, lines) = work(&history, &mut goes_on);
-            let is_open = opened.is_some();
-            let old = opened.as_ref().and_then(set_aside_now);
+            let (mut went, lines) = match lock.close(&mut vault) {
+                Ok(key) => work(&lock, &mut vault, key, &mut goes_on),
+                Err(_) => {
+                    let went = vault.store.as_ref().map(|store| lock.home(store));
+                    let why = lang.say("transfer.key-lost", &[]);
+                    (went.unwrap_or_default(), vec![why])
+                }
+            };
+            if let Some(beside) = went.beside.as_mut().filter(|beside| !beside.created) {
+                // One that waits for longer has been told of.
+                beside.recovered_from = None;
+            }
             let then: Call = Box::new(move |view| {
-                if let Some(old) = old {
-                    recovery::at_start(view, old, began);
-                }
-                if is_open {
-                    view.on_history_back();
-                } else {
-                    view.on_history_gone();
-                }
+                lock_run::came(view, went, began);
                 ended(view, serial, Some(lines));
             });
-            (opened.map(|opened| opened.store), then)
+            (vault, then)
         }));
         let refused: Call = Box::new(move |view| ended(view, serial, None));
         let job = Job::OrElse(Box::new(job), refused);
@@ -805,6 +895,7 @@ impl Transfer {
                 file,
                 lines,
                 restoring,
+                ..
             } => {
                 data.set_lines(strings(lines.iter().cloned()));
                 data.set_asked(file.to_string_lossy().as_ref().into());
@@ -938,6 +1029,7 @@ impl Page for Transfer {
             "scheduled-backup" => Some(TransferAction::Regular),
             _ => None,
         });
+        self.asks.set(false);
         self.connect(view, window);
         fill_texts(&view.lang(), window);
         if at == "offer" && !self.is_at_work() {
@@ -998,7 +1090,7 @@ impl Page for Transfer {
     }
 
     fn stays(&self) -> bool {
-        self.is_at_work()
+        self.is_at_work() || self.asks.get()
     }
 
     /// The copies that were made during the work are saved only after it.
@@ -1161,8 +1253,23 @@ impl Backups {
 
 /// What the history was until just now, if it is a new one. An old one that waits for longer says nothing
 /// about this one.
-fn set_aside_now(opened: &Opened) -> Option<PathBuf> {
-    opened.recovered_from.clone().filter(|_| opened.created)
+fn set_aside_now(went: &Went) -> Option<PathBuf> {
+    let beside = went.beside.as_ref()?;
+    beside.recovered_from.clone().filter(|_| beside.created)
+}
+
+/// With another key, the restored history cannot tell that it waits for the clips of an older one.
+fn go_on_waiting(store: &Store, old: &Path, key: Option<&DbKey>) {
+    if !matches!(store.recovered_from(), Ok(None)) || !old.exists() {
+        return;
+    }
+    let noted = match key {
+        Some(key) => Rescue::open_with(old, key, store).or_else(|_| Rescue::open(old, store)),
+        None => Rescue::open(old, store),
+    };
+    if let Err(e) = noted {
+        log::note("history", &format!("an old one is not named any more: {e}"));
+    }
 }
 
 /// The regular backup has come to something new.
@@ -1211,13 +1318,6 @@ fn not_chosen(view: &View, why: &hoardling_sys::Error) {
     let why = lang.english(&why);
     let said = lang.say("transfer.screen.not-chosen", &[("why", &why)]);
     view.tell(Cause::NotDone, &said);
-}
-
-fn not_open(lang: &Lang, why: &hoardling_core::Error) -> String {
-    lang.say(
-        "transfer.not-open",
-        &[("why", &lang.english(&why.to_string()))],
-    )
 }
 
 fn stopped(lang: &Lang, why: Stopped, cancelled: &str) -> String {

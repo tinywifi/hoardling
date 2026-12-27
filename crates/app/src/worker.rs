@@ -52,11 +52,6 @@ const TOO_MUCH: &str = "another program locks the history, and too much is waiti
 /// For the log, since nobody can be told any more.
 pub const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
 
-/// Nobody but the worker has the history open while this runs. It gives the history to go on with,
-/// or none when that one has to stay closed. A panic in it ends the released Hoardling at once, and so
-/// can the computer: at every moment it has to leave a history that opens at the next start.
-pub type Reopening = Box<dyn FnOnce() -> (Option<Store>, Call) + Send>;
-
 /// The work of `Job::Group`. It also says whether it has changed the history.
 pub type GroupWork = Box<dyn FnOnce(&mut Store, &mut Option<GroupId>) -> (Call, bool) + Send>;
 
@@ -145,8 +140,9 @@ pub enum Job {
     /// history is not open, the reason is told and then this is called on the UI thread.
     OrElse(Box<Job>, Call),
     /// Closes the history, does the work on a thread of its own and goes on with the history that
-    /// comes out of it. Copies wait for that one.
-    Reopen(Reopening),
+    /// comes out of it. Copies wait for that one. A panic in the work ends the released Hoardling at once,
+    /// and so can the computer: at every moment it has to leave a history that opens at the next start.
+    Reopen(VaultWork),
     /// The job in it, once no copy waits to be saved or removed and the last new one is too old to be
     /// marked as private. For work that writes the clips into another file, where nobody would find such
     /// a copy again. Other jobs go first meanwhile. After a minute it is refused, a `Read` with `None`.
@@ -687,7 +683,7 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    fn begin_work(&mut self, work: Reopening) -> Result<(), String> {
+    fn begin_work(&mut self, work: VaultWork) -> Result<(), String> {
         if self.at_work.is_some() || self.vault.shut.is_some() {
             return Err(not_done());
         }
@@ -703,12 +699,7 @@ impl<F: Fn(Reply)> Worker<F> {
             // This can last until the next start, and no backup at all would be worse.
             (self.reply)(problem);
         }
-        let work = |vault: Vault| {
-            drop(vault.store);
-            let (store, call) = work();
-            (Vault { store, ..vault }, call)
-        };
-        self.hand_over(Box::new(work), false)
+        self.hand_over(work, false)
     }
 
     fn begin_vault_work(&mut self, work: VaultWork) -> Result<(), String> {
@@ -1867,7 +1858,7 @@ fn hash_of(formats: &mut Vec<Format>) -> [u8; 32] {
     hash
 }
 
-fn not_done() -> String {
+pub(crate) fn not_done() -> String {
     format!("This was not done, because {NOT_OPEN}")
 }
 
@@ -1927,6 +1918,7 @@ pub(crate) fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desk::alone;
     use crate::lang::Lang;
     use crate::script_thread::tests::with_scripts;
     use crate::settings::PatternRule;
@@ -2614,7 +2606,7 @@ mod tests {
         jobs.send(copy("one")).unwrap();
         let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(matches!(next(), Reply::Saved));
-        let work = Job::Reopen(Box::new(|| panic!("the copy is too new")));
+        let work = Job::Reopen(alone(|| panic!("the copy is too new")));
         let work = Job::OrElse(Box::new(work), Box::new(|_| {}));
         jobs.send(Job::Settled(Box::new(work))).unwrap();
         assert!(matches!(next(), Reply::Problem(_, why) if why == LOCKED));
@@ -2951,7 +2943,7 @@ mod tests {
             other.execute_batch("BEGIN IMMEDIATE").unwrap();
             other
         });
-        jobs.send(Job::Reopen(Box::new(move || {
+        jobs.send(Job::Reopen(alone(move || {
             drop(other);
             (Some(Store::open(&path).unwrap().store), Box::new(|_| {}))
         })))
@@ -2980,13 +2972,13 @@ mod tests {
             other
         });
         done();
-        jobs.send(Job::Reopen(Box::new(move || {
+        jobs.send(Job::Reopen(alone(move || {
             drop(other);
             (None, Box::new(|_| {}))
         })))
         .unwrap();
         done();
-        jobs.send(Job::Reopen(Box::new(move || {
+        jobs.send(Job::Reopen(alone(move || {
             (Some(Store::open(&path).unwrap().store), Box::new(|_| {}))
         })))
         .unwrap();
@@ -3003,7 +2995,7 @@ mod tests {
         let (reply, next) = receiving();
         let jobs = spawn(store, &Settings::default(), reply).unwrap();
         let to = path.clone();
-        jobs.send(Job::Reopen(Box::new(move || {
+        jobs.send(Job::Reopen(alone(move || {
             let mut store = Store::open(&to).unwrap().store;
             store.clear_history().unwrap();
             (Some(store), Box::new(|_| {}))
@@ -3092,7 +3084,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let jobs = spawn(store, &Settings::default(), reply).unwrap();
         let (go_on, may_go_on) = mpsc::channel::<()>();
-        jobs.send(Job::Reopen(Box::new(move || {
+        jobs.send(Job::Reopen(alone(move || {
             let _ = may_go_on.recv();
             (Store::in_memory().ok(), Box::new(|_| {}))
         })))

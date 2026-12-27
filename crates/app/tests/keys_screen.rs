@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use desk::{App, HOTKEY, PATIENCE, capture};
+use desk::{App, HOTKEY, PATIENCE, alone, capture};
 use hoardling::help;
 use hoardling::hotkeys::{self, Press};
 use hoardling::keymap;
@@ -1514,7 +1514,7 @@ fn no_clip_stays_in_the_list_when_the_history_is_closed() {
     fixture.until(|| fixture.app.view.shown() == Screen::Keys);
     fixture.settle();
     assert_ne!(fixture.list().get_recording(), "");
-    let closed = Job::Reopen(Box::new(|| (None, Box::new(|_| {}))));
+    let closed = Job::Reopen(alone(|| (None, Box::new(|_| {}))));
     fixture.app.view.send(closed);
     wait(1);
     assert_eq!(fixture.list().get_recording(), "");

@@ -4,12 +4,14 @@
 use crate::backup_plan::{self, Look};
 use crate::data_folder::HISTORY;
 use crate::transfer_view::{BackupFile, Failure, FileKind, Form, Source, file_kind, screen};
+use crate::unlock_view::key_file;
 use crate::worker::now_ms;
 use hoardling_core::archive::{self, ArchiveError, Reader};
 use hoardling_core::ditto::{self, DittoDb, DittoError};
+use hoardling_core::lock::{self, DbKey, LockError};
 use hoardling_core::text_export::{TextExport, TextFormat, save_image};
 use hoardling_core::{
-    CleanUp, ClipId, Error, ImportError, Incoming, Opened, Outcome, Skipped, Store, check_backup,
+    CleanUp, ClipId, Error, ImportError, Incoming, Outcome, Skipped, Store, Unlock, check_backup,
     count_clips, holds_only_ours, merge, read_only_address,
 };
 use hoardling_sys::utc_offset_minutes;
@@ -18,12 +20,10 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
+use zeroize::Zeroizing;
 
-/// How long another program may keep the history from being opened again.
-const KEEP_TRYING: Duration = Duration::from_secs(60);
-const TRY_AGAIN: Duration = Duration::from_millis(250);
 // The most that one step of a clean-up gives back, so that a cancel does not wait for long.
 const PAGES_AT_ONCE: u32 = 256;
 const ROWS_AT_ONCE: u32 = 1000;
@@ -61,21 +61,12 @@ pub fn ditto_available(app_data: [Option<PathBuf>; 2]) -> bool {
     !ditto::usual_places(app_data).is_empty()
 }
 
-/// The history as it is after some work or a restore. Another program can hold it for a moment.
-pub fn open_again(history: &Path) -> Result<Opened, Error> {
-    let until = Instant::now() + KEEP_TRYING;
-    loop {
-        match Store::open(history) {
-            Err(e) if e.may_pass() && Instant::now() < until => thread::sleep(TRY_AGAIN),
-            done => return done,
-        }
-    }
-}
-
 /// A file that can be imported, with the number of its clips if that can be told without reading them.
 pub enum Found {
     Ditto(DittoDb),
     History(PathBuf, Option<u64>),
+    /// An encrypted history, and its password once the person has given it.
+    Encrypted(PathBuf, Option<Zeroizing<String>>),
     Export(PathBuf, Option<u64>),
 }
 
@@ -83,7 +74,7 @@ impl Found {
     pub fn source(&self) -> Source {
         match self {
             Found::Ditto(_) => Source::Ditto,
-            Found::History(..) => Source::History,
+            Found::History(..) | Found::Encrypted(..) => Source::History,
             Found::Export(..) => Source::Export,
         }
     }
@@ -92,6 +83,7 @@ impl Found {
         match self {
             Found::Ditto(db) => Some(db.len()),
             Found::History(_, clips) | Found::Export(_, clips) => *clips,
+            Found::Encrypted(..) => None,
         }
     }
 }
@@ -113,10 +105,16 @@ pub fn look(path: &Path, ditto: bool) -> Result<Found, Failure> {
         }
         FileKind::Settings => Err(Failure::SettingsFile),
         FileKind::Encrypted if ditto => Err(Failure::DittoEncrypted),
+        FileKind::Encrypted if has_key_file(path) => Ok(Found::Encrypted(path.to_path_buf(), None)),
         FileKind::Encrypted => Err(Failure::Encrypted),
         FileKind::TooNew => Err(Failure::TooNew),
         FileKind::Other => Err(Failure::NotOurs),
     }
+}
+
+/// Nothing opens an encrypted history without it.
+fn has_key_file(history: &Path) -> bool {
+    matches!(backup_plan::is_foreign(&key_file(history)), Ok(false))
 }
 
 fn kind_of(path: &Path) -> Result<FileKind, Failure> {
@@ -147,14 +145,20 @@ pub fn import(
             );
             done.map_err(|e| why_not(e, Failure::from_ditto))
         }
-        Found::History(path, _) => {
+        Found::History(..) | Found::Encrypted(..) => {
+            let (path, password) = match found {
+                Found::Encrypted(path, password) => (path, password),
+                Found::History(path, _) => (path, None),
+                _ => return Err(Failure::Unexpected.into()),
+            };
+            let password = password.as_ref().map(|password| password.as_str());
             let not_ours = |e: &Error| match e {
                 // Any other database would be told that somebody has changed it.
                 Error::NotOurs => Failure::NotOurs,
                 Error::StillOpen => Failure::OwnHistory,
                 e => Failure::from_store(e),
             };
-            let db = merge::open(&path, None, store).map_err(|e| not_ours(&e))?;
+            let db = merge::open(&path, password, store).map_err(|e| not_ours(&e))?;
             let all = Some(db.len());
             let done = store.import(
                 |take| db.clips(|clip| take(judge(clip))),
@@ -424,7 +428,12 @@ fn put(file: NamedTempFile, to: &Path) -> Result<(), Stopped> {
 
 /// Writes the whole history to `to`, without what the person has deleted. So undo ends for that. `true`
 /// when the history is damaged, and deleted text may be in the backup all the same.
-pub fn back_up(store: &mut Store, to: &Path, goes_on: &mut GoesOn<'_>) -> Result<bool, Stopped> {
+pub fn back_up(
+    store: &mut Store,
+    history: &Path,
+    to: &Path,
+    goes_on: &mut GoesOn<'_>,
+) -> Result<bool, Stopped> {
     if store.is_at(to) {
         return Err(Failure::OwnHistory.into());
     }
@@ -450,7 +459,23 @@ pub fn back_up(store: &mut Store, to: &Path, goes_on: &mut GoesOn<'_>) -> Result
     rest()?;
     store.backup(&copy)?;
     rest()?;
+    let Some(key) = store.key() else {
+        copy.persist(to).map_err(|e| e.error)?;
+        return Ok(damaged);
+    };
+    // Nobody could open the backup without it, not even with the right password.
+    let key_copy = beside(to)?.into_temp_path();
+    fs::copy(key_file(history), &key_copy)?;
     copy.persist(to).map_err(|e| e.error)?;
+    let kept = key_copy.persist(key_file(to)).map_err(|e| e.error.into());
+    let fits = kept.and_then(|()| Ok(lock::unlock_with_login(to, key.bytes()).map(|_| ())?));
+    if let Err(why) = fits {
+        let _ = fs::remove_file(to);
+        return Err(match why {
+            Error::Lock(LockError::Io(_)) | Error::Io(_) => why.into(),
+            _ => Failure::KeyLost.into(),
+        });
+    }
     Ok(damaged)
 }
 
@@ -461,10 +486,10 @@ pub struct Restored {
     pub failed: Option<Failure>,
 }
 
-/// Nobody may have the history open.
-pub fn restore(backup: &Path, history: &Path) -> Restored {
+/// Nobody may have the history open. `password` is that of the backup, if it is encrypted.
+pub fn restore(backup: &Path, password: Option<&str>, history: &Path) -> Restored {
     let before = kept_beside(history);
-    match hoardling_core::restore(backup, None, history) {
+    match hoardling_core::restore(backup, password.map(Unlock::Password), history) {
         Ok(kept) => Restored { kept, failed: None },
         Err(e) => Restored {
             // It can have its new name already.
@@ -492,21 +517,27 @@ fn kept_beside(history: &Path) -> Vec<PathBuf> {
 }
 
 /// The number of clips of a backup, for `BackupPlan`.
-// shortcut: no key is tried, since this version encrypts no history. Do the second step in the comment of
-// `BackupPlan::run` once it does.
-pub fn check(path: &Path, look: Look) -> Option<u64> {
+/// `key` is that of the history. It opens the encrypted ones.
+pub fn check(path: &Path, look: Look, key: Option<&DbKey>) -> Option<u64> {
+    // Those from before the history was encrypted have no key file.
+    let fits =
+        |key: &&DbKey| has_key_file(path) && lock::unlock_with_login(path, key.bytes()).is_ok();
+    let key = key.filter(fits);
     match look {
-        Look::Whole => check_backup(path, None).ok(),
-        Look::Quick => count(path).ok(),
+        Look::Whole => check_backup(path, key).ok(),
+        Look::Quick => count(path, key).ok(),
     }
 }
 
-fn count(path: &Path) -> Result<u64, Error> {
+fn count(path: &Path, key: Option<&DbKey>) -> Result<u64, Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_URI
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut conn =
         Connection::open_with_flags(read_only_address(path), flags).map_err(Error::Db)?;
+    if let Some(key) = key {
+        key.apply(&conn)?;
+    }
     if !holds_only_ours(&mut conn)? {
         return Err(Error::NotOurs);
     }
@@ -518,34 +549,42 @@ fn count_at_rest(path: &Path) -> Option<u64> {
     let mut log = path.as_os_str().to_owned();
     log.push("-wal");
     let has_more = fs::metadata(log).is_ok_and(|log| log.len() > 0);
-    if has_more { None } else { count(path).ok() }
+    if has_more {
+        None
+    } else {
+        count(path, None).ok()
+    }
 }
 
 /// A file that the person picked to restore. Never for the history that is open.
 pub fn look_at_backup(path: &Path) -> Result<BackupFile, Failure> {
-    match kind_of(path)? {
-        FileKind::Database => {}
+    let encrypted = match kind_of(path)? {
+        FileKind::Database => false,
+        FileKind::Encrypted if has_key_file(path) => true,
         FileKind::Encrypted => return Err(Failure::Encrypted),
         FileKind::TooNew => return Err(Failure::TooNew),
         _ => return Err(Failure::NotABackup),
-    }
-    let clips = count(path).map_err(|e| match e {
-        Error::NotOurs => Failure::NotABackup,
-        e => Failure::from_store(&e),
-    })?;
+    };
+    let clips = match encrypted {
+        true => None,
+        false => Some(count(path, None).map_err(|e| match e {
+            Error::NotOurs => Failure::NotABackup,
+            e => Failure::from_store(&e),
+        })?),
+    };
     let file = fs::metadata(path).map_err(|e| Failure::from_io(&e))?;
     Ok(BackupFile {
         path: path.to_path_buf(),
         made: file.modified().unwrap_or(UNIX_EPOCH),
         size: file.len(),
-        clips: Some(clips),
+        clips,
         foreign: false,
-        encrypted: false,
+        encrypted,
     })
 }
 
-/// The files in the folder that are named like scheduled backups, in no order.
-pub fn backups_in(folder: &Path) -> io::Result<Vec<BackupFile>> {
+/// The files in the folder that are named like scheduled backups, in no order. `key` as for `check`.
+pub fn backups_in(folder: &Path, key: Option<&DbKey>) -> io::Result<Vec<BackupFile>> {
     let mut found = Vec::new();
     for file in fs::read_dir(folder)? {
         let path = file?.path();
@@ -554,7 +593,7 @@ pub fn backups_in(folder: &Path) -> io::Result<Vec<BackupFile>> {
             .and_then(|name| backup_plan::made_at(name.to_str()?));
         if let Some(made) = made
             // It can be gone again.
-            && let Ok(file) = BackupFile::look(path, made, |path| check(path, Look::Quick))
+            && let Ok(file) = BackupFile::look(path, made, |path| check(path, Look::Quick, key))
         {
             found.push(file);
         }

@@ -2,7 +2,8 @@ use crate::cli::Command;
 use crate::data_folder::HISTORY;
 use crate::health::OpenFolder;
 use crate::instance::{self, Answer, Claim, Client, Server};
-use crate::lock_work::{self, Went};
+use crate::keeper::Keeper;
+use crate::lock_work::{LockWork, Went};
 use crate::log;
 use crate::settings::{self, Settings};
 use crate::update::{Fetch, Update, UpdateError, latest};
@@ -12,6 +13,7 @@ use hoardling_sys::{Error, volume};
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -216,10 +218,14 @@ pub fn first_or_sent(dir: &Path, command: &Command) -> First {
 /// after signing in, a backup or a virus scanner can have the file for itself, and its drive can still be
 /// on its way. That, and putting a change of the encryption in order that was cut off, can take long, so
 /// no window may wait for it.
-pub fn open_history(path: &Path, until: Instant) -> (Vault, Went) {
+pub fn open_history(path: &Path, until: Instant, keeper: Arc<dyn Keeper>) -> (Vault, Went) {
     let mut vault = Vault::default();
+    let lock = LockWork {
+        history: path.into(),
+        keeper,
+    };
     loop {
-        let went = lock_work::open(&mut vault, path);
+        let went = lock.open(&mut vault);
         if Instant::now() >= until || !went.may_pass() {
             return (vault, went);
         }

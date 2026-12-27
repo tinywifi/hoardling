@@ -339,7 +339,7 @@ impl Speech {
 
     fn say(&self, key: &str) -> String {
         let file = match key {
-            "gone-backup" | "all-gone" => HISTORY,
+            "all-gone" => HISTORY,
             "plain-copy" | "shut.plain-copy" => COPY,
             "aside-copy" => ASIDE_COPY,
             _ => KEY_FILE,
@@ -1633,11 +1633,11 @@ fn a_lost_history_can_come_back_before_a_new_one_begins() {
     for key in ["gone", "gone-backup", "gone-new", "not-recording"] {
         assert!(fixture.reads(&fixture.say(key)), "{key}");
     }
-    assert!(fixture.say("gone-backup").contains(HISTORY));
     assert_eq!(
         labels(&fixture.sheet, AccessibleRole::Button),
         [
             "Open the folder",
+            "Choose a backup\u{2026}",
             "Try again",
             "Show, Password",
             "I forgot the password",
@@ -1645,8 +1645,9 @@ fn a_lost_history_can_come_back_before_a_new_one_begins() {
         ]
     );
     click(&fixture.sheet, &fixture.button("shut.folder"));
+    click(&fixture.sheet, &fixture.button("shut.backup"));
     click(&fixture.sheet, &fixture.button("shut.again"));
-    assert_eq!(fixture.calls(), ["open-folder", "again"]);
+    assert_eq!(fixture.calls(), ["open-folder", "choose-backup", "again"]);
 }
 
 /// Then there is nothing that a question could be about, and no password that something could check.

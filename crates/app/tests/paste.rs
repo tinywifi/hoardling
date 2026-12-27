@@ -168,7 +168,7 @@ impl App {
 
     /// An empty history takes the place of this one.
     fn change_history(&self) {
-        self.view.send(Job::Reopen(Box::new(|| {
+        self.view.send(Job::Reopen(alone(|| {
             let store = Store::in_memory().unwrap();
             (Some(store), Box::new(|_| {}))
         })));
@@ -915,7 +915,7 @@ fn a_paste_under_way_changes_no_order_in_the_next_history() {
     let app = open(with(|s| s.paste_delay = 700), &["one", "two"]);
     app.run("paste-enter", &["one"]);
     app.until("the keys", |app| !app.fake.sent().is_empty());
-    app.view.send(Job::Reopen(Box::new(|| {
+    app.view.send(Job::Reopen(alone(|| {
         let mut store = Store::in_memory().unwrap();
         for (before, text) in [(9000, "older"), (8000, "newer")] {
             let mut capture = capture(text);

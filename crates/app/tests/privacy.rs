@@ -2,7 +2,7 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, PATIENCE, capture, format, sheet, source};
+use desk::{App, HOTKEY, PATIENCE, alone, capture, format, sheet, source};
 use hoardling::cli::Command;
 use hoardling::notice_queue::Cause;
 use hoardling::screens::News;
@@ -531,7 +531,7 @@ fn a_restart_as_administrator_keeps_the_history() {
 fn a_history_that_is_not_open_at_the_end_is_left_alone() {
     let (app, _dir, path) = app_on_file(&["one"], cleared_at_the_end());
     app.view
-        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+        .send(Job::Reopen(alone(|| (None, Box::new(|_| {})))));
     app.view.finish();
     assert_eq!(stored(&path), ["one"]);
 }

@@ -153,7 +153,7 @@ impl App {
 
     fn close_the_history(&self) {
         self.view
-            .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+            .send(Job::Reopen(alone(|| (None, Box::new(|_| {})))));
         self.wait();
         self.window().set_notice("".into());
     }
@@ -162,7 +162,7 @@ impl App {
         let mut store = Store::in_memory().unwrap();
         fill(&mut store, texts);
         self.view
-            .send(Job::Reopen(Box::new(|| (Some(store), Box::new(|_| {})))));
+            .send(Job::Reopen(alone(|| (Some(store), Box::new(|_| {})))));
         self.wait();
     }
 }
@@ -387,7 +387,7 @@ fn an_edit_that_was_not_saved_is_tried_again_at_the_end() {
     let mut store = Store::open(&path).unwrap().store;
     fill(&mut store, &["one"]);
     app.view
-        .send(Job::Reopen(Box::new(|| (Some(store), Box::new(|_| {})))));
+        .send(Job::Reopen(alone(|| (Some(store), Box::new(|_| {})))));
     app.wait();
     app.view.quit();
     app.until("the edit is saved", |_| {

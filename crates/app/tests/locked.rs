@@ -2,6 +2,7 @@
 
 mod desk;
 
+use desk::keeper::Keep;
 use desk::*;
 use hoardling::data_folder::HISTORY;
 use hoardling::lock_run;
@@ -10,10 +11,13 @@ use hoardling::startup::open_history;
 use hoardling::{Frame, Screen, Unlock, UnlockPage};
 use hoardling_core::{Store, lock};
 use hoardling_sys::fake::Fake;
-use slint::platform::Key;
+use hoardling_sys::notice;
+use i_slint_backend_testing::mock_elapsed_time;
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model};
 use std::path::Path;
-use std::time::{Instant, SystemTime};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 use tempfile::TempDir;
 
 const PASSWORD: &str = "correct horse battery";
@@ -36,15 +40,16 @@ fn readable(texts: &[&str]) -> TempDir {
 
 /// The start of the app in this folder.
 fn start(dir: TempDir) -> App {
-    start_with(dir, sheet())
+    start_with(dir, sheet(), Arc::default())
 }
 
-fn start_with(dir: TempDir, settings: Settings) -> App {
+fn start_with(dir: TempDir, settings: Settings, keep: Arc<Keep>) -> App {
     let began = SystemTime::now();
-    let (vault, went) = open_history(&dir.path().join(HISTORY), Instant::now());
+    let (vault, went) = open_history(&dir.path().join(HISTORY), Instant::now(), keep.clone());
     let mut loaded = Settings::load(Path::new("no such folder"));
     loaded.settings = settings;
     let app = App::in_dir(dir, Fake::default(), vault, loaded);
+    lock_run::set_keeper(&app.view, keep);
     lock_run::came(&app.view, went, began);
     app
 }
@@ -54,6 +59,15 @@ impl App {
     fn opens(&self) {
         self.view.on_event(HOTKEY);
         self.wait();
+        self.pause();
+    }
+
+    /// Until a new page takes an Enter.
+    fn pause(&self) {
+        let event = WindowEvent::WindowActiveChanged(true);
+        self.window().window().dispatch_event(event);
+        settle();
+        mock_elapsed_time(Duration::from_millis(501));
     }
 
     fn shows(&self, page: UnlockPage) -> bool {
@@ -69,6 +83,35 @@ impl App {
 
     fn say(&self, key: &str) -> String {
         self.view.lang().say(key, &[])
+    }
+
+    fn wrong(&self) -> String {
+        self.window().global::<Unlock>().get_wrong().into()
+    }
+
+    /// Types it on the page and waits for the answer.
+    fn enter(&self, password: &str) {
+        self.type_text(password);
+        self.press(Key::Return);
+        self.until("the answer to a password", |app| {
+            !app.view.is_open() || !app.window().global::<Unlock>().get_checking()
+        });
+        self.wait();
+    }
+
+    /// The clips, once it is unlocked.
+    fn unlock(&self) -> Vec<String> {
+        self.opens();
+        self.enter(PASSWORD);
+        assert_eq!(self.view.shown(), Screen::Clips);
+        self.catch_up();
+        self.lines()
+    }
+
+    fn lock(&self) {
+        assert!(self.view.run("lock-history", false));
+        self.until("the lock", |app| app.view.is_paused());
+        self.catch_up();
     }
 }
 
@@ -124,4 +167,84 @@ fn a_pause_during_the_lock_is_not_ended_by_the_menu() {
     app.view.switch_pause();
     app.wait();
     assert!(app.view.is_paused());
+}
+
+#[test]
+fn the_password_opens_the_history_and_recording_goes_on_from_there() {
+    let app = start(encrypted(&["one"]));
+    app.copy("copied to unlock it");
+    assert_eq!(app.unlock(), ["one"]);
+    assert!(!app.view.is_paused());
+    app.copy("two");
+    app.until("the copy", |app| app.lines() == ["two", "one"]);
+}
+
+#[test]
+fn a_wrong_password_is_told_and_opens_nothing() {
+    let app = start(encrypted(&["one"]));
+    app.opens();
+    app.enter("another one");
+    assert!(app.shows(UnlockPage::Locked) && app.view.is_paused());
+    assert_eq!(app.wrong(), app.say("unlock.wrong"));
+    // The field is empty again and has the keyboard.
+    app.enter(PASSWORD);
+    assert_eq!(app.view.shown(), Screen::Clips);
+}
+
+#[test]
+fn a_wrong_password_is_told_to_whoever_opens_the_window_after_it() {
+    let app = start(encrypted(&["one"]));
+    app.opens();
+    app.type_text("another one");
+    app.press(Key::Return);
+    app.view.close();
+    app.catch_up();
+    app.wait();
+    app.opens();
+    assert_eq!(app.wrong(), app.say("unlock.wrong"));
+}
+
+#[test]
+fn what_is_copied_while_the_history_is_locked_is_lost_and_the_person_is_told_once() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    app.lock();
+    assert!(!app.view.is_open());
+    assert_eq!(notice::last(), app.say("screens.locked"));
+    let _ = notice::show("nothing");
+    let reads = app.fake.reads();
+    for text in ["two", "three"] {
+        app.copy(text);
+        app.wait();
+    }
+    assert_eq!(notice::last(), "nothing");
+    assert_eq!(app.fake.reads(), reads);
+
+    app.opens();
+    assert!(app.shows(UnlockPage::Locked));
+    assert_eq!(app.unlock(), ["one"]);
+    app.copy("four");
+    app.until("the copy", |app| app.lines() == ["four", "one"]);
+}
+
+/// Nobody may have to wait for a lock, or find that it was not there.
+#[test]
+fn a_history_that_only_this_hoardling_can_open_is_not_locked() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    let mut key = app.dir.path().join(HISTORY).into_os_string();
+    key.push(".key");
+    std::fs::rename(&key, app.dir.path().join("elsewhere")).unwrap();
+    app.view.run("lock-history", false);
+    app.until("the page", |app| {
+        app.view.is_open() && app.shows(UnlockPage::KeyLost)
+    });
+    assert!(!app.view.is_paused());
+
+    // Nothing that was copied meanwhile is lost, and it can be locked once the file is back.
+    app.copy("two");
+    app.catch_up();
+    std::fs::rename(app.dir.path().join("elsewhere"), &key).unwrap();
+    app.lock();
+    assert_eq!(app.unlock(), ["two", "one"]);
 }

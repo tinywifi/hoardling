@@ -659,7 +659,8 @@ cancelled = "The import was cancelled. Your history is as it was."
 again = "To bring in the lists of files on other computers, import the same file again with that choice turned on."
 limits = "Your limits count for these clips too. What goes beyond them is deleted soon after, and that can be clips you have now. To keep everything, cancel and raise the limits in the settings first."
 drive-full = "All of it is in, but now the drive is full. Make room at once: until then nothing you copy can be saved, and the history may not open at the next start."
-not-open = "The history could not be opened again: {why}. Quit Hoardling and start it again."
+not-open = "The history does not open. Hoardling shows why, and what you can do."
+key-lost = "Nothing was done, because the key file of the history is missing, cannot be read or belongs to another history. Do not quit Hoardling, and open “Encrypt the history” in the settings."
 
 [say.transfer.why]
 too-large = "too large: {count}"
@@ -687,7 +688,7 @@ too-new = "This file is from a newer version of Hoardling. Update Hoardling and 
 damaged = "The file is damaged, so nothing was changed. Use another copy or an older backup."
 altered = "The file holds something that does not come from Hoardling, so nothing was changed. Use another copy or an older backup."
 too-slow = "Checking the file took too long, so nothing was changed. Use another copy or an older backup."
-encrypted = "This file looks encrypted, so it cannot be read. Export the clips on the computer where it was made and import that file."
+encrypted = "This file looks encrypted, so it cannot be read. If it is a history of Hoardling, put its key file beside it, which has the same name with “.key” behind it. Otherwise export the clips where it was made, and import that file."
 ditto-encrypted = "This Ditto database is encrypted. Turn off its encryption in Ditto, then import it again."
 ditto-version = "This Ditto database is from a version that Hoardling does not know. Update Ditto and Hoardling, then try again."
 unexpected = "It did not work. Try again, or choose another file or folder."
@@ -695,6 +696,7 @@ own-history = "This file belongs to the history you have open. Choose another on
 still-open = "Another Hoardling has the history open. Close it and try again."
 not-closed = "This is a copy of a history that was in use, and its newest clips are in a second file beside it. Add its clips with “Import a Hoardling file” instead."
 not-encrypted = "This backup is not encrypted, but your history is. Turn off encryption to restore it."
+key-lost = "The key file that belongs to it is missing, cannot be read or belongs to another history. It has the same name with “.key” behind it and has to lie in the same folder."
 not-a-backup = "This file is not a Hoardling history, so it cannot be restored. Choose a backup, or a history that was kept."
 deleted-text = "What you deleted could not be cleaned out of the history yet, so no backup was made. Try again in a few minutes."
 
@@ -1234,7 +1236,7 @@ other = "{count} files from editing in another program hold changes that the cli
 [say.unlock]
 locked = "The history is locked. Type its password to open it."
 gone = "The history is gone: its file is missing, or its beginning is damaged. A damaged file was kept in the same folder under another name."
-gone-backup = "If you have a backup, copy it to {file} and press “Try again”. If that backup can be read without a password, the history is not encrypted after that."
+gone-backup = "If you have an encrypted backup, choose it and type its password. The clips of a backup that opens without a password can be imported after you start a new history."
 gone-new = "Without a backup, the password of the lost history starts a new, empty one that is encrypted in the same way."
 all-gone = "The history is gone, and its key file too. Connect their drive if it is missing, or put both back if you moved them, so that the history is {file} again. Then press “Try again”."
 all-gone-new = "If you have a backup, choose it. Without one you can start a new, empty history. It is not encrypted, and you can turn encryption on for it afterwards."
@@ -1252,6 +1254,7 @@ back = "Back"
 done = "Done"
 login-refused = "Your login could not open the history this time."
 plain-copy = "A readable copy of the history could not be deleted: {file}. Close the program that has it open. Hoardling tries again at its next start."
+damaged-left = "A damaged history that was set aside could not be deleted: {file}. It can still be read without a password. Close the program that has it open and delete it yourself."
 aside-copy = "A readable copy that was set aside with an earlier history is still there: {file}. Anyone who can open its folder can read it. Delete it once you no longer need it."
 
 [say.unlock.shut]
@@ -1344,6 +1347,24 @@ other = "{count} damaged histories that were set aside are deleted for good when
 encrypting = "The history is being encrypted."
 decrypting = "The encryption of the history is being removed."
 later = "This can take a while with a large history. Leave Hoardling running until it is done. What you copy meanwhile is saved after that."
+quits = "Hoardling quits as soon as this is done."
+
+[say.unlock.quit]
+question = "Only this running Hoardling can still open the history. If it quits now, nobody can open the history again, and the clips are gone for good."
+stay = "Do not quit"
+stay-text = "Shows what you can do about it."
+quit = "Quit and lose the clips"
+quit-text = "The files stay where they are, but nothing opens them any more."
+
+[say.unlock.key]
+start = "Start new"
+unlock = "Unlock"
+again = "Try again"
+switch = "Turn on or off"
+encrypt = "Encrypt"
+change = "Change"
+off = "Turn off"
+next = "Next"
 
 [say.unlock.message]
 encrypted = "The history is encrypted. Hoardling asks for the password at every start."
@@ -1379,6 +1400,15 @@ last-password = "The history is closed now and the password in its key file is d
 damaged-last-password = "A part of this history is damaged, so its encryption cannot be turned off."
 damaged-last-key = "A part of this history is damaged, so its encryption cannot be turned off, and its key file is lost. Put the right key file back, or export the clips before you quit Hoardling."
 password-unsure = "The password could not be saved. Try the new one at the next start, and the old one if that does not open the history."
+
+[say.unlock.other]
+backup = "This backup is encrypted. Type the password that the history had when it was made."
+backup-after = "From then on that password opens the history, and not the one you have now."
+restore = "Restore"
+import = "This history is encrypted. Type its password to add its clips to yours."
+go-on = "Go on"
+old = "The old history is encrypted with another password. Type that one to copy its clips."
+copy = "Copy the clips"
 
 [say.unlock.change]
 old = "Present password"
@@ -1476,6 +1506,7 @@ backup-damaged = "The file of your history is damaged, so text you deleted can s
 back-up = "Back up"
 encrypted = "encrypted, this version cannot open it"
 restored-only = "The history was restored."
+restored-password = "From now on the password of this backup opens it."
 kept = "The history you had is kept as {file}."
 keep-yes = "Keep fewer"
 keep-unknown = "With only {keep} backups to keep, older ones can be removed after the next backup. How many could not be found out."
@@ -1951,7 +1982,7 @@ failed = "Not all clips of the old history could be copied: {reason}."
 unreadable = "Nothing could be read from {file}. It stays in the data folder."
 unreadable-copy = "Nothing could be read from {file}. Hoardling deletes this copy later by itself."
 not-begun = "No new history was begun: {reason}."
-closed = "The damaged history is now {file}, but no new one could be opened: {reason}. Quit Hoardling and start it again."
+closed = "The damaged history is now {file}, but no new one could be opened."
 ask-empty = "This history is empty. Do you want the clips of the old one back?"
 leave = "Leave them out"
 leave-text = "The old file stays in the data folder, and Hoardling does not offer it again."

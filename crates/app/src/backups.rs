@@ -8,6 +8,8 @@ use crate::transfer_view::BackupFile;
 use crate::transfer_work::{backups_in, check, newest};
 use crate::view::{Call, View, sentence};
 use crate::worker::Job;
+use hoardling_core::Store;
+use hoardling_core::lock::{self, DbKey};
 use hoardling_sys::{machine, volume};
 use slint::{Timer, TimerMode};
 use std::cell::{Cell, RefCell};
@@ -66,7 +68,7 @@ pub fn look(view: &Rc<View>) {
         return backups.once_more.set(true);
     }
     if settings.every == Every::Off {
-        return run(view, settings);
+        return run(view, settings, None);
     }
     if settings.folder.is_empty() {
         // The settings say so beside the folder, and whoever has just switched them on goes there next.
@@ -81,11 +83,13 @@ pub fn look(view: &Rc<View>) {
 }
 
 fn ask_for_deleted(view: &View, settings: ScheduledBackup) {
+    let history = view.history();
     let ask = Job::Read(Box::new(move |store| {
         let waits = store.map(|store| store.holds_deleted_text());
+        let key = own_key(store, &history);
         Box::new(move |view| match waits {
             // What went wrong goes wrong again in the backup, which tells it.
-            Some(Ok(false) | Err(_)) => run(view, settings),
+            Some(Ok(false) | Err(_)) => run(view, settings, key),
             Some(Ok(true)) | None => {
                 view.backups.at_work.set(false);
                 again(view, CLEANING);
@@ -93,6 +97,12 @@ fn ask_for_deleted(view: &View, settings: ScheduledBackup) {
         })
     }));
     view.send(Job::Settled(Box::new(ask)));
+}
+
+/// The key of the history, for the backups that are encrypted with it.
+pub(crate) fn own_key(store: Option<&Store>, history: &Path) -> Option<DbKey> {
+    let key = store.and_then(Store::key)?;
+    lock::unlock_with_login(history, key.bytes()).ok()
 }
 
 fn again(view: &Rc<View>, after: Duration) {
@@ -106,7 +116,7 @@ fn again(view: &Rc<View>, after: Duration) {
     });
 }
 
-fn run(view: &Rc<View>, settings: ScheduledBackup) {
+fn run(view: &Rc<View>, settings: ScheduledBackup, key: Option<DbKey>) {
     let (plan, dir, post) = (
         view.backups.plan.clone(),
         view.dir.clone(),
@@ -119,10 +129,10 @@ fn run(view: &Rc<View>, settings: ScheduledBackup) {
                 &settings,
                 SystemTime::now(),
                 |to| write(&*to_worker, to),
-                check,
+                |path, look| check(path, look, key.as_ref()),
             )
         });
-        let files = files_in(&settings);
+        let files = files_in(&settings, key.as_ref());
         post(Box::new(move |view| done(view, ran, files)));
     };
     let thread = thread::Builder::new().name("backup".into());
@@ -161,10 +171,10 @@ fn write(post: &dyn Fn(Call), to: &Path) -> io::Result<()> {
     answer.unwrap_or_else(|_| Err(ErrorKind::ResourceBusy.into()))
 }
 
-fn files_in(settings: &ScheduledBackup) -> Option<Vec<BackupFile>> {
+fn files_in(settings: &ScheduledBackup, key: Option<&DbKey>) -> Option<Vec<BackupFile>> {
     let folder = Path::new(&settings.folder);
     let known = settings.every != Every::Off && folder.is_absolute();
-    known.then(|| backups_in(folder).ok()).flatten()
+    known.then(|| backups_in(folder, key).ok()).flatten()
 }
 
 fn done(view: &Rc<View>, ran: Ran, files: Option<Vec<BackupFile>>) {
@@ -228,12 +238,16 @@ pub(crate) fn count_removed(
         view.dir.clone(),
         view.post.clone(),
     );
+    let history = view.history();
     view.send(Job::Read(Box::new(move |store| {
         let clips = store.and_then(|store| store.clips().ok());
+        let key = own_key(store, &history);
         let work = move || {
             let gone = clips.and_then(|clips| {
                 with_plan(&plan, dir, |plan| {
-                    plan.would_remove(&settings, clips, check)
+                    plan.would_remove(&settings, clips, |path, look| {
+                        check(path, look, key.as_ref())
+                    })
                 })
             });
             post(Box::new(move |view| then(view, gone)));
