@@ -1283,7 +1283,7 @@ mod tests {
                 },
                 // Nothing of this version, so the key stays with the other apps.
                 CommandHotkey {
-                    command: "change-password".into(),
+                    command: "cli-compact".into(),
                     keys: "Ctrl+3".into(),
                 },
             ],
