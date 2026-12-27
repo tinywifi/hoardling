@@ -80,7 +80,7 @@ component Symbol inherits Rectangle {
         accessible-role: none;
         source: root.data.thumbnail;
         width: 32px * Theme.scale;
-        height: parent.height;
+        height: parent.height + Clips.more-lines;
         image-fit: cover;
     }
     if number.is-empty && data.kind == PreviewKind.colour: Rectangle {
@@ -99,7 +99,7 @@ component Symbol inherits Rectangle {
         stroke-line-cap: round;
         commands: root.data.kind == PreviewKind.code ? "M6 6L2 10L6 14M14 6L18 10L14 14M12 3L8 17"
             : root.data.kind == PreviewKind.files ? "M7 2.5H13L17 6.5V14H7ZM13 3V7H16M4 6V17H13"
-            : root.data.line.starts-with("https://") || root.data.line.starts-with("http://") ? "M8 6H5.5A4 4 0 0 0 5.5 14H8M12 6H14.5A4 4 0 0 1 14.5 14H12M6 10H14"
+            : !root.data.host.is-empty ? "M8 6H5.5A4 4 0 0 0 5.5 14H8M12 6H14.5A4 4 0 0 1 14.5 14H12M6 10H14"
             : "M3 5H17M3 10H14M3 15H10";
     }
 }
@@ -261,8 +261,8 @@ component Entry inherits Rectangle {
             enabled: !Clips.question;
             primary: true;
             room: parent.width - 28px * root.s;
-            hint: Clips.primary;
-            run => { Clips.command(self.hint.id); }
+            hint: Clips.enter-hint();
+            run => { Clips.enter(); }
         }
     }
 }
@@ -390,14 +390,14 @@ component LargePreview inherits Rectangle {
             visible: !Clips.question;
             enabled: !Clips.question;
             primary: true;
-            hint: Clips.primary;
-            run => { Clips.command(self.hint.id); }
+            hint: Clips.enter-hint();
+            run => { Clips.enter(); }
         }
     }
 }
 
 component Message inherits Rectangle {
-    out property <length> needed: words.preferred-height + actions.height + Theme.gap;
+    out property <length> needed: words.preferred-height + actions.height + 2 * Theme.gap;
     background: Theme.sheet;
     accessible-role: groupbox;
     accessible-label: Clips.notice;
@@ -412,7 +412,7 @@ component Message inherits Rectangle {
             x: 18px * Theme.scale;
             width: parent.width - 2 * self.x;
             y: 0;
-            height: parent.height - actions.height;
+            height: actions.y;
             text: Clips.notice;
             wrap: word-wrap;
             font-weight: 600;
@@ -429,6 +429,7 @@ component Message inherits Rectangle {
                 ink: Clips.question ? (i == 0 ? Theme.text : Theme.danger) : Theme.focus;
                 run => { Clips.answered(i); }
                 if Clips.answer == i: Rectangle {
+                    x: -6px * Theme.scale;
                     width: parent.width + 20px * Theme.scale;
                     border-width: 2px;
                     border-color: Theme.focus;
@@ -481,7 +482,7 @@ component Body inherits Rectangle {
     property <length> space: 8px * Theme.scale;
     property <length> needed;
     property <length> message: Clips.notice.is-empty ? 0px
-        : min(root.width < 480px ? max(2 * Still.step, root.needed) : 2 * Still.step, max(0px, root.height - root.space - (Clips.large ? 120px * Theme.scale : Still.open)));
+        : min(max(66px * Theme.scale, root.needed), max(0px, root.height - root.space - (Clips.large ? 120px * Theme.scale : Still.open)));
     property <length> group-height: 38px * Theme.scale;
     property <length> groups: Clips.places-open && !Clips.large
         ? min(places.preferred-height, max(0, floor((root.height - root.message - root.space - Still.open) / root.group-height)) * root.group-height) : 0px;

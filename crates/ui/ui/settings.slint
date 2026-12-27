@@ -156,6 +156,7 @@ export global Settings {
     in-out property <SettingPlace> arrived;
     // Goes up when something typed was not taken, and when it was answered with a question.
     in-out property <int> refusals;
+    in property <int> accepted-limit;
     // Where the sentence about that stands by now.
     in-out property <SettingPlace> refused;
     // Goes up when rows moved under the pointer, and when something was started that must not start twice.
@@ -844,6 +845,7 @@ component Sections inherits Described {
         if self.focused {
             Settings.enter(what);
         } else {
+            root.waiting = false;
             Settings.leave(what);
         }
     }
@@ -856,6 +858,7 @@ component Sections inherits Described {
     }
 
     function come() {
+        root.waiting = false;
         root.refusals = Settings.refusals;
         scope.focus();
     }
@@ -864,6 +867,14 @@ component Sections inherits Described {
         root.wanted = id;
         root.then = then;
         later.running = true;
+    }
+
+    property <int> accepted: Settings.accepted-limit;
+    property <bool> waiting;
+    changed accepted => {
+        if root.waiting && root.focused && root.accepted == Settings.refusals {
+            later.running = true;
+        }
     }
 
     property <int> back: Settings.back;
@@ -882,7 +893,8 @@ component Sections inherits Described {
         running: false;
         triggered => {
             self.running = false;
-            if Settings.refusals != root.refusals {
+            root.waiting = Settings.refusals != root.refusals && Settings.accepted-limit != Settings.refusals;
+            if root.waiting {
                 return;
             }
             Settings.picked(root.wanted);
@@ -926,6 +938,7 @@ component Sections inherits Described {
             let here = Settings.sections[Settings.section];
             let next = event.text == Key.UpArrow ? here.up : here.down;
             if !next.is-empty {
+                root.waiting = false;
                 Settings.picked(next);
             }
             return accept;

@@ -77,6 +77,7 @@ component Spot inherits Rectangle {
     background: Theme.match;
     border-radius: self.width / 2;
     QuietLabel {
+        accessible-role: none;
         text: root.number;
         color: Theme.on-match;
         horizontal-alignment: center;
@@ -131,7 +132,7 @@ component Entry inherits Rectangle {
     mark := Rectangle {
         x: Theme.rail;
         width: (root.photo ? 24px : Theme.rail) * Theme.scale;
-        height: Theme.rail * Theme.scale;
+        height: Theme.rail * Theme.scale + (root.photo ? Clips.more-lines : 0px);
         if root.photo: Image { width: parent.width; height: parent.height; source: root.data.thumbnail; image-fit: cover; }
         if root.swatch: Rectangle {
             background: root.data.colour;
@@ -140,6 +141,7 @@ component Entry inherits Rectangle {
             border-radius: 2px;
         }
         if !root.number.is-empty: QuietLabel {
+            accessible-role: none;
             text: root.number;
             color: root.ink;
             horizontal-alignment: center;
@@ -198,12 +200,14 @@ component Entry inherits Rectangle {
     if root.source: QuietLabel {
         x: age.x - self.width;
         width: 76px * Theme.scale;
+        accessible-role: none;
         text: root.data.source;
         color: root.quiet;
     }
     age := QuietLabel {
         x: parent.width - Theme.rail - self.width;
         width: 30px * Theme.scale;
+        accessible-role: none;
         text: root.data.age + root.data.age-unit;
         horizontal-alignment: right;
         color: root.quiet;

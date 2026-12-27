@@ -947,7 +947,7 @@ label = "Zeilenhöhe"
 text = "Legt fest, wie viele Zeilen jedes Clips die Liste zeigt."
 [help.preview-width]
 label = "Größe der Vorschau"
-text = "Legt fest, wie viel des Fensters die Vorschau einnimmt."
+text = "Legt fest, wie viel Platz die Vorschau in Menü, Blatt und Werkbank einnimmt."
 [help.image-zoom]
 label = "Zoom"
 text = "Macht ein Bild in der Vorschau größer oder kleiner."
