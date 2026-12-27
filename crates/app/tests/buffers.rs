@@ -5,7 +5,7 @@ mod desk;
 
 use desk::*;
 use hoardling::notice_queue::Cause;
-use hoardling::settings::{AppKeystrokes, CommandHotkey, PatternRule, Settings};
+use hoardling::settings::{AppKeystrokes, CleanReplace, CommandHotkey, PatternRule, Settings};
 use hoardling::view::View;
 use hoardling::worker::Job;
 use hoardling::{Commands, Frame, Screen, help, log};
@@ -359,6 +359,24 @@ fn an_app_that_is_left_out_fills_no_buffer() {
     assert_eq!(app.clipboard(), "before");
     app.hears();
     assert_eq!(app.texts(), ["before"]);
+}
+
+#[test]
+fn a_rule_that_could_not_clean_a_buffer_copy_in_time_is_told() {
+    // It is stopped once the text is more than 4 MiB longer.
+    let settings = with(|s| {
+        s.clean_replace = vec![CleanReplace {
+            pattern: "x".into(),
+            replace: "y".repeat(4096),
+            ..CleanReplace::default()
+        }];
+    });
+    let app = begin("before", settings);
+    let long = "x".repeat(2000);
+    app.selects(&long);
+    app.hotkey("buffer-copy:1");
+    app.holds(1, &long);
+    app.says("A copy was saved as it was");
 }
 
 /// Nothing can be told apart then, so not even the keys are sent.

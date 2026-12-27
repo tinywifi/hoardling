@@ -1069,6 +1069,9 @@ mod tests {
                     let _ = tell.1.send(text.to_string());
                 }
                 Job::Pasted(wipe) => tell.2.send(wipe.id).unwrap(),
+                Job::Buffer(_, to) => {
+                    let _ = to.send(Ok(vec![format("text/plain", "in a buffer")]));
+                }
                 _ => {}
             }
         }
@@ -2143,13 +2146,22 @@ mod tests {
 
     #[test]
     fn a_paste_that_waits_for_a_script_says_so_and_ends_after_five_seconds() {
+        ends_after_five_seconds(PASTE, &[1]);
+    }
+
+    #[test]
+    fn a_paste_from_a_buffer_waits_no_longer_for_a_script() {
+        ends_after_five_seconds(What::PasteFrom(1), &[]);
+    }
+
+    fn ends_after_five_seconds(what: What, clips: &[i64]) {
         assert_eq!(SCRIPTS_WITHIN, Duration::from_secs(5));
         let (_dir, scripts) = scripts(&[MARKS]);
         let thread = Thread::new(vec![text("one")]);
         let next = || thread.done.recv_timeout(PATIENCE).expect("an answer");
         let busy = busy(&scripts);
         let start = Instant::now();
-        thread.begin(scripted(PASTE, &[1], &scripts));
+        thread.begin(scripted(what, clips, &scripts));
         assert!(matches!(next(), Done::Then(_)));
         assert!(start.elapsed() >= SCRIPTS_TOLD);
         let Done::Failed(said, chosen) = next() else {
