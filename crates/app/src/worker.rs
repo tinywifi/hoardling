@@ -779,7 +779,7 @@ impl<F: Fn(Reply)> Worker<F> {
             Job::With(work) => {
                 // It may be about the last copy. That waits for another program as long as the work does: a
                 // clearing would throw it away, and no undo could bring it back.
-                self.save_by(|store, clip, _| store.add(clip));
+                self.save_by(|store, clip, _| store.add(clip), true);
                 let store = self.store.as_mut().ok_or_else(not_done)?;
                 let call = work(store);
                 if store.take_cleared() {
@@ -965,16 +965,19 @@ impl<F: Fn(Reply)> Worker<F> {
             return (self.reply)(Reply::NoHistory);
         }
         let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
-        let unsaved: usize = self.unsaved.iter().map(|one| size(&one.clip)).sum();
-        if unsaved > 0 && unsaved + size(&clip) > MOST_UNSAVED {
-            if keeps {
-                self.not_kept += 1;
-                return;
-            }
-            if self.unsaved.iter().any(|one| one.asked.is_some()) {
-                let problem = "The last copy was not saved: the scripts are still at work on the copies before it, and too much is waiting for them";
-                return (self.reply)(Reply::NotSaved(NotSaved::Other, problem.into()));
-            }
+        let is_too_much = |waiting: &VecDeque<Unsaved>| {
+            let bytes: usize = waiting.iter().map(|one| size(&one.clip)).sum();
+            bytes > 0 && bytes + size(&clip) > MOST_UNSAVED
+        };
+        if is_too_much(&self.unsaved) && keeps {
+            self.not_kept += 1;
+            return;
+        }
+        if is_too_much(&self.unsaved) {
+            // Better that those before it are saved without the scripts than that this one is lost.
+            self.save_by(Store::try_add, false);
+        }
+        if is_too_much(&self.unsaved) {
             let problem = "The last copy was not saved: another program locks the history, and too much is waiting for it";
             return (self.reply)(Reply::NotSaved(NotSaved::Locked, problem.into()));
         }
@@ -1024,7 +1027,7 @@ impl<F: Fn(Reply)> Worker<F> {
         texts: Vec<String>,
         recording: &Recording,
     ) -> Result<(), String> {
-        self.save_by(|store, clip, _| store.add(clip));
+        self.save_by(|store, clip, _| store.add(clip), true);
         let store = self.store.as_mut().ok_or_else(not_done)?;
         // A mark may have taken the source out since its text was read.
         if self.unwanted.contains(&from)
@@ -1088,11 +1091,15 @@ impl<F: Fn(Reply)> Worker<F> {
 
     // Fails at once while another program writes.
     fn save(&mut self) {
-        self.save_by(Store::try_add);
+        self.save_by(Store::try_add, true);
     }
 
     // Goes in order, so that the last copy ends up on top.
-    fn save_by(&mut self, add: fn(&mut Store, &Capture, &[u8; 32]) -> Result<Added, Error>) {
+    fn save_by(
+        &mut self,
+        add: fn(&mut Store, &Capture, &[u8; 32]) -> Result<Added, Error>,
+        waits_for_scripts: bool,
+    ) {
         self.try_at = None;
         self.remove_unwanted();
         self.remove_pasted();
@@ -1104,7 +1111,8 @@ impl<F: Fn(Reply)> Worker<F> {
             if let Some(asked) = &next.asked {
                 let now = Instant::now();
                 let ran = asked.answer(Duration::ZERO);
-                let given_up = || (now >= next.try_until).then(|| asked.no_answer());
+                let is_over = !waits_for_scripts || now >= next.try_until;
+                let given_up = || is_over.then(|| asked.no_answer());
                 let Some(ran) = ran.or_else(given_up) else {
                     self.try_at = Some(now + LOOK_AGAIN);
                     self.unsaved.push_front(next);
@@ -2016,6 +2024,31 @@ mod tests {
         let rows = history.store().recent(100, None).unwrap();
         let texts: Vec<_> = rows.iter().map(|row| &*row.preview).collect();
         assert_eq!(texts, ["two", "one"]);
+    }
+
+    #[test]
+    fn a_large_copy_is_not_lost_while_others_wait_for_a_script() {
+        let script = "// use: copy\nclip.text = \"changed\";";
+        let mut history = Scripted::new(script, Pace::default());
+        let texts = ["a", "b", "c"].map(|letter| letter.repeat(MOST_UNSAVED / 5 * 2));
+        for text in &texts {
+            history.jobs.send(copy(text)).unwrap();
+        }
+        // The first two make room for the third, which has its own time.
+        let mut told = 0;
+        for _ in 0..4 {
+            match next_of(&history.replies) {
+                Reply::Then(_) => told += 1,
+                Reply::Saved => {}
+                _ => panic!("a copy was not saved"),
+            }
+        }
+        assert_eq!(told, 2);
+        history.free = None;
+        let rows = history.rows();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].preview, "changed");
+        assert!(rows[1].preview.starts_with('b') && rows[2].preview.starts_with('a'));
     }
 
     fn next_of(replies: &Receiver<Reply>) -> Reply {
