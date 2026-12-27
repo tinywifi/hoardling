@@ -1739,11 +1739,15 @@ mod tests {
 
     impl Scripted {
         fn new(script: &str, pace: Pace) -> Scripted {
-            let dir = tempfile::tempdir().unwrap();
             let settings = Settings {
                 scripts: true,
                 ..Settings::default()
             };
+            Scripted::with(script, pace, settings)
+        }
+
+        fn with(script: &str, pace: Pace, settings: Settings) -> Scripted {
+            let dir = tempfile::tempdir().unwrap();
             let files = [("a.rhai", script)];
             let scripts = Arc::new(with_scripts(dir.path(), &files, &settings));
             let store = Store::open(&dir.path().join("clips.db")).unwrap().store;
@@ -2100,6 +2104,70 @@ mod tests {
         let rows = history.store().recent(100, None).unwrap();
         let texts: Vec<_> = rows.iter().map(|row| &*row.preview).collect();
         assert_eq!(texts, ["two", "one"]);
+    }
+
+    #[test]
+    fn a_copy_behind_a_slow_one_has_its_own_time() {
+        let pace = Pace {
+            keep_trying: Duration::from_secs(1),
+            ..Pace::default()
+        };
+        let mut history = Scripted::new("// use: copy\nclip.text += \"!\";", pace);
+        for text in ["one", "two"] {
+            history.jobs.send(copy(text)).unwrap();
+        }
+        while !matches!(next_of(&history.replies), Reply::Saved) {}
+        history.free = None;
+        while !matches!(next_of(&history.replies), Reply::Saved) {}
+        let rows = history.store().recent(100, None).unwrap();
+        let texts: Vec<_> = rows.iter().map(|row| &*row.preview).collect();
+        assert_eq!(texts, ["two!", "one"]);
+    }
+
+    #[test]
+    fn a_copy_that_a_script_drops_is_not_saved_at_the_end_either() {
+        let script = "// use: copy\nif clip.text == \"drop\" { skip(); }";
+        let mut history = Scripted::new(script, Pace::default());
+        for text in ["one", "drop"] {
+            history.jobs.send(copy(text)).unwrap();
+        }
+        history.has_seen_all();
+        history.jobs.send(Job::Stop).unwrap();
+        history.free = None;
+        while !matches!(next_of(&history.replies), Reply::Stopped) {}
+        let rows = history.store().recent(100, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].preview, "one");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_gets_a_copy_only_once_it_cannot_be_marked_private_any_more() {
+        let place = tempfile::tempdir().unwrap();
+        let got = place.path().join("got");
+        let args = ["-c", "cat > \"$0.part\"; mv \"$0.part\" \"$0\""];
+        let args = args.into_iter().chain(got.to_str()).map(String::from);
+        let settings = Settings {
+            scripts: true,
+            outside_programs: true,
+            programs: vec![crate::settings::Program {
+                name: "p".into(),
+                path: "/bin/sh".into(),
+                args: args.collect(),
+            }],
+            ..Settings::default()
+        };
+        let script = "// use: copy\nrun(\"p\", clip.text);";
+        let mut history = Scripted::with(script, Pace::default(), settings);
+        history.free = None;
+        let start = Instant::now();
+        history.jobs.send(copy("one")).unwrap();
+        while !got.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(start.elapsed() >= SETTLED);
+        assert_eq!(std::fs::read(&got).unwrap(), b"one");
     }
 
     #[test]
