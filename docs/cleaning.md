@@ -3,7 +3,14 @@
 Clean-up rules change text before it is stored. The copy as it was is kept beside the
 cleaned text. Copies that become the same text are one clip, which keeps the last of them as
 it was. Rules run in the order they are listed, each on the result of the one
-before, and each can be limited to one app, named the same way as in the exclude rules.
+before, and each can be limited to one app, named the same way as in the exclude rules. The rules
+that keep copies out of the history see the text as it was copied. A copy that is only too
+large together with its cleaned text is saved as it was, and Hoardling says so.
+
+With "Use cleaned text everywhere" the cleaned text also takes the place of the copy on the system
+clipboard. That happens about half a second after the copy on Windows and one and a half seconds after
+it on macOS, because until then a program can still mark its copy as private, and such a mark
+would be lost. If something else has been copied by then, nothing is replaced.
 
 ## Trackers in links
 
