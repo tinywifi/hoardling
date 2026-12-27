@@ -1679,6 +1679,7 @@ pub(crate) fn open_folder(view: &View) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::Command;
     use crate::commands::{self, Here};
     use crate::desk::{self, App as Hoardling, HOTKEY, PATIENCE};
     use crate::palette::Applies;
@@ -2345,6 +2346,29 @@ mod tests {
         app.until("the clean file", |_| count("meta WHERE key = 'scrub'") == 0);
     }
 
+    #[test]
+    fn a_received_clip_that_waits_goes_with_its_files_when_the_history_is_cleared() {
+        let (_dir, app, file) = on_file();
+        let other = Other::of(&app, "Laptop", false);
+        file.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let theirs = other._dir.path().join("a.txt");
+        fs::write(&theirs, "theirs").unwrap();
+        let clip = Capture {
+            formats: vec![desk::format("text/uri-list", &to_uri(&theirs))],
+            ..desk::capture("")
+        };
+        assert_eq!(other.send_clip(clip, 1), Ok(()));
+        let here = app.dir.path().join(RECEIVED).join("a.txt");
+        assert!(here.exists());
+        in_store(&app, move |store| {
+            file.execute_batch("COMMIT").unwrap();
+            store.clear_history().unwrap();
+        });
+        until(&app, "the file to go", || !here.exists());
+        app.wait();
+        assert_eq!(app.lines(), nothing());
+    }
+
     /// The clean-up would come after a quiet time, and this computer does not give one.
     #[test]
     fn more_than_their_share_of_received_clips_go_at_once_and_no_own_one() {
@@ -2440,6 +2464,22 @@ mod tests {
         change_history(&app, &["next"]);
         assert_eq!(other.send("two", 2), Ok(()));
         until(&app, "the clip", || app.lines() == ["two", "next"]);
+    }
+
+    #[test]
+    fn the_command_line_shows_a_received_clip_like_any_other() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("two", 1), Ok(()));
+        until(&app, "the clip", || app.lines() == ["two", "one"]);
+        let ask = |command| String::from_utf8(app.answer(command).unwrap()).unwrap();
+        let all = ask(Command::List);
+        let lines: Vec<&str> = all.lines().collect();
+        assert!(lines.iter().any(|line| line.ends_with("one")), "{all}");
+        let theirs = lines.into_iter().find(|line| line.ends_with("two"));
+        let found = ask(Command::Search("two".into()));
+        assert_eq!(found.lines().next(), theirs);
+        assert!(!all.contains("Laptop"), "{all}");
     }
 
     /// The mark that a program adds to its last copy, however long after it.
@@ -2643,6 +2683,28 @@ mod tests {
         assert_eq!(footer(&app), "");
     }
 
+    /// Between the answer of the history and the sending it was copied again.
+    #[test]
+    fn a_clip_that_was_read_waits_if_it_can_still_be_marked() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "two");
+        app.select(0);
+        let clip = app.view.marked().clips[0].id;
+        app.catch_up();
+        // The history is asked now, and its answer is not looked at yet.
+        mock_elapsed_time(2 * SEND_AFTER);
+        assert!(app.view.sync.young.borrow().is_empty());
+        wait_for_a_mark(&app.view, clip);
+        app.catch_up();
+        let is_out = |app: &Hoardling| {
+            let lines = app.view.sync.lines.borrow();
+            lines[&other.id].going.as_ref().unwrap().out.is_some()
+        };
+        assert!(!is_out(&app));
+        until(&app, "the copy there", || other.texts() == ["two"]);
+    }
+
     /// Stands between two computers and passes on what they write once it is told to.
     struct Between {
         socket: Silent,
@@ -2778,6 +2840,50 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_that_is_wiped_after_a_paste_does_not_go() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        in_store(&app, |store| {
+            store.set_wipe_after_paste(&[ClipId(1)], true).unwrap();
+        });
+        copy(&app, "one");
+        long_after(&app);
+        copy(&app, "two");
+        until(&app, "the next copy there", || !other.texts().is_empty());
+        assert_eq!(other.texts(), ["two"]);
+    }
+
+    #[test]
+    fn a_copy_from_an_app_that_is_left_out_by_now_does_not_go() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy_from(&app, "two", "private.exe");
+        change_settings(&app, |s| s.skip_apps = vec!["private.exe".into()]);
+        copy(&app, "three");
+        until(&app, "the next copy there", || !other.texts().is_empty());
+        long_after(&app);
+        assert_eq!(other.texts(), ["three"]);
+    }
+
+    #[test]
+    fn nothing_goes_or_comes_while_a_rule_cannot_be_used() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "two");
+        change_settings(&app, |s| s.skip_patterns = rule("("));
+        long_after(&app);
+        long_after(&app);
+        assert_eq!(other.texts(), nothing());
+        // A picture has no text that a rule could look at.
+        let picture = Capture {
+            formats: vec![desk::format("image/png", "a picture")],
+            ..desk::capture("")
+        };
+        let sent = [other.send_clip(picture, 1), other.send("three", 2)];
+        assert_eq!(sent, [Err(SendError::Refused), Err(SendError::Refused)]);
+    }
+
+    #[test]
     fn a_clip_with_its_own_expiry_time_goes_only_after_a_question() {
         let app = on_with(&["one"]);
         let other = Other::of(&app, "Laptop", true);
@@ -2812,18 +2918,23 @@ mod tests {
 
     #[test]
     fn a_clip_on_its_way_is_stopped_when_it_turns_out_to_be_private() {
-        let app = on_with(&["one"]);
-        let silent = Silent::new();
-        add(&app, "Laptop", [7; 32], silent.port(), true);
-        copy(&app, "two");
-        let stream = silent.connection(&app);
-        mark_the_last(&app);
-        // It can have arrived all the same, so the other computer is told too.
-        let second = silent.connection(&app);
-        assert!(is_closed(stream));
-        drop(second);
-        until(&app, "the notice", || !footer(&app).is_empty());
-        assert!(footer(&app).contains("could not be taken back"));
+        // The second one was there before, so it stays in the history. From the same program it could be
+        // one more step of the first copy.
+        for text in ["two", "one"] {
+            let app = on_with(&["one"]);
+            let silent = Silent::new();
+            add(&app, "Laptop", [7; 32], silent.port(), true);
+            copy_from(&app, text, "helper.exe");
+            let stream = silent.connection(&app);
+            mark_the_last(&app);
+            // It can have arrived all the same, so the other computer is told too.
+            let second = silent.connection(&app);
+            assert!(is_closed(stream));
+            drop(second);
+            until(&app, "the notice", || !footer(&app).is_empty());
+            assert!(footer(&app).contains("could not be taken back"));
+            assert_eq!(app.lines(), ["one"]);
+        }
     }
 
     #[test]
