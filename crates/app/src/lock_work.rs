@@ -14,8 +14,8 @@ use zeroize::Zeroizing;
 use crate::keeper::Keeper;
 use crate::log;
 use crate::unlock_view::{
-    Check, Failed, Left, Old, OpenedBy, Refused, Shut, State, WasEncrypted, check, home, key_file,
-    may_open,
+    Check, Failed, Left, Old, OpenedBy, READABLE, Refused, Shut, State, WasEncrypted, check, home,
+    key_file, may_open,
 };
 use crate::vault::{Beside, Vault};
 
@@ -302,8 +302,15 @@ impl LockWork {
                     from,
                     State::Shut(Shut::Damaged) | State::Failed(Failed::Damaged(_), _)
                 );
+                let mut copy = old.clone().into_os_string();
+                copy.push(READABLE);
+                let copy = PathBuf::from(copy);
                 Went {
-                    old: is_damaged.then_some(old),
+                    // Without its key only the copy gives clips back, also an unfinished one.
+                    old: match is_damaged {
+                        true => Some(old),
+                        false => Some(copy).filter(|copy| copy.exists()),
+                    },
                     ..self.open_readable(vault)
                 }
             }
@@ -654,7 +661,8 @@ impl LockWork {
         }
     }
 
-    fn key_from_login(&self) -> Result<DbKey, String> {
+    /// Also for a history that was set aside with its key file.
+    pub fn key_from_login(&self) -> Result<DbKey, String> {
         let line = lock::login_blob(&self.history).map_err(|e| e.to_string())?;
         let line = line.ok_or("it is not turned on")?;
         let key = self.keeper.login_key(&line).map_err(|e| e.to_string())?;

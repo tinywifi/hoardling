@@ -4,19 +4,22 @@
 use crate::health::{Event, NotSaved};
 use crate::lang::Lang;
 use crate::lock_run;
+use crate::lock_work::LockWork;
 use crate::notice_queue::Cause;
 use crate::screens::News;
 use crate::screens::commands::{answer, fitting};
 use crate::status_view::{Act, is_update_copy};
+use crate::unlock_view::{Other, is_aside};
 use crate::view::{Call, View};
 use crate::worker::Job;
 use crate::{PickRow, Screen};
-use hoardling_core::{Error, Rescue, Store};
+use hoardling_core::{Error, Rescue, Store, lock};
 use slint::Timer;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 
 /// Between two steps, so that copies and searches get their turn.
 const PAUSE: Duration = Duration::from_millis(5);
@@ -60,6 +63,9 @@ impl Drop for Running {
 struct Copying {
     old: PathBuf,
     rescue: Option<Rescue>,
+    /// Of the old one, if the person had to type it.
+    password: Option<Zeroizing<String>>,
+    lock: LockWork,
     /// Since when nothing but errors came.
     fails_since: Option<Instant>,
     running: Running,
@@ -70,6 +76,7 @@ enum Went {
     /// With the history that still waits behind this one.
     Done(Rescued, Option<PathBuf>),
     Unreadable(PathBuf, Option<PathBuf>),
+    NeedsPassword(PathBuf),
     Failed(String),
 }
 
@@ -112,7 +119,7 @@ pub(crate) fn at_start(view: &Rc<View>, old: PathBuf, began: SystemTime) {
     if_filled(view, move |view, is_filled| {
         let running = is_filled.then(|| Running::begin(view)).flatten();
         match running {
-            Some(running) => Copying::of(old, running).go_on(view),
+            Some(running) => Copying::of(view, old, running).go_on(view),
             None => tell_of(view),
         }
     });
@@ -126,9 +133,10 @@ fn tell_of(view: &View) {
 
 /// Why there is a new history beside this old one.
 pub(crate) fn why_new(lang: &Lang, old: &Path) -> String {
-    let key = match is_update_copy(old) {
-        true => "screens.lost-history",
-        false => "screens.old-history",
+    let key = match old {
+        old if is_update_copy(old) => "screens.lost-history",
+        old if is_aside(old) => "screens.locked-out",
+        _ => "screens.old-history",
     };
     lang.say(key, &[])
 }
@@ -152,23 +160,46 @@ pub(super) fn get_back(view: &Rc<View>) {
     };
     let Some(old) = old else { return };
     if sure {
-        return start(view, old);
+        return start(view, old, None);
     }
     if_filled(view, move |view, is_filled| {
         if is_filled {
-            start(view, old);
+            start(view, old, None);
         } else {
             ask_if_wanted(view, old);
         }
     });
 }
 
-fn start(view: &Rc<View>, old: PathBuf) {
+fn start(view: &Rc<View>, old: PathBuf, password: Option<Zeroizing<String>>) {
     // Also of what ran before this click.
     tell(view, "running", &[]);
     if let Some(running) = Running::begin(view) {
-        Copying::of(old, running).go_on(view);
+        let copying = Copying::of(view, old, running);
+        Copying {
+            password,
+            ..copying
+        }
+        .go_on(view);
     }
+}
+
+/// The old history has another password than this one, or this one has none.
+fn ask_for_password(view: &Rc<View>, old: PathBuf) {
+    if !view.rests_on(Screen::Status) {
+        // Nobody may be waiting for the clips, and the button stays.
+        return tell_of(view);
+    }
+    view.end_notice(Cause::Done);
+    lock_run::ask_other(
+        view,
+        Other::Old,
+        old.clone(),
+        move |view, password| match password {
+            Ok(password) => start(view, old, Some(password)),
+            Err(why) => view.tell(Cause::NotDone, &why.sentence(&view.lang())),
+        },
+    );
 }
 
 pub(crate) fn ask(
@@ -215,7 +246,7 @@ fn ask_if_wanted(view: &Rc<View>, old: PathBuf) {
         let old = old.clone();
         // Behind the way back to the screen, which clears what was told.
         (view.post)(match chosen {
-            "copy" => Box::new(move |view| start(view, old)),
+            "copy" => Box::new(move |view| start(view, old, None)),
             _ => Box::new(leave),
         });
     });
@@ -242,10 +273,20 @@ fn forget(store: &Store) -> Result<Option<PathBuf>, Error> {
 }
 
 impl Copying {
-    fn of(old: PathBuf, running: Running) -> Copying {
+    fn of(view: &View, old: PathBuf, running: Running) -> Copying {
+        Copying::with(&lock_run::work_of(view), old, running)
+    }
+
+    fn with(lock: &LockWork, old: PathBuf, running: Running) -> Copying {
+        let lock = LockWork {
+            history: old.clone(),
+            keeper: lock.keeper.clone(),
+        };
         Copying {
             old,
             rescue: None,
+            password: None,
+            lock,
             fails_since: None,
             running,
         }
@@ -258,10 +299,26 @@ impl Copying {
         })));
     }
 
+    fn open(&self, store: &Store) -> Result<Rescue, Error> {
+        let opened = Rescue::open(&self.old, store);
+        if !matches!(opened, Err(Error::NeedsPassword { .. })) {
+            return opened;
+        }
+        let key = match &self.password {
+            Some(password) => lock::unlock(&self.old, password)?,
+            // The login opened it before it was set aside.
+            None => match self.lock.key_from_login() {
+                Ok(key) => key,
+                Err(_) => return opened,
+            },
+        };
+        Rescue::open_with(&self.old, &key, store)
+    }
+
     fn step(mut self, store: &mut Store) -> Went {
         let step = match &mut self.rescue {
             Some(rescue) => rescue.step(store),
-            None => Rescue::open(&self.old, store).map(|rescue| {
+            None => self.open(store).map(|rescue| {
                 self.rescue = Some(rescue);
                 true
             }),
@@ -289,6 +346,7 @@ impl Copying {
                 }
                 Went::Failed(reason(&e))
             }
+            Err(Error::NeedsPassword { .. }) => Went::NeedsPassword(self.old),
             Err(e) if self.rescue.is_none() && is_unreadable(&e) => match forget(store) {
                 Ok(next) => Went::Unreadable(self.old, next),
                 Err(e) => Went::Failed(reason(&e)),
@@ -332,6 +390,7 @@ impl Went {
                 };
                 tell(view, key, &[("file", &name(&old))]);
             }
+            Went::NeedsPassword(old) => ask_for_password(view, old),
             // What was copied stays, and the same button goes on with the rest.
             Went::Failed(why) => tell(view, "failed", &[("reason", &why)]),
         }
@@ -413,10 +472,10 @@ pub(super) fn begin_anew(view: &Rc<View>) {
             Ok(old) => (Some(old), String::new()),
             Err(why) => (None, why),
         };
-        let mut copying = old.map(|old| Copying::of(old, running));
+        let mut copying = old.map(|old| Copying::with(&lock, old, running));
         if let (Some(store), Some(copying)) = (&vault.store, &mut copying) {
             // From here on the next start knows the old one too. An error comes again in the first step.
-            copying.rescue = Rescue::open(&copying.old, store).ok();
+            copying.rescue = copying.open(store).ok();
         }
         let call: Call = Box::new(move |view| {
             let is_open = went.is_open;
@@ -433,7 +492,14 @@ pub(super) fn begin_anew(view: &Rc<View>) {
                     copying.go_on(view);
                 }
                 Some(copying) => tell(view, "closed", &[("file", &name(&copying.old))]),
-                None => tell(view, "not-begun", &[("reason", &why)]),
+                None => {
+                    // The old one goes on unless another Hoardling has it.
+                    let key = match is_open {
+                        true => "not-begun",
+                        false => "not-begun-closed",
+                    };
+                    tell(view, key, &[("reason", &why)]);
+                }
             }
         });
         (vault, call)

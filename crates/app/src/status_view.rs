@@ -16,6 +16,7 @@ use crate::settings::{self, Every};
 use crate::startup::{self, Checked, Elevation, LoginEntry, ProblemKind, Prompt};
 use crate::sync_view;
 use crate::transfer_view::{age, size};
+use crate::unlock_view::is_aside;
 
 /// Everything the screen is filled from. The app has it from its own parts.
 pub struct Known {
@@ -405,9 +406,10 @@ pub fn points(lang: &Lang, known: &Known) -> Vec<Point> {
     points.extend(health.listener.iter().map(of_health));
     points.extend(health.settings.iter().map(of_health));
     points.extend(known.old_history.iter().map(|path| {
-        let id = match is_update_copy(path) {
-            true => "lost-history",
-            false => "damaged-history",
+        let id = match path {
+            path if is_update_copy(path) => "lost-history",
+            path if is_aside(path) => "locked-out",
+            _ => "damaged-history",
         };
         let point = in_data(id, &name(path));
         Point {

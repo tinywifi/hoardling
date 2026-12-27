@@ -549,8 +549,8 @@ pub struct Facts<'a> {
     pub history: &'a Path,
     /// From `lock::plain_copy`.
     pub plain_copy: Option<&'a Path>,
-    /// `lock::complete_copy` has one. An unfinished one is of no use, and it does not go along when its
-    /// history is set aside.
+    /// `lock::complete_copy` has one. The history cannot go on with an unfinished one, but some of its
+    /// clips can be copied out of that.
     pub complete_copy: bool,
     /// The person wanted to go on with it, and it cannot be read completely.
     pub copy_failed: bool,
@@ -646,8 +646,12 @@ pub fn left_copy(lang: &Lang, copy: &Path) -> String {
     lang.say(key, &[("file", &copy.to_string_lossy())])
 }
 
-fn is_aside(copy: &Path) -> bool {
-    copy.extension().is_some_and(|ending| ending == "readable")
+/// What the name of a readable copy has behind that of the history it went along with.
+pub(crate) const READABLE: &str = ".readable";
+
+/// It was set aside with a history that nobody could open.
+pub(crate) fn is_aside(copy: &Path) -> bool {
+    copy.to_string_lossy().ends_with(READABLE)
 }
 
 pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
@@ -772,7 +776,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
                 Old::SameKey => ("aside.needs-password", "aside.same-key"),
             };
             let mut lines = vec![say("aside.question"), say(old), say(new)];
-            if facts.complete_copy {
+            if facts.plain_copy.is_some_and(|copy| !is_aside(copy)) {
                 lines.insert(1, say("aside.copy"));
             }
             lines
@@ -1746,9 +1750,10 @@ mod tests {
                 ..facts()
             };
             let question = english(State::Aside(Old::Unknown), &facts).lines;
-            let lines = if complete_copy { 4 } else { 3 };
+            let goes_along = copy == left;
+            let lines = if goes_along { 4 } else { 3 };
             assert_eq!(question.len(), lines, "{question:?}");
-            assert_eq!(question[1].contains("“.readable”"), complete_copy);
+            assert_eq!(question[1].contains("“.readable”"), goes_along);
             for state in [State::Home, State::Encrypted] {
                 let said = english(state, &facts).notice;
                 assert!(said.contains(notice), "{said}");
