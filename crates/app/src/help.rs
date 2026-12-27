@@ -229,7 +229,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Groups, "delete-group", "Delete group", "Removes the group and the groups inside it, and asks if their clips should be deleted too. If not, the clips stay and are marked Keep, and the groups cannot be brought back."),
     command(Area::Groups, "move-to-group", "Move to a group", "Takes the selected clips out of their group and puts them in another. The history limits and clearing leave grouped clips alone."),
     command(Area::Groups, "leave-group", "Take out of the group", "Puts the selected clips back in the history, where they can expire again."),
-    setting(Area::Groups, "active-group", "Group for new clips", "Everything you copy goes into this group until you turn it off, except what a rule under “File clips into groups” puts elsewhere. The history limits do not remove grouped clips, so the history keeps growing.", Control::List),
+    setting(Area::Groups, "active-group", "Group for new clips", "Everything you copy goes into this group until you turn it off, unless a rule under “File clips into groups” fits. Limits do not remove grouped clips, so the history keeps growing.", Control::List),
     command(Area::Groups, "group-hotkey", "Set a hotkey for this group", "Opens the window on this group from any app."),
     command(Area::Pasting, "paste-joined", "Paste joined", "Pastes the selected clips as one text, in the order you picked them, with a separator you choose. Clips without text are left out."),
     setting(Area::Pasting, "paste-separator", "Separator for joined clips", "What goes between clips when they are pasted as one text: a new line, a tab, a comma or your own text.", Control::Text),
