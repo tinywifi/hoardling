@@ -58,6 +58,9 @@ const ANSWER: Duration = Duration::from_secs(30);
 const STRANGER: Duration = Duration::from_secs(5);
 /// How long a paired machine waits for its place.
 const PLACE: Duration = Duration::from_secs(5);
+/// How long we ask for a place to take back a clip, while others of ours have it.
+const ASK_AGAIN: Duration = Duration::from_secs(15);
+const ASK_PAUSE: Duration = Duration::from_millis(250);
 const LONGEST_PAUSE: Duration = Duration::from_millis(20);
 
 /// A copied file travels as a format with this in front of its name, and what is in the file
@@ -237,13 +240,26 @@ pub fn take_back(
     let (peers, to, may) = (peers.clone(), *to, not_elevated());
     let work = move || {
         may.map_err(SendError::NotAllowed)?;
-        let machine = peers.find(&to);
-        let machine = machine.ok_or(SendError::NotAllowed(WhyNot::NotPaired))?;
-        let stop = || peers.find(&to).is_none();
-        let mut wire = connect(machine.address, &stop)?;
         let formats = [numbered(TAKE_BACK, number)];
-        let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
-        sent.map_err(|e| wire.why(&e))
+        let stop = || peers.find(&to).is_none();
+        let until = Instant::now() + ASK_AGAIN;
+        loop {
+            let machine = peers.find(&to);
+            let machine = machine.ok_or(SendError::NotAllowed(WhyNot::NotPaired))?;
+            let began = Cell::new(false);
+            let mut wire = connect(machine.address, &stop)?;
+            wire.began = Some(&began);
+            let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
+            match sent.map_err(|e| wire.why(&e)) {
+                // A machine lets in two of our connections at once, and puts out others before they
+                // have shown whose they are. More clips can be on their way or be taken back just now.
+                Err(SendError::Refused | SendError::WrongKey)
+                    if !began.get() && Instant::now() < until => {}
+                sent => return sent,
+            }
+            drop(wire);
+            thread::sleep(ASK_PAUSE);
+        }
     };
     in_background(work, Err(SendError::CutOff), done);
 }
@@ -2153,6 +2169,30 @@ mod tests {
         assert!(told.recv_timeout(Duration::from_secs(5)).unwrap() == from);
         // The clip was kept, so sending it again would give it twice.
         assert_eq!(sending.recv_timeout(LONG), Ok(Ok(())));
+    }
+
+    #[test]
+    fn many_clips_can_be_taken_back_at_once() {
+        let (desk, laptop) = (machine(), machine());
+        laptop.knows(&desk, 1);
+        let (tell, got) = mpsc::channel();
+        let on = move |r: Received| {
+            thread::sleep(Duration::from_millis(200));
+            matches!(r.what, What::TakenBack(number) if tell.send(number).is_ok())
+        };
+        let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
+        let to = desk.knows(&laptop, listener.port());
+        let (done, ends) = mpsc::channel();
+        for number in 0..5 {
+            let done = done.clone();
+            take_back(&desk.peers, &to, number, move |r| done.send(r).unwrap());
+        }
+        for _ in 0..5 {
+            assert_eq!(ends.recv_timeout(LONG), Ok(Ok(())));
+        }
+        let mut numbers: Vec<i64> = got.try_iter().collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, [0, 1, 2, 3, 4]);
     }
 
     #[test]
