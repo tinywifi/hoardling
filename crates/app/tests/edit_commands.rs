@@ -496,9 +496,11 @@ fn a_paste_that_comes_after_the_editor_was_left_is_saved() {
     let app = App::on_clips(&["one"], Settings::default());
     app.edit("one");
     app.fake.copy(capture("late "), vec![source("notepad.exe")]);
-    // Nothing that the clipboard answers is heard before the page is left.
+    let held = app.fake.hold_reads();
     app.chord('v');
     app.view.close();
+    app.until("the page is left", |app| app.view.shown() == Screen::Clips);
+    drop(held);
     app.left();
     assert_eq!(app.saved(), clips(&[("late one", "")]));
     assert!(app.has_no_page());
