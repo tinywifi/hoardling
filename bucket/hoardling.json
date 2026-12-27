@@ -26,7 +26,7 @@
         "if ($cmd -eq 'uninstall') {",
         "    Start-Process \"$dir\\hoardling.exe\" 'give-back-win-v' -Wait",
         "    $keys = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion'",
-        "    if ((Get-ItemProperty \"$keys\\Run\").Hoardling -like \"*$(Split-Path $dir)\\*\") {",
+        "    if ((Get-ItemProperty \"$keys\\Run\" -ErrorAction Ignore).Hoardling -like \"*$(Split-Path $dir)\\*\") {",
         "        Remove-ItemProperty \"$keys\\Run\", \"$keys\\Explorer\\StartupApproved\\Run\" Hoardling -ErrorAction Ignore",
         "    }",
         "}"
