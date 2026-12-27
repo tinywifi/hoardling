@@ -529,6 +529,31 @@ fn a_regular_backup_is_made_once_and_without_a_private_copy() {
 }
 
 #[test]
+fn a_copy_made_while_a_regular_backup_begins_is_not_taken_before_it_can_be_marked() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = app_on(&["one"], weekly(folder.path()));
+    clips(&app);
+    backups::look(&app.view);
+    let next = || app.calls.recv_timeout(PATIENCE).unwrap();
+    // Nothing deleted is left, says the history, and the thread of the backup asks for the file.
+    next()(&app.view);
+    let request = next();
+    app.copy("secret");
+    app.until("the copy", |app| app.lines().len() == 2);
+    request(&app.view);
+    app.wait();
+    assert_eq!(names(&folder), [""; 0]);
+    app.mark("notepad.exe");
+    let last = |app: &App| app.view.backups.state.borrow().last.flatten();
+    app.until("the backup", |app| {
+        // As in the test above.
+        backups::look(&app.view);
+        last(app).is_some()
+    });
+    assert_eq!(last(&app).unwrap().1, 1);
+}
+
+#[test]
 fn a_regular_backup_waits_for_what_was_deleted() {
     let folder = tempfile::tempdir().unwrap();
     let app = app_on(&["one", "two"], weekly(folder.path()));
@@ -739,6 +764,8 @@ fn a_failed_restore_leaves_the_history_in_its_place() {
     drop(history(dir.path()));
     let backup = dir.path().join("broken.db");
     fs::write(&backup, "SQLite format 3\0 and then nothing").unwrap();
+    // One that an earlier restore has kept is not the history that was there.
+    fs::write(dir.path().join(format!("{HISTORY}.kept-1")), "older").unwrap();
     let done = work::restore(&backup, &path);
     assert!(done.failed.is_some() && done.kept.is_none());
     assert_eq!(Store::open(&path).unwrap().store.clips().unwrap(), 3);
