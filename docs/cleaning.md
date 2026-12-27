@@ -1,16 +1,24 @@
 # Cleaning copied text
 
 Clean-up rules change text before it is stored. The copy as it was is kept beside the
-cleaned text. Copies that become the same text are one clip, which keeps the last of them as
-it was. Rules run in the order they are listed, each on the result of the one
+cleaned text. Rules run in the order they are listed, each on the result of the one
 before, and each can be limited to one app, named the same way as in the exclude rules. The rules
 that keep copies out of the history see the text as it was copied. A copy that is only too
 large together with its cleaned text is saved as it was, and Hoardling says so.
 
+Copies that become the same text are one clip, and only the last of them can be brought back. A
+rule that turns every number into `#` makes one clip of "Order 123" and "Order 456", and "Bring back
+the original" gives "Order 456". If a clip with the cleaned text is there already, it keeps its
+formatting, and only the copy as it was is put beside it. Copying the cleaned text itself takes
+nothing away from what is kept beside it.
+
 With "Use cleaned text everywhere" the cleaned text also takes the place of the copy on the system
 clipboard. That happens about half a second after the copy on Windows and one and a half seconds after
 it on macOS, because until then a program can still mark its copy as private, and such a mark
-would be lost. If something else has been copied by then, nothing is replaced.
+would be lost. If something else has been copied by then, nothing is replaced. If another program puts
+the copy back as it was, it is replaced up to five more times within a minute of each other, and then
+it stays. On macOS an app can keep its copy off your other devices without anybody else being able to see
+that, so the cleaned text of such a copy can reach them.
 
 ## Trackers in links
 
