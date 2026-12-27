@@ -376,6 +376,14 @@ fn wait(millis: u64) {
 }
 
 #[test]
+fn no_row_is_for_a_key_that_would_never_do_anything() {
+    let fixture = Fixture::new();
+    let rows = fixture.rows();
+    assert!(rows.iter().any(|row| row.id == "window/paste"));
+    assert!(rows.iter().all(|row| !row.id.ends_with("/paste-row")));
+}
+
+#[test]
 fn the_keyboard_records_removes_and_goes_back() {
     let fixture = Fixture::new();
     fixture.press(Key::DownArrow);
