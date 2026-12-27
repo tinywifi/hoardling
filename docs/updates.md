@@ -83,7 +83,8 @@ every check fails.
    tested (`shasum -a 256`, or `Get-FileHash` in PowerShell), not of whatever
    the releases page hands back. The address uses the tag, as above, because
    files in a draft have a different one.
-3. Sign it: `minisign -E -Sm hoardling-update.toml`
+3. Sign it: `minisign -E -Sm hoardling-update.toml`, or `minisign -s <key file> -Sm hoardling-update.toml`
+   if the key is not in the place where minisign looks for it. The two do not go together.
 4. Check it as Hoardling will: `minisign -H -Vm hoardling-update.toml -p packaging/update.pub`
    That is the file the builds read the key from. Without `-H`, minisign also accepts its old signature format, which Hoardling
    refuses.
