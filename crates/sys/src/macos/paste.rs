@@ -16,13 +16,17 @@ use objc2_app_kit::{
 use objc2_application_services::{
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
 };
-use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFRetained, CFString, CFType};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+};
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowNumber,
+    kCGWindowOwnerPID,
 };
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 type Pid = i32;
@@ -74,6 +78,8 @@ pub(super) trait Desktop {
     fn started(&self, pid: Pid) -> Option<(u64, u64)>;
     /// The window that gets the keys of this app, if it says so within `limit`.
     fn window(&self, pid: Pid, limit: Duration) -> Option<Window>;
+    /// The same for an app that is in front, without a wait for a busy one.
+    fn window_or_later(&self, pid: Pid) -> Named;
     /// False when the system did not take the request.
     fn activate(&self, pid: Pid) -> bool;
     fn change_count(&self) -> isize;
@@ -99,11 +105,10 @@ fn remember(desktop: &dyn Desktop, own: Pid) -> bool {
     let target = front.map(|pid| Target {
         pid,
         started: desktop.started(pid),
-        // Our window opens after this, so the app gets little time to answer.
-        window: desktop
-            .trusted()
-            .then(|| desktop.window(pid, PATIENCE))
-            .flatten(),
+        window: match desktop.trusted() {
+            true => desktop.window_or_later(pid),
+            false => named(None),
+        },
     });
     let found = target.is_some();
     *lock_target() = target;
@@ -172,8 +177,7 @@ pub struct Target {
     /// Seconds and microseconds, read when the app was remembered. `None` if the
     /// system did not tell.
     started: Option<(u64, u64)>,
-    /// `None` if the app did not tell in time, or without the permission.
-    window: Option<Window>,
+    window: Named,
 }
 
 // Without the window, because an app that was too busy to name it is still the same.
@@ -195,13 +199,21 @@ unsafe impl Send for Window {}
 // SAFETY: as above.
 unsafe impl Sync for Window {}
 
+/// `None` if the app did not tell in time, or without the permission. The first look can
+/// wait for the answer of a busy app.
+type Named = Arc<LazyLock<Option<Window>, Box<dyn FnOnce() -> Option<Window> + Send>>>;
+
+fn named(window: Option<Window>) -> Named {
+    Arc::new(LazyLock::new(Box::new(|| window)))
+}
+
 impl Target {
     /// One that no app has, for the fake platform.
     pub(crate) fn made_up(number: u32) -> Target {
         Target {
             pid: -1 - number as Pid,
             started: None,
-            window: None,
+            window: named(None),
         }
     }
 }
@@ -372,7 +384,7 @@ fn check(
         // The answer can take a moment, so the app is looked at once more.
         window.filter(|_| desktop.frontmost() == Some(target.pid))
     };
-    if !may_get(keystrokes, target.window.as_ref(), window) {
+    if !may_get(keystrokes, || (**target.window).clone(), window) {
         return Err(Blocked::NotInFront);
     }
     Ok(())
@@ -520,6 +532,24 @@ impl Desktop for System {
         })
     }
 
+    fn window_or_later(&self, pid: Pid) -> Named {
+        // Our window opens after this, so the app gets little time to answer.
+        let answer = APP.ask_or_later(Instant::now() + PATIENCE, move || {
+            focused_window(pid, ANSWER).map(Window)
+        });
+        let later = match answer {
+            Ok(window) => return named(window),
+            Err(later) => later,
+        };
+        // By the time it answers it can have opened a dialog, and names that. Nobody had
+        // seen it, so the answer only counts if no window has come, gone or moved up.
+        let before = windows_of(pid);
+        Arc::new(LazyLock::new(Box::new(move || {
+            let window = later.recv_timeout(ANSWER).ok()?;
+            window.filter(|_| !before.is_empty() && windows_of(pid) == before)
+        })))
+    }
+
     fn activate(&self, pid: Pid) -> bool {
         let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
             return false;
@@ -568,6 +598,28 @@ impl Desktop for System {
     fn pause(&self, time: Duration) {
         std::thread::sleep(time);
     }
+}
+
+/// The numbers of the windows that this app has on the screen, front to back. The system
+/// knows them, so a busy app holds nobody up.
+fn windows_of(pid: Pid) -> Vec<i32> {
+    let options = CGWindowListOption::OptionOnScreenOnly;
+    let Some(windows) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else {
+        return Vec::new();
+    };
+    // SAFETY: each window is a dictionary with strings for keys.
+    let windows: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
+        unsafe { CFRetained::cast_unchecked(windows) };
+    let number = |window: &CFDictionary<CFString, CFType>, key: &CFString| {
+        window.get(key)?.downcast_ref::<CFNumber>()?.as_i32()
+    };
+    // SAFETY: both are constants of the system.
+    let (owner, id) = unsafe { (kCGWindowOwnerPID, kCGWindowNumber) };
+    let windows = windows.iter();
+    windows
+        .filter(|window| number(window, owner) == Some(pid))
+        .filter_map(|window| number(&window, id))
+        .collect()
 }
 
 // A modifier still held from the hotkey would join the chord, and a key of the
@@ -745,7 +797,7 @@ mod tests {
         Target {
             pid: TARGET_PID,
             started: Some(STARTED),
-            window: Some(window(WINDOW)),
+            window: named(Some(window(WINDOW))),
         }
     }
 
@@ -832,6 +884,10 @@ mod tests {
                 self.front.set(Some(1));
             }
             self.window.get().map(window)
+        }
+
+        fn window_or_later(&self, pid: Pid) -> Named {
+            named(self.window(pid, PATIENCE))
         }
 
         fn activate(&self, _pid: Pid) -> bool {
@@ -938,7 +994,7 @@ mod tests {
         fake.front.set(Some(TARGET_PID));
         assert_eq!(send(&fake, &remembered(), &["Enter"]), Pasted::Sent);
         let unknown = Target {
-            window: None,
+            window: named(None),
             ..remembered()
         };
         assert_eq!(send(&fake, &unknown, &["Enter"]), refused);
@@ -1174,12 +1230,12 @@ mod tests {
         fake.front.set(Some(TARGET_PID));
         assert!(remember(&fake, 1));
         assert_eq!(target(), Some(remembered()));
-        assert_eq!(target().unwrap().window, Some(window(WINDOW)));
+        assert_eq!(**target().unwrap().window, Some(window(WINDOW)));
         assert_eq!(fake.log(), ["window"]);
         // Without the permission nobody is asked.
         fake.trusted = false;
         assert!(remember(&fake, 1));
-        assert_eq!(target().unwrap().window, None);
+        assert_eq!(**target().unwrap().window, None);
         assert_eq!(fake.log(), ["window"]);
         // Our own app in front keeps it.
         fake.front.set(Some(1));
@@ -1240,7 +1296,7 @@ mod tests {
         let target = Target {
             pid,
             started: process_start(pid),
-            window: None,
+            window: named(None),
         };
         *lock_target() = Some(target.clone());
         let named = target_app().unwrap();

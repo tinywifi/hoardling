@@ -508,6 +508,8 @@ mod system {
 
     const OURS: NSRect = NSRect::new(NSPoint::new(100.0, 100.0), NSSize::new(400.0, 300.0));
     const IN_OURS: NSPoint = NSPoint::new(300.0, 250.0);
+    /// Longer than opening our window waits for an app, and shorter than an Enter does.
+    const BUSY: Duration = Duration::from_millis(100);
     const DIALOG: NSRect = NSRect::new(NSPoint::new(200.0, 150.0), NSSize::new(200.0, 200.0));
 
     fn start(policy: NSApplicationActivationPolicy) -> Retained<NSApplication> {
@@ -541,6 +543,12 @@ mod system {
             ("enter_is_only_for_the_window_that_was_in_front", &|| {
                 enter_is_only_for_the_window_that_was_in_front(&app)
             }),
+            ("a_busy_app_gets_its_enter", &|| {
+                a_busy_app_gets_its_enter(&app)
+            }),
+            ("a_dialog_of_a_busy_app_gets_no_enter", &|| {
+                a_dialog_of_a_busy_app_gets_no_enter(&app)
+            }),
             ("a_hung_app_holds_nobody_up", &|| {
                 a_hung_app_holds_nobody_up(&app)
             }),
@@ -548,7 +556,8 @@ mod system {
     }
 
     /// The other app. "fullscreen" is what the green button does. "plain", "sheet" and
-    /// "dialog" wait for keys, and the last two answer a paste with a question.
+    /// "dialog" wait for keys, and the last two answer a paste with a question. "busy" and
+    /// "busy-dialog" are too busy with a paste to say a word, and the last one then asks.
     pub fn cover(kind: &str) {
         let app = start(NSApplicationActivationPolicy::Regular);
         let mtm = MainThreadMarker::from(&*app);
@@ -560,7 +569,7 @@ mod system {
             );
             window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
             window
-        } else if ["plain", "sheet", "dialog"].contains(&kind) {
+        } else if ["plain", "sheet", "dialog", "busy", "busy-dialog"].contains(&kind) {
             new_window(NSWindowStyleMask::Titled, OURS)
         } else {
             let window = new_window(NSWindowStyleMask::Borderless, screen);
@@ -598,6 +607,11 @@ mod system {
                     };
                 }
                 (0x09, "dialog") => dialog.makeKeyAndOrderFront(None),
+                (0x09, "busy") => std::thread::sleep(BUSY),
+                (0x09, "busy-dialog") => {
+                    std::thread::sleep(BUSY);
+                    dialog.makeKeyAndOrderFront(None);
+                }
                 _ => (),
             }
         });
@@ -862,6 +876,53 @@ mod system {
             assert_eq!(press("Enter"), Pasted::Sent);
             assert!(wait_for(app, || cover.got_enter()), "no Enter");
         }
+    }
+
+    /// An app that was remembered while it was too busy to name its window. A machine under
+    /// load can miss the moment, and then the scene is set again.
+    fn busy(app: &NSApplication, kind: &str) -> Cover {
+        for _ in 0..10 {
+            let (cover, front) = covered(app, kind);
+            assert_eq!(front, Some(cover.pid() as i32));
+            assert!(remember_target());
+            assert_eq!(press("Cmd+V"), Pasted::Sent);
+            // Until the key has arrived.
+            std::thread::sleep(Duration::from_millis(20));
+            let started = Instant::now();
+            assert!(remember_target());
+            let took = started.elapsed();
+            // The dialog must not be there yet.
+            let is_alone = on_top() == cover.window;
+            println!("{kind}: remembered after {took:?}, no dialog yet: {is_alone}");
+            if took >= Duration::from_millis(20) && is_alone {
+                return cover;
+            }
+        }
+        panic!("the {kind} cover was never busy at the right moment");
+    }
+
+    fn a_busy_app_gets_its_enter(app: &NSApplication) {
+        if !has_permission() {
+            return;
+        }
+        // It can be busy for longer than anybody waits if the machine is.
+        let gets_it = (0..5).any(|_| {
+            let mut cover = busy(app, "busy");
+            press("Enter") == Pasted::Sent && wait_for(app, || cover.got_enter())
+        });
+        assert!(gets_it, "no Enter");
+    }
+
+    fn a_dialog_of_a_busy_app_gets_no_enter(app: &NSApplication) {
+        if !has_permission() {
+            return;
+        }
+        let mut cover = busy(app, "busy-dialog");
+        assert!(wait_for(app, || on_top() != cover.window), "no dialog");
+        run(app, Duration::from_millis(500));
+        assert_eq!(press("Enter"), Pasted::OnlyCopied(Blocked::NotInFront));
+        run(app, Duration::from_millis(500));
+        assert!(!cover.got_enter(), "the dialog got Enter");
     }
 
     fn a_hung_app_holds_nobody_up(app: &NSApplication) {
