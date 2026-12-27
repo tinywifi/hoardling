@@ -5,6 +5,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use regex::RegexBuilder;
+use rhai::packages::{
+    ArithmeticPackage, BasicArrayPackage, BasicFnPackage, BasicIteratorPackage, BasicMapPackage,
+    BasicMathPackage, BasicStringPackage, LogicPackage, MoreStringPackage, Package,
+};
 use rhai::{AST, Dynamic, Engine, EvalAltResult, ParseError, Position, Scope};
 
 const MAX_OPERATIONS: u64 = 1_000_000;
@@ -186,7 +190,22 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>) -> Engine {
-    let mut engine = Engine::new();
+    // Without the packages for the language itself, whose `sleep` blocks the thread and whose
+    // `parse_json` runs what it reads, and without those for bits and bytes.
+    let mut engine = Engine::new_raw();
+    for package in [
+        ArithmeticPackage::new().as_shared_module(),
+        LogicPackage::new().as_shared_module(),
+        BasicMathPackage::new().as_shared_module(),
+        BasicStringPackage::new().as_shared_module(),
+        MoreStringPackage::new().as_shared_module(),
+        BasicArrayPackage::new().as_shared_module(),
+        BasicMapPackage::new().as_shared_module(),
+        BasicIteratorPackage::new().as_shared_module(),
+        BasicFnPackage::new().as_shared_module(),
+    ] {
+        engine.register_global_module(package);
+    }
     engine.disable_symbol("eval");
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_string_size(MAX_STRING_BYTES);
@@ -194,8 +213,6 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
     engine.set_max_map_size(MAX_ITEMS);
     engine.set_max_call_levels(MAX_CALL_DEPTH);
     engine.set_max_expr_depths(64, MAX_CALL_DEPTH);
-    engine.on_print(|_| {});
-    engine.on_debug(|_, _, _| {});
     let replace_deadline = Arc::clone(&deadline);
     let run_deadline = Arc::clone(&deadline);
     engine.on_progress(move |_ops| {
@@ -493,6 +510,66 @@ mod tests {
                 .expect_err(src);
             assert!(e.message.contains(expect), "{src}: {e}");
         }
+    }
+
+    #[test]
+    fn no_function_runs_text_or_waits() {
+        let text = r#"{"a": run("tidy", "chosen by the clip"), "b": sleep(3)}"#;
+        for script in [
+            "parse_json(clip.text);",
+            "clip.text.parse_json();",
+            "Fn(\"parse\" + \"_json\").call(clip.text);",
+            "call(Fn(\"parse\" + \"_json\"), clip.text);",
+            "eval(clip.text);",
+            "Fn(\"ev\" + \"al\").call(clip.text);",
+            "call(Fn(\"ev\" + \"al\"), clip.text);",
+            "[clip.text].map(Fn(\"ev\" + \"al\"));",
+            "sleep(3);",
+            "sleep(1e300);",
+            "Fn(\"sle\" + \"ep\").call(3);",
+            "call(Fn(\"sle\" + \"ep\"), 1e300);",
+            "[3].map(Fn(\"sle\" + \"ep\"));",
+        ] {
+            let start = Instant::now();
+            let e = Script::compile(script)
+                .and_then(|s| s.run_with(clip(text), Some(&|_, _| panic!("{script} ran it"))))
+                .expect_err(script);
+            assert!(start.elapsed() < Duration::from_secs(2), "{script}");
+            let is_unknown = e.message.starts_with("Function not found");
+            assert!(is_unknown || e.message.contains("'eval'"), "{script}: {e}");
+        }
+    }
+
+    /// Everything that a script can call or read, besides `Fn`, `call`, `curry`, `print`, `debug`,
+    /// `type_of`, `is_def_fn` and `is_def_var`. If an update of Rhai brings more, look at it before it goes in
+    /// here: nothing may run text, wait, or reach anything outside the script.
+    const VISIBLE: &str = "\
+        ! != % & * ** + += - / < << <= == > >= >> E PI ^ abs acos acosh all append asin asinh atan
+        atanh bits bytes ceiling chars chop clear contains cos cosh crop debug dedup drain end
+        ends_with exp extract fill_with filter find find_map floor for_each fraction get get$app
+        get$bits get$bytes get$ceiling get$chars get$end get$floor get$fraction get$group get$int
+        get$is_anonymous get$is_empty get$is_even get$is_exclusive get$is_finite get$is_inclusive
+        get$is_infinite get$is_nan get$is_odd get$is_zero get$len get$name get$round get$start
+        get$text get$title hypot index_of insert int is_anonymous is_empty is_even is_exclusive
+        is_finite is_inclusive is_infinite is_nan is_odd is_zero keys len ln log make_lower
+        make_upper map matches max min mixin name order order_by order_desc pad parse_float
+        parse_int pop print push range reduce reduce_rev remove replace retain reverse round run set
+        set$group set$text set$title shift sign sin sinh skip some sort sort_by sort_desc splice
+        split split_rev sqrt start starts_with sub_string tan tanh to_binary to_blob to_chars
+        to_debug to_degrees to_float to_hex to_int to_json to_lower to_octal to_radians to_string
+        to_upper trim truncate values zip |";
+
+    #[test]
+    fn a_script_sees_only_the_functions_that_were_looked_at() {
+        let engine = Script::compile("").unwrap().engine;
+        let signatures = engine.gen_fn_signatures(true);
+        let mut names: Vec<&str> = signatures
+            .iter()
+            .filter_map(|signature| signature.split('(').next())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names, VISIBLE.split_whitespace().collect::<Vec<_>>());
     }
 
     #[test]
