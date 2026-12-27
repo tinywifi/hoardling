@@ -209,6 +209,33 @@ pub const SUGGESTIONS: &[Suggestion] = &[
         paste: "Ctrl+Shift+V",
         copy: Some("Ctrl+Shift+C"),
     },
+    // The terminals of Windows. A console window goes by the program that was started in it, and
+    // Ctrl+C without a selection stops what runs there.
+    Suggestion {
+        app: "WindowsTerminal.exe",
+        paste: "Ctrl+V",
+        copy: Some("Ctrl+Insert"),
+    },
+    Suggestion {
+        app: "cmd.exe",
+        paste: "Ctrl+V",
+        copy: Some("Ctrl+Insert"),
+    },
+    Suggestion {
+        app: "powershell.exe",
+        paste: "Ctrl+V",
+        copy: Some("Ctrl+Insert"),
+    },
+    Suggestion {
+        app: "pwsh.exe",
+        paste: "Ctrl+V",
+        copy: Some("Ctrl+Insert"),
+    },
+    Suggestion {
+        app: "bash.exe",
+        paste: "Ctrl+V",
+        copy: Some("Ctrl+Insert"),
+    },
 ];
 
 const COPY_POLL: Duration = Duration::from_millis(10);
