@@ -3,7 +3,7 @@ use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::NoPadding};
 use hoardling_core::lock::{self, DbKey, Found, LockError};
 use hoardling_core::{
     Added, Capture, Changed, Checked, CleanUp, ClipId, Error, Format, Group, Limits, Origin, Pin,
-    Query, Rescue, Row, Store,
+    Query, Rescue, Row, Store, Unlock, restore,
 };
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2587,5 +2587,24 @@ fn the_key_is_wiped_once_the_history_is_closed() {
         println!("{task}: {counts:?}");
         assert!(counts[0] > 0, "the search finds nothing at all");
         assert_eq!(counts[1], 0, "{task}: still there after closing");
+    }
+}
+
+// The key file is lost and the history gone. A change has left this copy, and it has all the clips.
+#[test]
+fn a_restored_history_does_not_cost_an_unfinished_copy() {
+    let from = tempfile::tempdir().unwrap();
+    let backup = encrypted(from.path());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    fs::write(dir.path().join("clips.db.new"), unfinished()).unwrap();
+    assert_eq!(
+        restore(&backup, Some(Unlock::Key(&key(&backup))), &path).unwrap(),
+        None
+    );
+    for _ in 0..2 {
+        let opened = Store::open_with(&path, &key(&path)).unwrap();
+        let copy = opened.plain_copy.expect("somebody has to tell the person");
+        assert!(fs::read(copy).unwrap() == unfinished());
     }
 }

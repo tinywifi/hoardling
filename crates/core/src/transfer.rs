@@ -700,7 +700,11 @@ fn swap_in(history: &Path) -> Result<Option<PathBuf>, Error> {
         return Err(Error::StillOpen);
     }
     let kept = match Store::set_aside_alone(history) {
-        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => None,
+        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => {
+            // An unfinished one of a history that is gone. The key of the backup would delete it.
+            lock::keep_copies(history, None)?;
+            None
+        }
         kept => Some(kept?),
     };
     if history.try_exists()? {

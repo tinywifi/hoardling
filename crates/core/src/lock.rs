@@ -888,7 +888,7 @@ pub(crate) fn readable_copy(db: &Path) -> Result<Option<PathBuf>, LockError> {
 // Gives the copies names of their own, as `Store::set_aside` does, so that nothing deletes them, and
 // `plain_copy` names the readable ones. For when the history at this place is not the one that they
 // were made from.
-fn keep_copies(db: &Path, but: Option<&Path>) -> Result<(), LockError> {
+pub(crate) fn keep_copies(db: &Path, but: Option<&Path>) -> Result<(), LockError> {
     let (old, new) = (beside(db, ".old"), beside(db, ".new"));
     let old = Some(old).filter(|old| is_ordinary(old) && is_history(old).unwrap_or(true));
     let new = Some(new).filter(|new| is_ordinary(new) && is_plain(new).unwrap_or(true));
