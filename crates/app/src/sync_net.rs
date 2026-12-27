@@ -63,7 +63,7 @@ const LONGEST_PAUSE: Duration = Duration::from_millis(20);
 /// as its data. Paths never travel.
 const FILE: &str = "file:";
 const FILE_LIST: &str = "text/uri-list";
-/// With every clip goes the number that it has in the history it comes from.
+/// With every clip goes a number under which its sender can take it back.
 const NUMBER: &str = "hoardling:number";
 /// Comes alone, with the number of a clip that is taken back.
 const TAKE_BACK: &str = "hoardling:take-back";

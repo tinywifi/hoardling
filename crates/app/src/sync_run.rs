@@ -14,7 +14,7 @@ use crate::sync_net::{
 };
 use crate::sync_view::{self, Fault, Reach};
 use crate::view::{Call, View};
-use crate::worker::Job;
+use crate::worker::{Job, now_ms};
 use hoardling_core::{
     Added, App, AppList, Capture, ClipId, Error, Format, Kind, Origin, Source, Store, is_blank_text,
 };
@@ -44,8 +44,8 @@ const PORT_WAIT: Duration = Duration::from_secs(5);
 const TRY_AGAIN: Duration = Duration::from_millis(250);
 /// In the data folder, for the files that arrive.
 const RECEIVED: &str = "received";
-/// shortcut: what was sent and received is only known for so many clips and until sync is turned off.
-/// Keep it in the history if marks can come later than a few seconds after the copy.
+/// shortcut: what was sent and received is only known for so many clips and while Hoardling runs. Keep
+/// it in the history if marks can come later than a few seconds after the copy.
 const MOST_KNOWN: usize = 1000;
 /// A paired computer can delete what it sent for no longer than this.
 const TAKE_BACK_WITHIN: Duration = Duration::from_secs(10 * 60);
@@ -92,10 +92,13 @@ pub struct SyncRun {
     /// The clips of copies that a mark can still come for, each with the number of its wait.
     young: RefCell<HashMap<ClipId, u64>>,
     numbers: Cell<u64>,
-    /// The clips that were sent and can be there, since when, and the last one at the end.
-    there: RefCell<VecDeque<(ClipId, PeerId, Instant)>>,
-    /// Those on their way that are to be taken back once it is known if they arrived.
-    unwanted: RefCell<Vec<(ClipId, PeerId)>>,
+    /// What was sent and can be there, the last one at the end. It stays when sync is turned off or the
+    /// history is closed, because a mark can still come.
+    there: RefCell<VecDeque<Sent>>,
+    /// The numbers of those on their way that are to be taken back once it is known if they arrived.
+    unwanted: RefCell<Vec<i64>>,
+    /// The number of the last clip that went out.
+    last_sent: Cell<i64>,
     /// The computers that still have a private copy, because it could not be taken back.
     still_there: RefCell<Vec<PeerId>>,
 }
@@ -120,8 +123,17 @@ struct Going {
     number: u64,
     parcel: Parcel,
     cancel: Arc<AtomicBool>,
-    /// It has left the history. Before that nothing has to be stopped.
-    is_out: bool,
+    /// Under this number it has left the history. Before that nothing has to be stopped.
+    out: Option<i64>,
+}
+
+#[derive(Clone, Copy)]
+struct Sent {
+    clip: ClipId,
+    to: PeerId,
+    at: Instant,
+    /// For the other computer, which can take the clip out again by it.
+    number: i64,
 }
 
 /// What the person sent to one computer at once.
@@ -167,6 +179,7 @@ impl SyncRun {
             numbers: Cell::default(),
             there: RefCell::default(),
             unwanted: RefCell::default(),
+            last_sent: Cell::default(),
             still_there: RefCell::default(),
         }
     }
@@ -218,6 +231,13 @@ impl SyncRun {
     /// Hoardling is about to end. What has been taken is still saved.
     pub(crate) fn end(&self) {
         self.door.inside().is_open = false;
+    }
+
+    /// Never the same twice, since the other computer can still know those from before a restart.
+    fn number_to_send(&self) -> i64 {
+        let next = now_ms().max(self.last_sent.get() + 1);
+        self.last_sent.set(next);
+        next
     }
 
     fn next_number(&self) -> u64 {
@@ -386,7 +406,6 @@ fn stop(view: &Rc<View>) {
     run.listens.take();
     run.trouble.take();
     run.notice.take();
-    run.there.take();
     for line in run.lines.take().into_values() {
         if let Some(going) = line.going {
             going.cancel.store(true, Ordering::Relaxed);
@@ -953,7 +972,9 @@ impl SyncRun {
         let mut lines = self.lines.borrow_mut();
         let line = lines.entry(to).or_default();
         let is_same = |parcel: &Parcel| parcel.batch.is_none() && parcel.clip == clip;
-        let going = line.going.take_if(|g| !g.is_out && is_same(&g.parcel));
+        let going = line
+            .going
+            .take_if(|g| g.out.is_none() && is_same(&g.parcel));
         line.waiting.extend(going.map(|going| going.parcel));
         line.waiting.retain(|parcel| {
             let is_same = is_same(parcel);
@@ -973,7 +994,7 @@ impl SyncRun {
     fn not_out(&self, is_meant: impl Fn(ClipId) -> bool) -> Vec<(PeerId, u64)> {
         let lines = self.lines.borrow();
         let next = lines.iter().filter_map(|(to, line)| {
-            let next = line.going.as_ref().filter(|next| !next.is_out)?;
+            let next = line.going.as_ref().filter(|next| next.out.is_none())?;
             is_meant(next.parcel.clip).then_some((*to, next.number))
         });
         next.collect()
@@ -1017,7 +1038,7 @@ fn next(view: &Rc<View>, to: PeerId) {
             number,
             parcel,
             cancel: Arc::default(),
-            is_out: false,
+            out: None,
         });
         number
     };
@@ -1077,7 +1098,8 @@ fn read(store: &Store, parcel: &Parcel, rules: &Rules) -> Result<Found, Error> {
     Ok(Found::Clip(Box::new(Outgoing {
         clip,
         apps,
-        number: parcel.clip.0,
+        // It gets one when it goes.
+        number: 0,
         wipe: details.wipe_after_paste,
         received: details.received_from.is_some(),
         by_hand: parcel.batch.is_some(),
@@ -1087,12 +1109,14 @@ fn read(store: &Store, parcel: &Parcel, rules: &Rules) -> Result<Found, Error> {
 fn set_out(view: &Rc<View>, to: PeerId, number: u64, found: Found) {
     let run = &view.sync;
     // It can have been copied again since it was read, and two looks can have been under way.
-    let waits =
-        |going: &mut Going| !going.is_out && !run.young.borrow().contains_key(&going.parcel.clip);
-    if run.going(&to, number, waits) != Some(true) {
+    let waits = |going: &mut Going| {
+        let clip = going.parcel.clip;
+        (going.out.is_none() && !run.young.borrow().contains_key(&clip)).then_some(clip)
+    };
+    let Some(Some(clip)) = run.going(&to, number, waits) else {
         return;
-    }
-    let outgoing = match found {
+    };
+    let mut outgoing = match found {
         Found::Clip(outgoing) => *outgoing,
         Found::No(why) => {
             let result = Err(SendError::NotAllowed(why));
@@ -1100,28 +1124,37 @@ fn set_out(view: &Rc<View>, to: PeerId, number: u64, found: Found) {
         }
     };
     let Some(peers) = run.peers() else { return };
+    outgoing.number = run.number_to_send();
+    let sent_as = outgoing.number;
     let Some(cancel) = run.going(&to, number, |going| {
-        going.is_out = true;
+        going.out = Some(sent_as);
         going.cancel.clone()
     }) else {
         return;
     };
-    let (clip, kind) = (ClipId(outgoing.number), outgoing.clip.kind());
+    let kind = outgoing.clip.kind();
     let post = view.post.clone();
     sync_net::send(&peers, &to, outgoing, cancel, move |result| {
         post(Box::new(move |view| {
-            look_after(view, clip, to, &result);
+            let at = Instant::now();
+            let sent = Sent {
+                clip,
+                to,
+                at,
+                number: sent_as,
+            };
+            look_after(view, sent, &result);
             ended(view, to, number, kind, result);
         }));
     });
 }
 
 /// Remembers where a clip can be by now. It may have arrived even if the answer was lost.
-fn look_after(view: &Rc<View>, clip: ClipId, to: PeerId, result: &Result<(), SendError>) {
+fn look_after(view: &Rc<View>, sent: Sent, result: &Result<(), SendError>) {
     let run = &view.sync;
     let is_unwanted = {
         let mut unwanted = run.unwanted.borrow_mut();
-        let at = unwanted.iter().position(|one| *one == (clip, to));
+        let at = unwanted.iter().position(|one| *one == sent.number);
         at.map(|at| unwanted.swap_remove(at)).is_some()
     };
     let stayed_here = matches!(
@@ -1131,16 +1164,14 @@ fn look_after(view: &Rc<View>, clip: ClipId, to: PeerId, result: &Result<(), Sen
             | SendError::NoAnswer
             | SendError::WrongKey)
     );
-    let mut there = run.there.borrow_mut();
-    // What was there before this copy stays there, as it does here.
-    let was_there = there.iter().any(|one| (one.0, one.1) == (clip, to));
-    if stayed_here || was_there {
+    if stayed_here {
         return;
     }
     if is_unwanted {
-        return take_back(view, clip, to);
+        return take_back(view, sent);
     }
-    there.push_back((clip, to, Instant::now()));
+    let mut there = run.there.borrow_mut();
+    there.push_back(sent);
     if there.len() > MOST_KNOWN {
         there.pop_front();
     }
@@ -1242,7 +1273,7 @@ pub(crate) fn cancel(view: &Rc<View>, number: u64) {
     let going = run.lines.borrow().get(&to).and_then(|line| {
         let going = line.going.as_ref()?;
         let is_ours = going.parcel.batch == Some(number);
-        is_ours.then(|| (going.number, going.is_out, going.cancel.clone()))
+        is_ours.then(|| (going.number, going.out.is_some(), going.cancel.clone()))
     });
     match going {
         // `ended` follows once the connection is closed.
@@ -1254,29 +1285,34 @@ pub(crate) fn cancel(view: &Rc<View>, number: u64) {
     }
 }
 
-/// For the history: these copies turned out to be private after they had been saved, with when they
-/// were made. None of them goes anywhere now, and the computers that have got one delete it again. A
-/// clip that was sent before that copy stays there.
+/// For the history: these copies turned out to be private after they had been saved, with when their
+/// first step was made. None of them goes anywhere now, and the computers that have got one delete it
+/// again. What was sent before that copy stays there. This comes also while sync is off, for what went
+/// out before.
 pub(crate) fn taken_back(clips: Vec<(ClipId, Instant)>) -> Call {
     Box::new(move |view| {
         let run = &view.sync;
         let is_one = |clip: ClipId| clips.iter().any(|(one, _)| *one == clip);
-        for (to, line) in run.lines.borrow().iter() {
-            let going = line.going.as_ref().filter(|going| going.is_out);
-            if let Some(going) = going.filter(|going| is_one(going.parcel.clip)) {
+        for line in run.lines.borrow().values() {
+            let going = line.going.as_ref();
+            let Some(going) = going.filter(|going| is_one(going.parcel.clip)) else {
+                continue;
+            };
+            if let Some(sent_as) = going.out {
                 going.cancel.store(true, Ordering::Relaxed);
-                run.unwanted.borrow_mut().push((going.parcel.clip, *to));
+                run.unwanted.borrow_mut().push(sent_as);
             }
         }
         keep_here(view, is_one);
         let there = run.there.take();
-        let is_marked = |(clip, _, sent): &(ClipId, PeerId, Instant)| {
-            clips.iter().any(|(one, at)| one == clip && sent >= at)
+        let is_marked = |sent: &Sent| {
+            let mut clips = clips.iter();
+            clips.any(|(clip, since)| *clip == sent.clip && sent.at >= *since)
         };
         let (back, rest) = there.into_iter().partition::<VecDeque<_>, _>(is_marked);
         run.there.replace(rest);
-        for (clip, to, _) in back {
-            take_back(view, clip, to);
+        for sent in back {
+            take_back(view, sent);
         }
     })
 }
@@ -1286,7 +1322,6 @@ pub(crate) fn taken_back(clips: Vec<(ClipId, Instant)>) -> Call {
 pub(crate) fn history_closed() -> Call {
     Box::new(|view| {
         let run = &view.sync;
-        run.there.take();
         run.young.take();
         run.door.forget_arrived();
         keep_here(view, |_| true);
@@ -1315,13 +1350,14 @@ fn keep_here(view: &Rc<View>, is_meant: impl Fn(ClipId) -> bool) {
     }
 }
 
-fn take_back(view: &Rc<View>, clip: ClipId, from: PeerId) {
+fn take_back(view: &Rc<View>, sent: Sent) {
+    let from = sent.to;
     // Nothing is opened while sync is off.
     let Some(peers) = view.sync.peers() else {
         return not_taken_back(view, from);
     };
     let post = view.post.clone();
-    sync_net::take_back(&peers, &from, clip.0, move |result| {
+    sync_net::take_back(&peers, &from, sent.number, move |result| {
         if result.is_err() {
             post(Box::new(move |view| not_taken_back(view, from)));
         }
@@ -1730,6 +1766,12 @@ mod tests {
                 let _ = tell.send(result);
             });
             told.recv_timeout(PATIENCE).unwrap()
+        }
+
+        /// The numbers of the clips that it was asked to delete.
+        fn back(&self) -> Vec<i64> {
+            self.texts();
+            self.back.borrow().clone()
         }
     }
 
@@ -2308,12 +2350,83 @@ mod tests {
         // Not from the same program, for which it could be one more step of the first copy.
         copy_from(&app, "one", "helper.exe");
         until(&app, "the same again", || other.texts().len() == 3);
+        let last = other.numbers.borrow()[2];
         mark_the_last(&app);
         long_after(&app);
-        // Takes in what has come there since.
-        assert_eq!(other.texts().len(), 3);
-        assert_eq!(*other.back.borrow(), [0; 0]);
+        // Not the first one. What the last one has brought there only the other computer knows.
+        assert_eq!(other.back(), [last]);
         assert_eq!(app.lines(), ["one", "two"]);
+    }
+
+    #[test]
+    fn every_step_of_a_copy_that_went_out_is_taken_back() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        for count in 1..=2 {
+            copy(&app, "secret");
+            until(&app, "the copy there", || other.texts().len() == count);
+        }
+        let numbers = other.numbers.borrow().clone();
+        assert_ne!(numbers[0], numbers[1]);
+        mark_the_last(&app);
+        until(&app, "the news there", || other.back().len() == 2);
+        let mut back = other.back();
+        back.sort_unstable();
+        assert_eq!(back, numbers);
+    }
+
+    #[test]
+    fn a_mark_after_sync_was_turned_off_is_told() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        turn(&app.view, false);
+        mark_the_last(&app);
+        until(&app, "the notice", || !footer(&app).is_empty());
+        let said = footer(&app);
+        assert!(said.contains("Laptop"), "{said}");
+        assert!(said.contains("could not be taken back"), "{said}");
+        // Nothing is opened for it.
+        long_after(&app);
+        assert_eq!(other.back(), [0; 0]);
+        assert_eq!(app.lines(), ["one"]);
+    }
+
+    #[test]
+    fn a_mark_after_the_history_was_changed_still_reaches_the_other_computer() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        let number = other.numbers.borrow()[0];
+        change_history(&app, &["next"]);
+        mark_the_last(&app);
+        until(&app, "the news there", || other.back() == [number]);
+        assert_eq!(app.lines(), ["next"]);
+        assert_eq!(footer(&app), "");
+    }
+
+    /// Its clips have the same numbers here.
+    #[test]
+    fn a_mark_in_the_next_history_takes_back_nothing_of_the_last_one() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "two");
+        until(&app, "the copy there", || other.texts() == ["two"]);
+        app.select(0);
+        let id = app.view.marked().clips[0].id;
+        change_history(&app, &["next"]);
+        copy_from(&app, "secret", "helper.exe");
+        app.select(0);
+        assert_eq!(app.view.marked().clips[0].id, id);
+        app.fake.add_mark(vec![desk::source("helper.exe")]);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        app.until("the clip to go", |app| app.lines() == ["next"]);
+        long_after(&app);
+        assert_eq!(other.back(), [0; 0]);
+        assert_eq!(other.texts(), ["two"]);
+        assert_eq!(footer(&app), "");
     }
 
     #[test]

@@ -158,8 +158,8 @@ pub struct Outgoing {
     /// history it is the one that `app_in_history` makes. `clip.source_app` is not looked at,
     /// because it holds only one of the two names.
     pub apps: Vec<App>,
-    /// What the clip is called in the history here. The other machine is told it, so that the clip
-    /// can be taken back.
+    /// No other clip that this machine sends has the same one. The other machine is told it, so that
+    /// the clip can be taken back.
     pub number: i64,
     /// The clip is marked to be wiped after one paste.
     pub wipe: bool,

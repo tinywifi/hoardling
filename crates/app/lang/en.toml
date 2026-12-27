@@ -533,7 +533,7 @@ left-out = "A clip from {name} was left out by your rules."
 left-out-as = "{name} sent a clip. {why}"
 not-kept = "A clip from {name} was not kept: {why}."
 not-deleted = "{name} took back a clip, but it could not be deleted here: {why}. Delete it in the list."
-not-taken-back = "A program marked a copy as private after it was sent to {name}, and it could not be taken back. Delete it there."
+not-taken-back = "A program marked a copy as private after it was sent to {name}, and it could not be taken back. It may still be there, so look for it and delete it."
 not-opened = "The folder for received files could not be opened: {why}."
 
 [say.sync.kind]

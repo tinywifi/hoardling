@@ -1188,7 +1188,7 @@ left-out = "Ein Clip von {name} wurde wegen Ihrer Regeln nicht gespeichert."
 left-out-as = "{name} hat einen Clip gesendet. {why}"
 not-kept = "Ein Clip von {name} wurde nicht gespeichert: {why}."
 not-deleted = "{name} hat einen Clip zurückgenommen, er ließ sich hier aber nicht löschen: {why}. Löschen Sie ihn in der Liste."
-not-taken-back = "Ein Programm hat eine Kopie erst als privat gekennzeichnet, als sie schon an {name} gesendet war, und sie ließ sich nicht zurücknehmen. Löschen Sie sie dort."
+not-taken-back = "Ein Programm hat eine Kopie erst als privat gekennzeichnet, als sie schon an {name} gesendet war, und sie ließ sich nicht zurücknehmen. Vielleicht ist sie noch dort: Suchen Sie sie und löschen Sie sie."
 not-opened = "Der Ordner für empfangene Dateien ließ sich nicht öffnen: {why}."
 
 [say.sync.kind]

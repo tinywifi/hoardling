@@ -248,6 +248,7 @@ fn spawn_with(
         pictures: Vec::new(),
         pace,
         settings: settings.clone(),
+        synced: settings.sync,
         collects: None,
         quits: false,
     };
@@ -298,7 +299,8 @@ struct Worker<F> {
     not_kept: usize,
     /// The new clips that can still be marked as private.
     fresh: Vec<Fresh>,
-    /// Those that were here before such a copy. They stay, and only sync has to hear of a mark.
+    /// Those that were here before such a copy, or in the history before this one. They stay, and only
+    /// sync has to hear of a mark.
     moved: Vec<(ClipId, Made)>,
     /// Those that were, until they are removed.
     unwanted: Vec<ClipId>,
@@ -318,6 +320,8 @@ struct Worker<F> {
     pictures: Vec<WaitingPicture>,
     pace: Pace,
     settings: Settings,
+    /// Whether sync was on at any time of this run.
+    synced: bool,
     /// New copies go into this group. It is kept by id, because two groups can have one path.
     collects: Option<GroupId>,
     /// See `Job::Quitting`.
@@ -341,6 +345,8 @@ struct Fresh {
 struct Made {
     by: Vec<Source>,
     at: Instant,
+    /// When the first step of this copy was read. `at` is that of the last one.
+    since: Instant,
     /// As in `Copied`.
     number: i64,
     /// Clips with the same one are the same clip.
@@ -550,7 +556,9 @@ impl<F: Fn(Reply)> Worker<F> {
         let known = mem::take(&mut self.at_closing);
         let is_same =
             |id| matches!(store.row(id), Ok(Some(row)) if known.contains(&(id, row.used_at)));
-        self.fresh.retain(|one| is_same(one.id));
+        // Those of another history are out of reach here, but sync may have sent them.
+        let gone = self.fresh.extract_if(.., |one| !is_same(one.id));
+        self.moved.extend(gone.map(|one| (one.id, one.made)));
         self.unwanted.retain(|id| is_same(*id));
         self.returned.retain(|id| is_same(*id));
         // In another history it stays said: the file that has the copy was not looked at.
@@ -616,8 +624,6 @@ impl<F: Fn(Reply)> Worker<F> {
             let used_at = |id| Some((id, store.row(id).ok()??.used_at));
             self.at_closing = new.chain(marked).filter_map(used_at).collect();
         }
-        // The numbers mean nothing to sync after this.
-        self.moved.clear();
         if self.settings.sync {
             (self.reply)(Reply::Then(sync_run::history_closed()));
         }
@@ -692,6 +698,7 @@ impl<F: Fn(Reply)> Worker<F> {
                         let made = Made {
                             by,
                             at,
+                            since: at,
                             number,
                             hash: clip.hash(),
                         };
@@ -711,7 +718,7 @@ impl<F: Fn(Reply)> Worker<F> {
                     .retain(|one| !one.what.made().is_some_and(is_it));
                 let mut marked = Vec::new();
                 for one in self.fresh.extract_if(.., |one| is_it(&one.made)) {
-                    marked.push((one.id, one.made.at));
+                    marked.push((one.id, one.made.since));
                     if one.was_deleted {
                         self.returned.push(one.id);
                     } else {
@@ -719,8 +726,8 @@ impl<F: Fn(Reply)> Worker<F> {
                     }
                 }
                 let moved = self.moved.extract_if(.., |(_, made)| is_it(made));
-                marked.extend(moved.map(|(id, made)| (id, made.at)));
-                if self.settings.sync && !marked.is_empty() {
+                marked.extend(moved.map(|(id, made)| (id, made.since)));
+                if self.synced && !marked.is_empty() {
                     // Before they are removed, which another program can hold up.
                     (self.reply)(Reply::Then(sync_run::taken_back(marked)));
                 }
@@ -853,6 +860,7 @@ impl<F: Fn(Reply)> Worker<F> {
                     .limits_changed(has_age_limit(&settings), Instant::now());
                 let collects_other = self.settings.active_group != settings.active_group;
                 self.settings = *settings;
+                self.synced |= self.settings.sync;
                 if collects_other {
                     self.find_collects();
                 }
