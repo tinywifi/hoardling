@@ -243,6 +243,7 @@ impl Begun {
     fn is_wanted_after(&mut self, view: &Rc<View>, is_last: bool) -> bool {
         self.aim.at = Instant::now();
         self.aim.here = true;
+        self.aim.number = view.platform.clipboard().number();
         let gone_on = self.gone_on(view);
         if is_last || gone_on.is_some() {
             // First, since that takes away what stands in the footer.

@@ -43,6 +43,8 @@ pub struct Aim {
     pub at: Instant,
     /// Our window was in front. Otherwise the app itself was, and it is not brought back there.
     pub here: bool,
+    /// The number of the clipboard by then.
+    pub number: i64,
     /// `Shared::openings` by then.
     opening: u64,
     /// `Shared::histories` by then.
@@ -228,12 +230,13 @@ impl Requests {
         let _ = self.queue.send(Request::Forget);
     }
 
-    /// For a clip that is chosen now.
-    pub fn aim(&self, target: Option<Target>, here: bool) -> Aim {
+    /// For a clip that is chosen now, while the clipboard has this number.
+    pub fn aim(&self, target: Option<Target>, here: bool, number: i64) -> Aim {
         Aim {
             target,
             at: Instant::now(),
             here,
+            number,
             opening: self.shared.openings.load(Ordering::SeqCst),
             history: self.shared.histories.load(Ordering::SeqCst),
         }
@@ -319,6 +322,7 @@ pub fn spawn(
         jobs,
         done,
         looked_at: Cell::default(),
+        ours: Cell::default(),
         text: RefCell::default(),
         taken: Cell::default(),
         incomplete: Cell::default(),
@@ -342,6 +346,8 @@ struct Turn<F> {
     /// The number of a change that has been looked at without getting a copy out of it, or that we
     /// made ourselves. An event can still come for it.
     looked_at: Cell<i64>,
+    /// The numbers from before and after our own last changes, with nobody else's in between.
+    ours: Cell<(i64, i64)>,
     /// The number of a copy that could not be read, or not as a whole. If its program delivers it
     /// later, that is a second chance.
     incomplete: Cell<i64>,
@@ -552,6 +558,21 @@ impl<F: Fn(Done)> Turn<F> {
         number != 0 && same.contains(&number)
     }
 
+    /// Whether anybody but us has put something there since the clipboard had this number.
+    fn is_replaced(&self, number: i64) -> bool {
+        let same = self.clipboard.same_since()..=self.clipboard.number();
+        let (before, after) = self.ours.get();
+        let is_ours = same.contains(&after) && (before..=after).contains(&number);
+        !same.contains(&number) && !is_ours
+    }
+
+    /// We have changed what was there since `before`, and nobody else has changed it after that.
+    fn keep_ours(&self, before: i64, after: i64) {
+        let (first, last) = self.ours.get();
+        let first = if before > last { before } else { first };
+        self.ours.set((first, after));
+    }
+
     /// Whether the last change only was the delivery of a copy that is done with. Many programs on
     /// Windows deliver when they are closed, and what a rule or a pause has kept out would be read
     /// then, without the program and the title that it came from.
@@ -587,9 +608,11 @@ impl<F: Fn(Done)> Turn<F> {
             }
             return;
         }
+        let before = self.clipboard.same_since();
         match patiently(|| self.clipboard.clear(number)) {
             Ok(true) => {
                 let change = self.clipboard.number();
+                self.keep_ours(before, change);
                 self.looked_at.set(change);
                 self.text.replace(Some(String::new()));
                 (self.done)(Done::NoCopy {
@@ -782,7 +805,9 @@ mod tests {
         }
 
         fn paste_from(&self, seconds: u64) -> Done {
-            let mut aim = self.requests.aim(Platform::target(&self.fake), true);
+            let mut aim = self
+                .requests
+                .aim(Platform::target(&self.fake), true, self.fake.number());
             aim.at -= Duration::from_secs(seconds);
             self.requests.paste(order(PASTE), aim);
             self.next()
@@ -1271,7 +1296,9 @@ mod tests {
             let desk = desk();
             copy(&desk.fake, "one", "Mail");
             let held = desk.fake.hold_reads();
-            let aim = desk.requests.aim(Platform::target(&desk.fake), true);
+            let aim = desk
+                .requests
+                .aim(Platform::target(&desk.fake), true, desk.fake.number());
             desk.requests.paste(order(PASTE), aim);
             wait_for_a_read(&desk.fake);
             happens(&desk);
@@ -1285,7 +1312,9 @@ mod tests {
     fn a_copy_is_dropped_with_its_history_and_not_when_the_window_opens() {
         let desk = desk();
         let paste = |happens: &dyn Fn()| {
-            let aim = desk.requests.aim(Platform::target(&desk.fake), true);
+            let aim = desk
+                .requests
+                .aim(Platform::target(&desk.fake), true, desk.fake.number());
             happens();
             desk.requests.paste(order(What::Copy), aim);
             desk.next()
@@ -1416,7 +1445,8 @@ mod tests {
             copy(fake, "theirs", "Mail");
             Err(Error::Busy)
         });
-        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        desk.requests.write(|| "ours".into());
+        while !matches!(desk.next(), Done::Written(Ok(()))) {}
         assert_eq!(desk.saved().as_deref(), Some("theirs"));
         assert_eq!(desk.fake.written(), clip("ours"));
     }
@@ -1432,7 +1462,9 @@ mod tests {
         });
         let mut order = order(PASTE);
         order.clips.push(ClipId(1));
-        let aim = desk.requests.aim(Platform::target(&desk.fake), true);
+        let aim = desk
+            .requests
+            .aim(Platform::target(&desk.fake), true, desk.fake.number());
         desk.requests.paste(order, aim);
         let said = loop {
             if let Done::Failed(text, _) = desk.next() {
