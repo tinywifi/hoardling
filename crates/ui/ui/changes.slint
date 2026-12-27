@@ -34,6 +34,8 @@ component Side inherits Rectangle {
     in property <length> gutter;
     in property <bool> marked;
     in property <bool> code;
+    // There is nothing beside it that differs, so it does not step back.
+    in property <bool> plain;
 
     background: root.sign.is-empty ? transparent : root.marked ? Theme.marked : Theme.hover;
     preferred-height: text.preferred-height + 4px;
@@ -69,7 +71,7 @@ component Side inherits Rectangle {
         height: self.preferred-height;
         text: root.line.text;
         horizontal-alignment: root.line.rtl ? right : left;
-        default-color: root.sign.is-empty ? Theme.quiet : Theme.text;
+        default-color: root.sign.is-empty && !root.plain ? Theme.quiet : Theme.text;
         default-font-family: root.code ? Theme.code-font : "";
         default-font-size: root.code ? Theme.code : Theme.body;
     }
@@ -126,6 +128,8 @@ export component Changes inherits Described {
             let row = root.changes[change];
             view.ensure-row-visible(min(row + 5, root.rows.length - 1), ScrollBehavior.instant);
             view.ensure-row-visible(max(row - 2, 0), ScrollBehavior.instant);
+        } else {
+            view.content-y = 0;
         }
     }
 
@@ -213,6 +217,7 @@ export component Changes inherits Described {
                 gutter: root.beside ? root.right-start - self.x : Theme.edge - self.x;
                 marked: line.marked;
                 code: root.code;
+                plain: root.changes.length == 0;
             }
 
             // The keys go to the change, so the ring is around all of its rows.

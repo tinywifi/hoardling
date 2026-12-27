@@ -2,7 +2,7 @@
 mod clip_screens;
 mod desk;
 
-use desk::{App, HOTKEY, capture, settle};
+use desk::{App, HOTKEY, capture, say_yes, settle};
 use hoardling::{
     Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Rules, Screen, ScriptList,
     TextTools, Transfer, TransferPage,
@@ -251,10 +251,15 @@ fn pages(app: &App, mut here: Here, backup: &Path, mut draw: impl FnMut(&str)) {
         for (name, text) in files {
             std::fs::write(folder.join(name), text).unwrap();
         }
+        say_yes(app.dir.path());
+        if !files.is_empty() {
+            std::fs::write(folder.join(NEW.0), NEW.1).unwrap();
+        }
         assert!(app.view.run_on("run-script", &here));
         arrive(Screen::Scripts);
         app.until(name, |_| {
-            !list.get_loading() && list.get_rows().row_count() == files.len()
+            let new = usize::from(!files.is_empty());
+            !list.get_loading() && list.get_rows().row_count() == files.len() + new
         });
         settle();
         draw(name);
@@ -269,6 +274,14 @@ fn pages(app: &App, mut here: Here, backup: &Path, mut draw: impl FnMut(&str)) {
             app.until("the question", |_| list.get_previewing());
             settle();
             draw("scripts question");
+            list.invoke_discard();
+            app.until("the list", |_| {
+                list.get_rows().iter().all(|row| row.result != "Running")
+            });
+            list.invoke_look("mail to the accounts department".into());
+            assert!(list.get_previewing());
+            settle();
+            draw("scripts first yes");
         }
         app.view.go(Screen::Clips, "");
         arrive(Screen::Clips);
@@ -291,6 +304,17 @@ const SCRIPTS: [(&str, &str); 4] = [
     ),
     ("no use.rhai", "clip.text = ();\n"),
 ];
+
+/// Nobody has said yes to it.
+const NEW: (&str, &str) = (
+    "mail to the accounts department.rhai",
+    "// use: paste\n// Puts the name of the customer in front of an invoice.\n\
+     if clip.text != () && matches(clip.text, \"^Invoice [0-9]+\") {\n\
+     \x20   let name = run(\"customer\", clip.text);\n\
+     \x20   clip.text = `${name}: ${clip.text}`;\n}\n\n\
+     // A title is easier to find.\nif clip.title == () {\n\
+     \x20   clip.title = \"Invoice for the accounts department\";\n}\n",
+);
 
 #[test]
 fn narrow_pages_fit() {

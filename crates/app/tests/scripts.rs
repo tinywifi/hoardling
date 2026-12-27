@@ -44,6 +44,12 @@ fn text(formats: &[Format]) -> String {
 
 impl App {
     fn write(&self, name: &str, text: &str) {
+        self.write_new(name, text);
+        say_yes(self.dir.path());
+    }
+
+    /// Nobody has said yes to it.
+    fn write_new(&self, name: &str, text: &str) {
         let file = self.dir.path().join(format!("scripts/{name}.rhai"));
         fs::write(file, text).unwrap();
     }
@@ -348,6 +354,53 @@ fn what_was_left_is_not_asked_any_more() {
         0
     );
     assert_eq!(app.lines(), ["one"]);
+}
+
+#[test]
+fn a_new_or_changed_script_waits_for_the_answer_on_the_page() {
+    let shout = "// use: copy\nclip.text += \"!\";\n";
+    let app = open(&[], on());
+    app.write_new("shout", shout);
+    // The copy does not wait for the answer.
+    app.copied("one", "one");
+    app.says("Script “shout” did not run. It is new or has changed");
+    app.copied("two", "two");
+    assert_eq!(app.pastes("paste", 1), "two");
+
+    let window = app.window();
+    let list = window.global::<ScriptList>();
+    let look = || {
+        app.until("the script", |_| {
+            list.get_rows().iter().any(|row| row.waits)
+        });
+        list.invoke_look("shout".into());
+        assert!(list.get_previewing());
+        let lines: Vec<_> = list.get_lines().iter().map(|row| row.spoken).collect();
+        lines.join("\n")
+    };
+    let answered = || {
+        app.until("the answer", |_| {
+            !list.get_previewing() && list.get_rows().iter().all(|row| !row.waits)
+        });
+    };
+    app.open_scripts(0);
+    assert_eq!(look(), shout.trim_end());
+    list.invoke_close();
+    assert_eq!(look(), shout.trim_end());
+    list.invoke_apply();
+    answered();
+    app.view.go(Screen::Clips, "");
+    app.copied("three", "three!");
+
+    app.write_new("shout", "// use: copy\nskip();\n");
+    app.copied("four", "four");
+    app.open_scripts(0);
+    assert_eq!(look(), "// use: copy\nskip();");
+    list.invoke_discard();
+    answered();
+    assert_eq!(app.view.settings().scripts_off, ["shout"]);
+    app.view.go(Screen::Clips, "");
+    app.copied("five", "five");
 }
 
 #[test]

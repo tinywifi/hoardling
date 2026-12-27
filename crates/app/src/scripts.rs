@@ -5,17 +5,23 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use blake3::Hash;
 use hoardling_core::script::{Outcome, Runner, Script, ScriptClip, ScriptError};
+use hoardling_sys::machine;
 
 use crate::lang::Lang;
+use crate::settings::replace_private;
 
 /// In the data folder.
 pub(crate) const FOLDER: &str = "scripts";
+/// In the data folder: what the person has said yes to, a hash on each line.
+pub(crate) const AGREED: &str = "scripts-agreed";
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 pub const MAX_SCRIPTS: usize = 32;
 /// For all the scripts of one copy or paste. A script that has started is not
@@ -40,6 +46,18 @@ pub struct Listed {
     pub problem: Option<Fault>,
     /// Its own switch. A script that is off is neither run nor offered.
     pub on: bool,
+    /// It runs once `Scripts::agree` has the answer to this.
+    pub question: Option<Question>,
+}
+
+/// About a script that is new or has changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub text: String,
+    /// It can start programs, if scripts may.
+    pub calls_run: bool,
+    /// Of these very bytes under this name on this computer.
+    key: Hash,
 }
 
 /// Why a file cannot run.
@@ -59,6 +77,8 @@ pub enum Fault {
         /// secret, so only the list has them.
         engine: Option<String>,
     },
+    /// The person has not said yes to it as it is now.
+    NoYes,
 }
 
 /// Why a script stopped.
@@ -150,6 +170,7 @@ impl Fault {
                 line: Some(line), ..
             } => say("mistake-at", &[("line", &line.to_string())]),
             Fault::Mistake { .. } => say("mistake", &[]),
+            Fault::NoYes => say("no-yes", &[]),
         }
     }
 }
@@ -242,6 +263,12 @@ pub struct Switches<'a> {
     pub off: &'a [String],
 }
 
+impl Switches<'_> {
+    fn may_start_programs(&self) -> bool {
+        self.outside_programs && !self.elevated
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     pub outcome: Outcome,
@@ -252,6 +279,10 @@ pub struct Ran {
 
 pub struct Scripts {
     folder: PathBuf,
+    agreed: PathBuf,
+    computer: String,
+    /// The scripts without a yes that a run has named. Each is named once.
+    pub(crate) named: HashSet<Hash>,
     loaded: Option<Loaded>,
 }
 
@@ -259,7 +290,61 @@ struct Loaded {
     seen: Vec<Seen>,
     /// The names that were off, which do not count towards the limit.
     off: Vec<String>,
+    allowed: Allowed,
     items: Vec<Item>,
+}
+
+/// What the person allows, on this computer.
+struct Allowed {
+    computer: String,
+    programs: bool,
+    agreed: HashSet<Hash>,
+}
+
+impl Allowed {
+    /// `None` if there is a yes to it. A yes from the time when scripts could not start programs does
+    /// not count for a script that now can.
+    fn question(&self, name: &str, bytes: &[u8]) -> Option<Question> {
+        let key = |programs: bool| {
+            let mut hasher = blake3::Hasher::new();
+            for part in [
+                self.computer.as_bytes(),
+                name.as_bytes(),
+                &[programs.into()],
+            ] {
+                hasher.update(part).update(&[0]);
+            }
+            hasher.update(bytes).finalize()
+        };
+        let text = text_in(bytes);
+        let calls_run = calls_run(&text);
+        let (with, without) = (key(true), key(false));
+        let programs = calls_run && self.programs;
+        let has_yes = self.agreed.contains(&with) || !programs && self.agreed.contains(&without);
+        (!has_yes).then(|| Question {
+            text: text.into_owned(),
+            calls_run,
+            key: if programs { with } else { without },
+        })
+    }
+}
+
+/// Whether it can start programs. `Fn` makes a function out of a name that is put together as it runs.
+fn calls_run(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| matches!(word, "run" | "Fn"))
+}
+
+fn read_agreed(file: &Path) -> io::Result<HashSet<Hash>> {
+    let bytes = match fs::read(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        read => read?,
+    };
+    let lines = String::from_utf8_lossy(&bytes);
+    Ok(lines
+        .lines()
+        .filter_map(|line| Hash::from_hex(line).ok())
+        .collect())
 }
 
 /// What a look at the folder tells about one entry, without opening it.
@@ -285,6 +370,8 @@ struct Item {
     path: PathBuf,
     used: Option<Use>,
     script: Result<Script, Fault>,
+    calls_run: bool,
+    question: Option<Question>,
     /// Whether the log was told that this one has no use.
     told: bool,
     /// The file was there and could not be read, so it is read again next time.
@@ -340,24 +427,41 @@ impl Scripts {
     pub fn new(data_folder: &Path) -> Scripts {
         Scripts {
             folder: data_folder.join(FOLDER),
+            agreed: data_folder.join(AGREED),
+            computer: machine::id().unwrap_or_default(),
+            named: HashSet::new(),
             loaded: None,
         }
     }
 
-    /// Reads the files now and gives them in the order in which they run.
-    pub fn list(&mut self, off: &[String]) -> Result<Vec<Listed>, Said> {
+    /// The person's yes. It is for what the question showed, whatever the file holds by now.
+    pub fn agree(&mut self, question: &Question) -> io::Result<()> {
+        let mut agreed = read_agreed(&self.agreed)?;
+        agreed.insert(question.key);
+        let lines = agreed.iter().map(|key| format!("{}\n", key.to_hex()));
+        replace_private(&self.agreed, lines.collect::<String>().as_bytes())?;
         self.loaded = None;
-        Ok(self
-            .load(off)?
-            .iter()
-            .map(|s| Listed {
+        Ok(())
+    }
+
+    /// Reads the files now and gives them in the order in which they run.
+    pub fn list(&mut self, switches: Switches<'_>) -> Result<Vec<Listed>, Said> {
+        self.loaded = None;
+        let (items, _) = self.load(switches)?;
+        let listed = items.iter().map(|s| {
+            let on = !switches.off.contains(&s.name);
+            // One that is off needs no yes until it is switched on.
+            let counts = |fault: &&Fault| on || **fault != Fault::NoYes;
+            Listed {
                 name: s.name.clone(),
                 path: s.path.clone(),
                 used: s.used,
-                problem: s.fault().cloned(),
-                on: !off.contains(&s.name),
-            })
-            .collect())
+                problem: s.fault().filter(counts).cloned(),
+                on,
+                question: s.question.clone().filter(|_| on),
+            }
+        });
+        Ok(listed.collect())
     }
 
     pub fn on_copy(
@@ -406,8 +510,8 @@ impl Scripts {
             return unchanged(clip, error);
         }
         let start = clock();
-        let items = match self.load(switches.off) {
-            Ok(items) => items,
+        let (items, named) = match self.load(switches) {
+            Ok(loaded) => loaded,
             Err(e) => {
                 let ran = unchanged(clip, Some(Report(vec![e, Said::Left])));
                 return Ran {
@@ -417,7 +521,6 @@ impl Scripts {
             }
         };
 
-        let allowed = switches.outside_programs && !switches.elevated;
         let late = || clock().saturating_duration_since(start) >= TOTAL_TIME;
         // Not a copy of a text that no script gets.
         let is_too_large = clip.is_too_large();
@@ -453,10 +556,13 @@ impl Scripts {
                 Ok(script) => script,
                 Err(fault) => {
                     failed = true;
-                    said.push(Said::DidNotRun {
-                        name: name.clone(),
-                        fault: fault.unquoted(),
-                    });
+                    let is_new = |asked: &Question| named.insert(asked.key) || only.is_some();
+                    if item.question.as_ref().is_none_or(is_new) {
+                        said.push(Said::DidNotRun {
+                            name: name.clone(),
+                            fault: fault.unquoted(),
+                        });
+                    }
                     continue;
                 }
             };
@@ -482,6 +588,7 @@ impl Scripts {
                 }
                 answer
             };
+            let allowed = switches.may_start_programs() && item.calls_run;
             let watched: Option<Runner<'_>> = if allowed { Some(&watched) } else { None };
             // After a failure no change is kept, but the later scripts still
             // run, so that one which drops private copies can still do so.
@@ -523,14 +630,21 @@ impl Scripts {
         }
     }
 
-    /// Looks at the folder, and reads the files again if anything in it differs.
-    fn load(&mut self, off: &[String]) -> Result<&mut [Item], Said> {
+    /// Looks at the folder, and reads the files again if anything in it differs. Gives `named` too.
+    fn load(&mut self, switches: Switches<'_>) -> Result<(&mut [Item], &mut HashSet<Hash>), Said> {
         let seen = look(&self.folder).map_err(|e| Said::Folder(e.to_string()))?;
+        let (off, programs) = (switches.off, switches.may_start_programs());
         if self
             .loaded
             .as_ref()
-            .is_none_or(|l| l.seen != seen || l.off != off)
+            .is_none_or(|l| l.seen != seen || l.off != off || l.allowed.programs != programs)
         {
+            let allowed = Allowed {
+                computer: self.computer.clone(),
+                programs,
+                // What cannot be read holds no yes.
+                agreed: read_agreed(&self.agreed).unwrap_or_default(),
+            };
             let mut counted = 0;
             let items = seen
                 .iter()
@@ -539,22 +653,27 @@ impl Scripts {
                         counted += 1;
                         counted <= MAX_SCRIPTS
                     };
-                    read_script(entry, within)
+                    read_script(entry, within, &allowed)
                 })
                 .collect();
-            let off = off.to_vec();
-            self.loaded = Some(Loaded { seen, off, items });
+            self.loaded = Some(Loaded {
+                seen,
+                off: off.to_vec(),
+                allowed,
+                items,
+            });
         } else if let Some(loaded) = &mut self.loaded {
             // Whoever held a file can let go of it without changing size or time.
             for (entry, item) in loaded.seen.iter().zip(&mut loaded.items) {
                 if item.unread {
-                    let mut again = read_script(entry, item.within);
+                    let mut again = read_script(entry, item.within, &loaded.allowed);
                     again.told = item.told && again.fault() == item.fault();
                     *item = again;
                 }
             }
         }
-        Ok(self.loaded.as_mut().map_or(&mut [], |l| &mut l.items))
+        let items = self.loaded.as_mut().map_or(&mut [][..], |l| &mut l.items);
+        Ok((items, &mut self.named))
     }
 }
 
@@ -623,7 +742,7 @@ fn text_in(bytes: &[u8]) -> Cow<'_, str> {
     String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
 }
 
-fn read_script(entry: &Seen, within_count: bool) -> Item {
+fn read_script(entry: &Seen, within_count: bool, allowed: &Allowed) -> Item {
     if entry.is_misnamed() {
         return Item {
             name: entry.name.clone(),
@@ -631,6 +750,8 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
             within: within_count,
             used: None,
             script: Err(Fault::Rename),
+            calls_run: false,
+            question: None,
             told: false,
             unread: false,
         };
@@ -641,7 +762,7 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
     let text = text_in(&bytes);
     let used = use_of(&text);
     let unread = entry.file && read.is_err();
-    let script = if let Err(e) = read {
+    let mut script = if let Err(e) = read {
         Err(Fault::Unreadable(e.to_string()))
     } else if !within_count {
         Err(Fault::TooMany)
@@ -657,12 +778,20 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
             engine: Some(e.to_string()),
         })
     };
+    // The hash is of the bytes that were compiled, not of what the file holds at some other time.
+    let question = script.as_ref().ok();
+    let question = question.and_then(|_| allowed.question(&entry.name, &bytes));
+    if question.is_some() {
+        script = Err(Fault::NoYes);
+    }
     Item {
         name: entry.name.clone(),
         path: entry.path.clone(),
         within: within_count,
         used,
         script,
+        calls_run: calls_run(&text),
+        question,
         told: false,
         unread,
     }
@@ -756,7 +885,7 @@ fn describe(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::thread;
 
@@ -773,8 +902,18 @@ mod tests {
         for (file, body) in files {
             fs::write(dir.path().join("scripts").join(file), body).unwrap();
         }
-        let scripts = Scripts::new(dir.path());
+        let mut scripts = Scripts::new(dir.path());
+        say_yes(&mut scripts);
         (dir, scripts)
+    }
+
+    /// To every script as it is now.
+    pub(crate) fn say_yes(scripts: &mut Scripts) {
+        for listed in scripts.list(ON).unwrap() {
+            if let Some(question) = &listed.question {
+                scripts.agree(question).unwrap();
+            }
+        }
     }
 
     fn clip(text: &str) -> ScriptClip {
@@ -829,7 +968,7 @@ mod tests {
         assert_eq!((text(&asked), asked.error.as_ref()), ("d", None));
         let asked = s.on_demand("10-A", clip(""), ON, &no_programs, &Instant::now);
         assert!(told(asked).unwrap().contains("no script with this name"));
-        let names: Vec<String> = s.list(&[]).unwrap().into_iter().map(|l| l.name).collect();
+        let names: Vec<String> = s.list(ON).unwrap().into_iter().map(|l| l.name).collect();
         assert_eq!(names, ["10-A", "15-p", "20-b", "30-d"]);
     }
 
@@ -851,7 +990,7 @@ mod tests {
     fn no_folder_is_no_scripts() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Scripts::new(dir.path());
-        assert_eq!(s.list(&[]), Ok(Vec::new()));
+        assert_eq!(s.list(ON), Ok(Vec::new()));
         assert_eq!(copy(&mut s, "a").error, None);
         assert!(!dir.path().join("scripts").exists());
     }
@@ -937,7 +1076,7 @@ mod tests {
         )
         .unwrap();
         fs::create_dir(dir.path().join("scripts/folder.rhai")).unwrap();
-        let listed = s.list(&[]).unwrap();
+        let listed = s.list(ON).unwrap();
         let problems: Vec<(&str, Option<Use>, String)> = listed
             .iter()
             .map(|l| (l.name.as_str(), l.used, problem(l)))
@@ -960,7 +1099,7 @@ mod tests {
             .map(|n| (n.as_str(), "// use: copy\n"))
             .collect();
         let (_dir, mut s) = folder(&files);
-        let listed = s.list(&[]).unwrap();
+        let listed = s.list(ON).unwrap();
         assert_eq!(listed.iter().filter(|l| l.problem.is_none()).count(), 32);
         assert!(problem(&listed[32]).contains("first 32"));
         assert!(copy(&mut s, "a").error.is_some());
@@ -974,11 +1113,15 @@ mod tests {
             .map(|n| (n.as_str(), "// use: copy\n"))
             .collect();
         let (_dir, mut s) = folder(&files);
-        assert!(s.list(&[]).unwrap()[32].problem.is_some());
+        assert!(s.list(ON).unwrap()[32].problem.is_some());
         let off = ["000".to_string()];
-        let listed = s.list(&off).unwrap();
-        assert_eq!(listed[32].problem, None);
         let switches = Switches { off: &off, ..ON };
+        for listed in s.list(switches).unwrap() {
+            if let Some(question) = &listed.question {
+                s.agree(question).unwrap();
+            }
+        }
+        assert_eq!(s.list(switches).unwrap()[32].problem, None);
         assert_eq!(
             s.on_copy(clip("a"), switches, &no_programs, &Instant::now)
                 .error,
@@ -1020,11 +1163,124 @@ mod tests {
         let file = |name: &str| dir.path().join("scripts").join(name);
         assert_eq!(text(&copy(&mut s, "")), "1");
         fs::write(file("a.rhai"), "// use: copy\nclip.text += \"22\";").unwrap();
+        say_yes(&mut s);
         assert_eq!(text(&copy(&mut s, "")), "22");
         fs::write(file("b.rhai"), "// use: copy\nskip();").unwrap();
+        say_yes(&mut s);
         assert_eq!(copy(&mut s, "").outcome, Outcome::Skip);
         fs::remove_file(file("b.rhai")).unwrap();
         assert_eq!(text(&copy(&mut s, "")), "22");
+    }
+
+    /// The question about the only script there is.
+    fn question(s: &mut Scripts, switches: Switches<'_>) -> Option<Question> {
+        s.list(switches).unwrap().remove(0).question
+    }
+
+    #[test]
+    fn a_new_or_changed_script_waits_for_a_yes_and_is_named_once() {
+        let first = "// use: copy\nclip.text = \"1\";";
+        let (dir, mut s) = folder(&[("a.rhai", first)]);
+        let file = dir.path().join("scripts/a.rhai");
+        assert_eq!(question(&mut s, ON), None);
+        assert_eq!(text(&copy(&mut s, "a")), "1");
+
+        fs::write(&file, "// use: copy\nclip.text = \"22\";").unwrap();
+        let ran = copy(&mut s, "a");
+        assert!(ran.failed);
+        assert_eq!(text(&ran), "a");
+        let error = told(ran).unwrap();
+        assert!(error.contains("“a” did not run"), "{error}");
+        assert!(error.contains("new or has changed"), "{error}");
+        let again = copy(&mut s, "a");
+        assert_eq!((again.failed, again.error), (true, None));
+
+        let asked = question(&mut s, ON).unwrap();
+        assert_eq!(asked.text, "// use: copy\nclip.text = \"22\";");
+        s.agree(&asked).unwrap();
+        assert_eq!(text(&copy(&mut s, "a")), "22");
+        // Also after a new start, and for what had a yes before.
+        assert_eq!(text(&copy(&mut Scripts::new(dir.path()), "a")), "22");
+        fs::write(&file, first).unwrap();
+        assert_eq!(text(&copy(&mut s, "a")), "1");
+    }
+
+    #[test]
+    fn a_script_without_a_yes_does_not_run_on_demand_either() {
+        let (dir, mut s) = folder(&[]);
+        let script = "// use: demand\nclip.text = \"changed\";";
+        fs::write(dir.path().join("scripts/a.rhai"), script).unwrap();
+        // Whoever asks for it is told each time.
+        for _ in 0..2 {
+            let ran = s.on_demand("a", clip("a"), ON, &no_programs, &Instant::now);
+            assert_eq!(text(&ran), "a");
+            assert!(told(ran).unwrap().contains("new or has changed"));
+        }
+    }
+
+    #[test]
+    fn a_yes_is_for_the_text_that_was_shown() {
+        let (dir, mut s) = folder(&[]);
+        let file = dir.path().join("scripts/a.rhai");
+        fs::write(&file, "// use: copy\nclip.text = \"seen\";").unwrap();
+        let asked = question(&mut s, ON).unwrap();
+        fs::write(&file, "// use: copy\nclip.text = \"not seen\";").unwrap();
+        s.agree(&asked).unwrap();
+        assert_eq!(text(&copy(&mut s, "a")), "a");
+        assert!(question(&mut s, ON).unwrap().text.contains("not seen"));
+    }
+
+    #[test]
+    fn a_yes_counts_for_one_name_on_one_computer() {
+        let (dir, mut s) = folder(&[("a.rhai", "// use: copy\nskip();")]);
+        assert_eq!(question(&mut s, ON), None);
+        s.computer = "another".into();
+        assert!(question(&mut s, ON).is_some());
+
+        let mut s = Scripts::new(dir.path());
+        let at = dir.path().join("scripts");
+        fs::rename(at.join("a.rhai"), at.join("b.rhai")).unwrap();
+        assert!(question(&mut s, ON).is_some());
+    }
+
+    #[test]
+    fn a_script_that_starts_programs_is_asked_about_again_once_it_may() {
+        let without = Switches {
+            outside_programs: false,
+            ..ON
+        };
+        let body = "// use: copy\nclip.text = run(\"p\", \"\");";
+        for (body, calls_run) in [(body, true), ("// use: copy\nskip();", false)] {
+            let (dir, mut s) = folder(&[]);
+            fs::write(dir.path().join("scripts/a.rhai"), body).unwrap();
+            let asked = question(&mut s, without).unwrap();
+            assert_eq!(asked.calls_run, calls_run);
+            s.agree(&asked).unwrap();
+            assert_eq!(question(&mut s, without), None);
+            assert_eq!(question(&mut s, ON).is_some(), calls_run);
+            if calls_run {
+                // `no_programs` would panic.
+                assert!(told(copy(&mut s, "a")).unwrap().contains("new or has"));
+            }
+            say_yes(&mut s);
+            assert_eq!(question(&mut s, ON), None);
+            assert_eq!(question(&mut s, without), None);
+        }
+    }
+
+    #[test]
+    fn what_does_not_say_run_starts_no_program_under_another_name() {
+        let body = "// use: copy\nclip.text = [\"p\", clip.text].reduce(\"ru\" + \"n\");";
+        let (dir, mut s) = folder(&[]);
+        fs::write(dir.path().join("scripts/a.rhai"), body).unwrap();
+        let asked = question(&mut s, ON).unwrap();
+        assert!(!asked.calls_run);
+        s.agree(&asked).unwrap();
+        assert!(copy(&mut s, "a").failed);
+        for text in ["run(\"p\", \"\")", "Fn(\"ru\" + \"n\")", "x.run ()"] {
+            assert!(calls_run(text), "{text}");
+        }
+        assert!(!calls_run("runs prune run_1"));
     }
 
     #[test]
@@ -1069,6 +1325,7 @@ mod tests {
             std::os::unix::fs::symlink(to, dir.path().join("scripts").join(name)).unwrap();
         };
         link(&target, "good.rhai");
+        say_yes(&mut s);
         assert_eq!(text(&copy(&mut s, "a")), "linked");
         link(&dir.path().join("gone"), "dead.rhai");
         let _socket =
@@ -1101,7 +1358,7 @@ mod tests {
         let error = told(copy(&mut s, "a")).unwrap();
         assert!(error.contains("It has a mistake at line 2."), "{error}");
         assert!(!error.contains("hunter2"), "{error}");
-        let listed = s.list(&[]).unwrap();
+        let listed = s.list(ON).unwrap();
         assert!(problem(&listed[0]).contains("hunter2"));
     }
 
@@ -1216,8 +1473,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_file_that_could_not_be_read_is_tried_again_and_named_once() {
-        let (dir, mut s) = folder(&[]);
+        let skip = "// use: copy\nskip();";
+        let (dir, mut s) = folder(&[("skip.rhai", skip)]);
         let file = dir.path().join("scripts/skip.rhai");
+        fs::remove_file(&file).unwrap();
         // Opens, but cannot be read, and root cannot either.
         std::os::unix::fs::symlink("/proc/self/mem", &file).unwrap();
         assert!(
@@ -1227,7 +1486,7 @@ mod tests {
         );
         assert_eq!(copy(&mut s, "a").error, None);
         fs::remove_file(&file).unwrap();
-        fs::write(&file, "// use: copy\nskip();").unwrap();
+        fs::write(&file, skip).unwrap();
         // As when another program lets go of a file: no size or time differs.
         s.loaded.as_mut().unwrap().seen = look(&s.folder).unwrap();
         assert_eq!(copy(&mut s, "a").outcome, Outcome::Skip);
@@ -1243,7 +1502,7 @@ mod tests {
         let ran = copy(&mut s, "a");
         assert_eq!(text(&ran), "changed");
         assert!(told(ran).unwrap().contains("ends in .rhai, not .rhai.txt"));
-        let listed = s.list(&[]).unwrap();
+        let listed = s.list(ON).unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!((listed[1].used, listed[1].problem.is_some()), (None, true));
     }
@@ -1259,6 +1518,9 @@ mod tests {
         edited
             .set_modified(before + Duration::from_secs(1))
             .unwrap();
+        // It is another script, which nobody has said yes to.
+        assert!(copy(&mut s, "").failed);
+        say_yes(&mut s);
         assert_eq!(text(&copy(&mut s, "")), "2");
     }
 
@@ -1387,8 +1649,11 @@ mod tests {
         let off = ["a".to_string(), "broken".into(), "d".into()];
         let switches = Switches { off: &off, ..ON };
 
-        let listed = s.list(&off).unwrap();
-        assert!(listed.iter().all(|l| !l.on));
+        // Nor is there a question about it, whatever is in it.
+        fs::write(dir.path().join("scripts/d.rhai"), "// use: demand\n").unwrap();
+        let listed = s.list(switches).unwrap();
+        assert!(listed.iter().all(|l| !l.on && l.question.is_none()));
+        assert_eq!(listed[2].problem, None);
         let copied = s.on_copy(clip("kept"), switches, &no_programs, &Instant::now);
         assert_eq!((text(&copied), copied.error.as_ref()), ("kept", None));
         let asked = s.on_demand("d", clip("kept"), switches, &no_programs, &Instant::now);
@@ -1397,6 +1662,7 @@ mod tests {
         // A new name is a new script, and that is on.
         let at = dir.path().join("scripts");
         fs::rename(at.join("a.rhai"), at.join("b.rhai")).unwrap();
+        say_yes(&mut s);
         let copied = s.on_copy(clip("kept"), switches, &no_programs, &Instant::now);
         assert_eq!(text(&copied), "changed");
     }
@@ -1420,6 +1686,7 @@ mod tests {
                 line,
                 engine: Some("Expecting ';'".into()),
             },
+            Fault::NoYes,
         ];
         let whys = [
             Why::Elevated,
@@ -1476,7 +1743,8 @@ mod tests {
                 | Fault::TooLarge
                 | Fault::NotUtf8
                 | Fault::NoUse
-                | Fault::Mistake { .. } => {}
+                | Fault::Mistake { .. }
+                | Fault::NoYes => {}
             }
         }
         for why in &whys {

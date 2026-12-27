@@ -1594,6 +1594,17 @@ edit = "Bearbeiten"
 now = "jetzt"
 after = "danach"
 cannot-run = "läuft nicht"
+waits = "wartet auf Ihre Zustimmung"
+look = "Ansehen"
+let-it-run = "„{name}“ ist neu oder geändert. Soll es laufen?"
+allow = "Laufen lassen"
+allow-text = "Es läuft ab jetzt, bis sich seine Datei ändert."
+refuse = "Ausgeschaltet lassen"
+refuse-text = "Schaltet dieses Skript aus. In der Liste können Sie es wieder einschalten."
+calls-run = "Es ruft run auf, kann also die Programme auf Ihrer Liste starten und ihnen den Text von Clips geben."
+calls-run-off = "Es ruft run auf, Skripte können zurzeit aber keine Programme starten. Sobald sie es können, werden Sie noch einmal gefragt."
+calls-no-run = "Es ruft run nicht auf, kann also keine Programme starten."
+yes-failed = "Ihre Zustimmung ließ sich nicht speichern, deshalb läuft das Skript nicht. {error}"
 folder = "Ordner öffnen"
 folder-text = "Öffnet den Ordner mit Ihren Skripten."
 example = "Beispiel anlegen"
@@ -1636,6 +1647,7 @@ no-messages = "Seit dem Start von Hoardling hat kein Skript etwas gemeldet."
 
 [say.scripts.key]
 run = "ausführen"
+look = "ansehen"
 edit = "bearbeiten"
 switch = "ein oder aus"
 
@@ -1686,6 +1698,7 @@ no-use = "Die erste Zeile muss // use: copy, // use: paste oder // use: demand l
 mistake = "Es enthält einen Fehler."
 mistake-at = "Es enthält einen Fehler in Zeile {line}."
 mistake-quoted = "Es enthält einen Fehler: {error}."
+no-yes = "Es ist neu oder geändert und braucht erst Ihre Zustimmung."
 
 [say.scripts.why]
 elevated = "Programme lassen sich nicht starten, solange Hoardling als Administrator läuft"

@@ -9,9 +9,11 @@ use crate::scripts::{Ran, Report, Said, Scripts, Switches, Use, Uses};
 use crate::settings::Settings;
 use crate::view::Call;
 use crate::worker::now_ms;
+use blake3::Hash;
 use hoardling_core::script::{Outcome, STACK, ScriptClip};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -34,6 +36,8 @@ pub struct ScriptThread {
     queue: Mutex<Option<Sender<Work>>>,
     /// With the time, the newest one last.
     messages: Mutex<VecDeque<(i64, Report)>>,
+    /// `Scripts::named` while there is no thread.
+    named: Mutex<HashSet<Hash>>,
 }
 
 /// What the settings say.
@@ -95,6 +99,7 @@ impl ScriptThread {
             uses: Mutex::default(),
             queue: Mutex::default(),
             messages: Mutex::default(),
+            named: Mutex::default(),
         }
     }
 
@@ -232,12 +237,14 @@ impl ScriptThread {
 
     fn work(&self, queue: &Receiver<Work>) {
         let mut scripts = Scripts::new(&self.data_folder);
+        scripts.named = mem::take(&mut lock(&self.named));
         loop {
             let work = queue.recv_timeout(self.idle).ok().or_else(|| {
                 // Work can have come right before nobody can send any more.
                 let mut sender = lock(&self.queue);
                 let last = queue.try_recv().ok();
                 if last.is_none() {
+                    *lock(&self.named) = mem::take(&mut scripts.named);
                     *sender = None;
                 }
                 last
@@ -261,6 +268,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::scripts::tests::say_yes;
     use std::fs;
 
     const PATIENCE: Duration = Duration::from_secs(20);
@@ -281,6 +289,7 @@ pub(crate) mod tests {
         for (name, body) in files {
             fs::write(dir.join("scripts").join(name), body).unwrap();
         }
+        say_yes(&mut Scripts::new(dir));
         let thread = ScriptThread::new(dir, false);
         thread.allow(settings);
         thread
@@ -369,6 +378,26 @@ pub(crate) mod tests {
                 assert!(start.elapsed() < PATIENCE, "the thread is still there");
                 thread::sleep(Duration::from_millis(5));
             }
+        }
+    }
+
+    #[test]
+    fn a_script_without_a_yes_is_named_once_also_by_the_next_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut made = with_scripts(dir.path(), &[], &on());
+        made.idle = Duration::from_millis(100);
+        let made = Arc::new(made);
+        fs::write(dir.path().join("scripts/a.rhai"), "// use: copy\nskip();").unwrap();
+        for _ in 0..2 {
+            assert!(made.has_any(Use::Copy));
+            let asked = made.on_copy(clip("a"), Instant::now());
+            assert_eq!(text(asked.answer(PATIENCE).unwrap()), "a");
+            let start = Instant::now();
+            while is_running(&made) {
+                assert!(start.elapsed() < PATIENCE, "the thread is still there");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(made.messages().len(), 1);
         }
     }
 

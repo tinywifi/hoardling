@@ -1,4 +1,4 @@
-use super::compare::ChangeRows;
+use super::compare::{ChangeRows, styled};
 use super::{Head, News, Page};
 use crate::edit_view::{Comparison, NoRows, Row, Rows, comparison};
 use crate::external;
@@ -9,11 +9,12 @@ use crate::lang::Lang;
 use crate::notice_queue::Cause;
 use crate::paste_run::text_of;
 use crate::preview::hidden_line;
-use crate::scripts::{FOLDER, Listed, Ran, Report, Said, Scripts, Switches, Use};
+use crate::scripts::{FOLDER, Listed, Question, Ran, Report, Said, Scripts, Switches, Use};
 use crate::settings::Settings;
 use crate::view::{Call, View, sentence};
 use crate::worker::Job;
-use crate::{Help, KeyHint, MainWindow, Screen, ScriptChange, ScriptList, ScriptRow, ScriptWords};
+use crate::{ChangeKind, ChangeLine, ChangeRow, Help, KeyHint, MainWindow, Screen, ScriptChange};
+use crate::{ScriptList, ScriptRow, ScriptWords};
 use hoardling_core::compare::Change;
 use hoardling_core::script::{Outcome, ScriptClip};
 use hoardling_core::{ClipId, Error, Kind, Store};
@@ -46,6 +47,18 @@ fn allowed(settings: &Settings) -> Switches<'static> {
         outside_programs: settings.outside_programs,
         elevated: elevated(),
         off: &[],
+    }
+}
+
+/// Reads the files with the settings as they are now. For the thread of the scripts.
+fn finds(view: &View) -> impl FnOnce(&mut Scripts) -> Result<Vec<Found>, Said> + Send + use<> {
+    let settings = view.settings();
+    move |scripts| {
+        let switches = Switches {
+            off: &settings.scripts_off,
+            ..allowed(&settings)
+        };
+        find(scripts, switches)
     }
 }
 
@@ -191,15 +204,10 @@ impl ScriptsPage {
     }
 
     fn find(&self, view: &Rc<View>) {
-        let off = view.settings().scripts_off;
-        self.ask(
-            view,
-            move |scripts| find(scripts, &off),
-            |_, page, window, found| {
-                page.with(window, |desk, list, rows| desk.refill(list, rows, found));
-                window.global::<ScriptList>().set_loading(false);
-            },
-        );
+        self.ask(view, finds(view), |_, page, window, found| {
+            page.with(window, |desk, list, rows| desk.refill(list, rows, found));
+            window.global::<ScriptList>().set_loading(false);
+        });
     }
 
     fn run(&self, view: &Rc<View>, window: &MainWindow, name: String) {
@@ -213,13 +221,13 @@ impl ScriptsPage {
         let wanted = Arc::new(());
         let is_wanted = Arc::downgrade(&wanted);
         self.wanted.replace(Some(wanted));
-        let (thread, off) = (view.scripts.clone(), view.settings().scripts_off);
+        let (thread, find) = (view.scripts.clone(), finds(view));
         self.ask(
             view,
             move |scripts| {
                 let ran = thread.run(scripts, Use::Demand, &name, given.clone(), &is_wanted, None);
                 let compared = compare_texts(&given, &ran);
-                (ran, compared, find(scripts, &off))
+                (ran, compared, find(scripts))
             },
             |_, page, window, (ran, compared, found)| {
                 page.wanted.take();
@@ -268,27 +276,50 @@ impl ScriptsPage {
         view.send(Job::With(Box::new(work)));
     }
 
-    fn ended(&self, view: &Rc<View>, name: String, (result, message): Applied) {
-        let off = view.settings().scripts_off;
+    /// The person has said whether a script may run from now on. `false` if that is not what is asked.
+    fn allow(&self, view: &Rc<View>, window: &MainWindow, yes: bool) -> bool {
+        let asked = self.with(window, |desk, list, _| desk.take_asked(list));
+        let Some((name, question)) = asked.flatten() else {
+            return false;
+        };
+        if !yes {
+            self.switch(view, window, name, false);
+            return true;
+        }
+        let find = finds(view);
         self.ask(
             view,
-            move |scripts| find(scripts, &off),
-            move |view, page, window, found| {
+            move |scripts| (scripts.agree(&question), find(scripts)),
+            |view, page, window, (agreed, found)| {
                 page.with(window, |desk, list, rows| {
-                    desk.ended(list, rows, &name, result, None, found);
-                    if !message.is_empty() {
-                        list.set_message(view.lang().say(message, &[]).into());
+                    desk.refill(list, rows, found);
+                    if let Err(e) = agreed {
+                        let values = [("error", &*e.to_string())];
+                        let said = view.lang().say("scripts.yes-failed", &values);
+                        list.set_message(said.into());
                     }
                 });
             },
         );
+        true
+    }
+
+    fn ended(&self, view: &Rc<View>, name: String, (result, message): Applied) {
+        self.ask(view, finds(view), move |view, page, window, found| {
+            page.with(window, |desk, list, rows| {
+                desk.ended(list, rows, &name, result, None, found);
+                if !message.is_empty() {
+                    list.set_message(view.lang().say(message, &[]).into());
+                }
+            });
+        });
     }
 
     fn add_example(&self, view: &Rc<View>) {
-        let (folder, off) = (view.dir.join(FOLDER), view.settings().scripts_off);
+        let (folder, find) = (view.dir.join(FOLDER), finds(view));
         self.ask(
             view,
-            move |scripts| (add_example(&folder), find(scripts, &off)),
+            move |scripts| (add_example(&folder), find(scripts)),
             |view, page, window, (written, found)| {
                 page.with(window, |desk, list, rows| {
                     desk.refill(list, rows, found);
@@ -413,9 +444,31 @@ impl Page for ScriptsPage {
         let asks = on.clone();
         list.on_add_example(move || asks(&|view, page, _| page.add_example(view)));
         let asks = on.clone();
-        list.on_apply(move || asks(&|view, page, window| page.answer(view, window, true)));
+        list.on_look(move |name| {
+            asks(&|_, page, window| {
+                page.with(window, |desk, list, _| desk.look(list, &name));
+            });
+        });
         let asks = on.clone();
-        list.on_discard(move || asks(&|view, page, window| page.answer(view, window, false)));
+        let answers = Rc::new(move |yes: bool| {
+            asks(&|view, page, window| {
+                if !page.allow(view, window, yes) {
+                    page.answer(view, window, yes);
+                }
+            });
+        });
+        let says = answers.clone();
+        list.on_apply(move || says(true));
+        list.on_discard(move || answers(false));
+        let asks = on.clone();
+        list.on_close(move || {
+            asks(&|view, page, window| {
+                let asked = page.with(window, |desk, list, _| desk.take_asked(list));
+                if asked.flatten().is_none() {
+                    page.answer(view, window, false);
+                }
+            });
+        });
         let asks = on.clone();
         list.on_switch(move |name, is_on| {
             asks(&|view, page, window| page.switch(view, window, name.to_string(), is_on));
@@ -459,6 +512,7 @@ impl Page for ScriptsPage {
         };
         [
             (list.get_can_run(), "Return", "run"),
+            (list.get_can_look(), "Return", "look"),
             (list.get_can_edit(), "Shift+Return", "edit"),
             (list.get_can_switch(), "Space", "switch"),
         ]

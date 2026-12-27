@@ -11,11 +11,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use changes::ChangeRows;
+use changes::{ChangeRows, styled};
 use hoardling::edit_view::{Comparison, NoRows, Row, Rows, comparison};
 use hoardling::help::entry;
 use hoardling::lang::Lang;
-use hoardling::scripts::{Listed, Ran, Report, Said, Scripts, Switches, Use};
+use hoardling::scripts::{Listed, Question, Ran, Report, Said, Scripts, Switches, Use};
 use hoardling_core::ClipId;
 use hoardling_core::compare::Change;
 use hoardling_core::script::{Outcome, ScriptClip};
@@ -124,7 +124,11 @@ impl DerefMut for App {
 
 impl App {
     fn find(&mut self) -> Result<Vec<Found>, Said> {
-        find(&mut self.scripts, &self.desk.off)
+        let switches = Switches {
+            off: &self.desk.off,
+            ..self.desk.switches
+        };
+        find(&mut self.scripts, switches)
     }
 
     fn look(&mut self) {
@@ -218,6 +222,19 @@ fn finish(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, yes: bool) 
     }
 }
 
+/// As `ScriptsPage::allow`.
+fn allow(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, yes: bool) -> bool {
+    let Some((name, question)) = app.take_asked(&frame.global()) else {
+        return false;
+    };
+    match yes {
+        true => app.scripts.agree(&question).unwrap(),
+        false => app.off.push(name),
+    }
+    refill(frame, app, model);
+    true
+}
+
 fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>>) {
     let list = frame.global::<ScriptList>();
     app.borrow().set_words(&list);
@@ -227,9 +244,24 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
     list.on_run(move |name| run(&weak.unwrap(), &mut a.borrow_mut(), &m, &name));
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
-    list.on_apply(move || finish(&weak.unwrap(), &mut a.borrow_mut(), &m, true));
+    let answers = Rc::new(move |yes: bool| {
+        let (frame, mut app) = (weak.unwrap(), a.borrow_mut());
+        if !allow(&frame, &mut app, &m, yes) {
+            finish(&frame, &mut app, &m, yes);
+        }
+    });
+    let says = answers.clone();
+    list.on_apply(move || says(true));
+    list.on_discard(move || answers(false));
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
-    list.on_discard(move || finish(&weak.unwrap(), &mut a.borrow_mut(), &m, false));
+    list.on_close(move || {
+        let (frame, mut app) = (weak.unwrap(), a.borrow_mut());
+        if app.take_asked(&frame.global()).is_none() {
+            finish(&frame, &mut app, &m, false);
+        }
+    });
+    let (weak, a) = (frame.as_weak(), app.clone());
+    list.on_look(move |name| a.borrow_mut().desk.look(&weak.unwrap().global(), &name));
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
     list.on_switch(move |name, on| {
         let mut app = a.borrow_mut();
@@ -296,10 +328,27 @@ struct Fixture {
     folder: tempfile::TempDir,
 }
 
-fn write(folder: &Path, files: &[(&str, &str)]) {
+fn write_new(folder: &Path, files: &[(&str, &str)]) {
     std::fs::create_dir_all(folder.join("scripts")).unwrap();
     for (name, text) in files {
         std::fs::write(folder.join("scripts").join(name), text).unwrap();
+    }
+}
+
+/// With the yes of the person.
+fn write(folder: &Path, files: &[(&str, &str)]) {
+    write_new(folder, files);
+    let switches = Switches {
+        scripts: true,
+        outside_programs: true,
+        elevated: false,
+        off: &[],
+    };
+    let mut scripts = Scripts::new(folder);
+    for listed in scripts.list(switches).unwrap() {
+        if let Some(question) = &listed.question {
+            scripts.agree(question).unwrap();
+        }
     }
 }
 
@@ -598,7 +647,8 @@ fn an_empty_list_offers_the_example() {
     fixture.press(Key::Return);
     assert_eq!(fixture.model.row_count(), 1);
     assert_eq!(fixture.marked().help.label, "trim");
-    assert!(fixture.marked().can_run, "{}", fixture.marked().problem);
+    // It is a new script like any other.
+    assert!(fixture.marked().waits, "{}", fixture.marked().problem);
     assert!(fixture.folder.path().join("scripts/trim.rhai").exists());
 }
 
@@ -645,6 +695,103 @@ fn a_screen_reader_gets_names_states_and_descriptions() {
         "Runs on every copy."
     );
     assert_eq!(rows[0].accessible_item_selected(), Some(true));
+}
+
+#[test]
+fn a_new_script_is_shown_and_runs_only_after_a_yes() {
+    let fixture = Fixture::new(&FILES);
+    let new = "// use: demand\n\nclip.text = ();";
+    write_new(fixture.folder.path(), &[("new.rhai", new)]);
+    fixture.refill();
+    fixture.go_to("new");
+    let row = fixture.marked();
+    assert!(row.waits && !row.can_run && !row.wrong);
+    assert_eq!(row.state, "waits for your yes");
+    assert!(row.problem.contains("new or has changed"));
+
+    let look = |how: &dyn Fn()| {
+        how();
+        assert!(fixture.frame.get_previewing());
+        let heading = "“new” is new or has changed. Let it run?";
+        assert_eq!(fixture.list().get_preview(), heading);
+        let lines = fixture.list().get_lines();
+        let numbers: Vec<_> = lines.iter().map(|row| row.right.number).collect();
+        assert_eq!(numbers, ["1", "2", "3"]);
+        assert_eq!(
+            says(&fixture),
+            ["It does not call run, so it cannot start programs."]
+        );
+    };
+    let enter = || fixture.press(Key::Return);
+    look(&enter);
+    // This decides nothing.
+    fixture.press(Key::Escape);
+    assert!(fixture.marked().waits && fixture.marked().on);
+
+    // The focus is on the answer that lets nothing run.
+    look(&enter);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.app.borrow().off, ["new"]);
+    let row = fixture.marked();
+    assert!(!row.on && !row.waits && !row.can_run && row.problem.is_empty());
+    fixture.press(" ");
+    assert!(fixture.marked().waits);
+
+    look(&|| fixture.click(&fixture.find("Look at it").unwrap()));
+    let button = fixture.find("Let it run").unwrap();
+    assert!(fixture.find("Change the clip").is_none());
+    fixture.click(&button);
+    assert!(!fixture.frame.get_previewing());
+    assert!(fixture.marked().can_run && !fixture.marked().waits);
+    fixture.press(Key::Return);
+    assert_eq!(
+        fixture.list().get_preview(),
+        "“new” would change the clip like this."
+    );
+}
+
+#[test]
+fn the_question_about_a_script_shows_all_of_it() {
+    let fixture = Fixture::new(&FILES);
+    let long = format!("// {}\"run\"", "x".repeat(1200));
+    // To the engine the second sign ends the comment, and nobody sees the first.
+    let script = format!(
+        "// use: demand\r\n{long}\n// a\u{202e}b\rskip();\n{}",
+        "\n".repeat(60)
+    );
+    write_new(fixture.folder.path(), &[("new.rhai", &script)]);
+    fixture.refill();
+    fixture.go_to("new");
+    fixture.press(Key::Return);
+    let rows: Vec<ChangeRow> = fixture.list().get_lines().iter().collect();
+    let numbers: Vec<_> = rows[..7].iter().map(|row| &*row.right.number).collect();
+    assert_eq!(numbers, ["1", "2", "", "", "3", "4", "5"]);
+    let whole: String = rows[1..4].iter().map(|row| &*row.spoken).collect();
+    assert_eq!(whole, long);
+    assert_eq!(
+        rows[4].right.text,
+        styled(&[("// a\u{fffd}b", false)], (false, false))
+    );
+    assert_eq!(rows[5].spoken, "skip();");
+    let off =
+        "It calls run, but scripts cannot start programs now. You are asked again once they can.";
+    assert_eq!(says(&fixture), [off]);
+
+    let top = || fixture.rows_in_view()[0].accessible_label();
+    let start = top();
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::PageDown);
+    fixture.press(Key::PageDown);
+    assert_ne!(top(), start);
+    fixture.press(Key::Escape);
+    fixture.app.borrow_mut().switches.outside_programs = true;
+    fixture.refill();
+    fixture.press(Key::Return);
+    // From its start again.
+    assert_eq!(top(), start);
+    let may =
+        "It calls run, so it can start the programs on your list and give them the text of clips.";
+    assert_eq!(says(&fixture), [may]);
 }
 
 #[test]

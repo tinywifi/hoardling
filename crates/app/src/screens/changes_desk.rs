@@ -319,7 +319,7 @@ fn is_hidden(letter: char, before: char) -> bool {
 }
 
 /// The changed pieces are underlined. Slint takes such a text only as Markdown.
-fn styled(pieces: &[(&str, bool)], (cut_start, cut_end): (bool, bool)) -> StyledText {
+pub fn styled(pieces: &[(&str, bool)], (cut_start, cut_end): (bool, bool)) -> StyledText {
     let mark = |cut: bool| if cut { "\u{2026}" } else { "" };
     let mut pieces = pieces.to_vec();
     pieces.insert(0, (mark(cut_start), false));

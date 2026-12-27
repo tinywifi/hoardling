@@ -10,12 +10,12 @@ struct Found {
 }
 
 /// Reads the files, so it is not for the thread of the window.
-fn find(scripts: &mut Scripts, off: &[String]) -> Result<Vec<Found>, Said> {
+fn find(scripts: &mut Scripts, switches: Switches<'_>) -> Result<Vec<Found>, Said> {
     let stamp = |path: &Path| {
         let file = std::fs::metadata(path).ok()?;
         Some((file.len(), file.modified().ok()?))
     };
-    let listed = scripts.list(off)?.into_iter();
+    let listed = scripts.list(switches)?.into_iter();
     Ok(listed
         .map(|listed| Found {
             file: stamp(&listed.path),
@@ -73,6 +73,45 @@ struct Pending {
 /// The longest title or group that the question shows.
 const SHOWN: usize = 4000;
 
+/// The letters of a script in one row. A longer line goes on in the next row, so nothing is left out.
+const ROW: usize = 500;
+
+/// The text of a new script, for `Changes`.
+fn script_rows(text: &str) -> Vec<ChangeRow> {
+    let mut rows = Vec::new();
+    // To the engine a comment ends at either of the two signs.
+    let text = text.replace("\r\n", "\n");
+    let lines = text.strip_suffix('\n').unwrap_or(&text).split(['\n', '\r']);
+    for (at, line) in lines.enumerate() {
+        let letters: Vec<char> = line.chars().collect();
+        for (part, letters) in letters.chunks(ROW).enumerate() {
+            let text: String = letters.iter().collect();
+            rows.push(script_row(if part == 0 { at + 1 } else { 0 }, &text));
+        }
+        if letters.is_empty() {
+            rows.push(script_row(at + 1, ""));
+        }
+    }
+    rows
+}
+
+fn script_row(number: usize, text: &str) -> ChangeRow {
+    ChangeRow {
+        kind: ChangeKind::Same,
+        right: ChangeLine {
+            number: match number {
+                0 => SharedString::new(),
+                number => number.to_string().into(),
+            },
+            text: styled(&[(text, false)], (false, false)),
+            rtl: false,
+        },
+        change: -1,
+        spoken: text.into(),
+        ..ChangeRow::default()
+    }
+}
+
 /// The script that the example button writes.
 const EXAMPLE: &str = r#"// use: demand
 // Leaves out the spaces and empty lines at the end.
@@ -108,6 +147,7 @@ fn words(lang: &Lang) -> ScriptWords {
         after: say("scripts.after"),
         change: say("scripts.change"),
         switched_off: say("scripts.switched-off"),
+        look: say("scripts.look"),
     }
 }
 
@@ -146,6 +186,8 @@ struct Desk {
     running: Option<Run>,
     /// A run that waits for a yes.
     pending: Option<Pending>,
+    /// A script that is shown for a yes.
+    asked: Option<(String, Question)>,
 }
 
 impl Desk {
@@ -159,6 +201,7 @@ impl Desk {
             last: HashMap::new(),
             running: None,
             pending: None,
+            asked: None,
         }
     }
 
@@ -166,16 +209,16 @@ impl Desk {
         self.lang.say(key, &[])
     }
 
+    fn help_of(&self, key: &str) -> Help {
+        let text = format!("scripts.{key}-text");
+        help(self.say(&format!("scripts.{key}")), self.say(&text))
+    }
+
     /// What stays the same while the screen is open.
     fn set_words(&self, list: &ScriptList) {
-        let help_of = |key: &str| {
-            let text = format!("scripts.{key}-text");
-            help(self.say(&format!("scripts.{key}")), self.say(&text))
-        };
         list.set_words(words(&self.lang));
-        list.set_folder_help(help_of("folder"));
-        list.set_example_help(help_of("example"));
-        list.set_discard_help(help_of("discard"));
+        list.set_folder_help(self.help_of("folder"));
+        list.set_example_help(self.help_of("example"));
         list.set_lines_help(help(self.say("scripts.what-text"), String::new()));
         if let Some(entry) = entry("scripts") {
             let (label, text) = (self.lang.label(entry), self.lang.text(entry));
@@ -216,7 +259,11 @@ impl Desk {
             "" => String::new(),
             key => self.say(&format!("scripts.result.{key}")),
         };
-        let cannot_run = problem.is_some().then(|| self.say("scripts.cannot-run"));
+        let waits = on && listed.question.is_some();
+        let cannot_run = problem.is_some().then(|| match waits {
+            true => self.say("scripts.waits"),
+            false => self.say("scripts.cannot-run"),
+        });
         ScriptRow {
             help: help(
                 listed.name.clone(),
@@ -225,8 +272,9 @@ impl Desk {
             used: self.say(&format!("scripts.use.{used}")).into(),
             state: cannot_run.clone().unwrap_or_default().into(),
             result: result.into(),
-            wrong: cannot_run.is_some() || failed,
+            wrong: cannot_run.is_some() && !waits || failed,
             on,
+            waits,
             can_run: self.switches.scripts
                 && self.given.is_some()
                 && on
@@ -362,7 +410,48 @@ impl Desk {
     fn leave(&mut self, list: &ScriptList) {
         self.running = None;
         self.pending = None;
+        self.asked = None;
         close_question(list);
+    }
+
+    /// Shows a script that is new or has changed, and asks whether it may run. Not while another one
+    /// runs, whose answer can ask too.
+    fn look(&mut self, list: &ScriptList, name: &str) {
+        let mut all = self.found.iter().map(|found| &found.listed);
+        let listed = all.find(|listed| listed.name == name);
+        let question = listed.and_then(|listed| listed.question.clone());
+        let Some(question) = question.filter(|_| self.running.is_none()) else {
+            return;
+        };
+        let runs = match listed.and_then(|listed| listed.used) {
+            Some(Use::Copy) => "copy",
+            Some(Use::Paste) => "paste",
+            Some(Use::Demand) | None => "demand",
+        };
+        let programs = match question.calls_run {
+            false => "calls-no-run",
+            true if self.switches.outside_programs && !self.switches.elevated => "calls-run",
+            true => "calls-run-off",
+        };
+        list.set_unseen(true);
+        list.set_drops(false);
+        list.set_asked(self.say(&format!("scripts.runs.{runs}")).into());
+        let says = [self.say(&format!("scripts.{programs}")).into()];
+        list.set_says(ModelRc::new(VecModel::from_slice(&says)));
+        list.set_apply_help(self.help_of("allow"));
+        list.set_discard_help(self.help_of("refuse"));
+        list.set_code(true);
+        list.set_lines(ModelRc::new(VecModel::from(script_rows(&question.text))));
+        let heading = self.lang.say("scripts.let-it-run", &[("name", name)]);
+        list.set_preview(heading.into());
+        self.asked = Some((name.into(), question));
+    }
+
+    /// The script that was shown, if the open question is about one.
+    fn take_asked(&mut self, list: &ScriptList) -> Option<(String, Question)> {
+        let asked = self.asked.take()?;
+        close_question(list);
+        Some(asked)
     }
 
     /// What came of the run. Asks before anything changes.
@@ -386,7 +475,7 @@ impl Desk {
         let mut lost = Vec::new();
         let mut says = Vec::new();
         let mut heading = String::new();
-        let mut apply = "scripts.apply";
+        let mut apply = "apply";
         let mut drops = false;
         let mut unseen = false;
         // An error stands on the row, so the line under the list does not say it again.
@@ -399,7 +488,7 @@ impl Desk {
             match ran.outcome {
                 Outcome::Skip => {
                     drops = true;
-                    apply = "scripts.apply-drop";
+                    apply = "apply-drop";
                     heading = named("scripts.would-drop");
                     pending = Some(Pending { run, becomes: None });
                 }
@@ -517,7 +606,9 @@ impl Desk {
         };
         list.set_lost(texts(lost));
         list.set_drops(drops);
-        list.set_apply_help(help(self.say(apply), self.say(&format!("{apply}-text"))));
+        list.set_apply_help(self.help_of(apply));
+        list.set_discard_help(self.help_of("discard"));
+        list.set_code(false);
         list.set_changes(ModelRc::new(VecModel::from(changes)));
         list.set_says(texts(says));
         let firsts = lines.as_ref().map(|rows| rows.firsts().to_vec());

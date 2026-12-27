@@ -939,6 +939,17 @@ edit = "Edit"
 now = "now"
 after = "afterwards"
 cannot-run = "cannot run"
+waits = "waits for your yes"
+look = "Look at it"
+let-it-run = "“{name}” is new or has changed. Let it run?"
+allow = "Let it run"
+allow-text = "It runs from now on, until its file changes."
+refuse = "Leave it off"
+refuse-text = "Switches this script off. You can switch it on again in the list."
+calls-run = "It calls run, so it can start the programs on your list and give them the text of clips."
+calls-run-off = "It calls run, but scripts cannot start programs now. You are asked again once they can."
+calls-no-run = "It does not call run, so it cannot start programs."
+yes-failed = "Your yes could not be saved, so the script does not run. {error}"
 folder = "Open the folder"
 folder-text = "Opens the folder that holds your scripts."
 example = "Add the example"
@@ -981,6 +992,7 @@ no-messages = "No script has said anything since Hoardling started."
 
 [say.scripts.key]
 run = "run"
+look = "look at it"
 edit = "edit"
 switch = "on or off"
 
@@ -1031,6 +1043,7 @@ no-use = "The first line has to be // use: copy, // use: paste or // use: demand
 mistake = "It has a mistake."
 mistake-at = "It has a mistake at line {line}."
 mistake-quoted = "It has a mistake: {error}."
+no-yes = "It is new or has changed, so it needs your yes first."
 
 [say.scripts.why]
 elevated = "programs cannot be started while Hoardling runs as administrator"
