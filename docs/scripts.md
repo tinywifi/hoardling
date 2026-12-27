@@ -7,9 +7,22 @@ embedded language whose syntax resembles Rust and JavaScript. Scripts are off un
 
 ## Before you use somebody else's script
 
-Read it first. Once scripts are on, a file in the folder below runs at the next copy or paste
-that it is for, and Hoardling does not ask before it runs for the first time. The switch beside it
-in the list of scripts turns it off.
+Read it first. A new or changed file does not run until you have said yes to it. The list of scripts
+shows which ones wait. "Look at it" shows the whole text of the script and whether it calls `run`,
+which starts programs. "Leave it off" turns the script off with the switch beside it.
+
+Your yes is for the text that was shown, under this name and on this computer. Hoardling keeps it as
+a hash in the file `scripts-agreed` in the data folder. Any change of the file needs another yes,
+except back to a text that already had one. A script that calls `run` needs another yes once "Let
+scripts start programs" is on, unless it got one while that was on. If other accounts of the computer
+could open the data folder, every script waits again. On a drive that keeps no permissions that is
+so after each start.
+
+Copies and pastes do not wait for your answer. A script without a yes counts as one that cannot run,
+so the clip stays as it is, and a message names the script once.
+
+The question does not protect you from a program that already runs under your account. It could write
+the yes itself, or change your settings.
 
 A script sees the text, title, group and app of the one clip that it is given. It cannot read files,
 other clips or the clipboard, and it cannot use the network. It can change that clip, or keep a copy
@@ -17,8 +30,10 @@ out of the history, without a message, so that something else is pasted than you
 scripts start programs, a script can pass the clip to every program on your list, and the program
 can do anything you can.
 
-A copy that is marked as private, or that a rule or a pause leaves out, is not given to a script.
-Neither an import nor a backup brings scripts with it, and a settings file does not turn them on.
+A copy that is marked as private, or that a rule or a pause leaves out, is not given to a script. If
+the mark comes only after the copy was made, a script can have had it already, but no program gets
+it. Neither an import nor a backup brings scripts or a yes with it, and a settings file does not turn
+scripts on.
 
 ## Files
 
@@ -38,7 +53,9 @@ with numbers, such as `10-links.rhai` and `20-trim.rhai`.
 
 A script for copies runs before the clip is saved. `clip.title` and `clip.group` are `()` then, and
 what the script puts there counts only where the clip has none, for example from a rule. The group
-stands at the top level, and is made if it is not there. The system clipboard keeps what was copied.
+stands at the top level, and is made if it is not there. If the history already has the text that the
+script made, that clip moves to the top and keeps its own title and group. The system clipboard keeps
+what was copied.
 
 A script for pastes changes only what is pasted, or typed with "Type the clip". The clip in the
 history stays as it is, and of several clips each is given to the script on its own. "Copy without
@@ -50,20 +67,30 @@ To run a script on demand, mark one clip and choose "Run a script". Hoardling sh
 change and asks before it changes the clip. There is no undo for a changed clip; a clip that the
 script dropped comes back with "Undo delete".
 
-A text that is empty afterwards counts as dropped.
+A text that is empty afterwards counts as dropped. A title is cut after 1,000 characters, and the
+name of a group after 100.
 
 Before each copy or paste, Hoardling looks at the names, sizes and times of the files
-and reads them again if anything differs. So a new or edited script counts at once. A
+and reads them again if anything differs. So an edited script does not run any more until you have
+said yes to it. A
 change of permissions alone is seen when you open the list of scripts, or after two
 minutes without a copy or paste.
 
 A file may be at most 64 KiB, and only the first 32 files that are switched on run. Files whose name
 starts with a dot are ignored. A name that ends in `.rhai.txt`, which some editors make, does not
-run; rename the file. A paste that waits more than 15 seconds for its scripts is given up, and you
-are told. A copy waits longer with many slow scripts: after 10 seconds no script may start a
+run; rename the file.
+
+A paste waits only for scripts for pastes. After one second a message says that a script is still at
+work, and after 5 seconds the paste is given up. A key that uses the last clip waits up to 2 seconds
+for a copy that a script still has. After that it does nothing and says so.
+
+A copy waits longer with many slow scripts: after 10 seconds no script may start a
 program, and a script that has started is stopped only by its own limits. If a script is still
 waiting to run after 10 seconds, none of the changes of any script are kept, even if no script
-failed. The copies after it wait, so that they keep their order. When Hoardling quits it waits one
+failed. The copies after it wait, so that they keep their order. Once more than 128 MiB wait, all of
+them are saved as they were copied. Whatever else changes the history waits behind them for at most
+60 seconds. The message that another program locks the history can then mean your scripts. When
+Hoardling quits it waits one
 second, and then saves the copies that are left as they were copied.
 
 **A clip is kept when the script that would have dropped it fails.** If a script for
@@ -96,7 +123,9 @@ clears a field. Assigning any other type (a number, say) is an error that names 
 line.
 
 A script sees only the plain text. When it changes the text, the other formats of the clip,
-such as HTML and RTF, no longer fit and are removed.
+such as HTML and RTF, no longer fit and are removed. A clip that had no text, such as a picture or
+copied files, keeps its formats on copy and paste when a script gives it one. On demand Hoardling
+says before you agree that they go.
 
 ## Functions
 
@@ -117,8 +146,8 @@ the 250 ms limit between matches. Some patterns make `replace` search the rest o
 again after every match, for example `a*b|a` on a long run of `a`. On text near the size
 limit those end with the time limit error.
 
-The usual Rhai string, array, map and math functions are available. Not available: `eval`, modules
-and `import`, files, network, timers, and any program that is not on the list. `print` and `debug`
+The Rhai functions for strings, arrays, maps and numbers are available. Not available: `eval`, modules
+and `import`, files, network, time and waiting, and any program that is not on the list. `print` and `debug`
 do nothing.
 
 ## Programs
@@ -139,6 +168,11 @@ tidy = "C:\Program Files\Tidy\tidy.exe" --quiet
 A listed program can do anything you can, including reading files and using the network, so list
 only what you trust.
 
+- Do not list a program that writes to the clipboard, such as `pbcopy` or `clip.exe`, for a script
+  for copies. What it writes is a new copy, which runs the script again, without end.
+- Do not list a shell or an interpreter, such as `sh`, `cmd.exe` or `python`, without the file that it
+  should run. It would take the text of the clip as commands.
+
 A script that you run on demand starts its programs at once. Hoardling asks only before it changes
 or drops the clip. On copy a program gets the clip 1.5 seconds after it was copied, because some
 password managers mark a copy as private only after it was made. This wait counts as waiting for
@@ -150,6 +184,8 @@ the program.
 - Give the full path. A name alone is looked up in `PATH`, which is often shorter for an app than
   in a terminal, above all on macOS. Windows looks in Hoardling's own folder and its system folders
   first, so another program of the same name may run.
+- A program starts in the folder `/`, and on Windows in `System32`, wherever Hoardling was started
+  from. Give full paths in the arguments too.
 - The text goes to standard input as UTF-8. Standard output has to be UTF-8 too; anything else is an
   error. It is returned as it is, with the line end that most programs add. `trim()` removes it.
 - What the program writes to standard error is thrown away, because it may contain the clip.
@@ -182,8 +218,8 @@ A clip with any field over 4 MiB is not given to scripts: the run fails with an 
 the clip is kept as it was.
 
 Maps have no item cap when filled with `m[key] = value`, because Rhai cannot enforce one on that
-path. Their growth is bounded only by the operation and time limits: with distinct values of almost
-4 MiB each the peak was about 30 MB.
+path. Their growth is bounded only by the operation and time limits: with values of 2 MiB each the
+peak was 223 MB, release build.
 
 Errors carry the line number of the failing statement.
 
