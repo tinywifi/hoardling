@@ -322,7 +322,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Window, "double-click-does", "Double-click", "Choose if a double-click copies or pastes a clip.", Control::Choice(DoubleClickDoes::NAMES)),
     setting(Area::Window, "row-height", "Row height", "Sets how many lines of each clip the list shows.", Control::Number { min: 1, max: 10, zero_means_none: false }).not_measured(),
     setting(Area::Window, "preview-width", "Preview size", "Sets how much of the window the preview takes in Menu, Sheet and Workbench.", Control::Number { min: 20, max: 80, zero_means_none: false }),
-    command(Area::Window, "image-zoom", "Zoom", "Makes an image in the preview larger or smaller.").not_measured(),
+    command(Area::Window, "image-zoom", "Zoom", "Makes an image in the preview larger or smaller. When it is larger, the left and right arrow keys move it.").not_measured(),
     setting(Area::Window, "look", "Look", "Changes the arrangement of the window. Commands and keys stay the same.", Control::Choice(Look::NAMES)),
     setting(Area::Window, "paper-slips", "Paper slips", "Shows the first lines of a clip as a small page in Sheet.", Control::Switch),
     setting(Area::Window, "accent", "Accent colour", "Colours the selected clip, switches and the main button. Text stays readable with every colour.", Control::Text),

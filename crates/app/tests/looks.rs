@@ -883,6 +883,12 @@ fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
             );
             assert!(at.x < place.x - 50.0, "{look:?}: its middle stays");
         }
+        for (key, by) in [(Key::RightArrow, -20.0), (Key::LeftArrow, 20.0)] {
+            let before = shown().1.x;
+            app.press(key);
+            settle();
+            assert!((shown().1.x - before) / by > 1.0, "{look:?}: {key:?}");
+        }
 
         zoom();
         let (size, at) = shown();

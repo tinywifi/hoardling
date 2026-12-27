@@ -950,7 +950,7 @@ label = "Größe der Vorschau"
 text = "Legt fest, wie viel Platz die Vorschau in Menü, Blatt und Werkbank einnimmt."
 [help.image-zoom]
 label = "Zoom"
-text = "Macht ein Bild in der Vorschau größer oder kleiner."
+text = "Macht ein Bild in der Vorschau größer oder kleiner. Ein vergrößertes Bild verschieben Sie mit den Pfeiltasten links und rechts."
 [help.look]
 label = "Ansicht"
 text = "Ändert die Anordnung des Fensters. Befehle und Tasten bleiben gleich."
