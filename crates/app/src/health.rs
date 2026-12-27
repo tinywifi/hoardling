@@ -7,6 +7,7 @@ use crate::help;
 use crate::lang::Lang;
 use crate::rules_view::Compiled;
 use crate::sync_net::PORT;
+use hoardling_core::lock::LockError;
 use hoardling_sys::{Blocked, HotkeyProblem, Pasted};
 use rusqlite::ErrorCode;
 
@@ -240,8 +241,22 @@ impl From<&hoardling_core::Error> for NotSaved {
             CannotOpen, DatabaseBusy, DatabaseCorrupt, DatabaseLocked, DiskFull, NotADatabase,
             PermissionDenied, ReadOnly,
         };
-        let hoardling_core::Error::Db(error) = error else {
-            return NotSaved::Other;
+        use hoardling_core::Error::{Db, Lock};
+        let error = match error {
+            Db(error) | Lock(LockError::Db(error)) => error,
+            Lock(LockError::DriveFull) => return NotSaved::Full,
+            Lock(LockError::Damaged) => return NotSaved::Damaged,
+            Lock(LockError::InUse | LockError::Busy) => return NotSaved::Locked,
+            Lock(LockError::Io(error)) => {
+                return match error.kind() {
+                    io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => NotSaved::Full,
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                        NotSaved::NotWritable
+                    }
+                    _ => NotSaved::Other,
+                };
+            }
+            _ => return NotSaved::Other,
         };
         match error.sqlite_error_code() {
             Some(DiskFull) => NotSaved::Full,
