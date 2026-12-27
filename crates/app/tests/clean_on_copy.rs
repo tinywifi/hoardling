@@ -8,6 +8,7 @@ use hoardling::settings::{CleanReplace, FileRule, PatternRule, Settings};
 use hoardling::worker::Job;
 use hoardling_core::{Capture, ClipId, Format, Group, GroupId, Query, Seen, Source, Store};
 use hoardling_sys::Event;
+use hoardling_sys::fake::Fake;
 use std::cell::{Cell, OnceCell};
 use std::sync::mpsc;
 use std::thread;
@@ -268,10 +269,7 @@ fn the_cleaned_text_is_put_on_the_clipboard_and_not_recorded_again() {
     app.view.on_event(Event::ClipboardChanged);
     rest(&app);
     assert_eq!(clips(&app), [changed(CLEAN, TRACKED)]);
-    assert_eq!(
-        app.fake.calls().iter().filter(|c| **c == "write").count(),
-        1
-    );
+    assert_eq!(writes(&app), 1);
 }
 
 #[test]
@@ -608,6 +606,125 @@ fn the_answer_of_another_clipboard_manager_starts_no_loop() {
     });
     assert!((2..=6).contains(&writes(&app)), "{}", writes(&app));
     assert_eq!(clips(&app), [changed(CLEAN, TRACKED)]);
+}
+
+/// Such as a remote session, which can take some seconds.
+#[test]
+fn a_slow_answer_starts_no_loop_either() {
+    let app = on(everywhere());
+    app.copy(TRACKED);
+    let seen = Cell::new(0);
+    let answer_at = Cell::new(None);
+    // Long enough for more answers than that.
+    for _ in 0..8 {
+        let end = Instant::now() + Duration::from_millis(2300);
+        app.until("some seconds", |app| {
+            let now = writes(app);
+            if now > seen.replace(now) {
+                answer_at.set(Some(Instant::now() + Duration::from_millis(1700)));
+            }
+            if answer_at.get().is_some_and(|at| Instant::now() > at) {
+                answer_at.set(None);
+                app.copy(TRACKED);
+            }
+            Instant::now() > end
+        });
+    }
+    assert!((2..=6).contains(&writes(&app)), "{}", writes(&app));
+    assert_eq!(clips(&app), [changed(CLEAN, TRACKED)]);
+}
+
+/// This rule finds something in its own result too.
+fn quoted() -> Settings {
+    Settings {
+        clean_replace: vec![replace("^", "> ")],
+        clean_clipboard: true,
+        ..sheet()
+    }
+}
+
+#[test]
+fn our_text_that_comes_back_late_is_neither_saved_nor_cleaned_again() {
+    let app = on(quoted());
+    app.copy("a");
+    until_written(&app, "> a");
+    for _ in 0..2 {
+        rest(&app);
+        app.copy("> a");
+    }
+    rest(&app);
+    assert_eq!(clips(&app), [changed("> a", "a")]);
+    assert_eq!(writes(&app), 1);
+}
+
+/// The clip has to come to the top then, as after every copy.
+#[test]
+fn our_text_that_comes_back_after_another_copy_is_not_cleaned_again() {
+    let app = on(Settings {
+        clean_replace: vec![CleanReplace {
+            app: Some("notepad.exe".into()),
+            ..replace("^", "> ")
+        }],
+        ..quoted()
+    });
+    app.copy("a");
+    until_written(&app, "> a");
+    app.fake.copy(capture("another"), vec![source("mail.exe")]);
+    app.view.on_event(Event::ClipboardChanged);
+    until_saved(&app, 2);
+    rest(&app);
+    app.copy("> a");
+    app.until("it is on top", |app| texts(app)[0] == "> a");
+    rest(&app);
+    let kept = Clip {
+        original: Some("a".into()),
+        ..untouched("> a")
+    };
+    assert_eq!(clips(&app), [kept, untouched("another")]);
+    assert_eq!(writes(&app), 1);
+}
+
+#[test]
+fn every_one_of_many_quick_copies_is_cleaned_on_the_clipboard() {
+    let app = on(everywhere());
+    for n in 1..=9 {
+        app.copy(&format!("https://example.com/?utm_source=mail&id={n}"));
+        until_written(&app, &format!("https://example.com/?id={n}"));
+        pass(&app, 700);
+    }
+    assert_eq!(writes(&app), 9);
+}
+
+/// Two of them on one history file and one clipboard.
+#[test]
+fn a_second_hoardling_on_the_same_history_loses_and_keeps_nothing() {
+    for is_private in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let fake = Fake::default();
+        let open = || {
+            let store = Store::open(&path).unwrap().store;
+            App::on(fake.clone(), store, everywhere())
+        };
+        let (one, two) = (open(), open());
+        one.copy(TRACKED);
+        two.view.on_event(Event::ClipboardChanged);
+        until_saved(&one, 1);
+        pass(&two, 100);
+        if is_private {
+            one.mark("notepad.exe");
+            two.view.on_event(Event::ClipboardChanged);
+        }
+        for _ in 0..20 {
+            for app in [&one, &two] {
+                pass(app, 50);
+                app.view.on_event(Event::ClipboardChanged);
+            }
+        }
+        let left = [changed(CLEAN, TRACKED)];
+        assert_eq!(clips(&one), left[usize::from(is_private)..]);
+        assert_eq!(writes(&one), usize::from(!is_private));
+    }
 }
 
 #[test]

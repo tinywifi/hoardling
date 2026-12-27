@@ -67,6 +67,11 @@ const REPLACE_AFTER: Duration = if cfg!(target_os = "macos") {
 };
 /// Another program that always puts back its own text would go on forever.
 const MOST_ANSWERS: u32 = 5;
+/// For so long after that a copy of the same text is taken for such an answer. A remote session can
+/// need some seconds.
+const PUT_BACK: Duration = Duration::from_secs(60);
+/// The same for any other copy. The next one that a person makes can come soon after that.
+const ANSWERED: Duration = Duration::from_millis(500);
 
 /// What a clip held when it was read for a paste after which it goes for good.
 pub struct Wipe {
@@ -386,11 +391,22 @@ struct Replaces {
 
 struct Replaced {
     id: ClipId,
-    /// What a copy of it would have as `Made::hash`.
+    /// The `Made::hash` of the copy whose place it took.
+    copied: [u8; 32],
+    /// What a copy of it would have there.
     hash: [u8; 32],
     at: Instant,
-    /// How many times in a row a copy has followed at once that had to be cleaned as well.
+    /// How many of these came in a row and had to be cleaned as well, see `is_answered_by`.
     answers: u32,
+}
+
+impl Replaced {
+    /// Whether another program has made this copy because of what we had put on the clipboard.
+    fn is_answered_by(&self, made: &Made) -> bool {
+        let is_known = made.hash == self.hash || made.hash == self.copied;
+        let within = if is_known { PUT_BACK } else { ANSWERED };
+        made.at.saturating_duration_since(self.at) <= within
+    }
 }
 
 struct Unsaved {
@@ -963,14 +979,21 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    fn capture(&mut self, clip: Capture, remarks: Vec<String>, treated: Treated, made: Made) {
+    fn capture(&mut self, clip: Capture, remarks: Vec<String>, mut treated: Treated, made: Made) {
         let saved = self.fresh.iter_mut().map(|one| &mut one.made);
         let waiting = self.unsaved.iter_mut().map(|one| &mut one.made);
         for earlier in saved.chain(waiting).filter(|one| one.hash == made.hash) {
             earlier.follow(&made);
         }
-        if self.is_only_put_back(&made) {
-            return;
+        let last = self.replaced.as_ref();
+        if let Some(last) = last.filter(|last| made.hash == last.hash && last.is_answered_by(&made))
+        {
+            // Another clipboard manager has only copied what we had put on the clipboard.
+            if self.is_on_top(last.id) {
+                return;
+            }
+            // Doing that again could go on forever.
+            treated.cleaned = None;
         }
         let keeps = self.at_work.as_ref().is_some_and(|w| w.keeps_copies);
         if self.store.is_none() && !keeps {
@@ -1237,16 +1260,11 @@ impl<F: Fn(Reply)> Worker<F> {
         None
     }
 
-    /// Whether another clipboard manager has only copied what we had put on the clipboard. Saving that
-    /// would lose the copy as it was, and cleaning it again could go on forever.
-    fn is_only_put_back(&self, made: &Made) -> bool {
-        let (Some(store), Some(last)) = (&self.store, &self.replaced) else {
-            return false;
-        };
-        let is_answer = made.at.saturating_duration_since(last.at) <= SETTLED;
-        is_answer
-            && made.hash == last.hash
-            && matches!(store.recent(1, None).as_deref(), Ok([newest]) if newest.id == last.id)
+    /// Whether no other clip is newer, nor a copy that still waits to be one.
+    fn is_on_top(&self, id: ClipId) -> bool {
+        let newest = self.store.as_ref().map(|store| store.recent(1, None));
+        self.unsaved.is_empty()
+            && matches!(newest, Some(Ok(rows)) if rows.iter().any(|row| row.id == id))
     }
 
     /// Hands the cleaned text of the last copy over once it is time for it, and says whether it was.
@@ -1255,15 +1273,15 @@ impl<F: Fn(Reply)> Worker<F> {
         let Some(next) = self.replaces.take_if(is_due) else {
             return false;
         };
-        let is_answer =
-            |last: &&Replaced| next.made.at.saturating_duration_since(last.at) <= SETTLED;
-        let last = self.replaced.as_ref().filter(is_answer);
+        let last = self.replaced.as_ref();
+        let last = last.filter(|last| last.is_answered_by(&next.made));
         let answers = last.map_or(0, |last| last.answers + 1);
         // The person can have turned it off since.
         if self.settings.clean_clipboard && answers <= MOST_ANSWERS {
             let mut formats = next.formats;
             self.replaced = Some(Replaced {
                 id: next.id,
+                copied: next.made.hash,
                 hash: hash_of(&mut formats),
                 at: Instant::now(),
                 answers,
