@@ -1,3 +1,4 @@
+use crate::buffers::Refused;
 use crate::clipboard::Stored;
 use crate::groups_view::Groups;
 use crate::health::NotSaved;
@@ -101,6 +102,16 @@ pub enum Job {
         id: ClipId,
         to: Sender<Result<Stored, String>>,
     },
+    /// What this copy buffer holds, for the same thread.
+    Buffer(u8, Sender<Result<Vec<Format>, Refused>>),
+    /// Fills it, or empties it without any formats. Nothing is done if the last one, which is asked right
+    /// before, says no.
+    SetBuffer(
+        u8,
+        Vec<Format>,
+        Sender<Result<(), Refused>>,
+        Box<dyn FnOnce() -> bool + Send>,
+    ),
     /// These were pasted or typed, in this order.
     Used(Vec<ClipId>),
     /// A clip that goes after one paste was pasted.
@@ -757,6 +768,26 @@ impl<F: Fn(Reply)> Worker<F> {
             Job::Fetch { id, to } => {
                 // Whoever has stopped waiting has said so already.
                 let _ = to.send(self.read(id));
+                Ok(())
+            }
+            Job::Buffer(slot, to) => {
+                let held = self.store.as_ref().ok_or(Refused::Failed);
+                let held = held.and_then(|store| store.buffer(slot).map_err(not_filled));
+                let _ = to.send(held);
+                Ok(())
+            }
+            Job::SetBuffer(slot, formats, to, is_wanted) => {
+                let filled = match &mut self.store {
+                    Some(store) if is_wanted() => {
+                        store.set_buffer(slot, &formats).map_err(not_filled)
+                    }
+                    _ => Err(Refused::Failed),
+                };
+                if filled.is_ok() {
+                    // What it held before is still in the file, and this is the only way to be rid of it.
+                    self.tidy.clips_removed(Instant::now());
+                }
+                let _ = to.send(filled);
                 Ok(())
             }
             Job::Used(ids) => self.move_up(&ids),
@@ -1562,6 +1593,16 @@ fn bytes(mb: u32) -> u64 {
 
 fn text(e: Error) -> String {
     e.to_string()
+}
+
+fn not_filled(e: Error) -> Refused {
+    match e {
+        Error::TooLarge => Refused::TooLarge,
+        e => {
+            log::note("history", &format!("a copy buffer: {e}"));
+            Refused::Failed
+        }
+    }
 }
 
 fn still_there(e: &Error) -> Reply {
@@ -2639,6 +2680,41 @@ mod tests {
         let long_ago = "UPDATE clip_groups SET deleted_at = 1";
         assert_eq!(other.execute(long_ago, []).unwrap(), 1, "already gone");
         until_empty(&path, "clip_groups");
+    }
+
+    #[test]
+    fn what_a_buffer_held_before_leaves_the_file() {
+        let (dir, _path, store) = store_with(&[]);
+        let pace = after(Duration::from_millis(100));
+        let jobs = spawn_with(store, &Settings::default(), pace, |_| {}).unwrap();
+        let fill = |text: &str| {
+            let format = Format {
+                name: "text/plain".into(),
+                data: text.into(),
+            };
+            let formats = Vec::from_iter((!text.is_empty()).then_some(format));
+            let (to, filled) = mpsc::channel();
+            let job = Job::SetBuffer(1, formats, to, Box::new(|| true));
+            jobs.send(job).unwrap();
+            let filled = filled.recv_timeout(Duration::from_secs(20));
+            assert!(matches!(filled, Ok(Ok(()))));
+        };
+        let is_in_a_file = |text: &str| {
+            let files = std::fs::read_dir(dir.path()).unwrap().flatten();
+            let mut files = files.map(|file| std::fs::read(file.path()).unwrap_or_default());
+            files.any(|data| data.windows(text.len()).any(|part| part == text.as_bytes()))
+        };
+        fill("correct horse");
+        for (before, now) in [("correct horse", "battery staple"), ("battery staple", "")] {
+            assert!(is_in_a_file(before));
+            fill(now);
+            let start = Instant::now();
+            while is_in_a_file(before) {
+                let waited = start.elapsed();
+                assert!(waited < Duration::from_secs(20), "{before} is still there");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     #[test]
