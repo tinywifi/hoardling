@@ -341,6 +341,10 @@ pub(super) fn find(
         if matches!(wanted, Wanted::Nothing { .. }) {
             return Ok(None);
         }
+        // In doubt the copy stays here, but it is saved.
+        let Some(stays_here) = forbids(ids.cloud, sequence).unwrap_or(Some(true)) else {
+            continue;
+        };
         let arrived = Arc::new(Mutex::new(Arrived::default()));
         let (arriving, wants) = (Arc::clone(&arrived), wanted.clone());
         let taking = move |cancelled: &AtomicBool| {
@@ -352,6 +356,7 @@ pub(super) fn find(
         }
         let arrived = mem::take(&mut *lock(&arrived));
         source.page_address = arrived.address;
+        source.stays_here = stays_here;
         let mut too_large = arrived.too_large;
         let mut formats = Vec::new();
         let mut left = with.max_bytes;
@@ -435,15 +440,21 @@ pub(super) fn is_private(ids: &'static Ids, sequence: u32) -> Result<Option<bool
     if [ids.own, ids.exclude, ids.viewer_ignore].iter().any(has) {
         return Ok(Some(true));
     }
-    if !has(&ids.history) {
+    forbids(ids.history, sequence)
+}
+
+/// Whether the copy has this marker with a 0. `None` as for `is_private`.
+fn forbids(marker: u32, sequence: u32) -> Result<Option<bool>, Error> {
+    // SAFETY: plain query.
+    if unsafe { IsClipboardFormatAvailable(marker) }.is_err() {
         return Ok(Some(false));
     }
-    let is_marked = |_: &AtomicBool| {
-        // An unreadable marker counts as private.
-        let mark = copy_format(ids.history, 64);
+    let is_zero = move |_: &AtomicBool| {
+        // An unreadable marker counts as one.
+        let mark = copy_format(marker, 64);
         !mark.is_ok_and(|d| d.first_chunk::<4>().is_some_and(|c| *c != [0; 4]))
     };
-    with_copy(sequence, is_marked, || None)
+    with_copy(sequence, is_zero, || None)
 }
 
 /// Runs `work` with the clipboard open. `None` if there is another copy by now.
