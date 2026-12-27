@@ -236,9 +236,12 @@ impl SyncRun {
         self.door.inside().rules = Arc::new(Rules::new(recording, skip_apps));
     }
 
-    /// While the history is locked nothing is taken, so that the sender hears of it.
+    /// While the history is locked nothing is taken, so that the sender hears of it, and nobody pairs.
     pub(crate) fn set_no_history(&self, on: bool) {
         self.door.inside().is_locked = on;
+        if on {
+            self.later(|ports| drop(ports.offer.take()));
+        }
     }
 
     /// The history is closed while something else works on it, and it can stay closed after that.
@@ -249,6 +252,10 @@ impl SyncRun {
     /// A pause of the recording holds for clips from other computers too.
     pub(crate) fn set_paused(&self, on: bool) {
         self.door.inside().is_paused = on;
+    }
+
+    fn is_locked(&self) -> bool {
+        self.door.inside().is_locked
     }
 
     /// Hoardling is about to end. What has been taken is still saved.
@@ -1512,6 +1519,10 @@ pub(crate) fn offer(view: &Rc<View>) -> u64 {
     let Some(peers) = run.peers() else {
         return number;
     };
+    if run.is_locked() {
+        not_while_locked(view, number);
+        return number;
+    }
     let post = view.post.clone();
     run.later(move |ports| {
         let code = new_code();
@@ -1562,7 +1573,9 @@ pub(crate) fn ask_own_addresses(view: &View) {
 pub(crate) fn join(view: &Rc<View>, to: SocketAddr, code: String, cancel: Arc<AtomicBool>) -> u64 {
     let run = &view.sync;
     let number = run.next_number();
-    if let Some(peers) = run.peers() {
+    if run.is_locked() {
+        not_while_locked(view, number);
+    } else if let Some(peers) = run.peers() {
         let post = view.post.clone();
         run.later(move |_| {
             let theirs = peers.clone();
@@ -1575,6 +1588,13 @@ pub(crate) fn join(view: &Rc<View>, to: SocketAddr, code: String, cancel: Arc<At
         });
     }
     number
+}
+
+/// The page learns the number only after this.
+fn not_while_locked(view: &View, number: u64) {
+    (view.post)(Box::new(move |view| {
+        screen::paired(view, number, None, sync_view::locked_step(&view.lang()));
+    }));
 }
 
 /// Two that are paired stay so, also if the screen was left or sync was turned off just before.
@@ -2783,6 +2803,32 @@ mod tests {
         assert!(message(&app).starts_with("Nobody used the code in time."));
         assert_ne!(data.get_again_help().label, "");
         until(&app, "the closed port", || is_free(port));
+    }
+
+    #[test]
+    fn nobody_pairs_while_the_history_is_locked() {
+        let app = on_with(&["one"]);
+        let (window, port, _) = show_a_code(&app);
+        app.view.set_no_history(true);
+        until(&app, "the closed port", || is_free(port));
+        app.press(Key::Escape);
+        page(&app, SyncPage::Role);
+        app.press(Key::Return);
+        let locked = "Nobody can pair while the history is locked.";
+        assert!(message(&app).starts_with(locked), "{}", message(&app));
+        let data = window.global::<Syncing>();
+        assert_eq!(data.get_code_shown(), "");
+
+        let to = Silent::new();
+        join(
+            &app.view,
+            here(to.port()),
+            "12345678".into(),
+            Arc::default(),
+        );
+        app.catch_up();
+        app.wait();
+        assert!(to.0.accept().is_err());
     }
 
     #[test]

@@ -765,6 +765,11 @@ pub fn offer_ended_step(
     PairStep::Failed(lang.say(key, &[]))
 }
 
+/// Nobody pairs while the history is locked.
+pub fn locked_step(lang: &Lang) -> PairStep {
+    PairStep::Failed(lang.say("sync.step.locked", &[]))
+}
+
 /// The offer was dropped because nobody used it in time.
 pub fn expired_step(lang: &Lang) -> PairStep {
     PairStep::Failed(lang.say("sync.step.expired", &[]))

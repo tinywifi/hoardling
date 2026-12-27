@@ -581,6 +581,7 @@ no-address = "This computer has no address on a local network. Connect it to you
 waiting = "Connecting to the other computer."
 done = "{name} is paired. Check what is sent to it and accepted from it."
 expired = "Nobody used the code in time. Start pairing again to get a new one."
+locked = "Nobody can pair while the history is locked. Unlock it and start pairing again."
 same-name = "Another computer in the list has the same name. If it is the same computer from before, forget the other one."
 offering-one = "Type this address, the port and the code on the other computer. If it cannot connect, allow Hoardling in the firewall of this computer."
 connected = "Somebody has connected. The code is being checked."

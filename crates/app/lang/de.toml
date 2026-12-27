@@ -1236,6 +1236,7 @@ no-address = "Dieser Computer hat keine Adresse in einem lokalen Netzwerk. Verbi
 waiting = "Die Verbindung zum anderen Computer wird hergestellt."
 done = "{name} ist gekoppelt. Prüfen Sie, was an ihn gesendet und von ihm angenommen wird."
 expired = "Der Code wurde nicht rechtzeitig verwendet. Starten Sie das Koppeln neu, um einen neuen zu bekommen."
+locked = "Solange der Verlauf gesperrt ist, lässt sich nichts koppeln. Entsperren Sie ihn und starten Sie das Koppeln neu."
 same-name = "Ein anderer Computer in der Liste hat denselben Namen. Ist es derselbe Computer wie früher, entfernen Sie den anderen Eintrag mit „Computer vergessen“."
 offering-one = "Geben Sie diese Adresse, den Port und den Code auf dem anderen Computer ein. Kann er sich nicht verbinden, erlauben Sie Hoardling in der Firewall dieses Computers."
 connected = "Jemand hat sich verbunden. Der Code wird geprüft."
