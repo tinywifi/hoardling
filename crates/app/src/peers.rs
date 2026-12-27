@@ -7,7 +7,7 @@ use hoardling_sys::volume::{
 use std::{
     fmt, fs, io,
     net::SocketAddr,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -20,6 +20,8 @@ use zeroize::Zeroizing;
 
 const FILE: &str = "peers.toml";
 const KEY_FILE: &str = "sync.key";
+/// In the data folder, for the files that arrive.
+pub(crate) const RECEIVED: &str = "received";
 
 /// The public key of a machine, which is what tells it apart from every other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -221,7 +223,7 @@ pub enum WhyNot {
     PublicAddress,
     TooLarge,
     TooManyFiles,
-    /// One of the files is of a kind that no machine accepts.
+    /// One of the files is of a kind that no machine accepts, or one of our own.
     FileKind,
     /// A copied file is gone, cannot be opened or is a folder.
     Unreadable,
@@ -261,7 +263,7 @@ impl fmt::Display for WhyNot {
             WhyNot::TooLarge => "the clip is larger than 64 MB",
             WhyNot::TooManyFiles => "one clip holds at most 1,000 files",
             WhyNot::FileKind => {
-                "one of the files is a shortcut, a theme or a settings file, and those are never sent"
+                "one of the files is a shortcut, a theme or a settings file, or belongs to Hoardling itself, and those are never sent"
             }
             WhyNot::Unreadable => "one of the files is gone, cannot be read or is a folder",
             WhyNot::Elevated => "sync is off while Hoardling runs as administrator",
@@ -350,6 +352,8 @@ pub struct Peers(Arc<Inner>);
 
 struct Inner {
     me: Identity,
+    /// The data folder.
+    folder: PathBuf,
     known: Mutex<Known>,
     /// Held while the list is written, so that an older one never replaces a newer one.
     saving: Mutex<()>,
@@ -392,6 +396,7 @@ impl Peers {
         let me = load_key(dir, known.machines.is_empty())?;
         Ok(Peers(Arc::new(Inner {
             me,
+            folder: real_path(dir),
             known: Mutex::new(known),
             saving: Mutex::default(),
             turn: Mutex::default(),
@@ -497,6 +502,14 @@ impl Peers {
         self.known().set_never_send(apps);
     }
 
+    /// Whether this file is one of Hoardling's own, such as a script, the settings or our key. Those that
+    /// arrived from other machines are not.
+    pub(crate) fn is_own_file(&self, file: &Path) -> bool {
+        let file = real_path(file);
+        let inside = file.strip_prefix(&self.0.folder);
+        inside.is_ok_and(|file| !file.starts_with(RECEIVED))
+    }
+
     pub fn identity(&self) -> &Identity {
         &self.0.me
     }
@@ -521,6 +534,11 @@ impl Peers {
     fn known(&self) -> MutexGuard<'_, Known> {
         lock(&self.0.known)
     }
+}
+
+/// Without links. Windows cannot tell it for some drives, and then it is the path as it was given.
+fn real_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {

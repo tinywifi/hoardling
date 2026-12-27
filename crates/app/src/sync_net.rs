@@ -293,7 +293,7 @@ fn deliver(
     allowed(&machine.switches, &c).map_err(SendError::NotAllowed)?;
     let kind = c.clip.kind();
     let formats = std::mem::take(&mut c.clip.formats);
-    let formats = outgoing(machine.switches.send, kind, formats, &cancelled);
+    let formats = outgoing(peers, machine.switches.send, kind, formats, &cancelled);
     let mut formats = formats.map_err(|why| {
         if cancelled() {
             SendError::Cancelled
@@ -351,13 +351,14 @@ fn is_on(sw: &Switches, format: &Format) -> bool {
 }
 
 fn outgoing(
+    peers: &Peers,
     kinds: Kinds,
     kind: Kind,
     formats: Vec<Format>,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Vec<Format>, WhyNot> {
     let formats = if kind == Kind::Files {
-        read_files(&formats, stopped)?
+        read_files(peers, &formats, stopped)?
     } else {
         keep(kinds, formats)
     };
@@ -385,7 +386,11 @@ fn keep(kinds: Kinds, mut formats: Vec<Format>) -> Vec<Format> {
         .collect()
 }
 
-fn read_files(formats: &[Format], stopped: &dyn Fn() -> bool) -> Result<Vec<Format>, WhyNot> {
+fn read_files(
+    peers: &Peers,
+    formats: &[Format],
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<Format>, WhyNot> {
     let list = formats.iter().find(|f| f.name == FILE_LIST);
     let list = list.and_then(|f| std::str::from_utf8(&f.data).ok());
     let uris = list
@@ -408,7 +413,7 @@ fn read_files(formats: &[Format], stopped: &dyn Fn() -> bool) -> Result<Vec<Form
         }
         let name = path.file_name().and_then(OsStr::to_str);
         let name = name.ok_or(WhyNot::Unreadable)?;
-        if acts_when_seen(name) {
+        if peers.is_own_file(&path) || acts_when_seen(name) {
             return Err(WhyNot::FileKind);
         }
         let name = format!("{FILE}{name}");
@@ -1474,7 +1479,8 @@ mod tests {
 
     fn machine() -> Machine {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), Some(&["keepass*".to_string()])).unwrap();
+        let data = dir.path().join("data");
+        let peers = Peers::load(&data, Some(&["keepass*".to_string()])).unwrap();
         Machine { dir, peers }
     }
 
@@ -2472,7 +2478,8 @@ mod tests {
             .unwrap();
         let uri = String::from_utf8(out.stdout).unwrap();
         assert!(uri.starts_with("file:///.file/id="), "{uri}");
-        let files = read_files(&[format(FILE_LIST, uri.as_bytes())], &|| false);
+        let files = [format(FILE_LIST, uri.as_bytes())];
+        let files = read_files(&machine().peers, &files, &|| false);
         assert_eq!(files, Err(WhyNot::Unreadable));
     }
 
@@ -2493,13 +2500,47 @@ mod tests {
     }
 
     #[test]
+    fn files_of_hoardling_itself_stay_here() {
+        let (desk, to, laptop, from, _listener, _got) = pair_of();
+        receive_kinds(&laptop, &from, all());
+        let data = desk.dir.path().join("data");
+        for folder in ["scripts", "received"] {
+            fs::create_dir(data.join(folder)).unwrap();
+        }
+        let stays = Err(SendError::NotAllowed(WhyNot::FileKind));
+        for (name, sent) in [
+            ("scripts/a.rhai", stays),
+            ("scripts-agreed", stays),
+            ("settings.toml", stays),
+            ("sync.key", stays),
+            ("received/a.rhai", Ok(())),
+        ] {
+            let file = data.join(name);
+            if !file.exists() {
+                fs::write(&file, "x").unwrap();
+            }
+            let around = data.join("received/../../data").join(name);
+            for file in [&file, &around] {
+                assert_eq!(desk.send(&to, clip_of_files(&[file])), sent, "{name}");
+            }
+        }
+        #[cfg(unix)]
+        {
+            let link = desk.dir.path().join("a.txt");
+            std::os::unix::fs::symlink(data.join("settings.toml"), &link).unwrap();
+            assert_eq!(desk.send(&to, clip_of_files(&[&link])), stays);
+        }
+    }
+
+    #[test]
     fn number_of_files_has_a_limit() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a");
         fs::write(&file, "x").unwrap();
+        let machine = machine();
         let read = |count| {
             let c = clip_of_files(&vec![file.as_path(); count]);
-            read_files(&c.clip.formats, &|| false)
+            read_files(&machine.peers, &c.clip.formats, &|| false)
         };
         assert_eq!(read(1000).unwrap().len(), 1000);
         assert_eq!(read(1001), Err(WhyNot::TooManyFiles));

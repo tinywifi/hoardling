@@ -6,7 +6,7 @@
 use crate::health::{Event, Problem};
 use crate::lang::Lang;
 use crate::notice_queue::Cause;
-use crate::peers::{Outgoing, PeerId, Peers, Switches, WhyNot, allowed, app_in_history};
+use crate::peers::{Outgoing, PeerId, Peers, RECEIVED, Switches, WhyNot, allowed, app_in_history};
 use crate::recording::Recording;
 use crate::screens::sync as screen;
 use crate::settings::Settings;
@@ -47,8 +47,6 @@ const SEND_AFTER: Duration =
 /// The port can still belong to the listener from before, or to a Hoardling that is ending.
 const PORT_WAIT: Duration = Duration::from_secs(5);
 const TRY_AGAIN: Duration = Duration::from_millis(250);
-/// In the data folder, for the files that arrive.
-const RECEIVED: &str = "received";
 /// shortcut: what was sent and received is only known for so many clips and while Hoardling runs. Keep
 /// it in the history if marks can come later than a few seconds after the copy.
 const MOST_KNOWN: usize = 1000;
@@ -1880,7 +1878,7 @@ mod tests {
     impl Other {
         fn of(app: &Hoardling, name: &str, every_copy: bool) -> Other {
             let dir = tempfile::tempdir().unwrap();
-            let peers = Peers::load(dir.path(), Some(&[])).unwrap();
+            let peers = Peers::load(&dir.path().join("data"), Some(&[])).unwrap();
             let (tell, got) = mpsc::channel();
             let on = move |got| tell.send(got).is_ok();
             let folder = dir.path().join("in");
