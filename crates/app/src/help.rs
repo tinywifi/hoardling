@@ -143,6 +143,7 @@ const LATER: &[&str] = &[
     "peer-receive",
     "sync-every-copy",
     "never-send-apps",
+    "history-size",
     "command-line",
     "cli-pause",
     "cli-resume",
@@ -437,6 +438,20 @@ mod tests {
             assert!(screens::is_later(screen), "{screen:?}");
         }
         assert!(is_later("run-script:tidy") && !is_later("pause"));
+    }
+
+    /// Those that move about in the list belong to the list. "Paste by number" is nine commands, and the
+    /// window closes itself.
+    #[test]
+    fn every_command_that_is_offered_can_be_run() {
+        let idle = offered().filter(|entry| {
+            entry.control == Control::None
+                && !matches!(entry.area, Area::CommandLine | Area::Moving | Area::Finding)
+                && !["paste-row", "close"].contains(&entry.id)
+                && commands::find(entry.id).is_none()
+        });
+        let idle: Vec<_> = idle.map(|entry| entry.id).collect();
+        assert_eq!(idle, [""; 0]);
     }
 
     #[test]
