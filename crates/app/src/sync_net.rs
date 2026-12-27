@@ -1884,11 +1884,14 @@ mod tests {
             public: desk.peers.identity().public(),
         }];
         let (go_on, until) = mpsc::channel();
+        let passed = Arc::new(AtomicUsize::new(0));
+        let most = 200_000;
+        let stalls = passed.clone();
         let receiving = thread::spawn(move || {
             let stream = Stalls {
                 stream: socket.accept().unwrap().0,
-                passed: Arc::default(),
-                most: 200_000,
+                passed: stalls,
+                most,
                 until,
             };
             hoardling_sync::receive(stream, laptop.peers.identity(), &known, MAX_BYTES).is_ok()
@@ -1896,9 +1899,13 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let large = "x".repeat(32 << 20);
         let told = desk.start_send(&to, text(&large), cancel.clone());
-        assert!(told.recv_timeout(Duration::from_secs(1)).is_err());
+        while passed.load(Ordering::Relaxed) < most {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(told.try_recv().is_err());
         end(&desk, &to, &cancel);
-        let result = told.recv_timeout(Duration::from_secs(1));
+        // By itself it would end after `SILENCE`.
+        let result = told.recv_timeout(SILENCE / 2);
         drop(go_on);
         assert!(!receiving.join().unwrap());
         result.unwrap()

@@ -2737,7 +2737,7 @@ mod tests {
             other.texts();
             *other.back.borrow() == [number]
         });
-        assert_eq!(app.lines(), ["one"]);
+        app.until("the clip to go", |app| app.lines() == ["one"]);
         assert_eq!(footer(&app), "");
     }
 
