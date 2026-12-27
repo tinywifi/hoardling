@@ -134,7 +134,9 @@ fn every_way_to_copy_and_to_paste_asks_the_scripts() {
     assert_eq!(app.lines(), ["one", "two"]);
 
     // Each clip on its own.
-    assert_eq!(app.pastes("paste-joined", 2), "one -m\ntwo -m");
+    let line_end = if cfg!(windows) { "\r\n" } else { "\n" };
+    let joined = app.pastes("paste-joined", 2);
+    assert_eq!(joined, format!("one -m{line_end}two -m"));
 
     let link = "https://a.example/?id=1&utm_source=b";
     app.copied(link, link);
