@@ -1,7 +1,9 @@
 // What is left when a change, a restore or a new beginning ends at any moment, or on a full drive. The
 // files are laid out as an ended program leaves them, or a program is really killed.
-use hoardling_core::lock::{self, DbKey};
-use hoardling_core::{Capture, Changed, Error, Format, Limits, Origin, Store, Unlock, restore};
+use hoardling_core::lock::{self, DbKey, Found};
+use hoardling_core::{
+    Capture, Changed, Error, Format, Limits, Origin, Rescue, Store, Unlock, restore,
+};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
@@ -155,6 +157,43 @@ fn a_restore_that_ended_early_does_not_cost_an_unfinished_copy() {
     let left = readable(dir.path());
     assert!(!left.is_empty(), "gone: {:?}", names(dir.path()));
     assert_eq!(opened.plain_copy.as_ref(), left.first());
+}
+
+// "Turn encryption on" was cut short once its copy was complete, and then the history was lost.
+#[test]
+fn an_encrypted_copy_that_is_all_that_is_left_gives_its_clips_back() {
+    for way in ["start", "restore", "set aside"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = put(dir.path(), "clips.db", mine(), true);
+        fs::rename(&path, path.with_extension("db.new")).unwrap();
+        let said = Store::open(&path).err();
+        let Some(Error::NeedsPassword {
+            found: Found::KeyOnly,
+            recovered_from: Some(copy),
+            ..
+        }) = said
+        else {
+            panic!("{said:?}");
+        };
+        let sample = if way == "restore" { backup() } else { mine() };
+        let opened = match way {
+            "start" => Store::open_with(&path, &key_of(&path, sample)),
+            "restore" => {
+                let from = tempfile::tempdir().unwrap();
+                let from = put(from.path(), "backup.db", sample, true);
+                restore(&from, Some(Unlock::Key(&key_of(&from, sample))), &path).unwrap();
+                Store::open_with(&path, &key_of(&path, sample))
+            }
+            _ => {
+                Store::set_aside(&path).unwrap();
+                Store::open(&path)
+            }
+        };
+        let mut store = opened.unwrap().store;
+        let mut rescue = Rescue::open_with(&copy, &key_of(&copy, mine()), &store).unwrap();
+        while rescue.step(&mut store).unwrap() {}
+        assert!(texts(&store).is_superset(&wanted("mine")), "{way}");
+    }
 }
 
 // A restore of earlier has left its copy, and the encryption was just changing.

@@ -680,9 +680,9 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
 /// its name on a drive without hard links would be taken for a new one. After an error, the history
 /// must not be opened. If there is something to finish or undo, this program must not have it open.
 ///
-/// With [`Found::KeyOnly`] the place of the history is free: what is left of it, and its log, have
-/// another name by then, together with a copy of the key file. SQLite would otherwise write that log
-/// into a backup that somebody puts there.
+/// With [`Found::KeyOnly`] the place of the history is free: what is left of it, its log, and the
+/// copy of an encryption that was cut short have another name by then, together with a copy of the
+/// key file. SQLite would otherwise write that log into a backup that somebody puts there.
 pub fn clean_up(db: &Path) -> Result<Found, LockError> {
     Ok(clean_up_and_hold(db)?.0)
 }
@@ -703,6 +703,13 @@ pub(crate) fn clean_up_alone(db: &Path) -> Result<Found, LockError> {
         Found::Encrypted
     } else if !is_plain(db)? && beside(db, ".key").try_exists()? {
         set_aside_with_key(db, "damaged")?;
+        // An encryption that was cut short has left it, and it can be all that is left.
+        let new = beside(db, ".new");
+        if is_ordinary(&new) && is_encrypted(&new)? {
+            let kept = free_name(db, "damaged");
+            copy_file(&beside(db, ".key"), &beside(&kept, ".key"))?;
+            fs::rename(new, kept)?;
+        }
         Found::KeyOnly
     } else {
         Found::Plain
