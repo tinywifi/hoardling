@@ -3,6 +3,7 @@
 use super::{Aim, Chosen, Done, LATEST, Turn, lock};
 use crate::instance::Answer;
 use crate::lang::Lang;
+use crate::log;
 use crate::paste_run::{
     self, Filled, JoinError, Outcome, Queue, System, Then, Typing, Why, as_chosen, fill, questions,
     take_picture, takes_clipboard, text_of,
@@ -625,16 +626,20 @@ impl<F: Fn(Done)> Desk<'_, F> {
     }
 
     fn no_file(&self, e: &io::Error) -> String {
-        let key = match e.kind() {
-            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "no-room",
-            io::ErrorKind::Unsupported => "not-private",
-            // Only the kind: the error itself can name a file.
-            kind => {
-                let reason = io::Error::from(kind).to_string();
-                return self.say("why.no-file", &[("reason", &reason)]);
-            }
+        use io::ErrorKind::{
+            InvalidInput, PermissionDenied, QuotaExceeded, ReadOnlyFilesystem, StorageFull,
+            Unsupported,
         };
-        self.order.why(key)
+        // Only the kind: the error itself can name a file.
+        log::note("history", &format!("no file for a picture: {}", e.kind()));
+        self.order.why(match e.kind() {
+            StorageFull | QuotaExceeded => "no-room",
+            // The two that `NotPrivate` turns into.
+            Unsupported => "not-private",
+            InvalidInput => "folder-linked",
+            PermissionDenied | ReadOnlyFilesystem => "no-rights",
+            _ => "no-file",
+        })
     }
 
     /// What `{=clipboard}` stands for. Our own copy cannot be read back, and after a template it is

@@ -751,6 +751,27 @@ fn a_picture_that_cannot_be_written_is_not_pasted_and_the_reason_is_said() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_a_link_is_said_with_what_to_do() {
+    for (language, words) in [
+        ("en", "is a link to another place. Remove the link"),
+        (
+            "de",
+            "ist eine Verknüpfung zu einem anderen Ort. Entfernen Sie",
+        ),
+    ] {
+        let app = open(with(|s| s.language = language.into()), &[]);
+        app.copy_picture("a picture");
+        let theirs = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(theirs.path(), app.dir.path().join("pasted")).unwrap();
+        assert!(app.view.run_on("paste-plain", &app.view.marked()));
+        app.says(words);
+        app.pastes_nothing();
+        assert_eq!(fs::read_dir(theirs.path()).unwrap().count(), 0);
+    }
+}
+
 #[test]
 fn a_double_click_with_shift_or_ctrl_pastes_the_path_in_every_look() {
     for look in Look::ALL {
