@@ -860,7 +860,14 @@ fn a_damaged_history_is_told_and_a_new_one_ends_it() {
     let noted = "INSERT INTO meta (key, value) VALUES ('damaged', 1)";
     other.execute(noted, []).unwrap();
     let worker = Worker::with(store, &Settings::default());
-    assert!(matches!(worker.next(), Reply::Damaged(true)));
+    // The clean-up at the start of each history can meet the damage before the next work begins.
+    let next = || loop {
+        match worker.next() {
+            Reply::Problem(Cause::HistoryDamaged, _) => {}
+            other => return other,
+        }
+    };
+    assert!(matches!(next(), Reply::Damaged(true)));
     for damaged in [true, false] {
         let path = path.clone();
         worker.send(Job::Reopen(Box::new(move || {
@@ -872,10 +879,10 @@ fn a_damaged_history_is_told_and_a_new_one_ends_it() {
         })));
         // Not twice.
         if !damaged {
-            assert!(matches!(worker.next(), Reply::Damaged(false)));
+            assert!(matches!(next(), Reply::Damaged(false)));
         }
-        assert!(matches!(worker.next(), Reply::Then(_)));
-        assert!(matches!(worker.next(), Reply::Changed));
+        assert!(matches!(next(), Reply::Then(_)));
+        assert!(matches!(next(), Reply::Changed));
     }
 }
 

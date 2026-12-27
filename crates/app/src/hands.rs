@@ -38,6 +38,12 @@ pub fn take(window: &MainWindow, text: &str, held: &KeyboardModifiers, repeated:
         }
         return true;
     }
+    let along = i32::from(is(Key::RightArrow)) - i32::from(is(Key::LeftArrow));
+    let zoomed = clips.get_zoom() > 1 && matches!(at, KeysGoTo::Clips | KeysGoTo::Preview);
+    if zoomed && along != 0 && !chord && !held.shift {
+        clips.set_across(clips.get_across() + along);
+        return true;
+    }
     if at == KeysGoTo::Clips {
         return false;
     }

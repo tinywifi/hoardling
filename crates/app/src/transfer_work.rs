@@ -5,7 +5,7 @@ use crate::backup_plan::{self, Look};
 use crate::data_folder::HISTORY;
 use crate::transfer_view::{BackupFile, Failure, FileKind, Form, Source, file_kind, screen};
 use crate::worker::now_ms;
-use hoardling_core::archive::{ArchiveError, Reader};
+use hoardling_core::archive::{self, ArchiveError, Reader};
 use hoardling_core::ditto::{self, DittoDb, DittoError};
 use hoardling_core::text_export::{TextExport, TextFormat, save_image};
 use hoardling_core::{
@@ -72,27 +72,26 @@ pub fn open_again(history: &Path) -> Result<Opened, Error> {
     }
 }
 
-/// A file that can be imported.
+/// A file that can be imported, with the number of its clips if that can be told without reading them.
 pub enum Found {
     Ditto(DittoDb),
-    /// Its clips are counted once it is read.
-    History(PathBuf),
-    Export(PathBuf),
+    History(PathBuf, Option<u64>),
+    Export(PathBuf, Option<u64>),
 }
 
 impl Found {
     pub fn source(&self) -> Source {
         match self {
             Found::Ditto(_) => Source::Ditto,
-            Found::History(_) => Source::History,
-            Found::Export(_) => Source::Export,
+            Found::History(..) => Source::History,
+            Found::Export(..) => Source::Export,
         }
     }
 
     pub fn clips(&self) -> Option<u64> {
         match self {
             Found::Ditto(db) => Some(db.len()),
-            Found::History(_) | Found::Export(_) => None,
+            Found::History(_, clips) | Found::Export(_, clips) => *clips,
         }
     }
 }
@@ -103,10 +102,15 @@ pub fn look(path: &Path, ditto: bool) -> Result<Found, Failure> {
     match kind_of(path)? {
         FileKind::Database => match ditto::open(path) {
             Ok(db) => Ok(Found::Ditto(db)),
-            Err(DittoError::NotDitto) => Ok(Found::History(path.to_path_buf())),
+            Err(DittoError::NotDitto) => {
+                Ok(Found::History(path.to_path_buf(), count_at_rest(path)))
+            }
             Err(e) => Err(Failure::from_ditto(&e)),
         },
-        FileKind::Export => Ok(Found::Export(path.to_path_buf())),
+        FileKind::Export => {
+            let clips = File::open(path).ok().and_then(archive::count);
+            Ok(Found::Export(path.to_path_buf(), clips))
+        }
         FileKind::Settings => Err(Failure::SettingsFile),
         FileKind::Encrypted if ditto => Err(Failure::DittoEncrypted),
         FileKind::Encrypted => Err(Failure::Encrypted),
@@ -143,7 +147,7 @@ pub fn import(
             );
             done.map_err(|e| why_not(e, Failure::from_ditto))
         }
-        Found::History(path) => {
+        Found::History(path, _) => {
             let not_ours = |e: &Error| match e {
                 // Any other database would be told that somebody has changed it.
                 Error::NotOurs => Failure::NotOurs,
@@ -158,7 +162,7 @@ pub fn import(
             );
             done.map_err(|e| why_not(e, not_ours))
         }
-        Found::Export(path) => {
+        Found::Export(path, _) => {
             let done = store.import(
                 |take| {
                     for entry in Reader::new(BufReader::new(File::open(&path)?))? {
@@ -507,6 +511,14 @@ fn count(path: &Path) -> Result<u64, Error> {
         return Err(Error::NotOurs);
     }
     count_clips(&conn)
+}
+
+/// `None` while the newest clips are only in the log beside the file, where `count` does not look.
+fn count_at_rest(path: &Path) -> Option<u64> {
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    let has_more = fs::metadata(log).is_ok_and(|log| log.len() > 0);
+    if has_more { None } else { count(path).ok() }
 }
 
 /// A file that the person picked to restore. Never for the history that is open.

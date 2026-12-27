@@ -81,6 +81,14 @@ fn import(app: &App, file: &Path) -> Vec<String> {
     outcome(app)
 }
 
+/// What is asked before this file is imported.
+fn question(app: &App, file: &Path) -> Vec<String> {
+    app.fake.choose(Some(file.to_path_buf()));
+    begin(app, TransferAction::ImportFile);
+    arrive(app, TransferPage::Ask);
+    said(app)
+}
+
 fn clips(app: &App) -> Vec<String> {
     app.view.go(Screen::Clips, "");
     app.until("the clips", |app| {
@@ -317,11 +325,28 @@ fn what_was_exported_can_be_imported() {
     with(&app, |data| data.invoke_back());
 
     let other = app_on(&["two"], Settings::default());
+    assert_eq!(question(&other, &file)[0], "2 clips were found.");
+    with(&other, |data| data.invoke_no());
+    arrive(&other, TransferPage::Home);
     let lines = import(&other, &file);
     assert!(
         lines[0].starts_with("Added 1 clip. Merged 1 clip"),
         "{lines:?}"
     );
+}
+
+#[test]
+fn the_question_before_an_import_names_the_clips_of_another_history() {
+    let app = app_on(&["mine"], Settings::default());
+    let folder = tempfile::tempdir().unwrap();
+    let store = history(folder.path());
+    let file = folder.path().join(HISTORY);
+    // As long as it is in use, the newest clips are in the file beside it.
+    assert!(!question(&app, &file)[0].contains("found"));
+    with(&app, |data| data.invoke_no());
+    arrive(&app, TransferPage::Home);
+    drop(store);
+    assert_eq!(question(&app, &file)[0], "3 clips were found.");
 }
 
 #[test]
@@ -501,6 +526,31 @@ fn a_regular_backup_is_made_once_and_without_a_private_copy() {
     app.wait();
     app.wait();
     assert_eq!(names(&folder), made);
+}
+
+#[test]
+fn a_copy_made_while_a_regular_backup_begins_is_not_taken_before_it_can_be_marked() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = app_on(&["one"], weekly(folder.path()));
+    clips(&app);
+    backups::look(&app.view);
+    let next = || app.calls.recv_timeout(PATIENCE).unwrap();
+    // Nothing deleted is left, says the history, and the thread of the backup asks for the file.
+    next()(&app.view);
+    let request = next();
+    app.copy("secret");
+    app.until("the copy", |app| app.lines().len() == 2);
+    request(&app.view);
+    app.wait();
+    assert_eq!(names(&folder), [""; 0]);
+    app.mark("notepad.exe");
+    let last = |app: &App| app.view.backups.state.borrow().last.flatten();
+    app.until("the backup", |app| {
+        // As in the test above.
+        backups::look(&app.view);
+        last(app).is_some()
+    });
+    assert_eq!(last(&app).unwrap().1, 1);
 }
 
 #[test]
@@ -714,6 +764,8 @@ fn a_failed_restore_leaves_the_history_in_its_place() {
     drop(history(dir.path()));
     let backup = dir.path().join("broken.db");
     fs::write(&backup, "SQLite format 3\0 and then nothing").unwrap();
+    // One that an earlier restore has kept is not the history that was there.
+    fs::write(dir.path().join(format!("{HISTORY}.kept-1")), "older").unwrap();
     let done = work::restore(&backup, &path);
     assert!(done.failed.is_some() && done.kept.is_none());
     assert_eq!(Store::open(&path).unwrap().store.clips().unwrap(), 3);
