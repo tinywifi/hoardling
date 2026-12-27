@@ -61,6 +61,7 @@ pub mod transfer_view;
 pub mod transfer_work;
 pub mod unlock_view;
 pub mod update;
+pub mod vault;
 pub mod view;
 pub mod worker;
 pub mod wrap;

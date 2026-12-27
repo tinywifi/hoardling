@@ -11,6 +11,8 @@ use crate::scripts::{Ran, Report, Said, Use};
 use crate::settings::{Settings, replace_private};
 use crate::sync_run::{self, Arrived};
 use crate::tidy::{self, Chore, Tidy};
+use crate::unlock_view::WasEncrypted;
+use crate::vault::{Vault, VaultWork};
 use crate::view::Call;
 use hoardling_core::script::{Outcome, ScriptClip};
 use hoardling_core::{
@@ -151,6 +153,11 @@ pub enum Job {
     /// a copy again. Other jobs go first meanwhile. After a minute it is refused, a `Read` with `None`.
     /// It goes around `OrElse`, not into it.
     Settled(Box<Job>),
+    /// Work on the lock of the history, such as locking it, trying a password or encrypting it. It runs on
+    /// a thread of its own like `Reopen`, gets the history as it is, open or not, and is never refused: it
+    /// waits until other work is done, and a private copy that cannot be removed now goes once the history
+    /// is open again. If the history is gone after it, the copies that waited are lost, which is told.
+    Vault(VaultWork),
     /// The person has changed them.
     Settings(Box<Settings>),
     /// From now on these are asked about each copy.
@@ -191,7 +198,7 @@ pub enum Reply {
     Damaged(bool),
     /// The history is closed for work on it, or open again.
     Open(bool),
-    /// What `With` and `Reopen` came to.
+    /// What `With`, `Reopen` and `Vault` came to.
     Then(Call),
     /// Something else to say, mostly that it went wrong. One plain sentence without anything out of
     /// a clip, like the other one. It can name a rule, so it never goes into the log.
@@ -240,6 +247,8 @@ fn spawn_with(
 ) -> io::Result<Sender<Job>> {
     let mut worker = Worker {
         store: None,
+        shut: None,
+        was_encrypted: WasEncrypted::default(),
         at_work: None,
         reply,
         tidy: new_tidy(&pace, settings),
@@ -289,15 +298,21 @@ fn new_tidy(pace: &Pace, settings: &Settings) -> Tidy {
 }
 
 struct Work {
-    done: JoinHandle<(Option<Store>, Call)>,
+    done: JoinHandle<(Vault, Call)>,
     /// The history was open before it. If it was locked, nothing is recorded, and a password that
     /// was copied to open it must not be the first clip in it.
     keeps_copies: bool,
+    /// It can leave the history locked. What waits then must not go into the next one, which can be
+    /// readable for everybody.
+    locks: bool,
 }
 
 struct Worker<F> {
     /// `None` while there is work on it, and while it is locked or cannot be opened.
     store: Option<Store>,
+    /// As in `Vault`.
+    shut: Option<Store>,
+    was_encrypted: WasEncrypted,
     at_work: Option<Work>,
     reply: F,
     tidy: Tidy,
@@ -672,7 +687,7 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 
     fn begin_work(&mut self, work: Reopening) -> Result<(), String> {
-        if self.at_work.is_some() {
+        if self.at_work.is_some() || self.shut.is_some() {
             return Err(not_done());
         }
         let unwanted = self.remove_unwanted().map(|e| (still_there(&e), e));
@@ -687,6 +702,34 @@ impl<F: Fn(Reply)> Worker<F> {
             // This can last until the next start, and no backup at all would be worse.
             (self.reply)(problem);
         }
+        let work = |vault: Vault| {
+            drop(vault.store);
+            let (store, call) = work();
+            (Vault { store, ..vault }, call)
+        };
+        self.hand_over(Box::new(work), false)
+    }
+
+    fn begin_vault_work(&mut self, work: VaultWork) -> Result<(), String> {
+        self.end_work();
+        // The last chance for what waits, if the work locks the history.
+        let until = Instant::now() + SCRIPTS_WITHIN;
+        self.save();
+        while self.store.is_some() && !self.unsaved.is_empty() && Instant::now() < until {
+            thread::sleep(LOOK_AGAIN);
+            self.save();
+        }
+        self.save_by(|store, clip, _| store.add(clip), false);
+        self.hand_over(work, true)
+    }
+
+    fn hand_over(&mut self, work: VaultWork, locks: bool) -> Result<(), String> {
+        let (give, get) = mpsc::channel();
+        let thread = thread::Builder::new().name("history-work".into());
+        // The history follows only once the thread is there: its key can be the last one.
+        let done = thread
+            .spawn(move || work(get.recv().unwrap_or_default()))
+            .map_err(|e| format!("This was not done: {e}"))?;
         if let Some(store) = &self.store {
             let new = self.fresh.iter().map(|one| one.id);
             let marked = self
@@ -698,24 +741,25 @@ impl<F: Fn(Reply)> Worker<F> {
             let marked = marked.copied();
             let used_at = |id| Some((id, store.row(id).ok()??.used_at));
             self.at_closing = new.chain(marked).filter_map(used_at).collect();
+            self.undo_ended = Some(store.undo_ended());
         }
         if self.settings.sync {
             (self.reply)(Reply::Then(sync_run::history_closed()));
         }
         (self.reply)(Reply::Open(false));
-        let store = self.store.take();
         // The numbers in it may belong to other clips afterwards.
         self.rest = None;
-        self.undo_ended = store.as_ref().map(Store::undo_ended).or(self.undo_ended);
-        let keeps_copies = store.is_some() || !self.unsaved.is_empty();
-        let thread = thread::Builder::new().name("history-work".into());
-        let done = thread.spawn(move || {
-            drop(store);
-            work()
+        let keeps_copies = self.store.is_some();
+        let _ = give.send(Vault {
+            store: self.store.take(),
+            shut: self.shut.take(),
+            was_encrypted: mem::take(&mut self.was_encrypted),
         });
-        // Without the thread the history is closed all the same.
-        let done = done.map_err(|e| format!("The history is closed now: {e}"))?;
-        self.at_work = Some(Work { done, keeps_copies });
+        self.at_work = Some(Work {
+            done,
+            keeps_copies,
+            locks,
+        });
         Ok(())
     }
 
@@ -725,11 +769,15 @@ impl<F: Fn(Reply)> Worker<F> {
             return;
         };
         match work.done.join() {
-            Ok((store, call)) => {
-                if let Some(store) = store {
+            Ok((vault, call)) => {
+                self.shut = vault.shut;
+                self.was_encrypted = vault.was_encrypted;
+                if let Some(store) = vault.store {
                     self.go_on_with(store);
                     self.look_for_deleted();
                     (self.reply)(Reply::Open(true));
+                } else if work.locks && self.shut.is_none() {
+                    self.lose_the_rest();
                 }
                 (self.reply)(Reply::Then(call));
             }
@@ -755,11 +803,21 @@ impl<F: Fn(Reply)> Worker<F> {
         let not_kept = mem::take(&mut self.not_kept);
         if not_kept > 0 {
             let lost = format!(
-                "While the history was closed too much was copied to keep it all. Copies that are lost: {not_kept}"
+                "While the history was closed, not every copy could be kept. Copies that are lost: {not_kept}"
             );
             // At the end nobody hears the reply.
             log::note("history", &lost);
             (self.reply)(Reply::NotSaved(NotSaved::Other, lost));
+        }
+    }
+
+    /// What waits must not go into the next history, see `Work::locks`.
+    fn lose_the_rest(&mut self) {
+        for one in mem::take(&mut self.unsaved) {
+            match one.what {
+                Waiting::Copy(_) => self.not_kept += 1,
+                Waiting::Arrived(arrived) => (self.reply)(Reply::Then(arrived.lost(NOT_OPEN))),
+            }
         }
     }
 
@@ -928,6 +986,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(())
             }
             Job::Reopen(work) => self.begin_work(work),
+            Job::Vault(work) => self.begin_vault_work(work),
             Job::Quitting => {
                 self.quits = true;
                 Ok(())
@@ -1843,6 +1902,7 @@ fn is_missed(job: &Job) -> bool {
                 | Job::With(_)
                 | Job::Group(_)
                 | Job::Reopen(_)
+                | Job::Vault(_)
         ),
     }
 }
@@ -1851,7 +1911,7 @@ fn is_missed(job: &Job) -> bool {
 pub(crate) fn reopens(job: &Job) -> bool {
     match job {
         Job::OrElse(job, _) | Job::Settled(job) => reopens(job),
-        job => matches!(job, Job::Reopen(_)),
+        job => matches!(job, Job::Reopen(_) | Job::Vault(_)),
     }
 }
 

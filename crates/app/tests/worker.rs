@@ -6,6 +6,7 @@ use hoardling::notice_queue::Cause;
 use hoardling::preview::Content;
 use hoardling::recording::Recording;
 use hoardling::settings::{KindLimits, Settings};
+use hoardling::vault::Vault;
 use hoardling::worker::{self, Job, Reply};
 use hoardling_core::{
     Added, Capture, ClipId, Format, HotkeyTarget, Kind, Origin, Rescue, Row, Source, Store,
@@ -841,13 +842,141 @@ fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));
     assert!(matches!(worker.next(), Reply::Problem(_, why) if why.ends_with("wait for it: 1")));
-    worker.send(Job::Reopen(Box::new(|| {
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    worker.send(Job::Reopen(Box::new(move || {
+        let _ = may_go_on.recv();
         (Store::in_memory().ok(), nothing())
     })));
+    worker.send(copy(&[("text/plain", b"a password")]));
+    assert!(matches!(worker.next(), Reply::NoHistory));
+    drop(go_on);
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));
     assert!(matches!(worker.next(), Reply::Saved));
     assert_eq!(worker.lines(""), ["kept"]);
+}
+
+fn on_the_lock(work: impl FnOnce(Vault) -> Vault + Send + 'static) -> Job {
+    Job::Vault(Box::new(|vault| (work(vault), nothing())))
+}
+
+fn opens(path: &Path) -> Job {
+    let path = path.to_path_buf();
+    on_the_lock(move |vault| Vault {
+        store: Some(Store::open(&path).unwrap().store),
+        ..vault
+    })
+}
+
+#[test]
+fn a_copy_that_waits_when_the_history_is_locked_is_lost_and_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    worker.send(copy(&[("text/plain", b"waits")]));
+    worker.send(on_the_lock(|_| Vault::default()));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::NotSaved(_, why) if why.ends_with("lost: 1")));
+    other.execute_batch("COMMIT").unwrap();
+
+    // The next history can be another one, that everybody can read.
+    worker.send(copy(&[("text/plain", b"a password")]));
+    assert!(matches!(worker.next(), Reply::NoHistory));
+    worker.send(opens(&path));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(worker.lines("").is_empty());
+}
+
+#[test]
+fn a_lock_is_not_refused_for_a_private_clip_and_that_goes_once_the_history_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    let start = Instant::now();
+    worker.send(copy_by(&["Vault"], &[("text/plain", b"secret")], start));
+    assert!(matches!(worker.next(), Reply::Saved));
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    worker.send(marked_by("Vault", start));
+    worker.send(on_the_lock(|_| Vault::default()));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    other.execute_batch("COMMIT").unwrap();
+    worker.send(opens(&path));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    for _ in 0..2 {
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    assert!(worker.lines("").is_empty());
+}
+
+/// The store has the key, and it can be the only one that is left.
+#[test]
+fn a_history_that_did_not_open_again_keeps_its_store_and_the_copies() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"before")]);
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    worker.send(on_the_lock(move |vault| {
+        let _ = may_go_on.recv();
+        Vault {
+            store: None,
+            shut: vault.store,
+            was_encrypted: vault.was_encrypted,
+        }
+    }));
+    worker.send(copy(&[("text/plain", b"during")]));
+    worker.send(list("", 7));
+    assert!(matches!(worker.next(), Reply::NoRows { .. }));
+    drop(go_on);
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.ends_with("wait for it: 1")));
+
+    worker.send(Job::Reopen(Box::new(|| panic!("it would drop the key"))));
+    assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")));
+    worker.send(on_the_lock(|vault| Vault {
+        store: vault.shut,
+        shut: None,
+        was_encrypted: vault.was_encrypted,
+    }));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::Saved));
+    assert_eq!(worker.lines(""), ["during", "before"]);
+}
+
+#[test]
+fn work_on_the_lock_waits_for_other_work_and_gets_what_that_has_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("clips.db");
+    fs::write(dir.path().join("clips.db.key"), "damaged").unwrap();
+    let worker = Worker::new(&Settings::default());
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    worker.send(Job::Reopen(Box::new(move || {
+        let _ = may_go_on.recv();
+        (Store::in_memory().ok(), nothing())
+    })));
+    worker.send(on_the_lock(move |mut vault| {
+        assert!(vault.store.is_some());
+        vault.was_encrypted.look(&elsewhere);
+        vault
+    }));
+    let (tell, seen) = mpsc::channel();
+    worker.send(on_the_lock(move |vault| {
+        let _ = tell.send(format!("{:?}", vault.was_encrypted));
+        vault
+    }));
+    drop(go_on);
+    assert_eq!(seen.recv_timeout(PATIENCE).unwrap(), "WasEncrypted(true)");
+    for _ in 0..3 {
+        assert!(matches!(worker.next(), Reply::Then(_)));
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    assert!(worker.lines("").is_empty());
 }
 
 #[test]
