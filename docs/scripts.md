@@ -66,6 +66,9 @@ pasting" does not run it. Neither does a template that was filled in with the cl
 into a window that runs as administrator while Hoardling does too: what you chose goes there
 unchanged.
 
+"Copy to buffer 1, 2 or 3" runs no script. "Paste from buffer 1, 2 or 3" runs the scripts for pastes,
+and the buffer stays as it is.
+
 On the command line, `hoardling paste` runs the scripts for pastes too. `hoardling copy` and
 `hoardling add` run none.
 
