@@ -9,7 +9,7 @@ use hoardling::settings::{AppKeystrokes, CommandHotkey, PatternRule, Settings};
 use hoardling::view::View;
 use hoardling::worker::Job;
 use hoardling::{Commands, Frame, Screen, help, log};
-use hoardling_core::{Format, Store};
+use hoardling_core::{Format, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::{Blocked, Event};
@@ -67,10 +67,28 @@ fn begin_on(store: Store, copied: &str, settings: Settings) -> App {
     app
 }
 
+/// `with` and a hotkey for one more command.
+fn with_key_for(id: &str) -> Settings {
+    with(|s| {
+        s.command_hotkeys.push(CommandHotkey {
+            command: id.into(),
+            keys: "Ctrl+Alt+F7".into(),
+        });
+    })
+}
+
 fn text(formats: &[Format]) -> String {
     let text = formats.iter().find(|format| format.name == "text/plain");
     let text = text.map(|format| String::from_utf8(format.data.clone()).unwrap());
     text.unwrap_or_default()
+}
+
+/// The name stands in for the path too, which is what counts on macOS.
+fn of(program: &str) -> Vec<Source> {
+    vec![Source {
+        path: Some(program.into()),
+        ..source(program)
+    }]
 }
 
 fn keys(name: &str) -> Vec<Keystroke> {
@@ -108,7 +126,7 @@ impl App {
     }
 
     fn selects(&self, text: &str) {
-        self.fake.select(capture(text), vec![source("notepad.exe")]);
+        self.fake.select(capture(text), of("notepad.exe"));
     }
 
     /// The program in front is this one. Without it the system could not say.
@@ -121,11 +139,23 @@ impl App {
 
     /// This program answers the keys for copying only now, and nobody tells us of it.
     fn answers_late(&self, program: &str, text: &str) {
-        let source = hoardling_core::Source {
-            path: Some(program.into()),
-            ..source(program)
-        };
-        self.fake.copy(capture(text), vec![source]);
+        self.fake.copy(capture(text), of(program));
+    }
+
+    /// An ordinary copy in this program.
+    fn copies(&self, program: &str, text: &str) {
+        self.answers_late(program, text);
+        self.view.on_event(Event::ClipboardChanged);
+    }
+
+    /// Something from Notepad is in buffer 1, and the person has had the time for the next keys.
+    fn has_filled_one(&self) {
+        self.is_in("notepad.exe");
+        self.selects("chosen");
+        self.hotkey("buffer-copy:1");
+        self.holds(1, "chosen");
+        self.until("the clipboard", |app| app.clipboard() == "before");
+        thread::sleep(Duration::from_millis(400));
     }
 
     /// The hotkey of this command, pressed in another app.
@@ -653,4 +683,233 @@ fn a_template_gets_the_text_that_was_put_back() {
     app.press(Key::Return);
     app.until("the paste", |app| app.fake.sent().len() == 2);
     assert_eq!(text(&app.fake.sent()[1].clipboard), "<before>");
+}
+
+/// It is no second answer of the app.
+#[test]
+fn a_copy_right_after_a_buffer_copy_is_an_ordinary_one() {
+    for (text, texts) in [
+        ("chosen", ["chosen", "before"]),
+        ("next", ["next", "before"]),
+    ] {
+        let app = begin("before", with(|_| {}));
+        app.has_filled_one();
+        app.copies("notepad.exe", text);
+        app.wait();
+        assert_eq!(
+            (app.clipboard(), app.buffer(1)),
+            (text.into(), "chosen".into())
+        );
+        assert_eq!(app.texts(), texts);
+    }
+}
+
+#[test]
+fn a_copy_that_is_not_to_be_saved_is_not_in_a_buffer_either() {
+    let app = begin("before", with(|_| {}));
+    app.view.pause(true);
+    app.has_filled_one();
+    app.copies("notepad.exe", "hunter2");
+    app.wait();
+    assert_eq!(
+        (app.clipboard(), app.buffer(1)),
+        ("hunter2".into(), "chosen".into())
+    );
+
+    let app = begin("before", with_key_for("skip-next"));
+    app.has_filled_one();
+    app.hotkey("skip-next");
+    app.copies("notepad.exe", "hunter2");
+    app.wait();
+    assert_eq!(
+        (app.clipboard(), app.buffer(1)),
+        ("hunter2".into(), "chosen".into())
+    );
+    assert_eq!(app.texts(), ["before"]);
+}
+
+#[test]
+fn a_late_answer_with_rules_that_cannot_be_used_goes_into_no_buffer() {
+    let app = begin("before", with(|_| {}));
+    app.is_in("notepad.exe");
+    app.sends("buffer-copy:1");
+    let mut settings = app.view.settings();
+    settings.skip_patterns = vec![PatternRule {
+        pattern: "(".into(),
+        app: None,
+    }];
+    app.view.change_settings(settings);
+    app.answers_late("notepad.exe", "hunter2");
+    app.hears();
+    assert_eq!(
+        (app.clipboard(), app.buffer(1)),
+        ("before".into(), String::new())
+    );
+}
+
+/// As apps do that show pages with WebView2.
+#[test]
+fn an_app_that_copies_through_another_program_fills_a_buffer() {
+    for (is_theirs, buffer, clipboard) in [(true, "chosen", "before"), (false, "", "chosen")] {
+        let app = begin("before", with(|_| {}));
+        app.is_in("olk.exe");
+        if is_theirs {
+            app.fake.copies_through("msedgewebview2.exe");
+        }
+        app.fake.select(capture("chosen"), of("msedgewebview2.exe"));
+        app.sends("buffer-copy:1");
+        app.hears();
+        assert_eq!(
+            (app.buffer(1), app.clipboard()),
+            (buffer.into(), clipboard.into())
+        );
+    }
+}
+
+/// Without a selection Ctrl+C would stop what runs in them.
+#[test]
+fn the_terminals_of_windows_get_other_keys_for_copying() {
+    for terminal in [
+        "WindowsTerminal.exe",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "bash.exe",
+    ] {
+        let app = begin("before", with(|_| {}));
+        app.is_in(terminal);
+        app.sends("buffer-copy:1");
+        assert_eq!(app.fake.sent()[0].keys, keys("Ctrl+Insert"), "{terminal}");
+    }
+}
+
+#[test]
+fn a_template_gets_what_came_back_later() {
+    let mut store = Store::in_memory().unwrap();
+    store.add(&capture("<{=clipboard}>")).unwrap();
+    let id = store.recent(1, None).unwrap()[0].id;
+    store.set_template(id, true).unwrap();
+    let app = begin_on(store, "before", with(|_| {}));
+    app.selects("chosen");
+    app.fake.keep_busy(10);
+    app.hotkey("buffer-copy:1");
+    app.holds(1, "chosen");
+    app.wait();
+    assert_eq!(app.clipboard(), "chosen");
+    // That one is empty, but every key for a buffer gives the clipboard back.
+    app.hotkey("buffer-paste:3");
+    app.until("the clipboard", |app| app.clipboard() == "before");
+    app.wait();
+    app.view.on_event(HOTKEY);
+    app.until("the rows", |app| app.lines().len() == 2);
+    mock_elapsed_time(Duration::from_millis(501));
+    app.select(1);
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.sent().len() == 2);
+    assert_eq!(text(&app.fake.sent()[1].clipboard), "<before>");
+}
+
+/// As during an import, which can take long.
+#[test]
+fn copies_while_a_buffer_waits_for_the_history_are_all_saved() {
+    let app = begin("before", with(|_| {}));
+    app.selects("chosen");
+    let held = app.hold_history();
+    app.sends("buffer-copy:1");
+    app.until("the clipboard", |app| app.clipboard() == "before");
+    for text in ["one", "two"] {
+        app.copies("mail.exe", text);
+        thread::sleep(Duration::from_millis(300));
+    }
+    drop(held);
+    app.wait();
+    assert_eq!(app.texts(), ["two", "one", "before"]);
+}
+
+#[test]
+fn what_could_not_be_replaced_yet_is_not_saved_while_a_buffer_waits() {
+    let app = begin("before", with(|_| {}));
+    app.selects("chosen");
+    app.fake.keep_busy(10);
+    let held = app.hold_history();
+    app.sends("buffer-copy:1");
+    // Longer than it is tried, and not as long as the history is waited for.
+    thread::sleep(Duration::from_millis(1200));
+    drop(held);
+    app.holds(1, "chosen");
+    assert_eq!(app.clipboard(), "chosen");
+    app.hears();
+    assert_eq!(app.texts(), ["before"]);
+}
+
+#[test]
+fn a_command_for_no_buffer_sends_no_keys() {
+    let app = begin("before", with_key_for("buffer-copy:4"));
+    app.selects("chosen");
+    app.hotkey("buffer-copy:4");
+    app.says("There is no such buffer. Use buffer 1, 2 or 3.");
+    assert!(app.fake.sent().is_empty());
+    assert_eq!(app.clipboard(), "before");
+}
+
+#[test]
+fn a_german_window_speaks_german_about_buffers() {
+    let app = begin("before", with(|s| s.language = "de".into()));
+    app.hotkey("buffer-paste:3");
+    app.says("Puffer 3 ist leer.");
+}
+
+#[test]
+fn the_end_or_a_pause_at_any_moment_leaves_the_clipboard_as_it_was() {
+    for ends in [true, false] {
+        for after in (0..=450).step_by(50) {
+            let app = begin("before", with(|_| {}));
+            app.selects("chosen");
+            app.hotkey("buffer-copy:1");
+            thread::sleep(Duration::from_millis(after));
+            if ends {
+                app.view.finish();
+            } else {
+                app.view.pause(true);
+                app.wait();
+                app.wait();
+                app.resume();
+                app.hears();
+                assert_eq!(app.texts(), ["before"], "{after}");
+            }
+            assert_eq!(app.clipboard(), "before", "{ends} {after}");
+        }
+    }
+}
+
+#[test]
+fn a_copy_from_another_app_at_any_moment_stays_and_is_saved() {
+    for after in (0..=450).step_by(50) {
+        let app = begin("before", with(|_| {}));
+        app.is_in("notepad.exe");
+        app.selects("chosen");
+        app.sends("buffer-copy:1");
+        thread::sleep(Duration::from_millis(after));
+        app.copies("mail.exe", "a letter");
+        app.wait();
+        app.wait();
+        assert_eq!(app.clipboard(), "a letter", "{after}");
+        assert_eq!(app.texts(), ["a letter", "before"], "{after}");
+    }
+}
+
+#[test]
+fn a_late_answer_during_a_paste_leaves_the_clip_on_the_clipboard() {
+    let app = begin("before", with(|s| s.paste_delay = 400));
+    app.is_in("notepad.exe");
+    app.sends("buffer-copy:1");
+    app.view.on_event(HOTKEY);
+    app.until("the rows", |app| app.lines() == ["before"]);
+    mock_elapsed_time(Duration::from_millis(501));
+    app.press(Key::Return);
+    app.answers_late("notepad.exe", "chosen");
+    app.until("the paste", |app| app.fake.sent().len() == 2);
+    assert_eq!(text(&app.fake.sent()[1].clipboard), "before");
+    app.wait();
+    assert_eq!(app.clipboard(), "before");
 }
