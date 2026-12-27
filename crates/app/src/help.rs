@@ -373,12 +373,12 @@ pub const ALL: &[Entry] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands;
     use crate::keymap::Keymap;
     use crate::lang::Lang;
     use crate::palette::{Applies, Palette};
     use crate::settings::Settings;
     use crate::settings_view::{self, State};
-    use crate::{Screen, commands, screens};
 
     #[test]
     fn nothing_leads_to_what_a_later_version_brings() {
@@ -413,7 +413,6 @@ mod tests {
         }
         assert!(LATER.iter().all(|id| commands::find(id).is_none()));
         assert!(offered().all(|entry| !LATER.contains(&entry.id)));
-        assert!(screens::is_later(Screen::Unlock));
         assert!(is_later("buffer-copy:2") && !is_later("run-script"));
     }
 

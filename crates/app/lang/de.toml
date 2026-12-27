@@ -2328,6 +2328,7 @@ other = "Die {count} Clips bleiben nach dem Einfügen im Verlauf."
 
 [say.screens]
 not-recording = "Nichts wird aufgezeichnet. Das Hoardling-Symbol sagt, warum."
+locked = "Der Verlauf ist gesperrt. Bis Sie ihn entsperren, wird nichts aufgezeichnet."
 unread-settings = "Es wird nichts aufgezeichnet, weil Ihre Einstellungen nicht zu lesen waren. Korrigieren Sie die Datei settings.toml und starten Sie Hoardling neu, oder wählen Sie im Status „Trotzdem aufzeichnen“."
 old-history = "Der Verlauf war beschädigt, daher ist dies ein neuer. Im Status können Sie Ihre Clips zurückholen."
 lost-history = "Die Verlaufsdatei fehlte oder war leer, daher ist dies ein neuer Verlauf. Im Status können Sie Ihre Clips aus einer Kopie zurückholen, die vor einem Update angelegt wurde."

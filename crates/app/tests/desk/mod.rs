@@ -7,6 +7,7 @@ use hoardling::cli::Command;
 use hoardling::instance::Answer;
 use hoardling::scripts::{Scripts, Switches};
 use hoardling::settings::{Loaded, Look, Settings};
+use hoardling::vault::Vault;
 use hoardling::view::{self, Call, View};
 use hoardling::worker::Job;
 use hoardling::{Clips, MainWindow};
@@ -61,11 +62,11 @@ impl App {
         App::loaded(fake, store, loaded)
     }
 
-    pub fn loaded(fake: Fake, store: Store, loaded: Loaded) -> App {
-        App::in_dir(tempfile::tempdir().unwrap(), fake, store, loaded)
+    pub fn loaded(fake: Fake, vault: impl Into<Vault>, loaded: Loaded) -> App {
+        App::in_dir(tempfile::tempdir().unwrap(), fake, vault, loaded)
     }
 
-    pub fn in_dir(dir: TempDir, fake: Fake, store: Store, loaded: Loaded) -> App {
+    pub fn in_dir(dir: TempDir, fake: Fake, vault: impl Into<Vault>, loaded: Loaded) -> App {
         // Only once for each test, even if it has several apps.
         if !READY.replace(true) {
             i_slint_backend_testing::init_no_event_loop();
@@ -76,7 +77,7 @@ impl App {
             let _ = send.send(call);
         };
         let platform = Box::new(fake.clone());
-        let view = View::new(dir.path(), store, loaded, platform, later).unwrap();
+        let view = View::new(dir.path(), vault, loaded, platform, later).unwrap();
         App {
             view,
             fake,

@@ -1673,6 +1673,7 @@ other = "The {count} clips stay in the history after a paste."
 
 [say.screens]
 not-recording = "Nothing is recorded. The Hoardling icon says why."
+locked = "The history is locked. Nothing is recorded until you unlock it."
 unread-settings = "Nothing is recorded, because your settings could not be read. Correct the file settings.toml and start Hoardling again, or choose “Record anyway” on the status screen."
 old-history = "The history was damaged, so this is a new one. The status screen can get your clips back."
 lost-history = "The history file was missing or empty, so this is a new history. The status screen can get your clips back from a copy made before an update."

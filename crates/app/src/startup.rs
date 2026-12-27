@@ -2,13 +2,13 @@ use crate::cli::Command;
 use crate::data_folder::HISTORY;
 use crate::health::OpenFolder;
 use crate::instance::{self, Answer, Claim, Client, Server};
+use crate::lock_work::{self, Went};
 use crate::log;
 use crate::settings::{self, Settings};
 use crate::update::{Fetch, Update, UpdateError, latest};
-use hoardling_core::{Opened, Store};
+use crate::vault::Vault;
 use hoardling_sys::rights::{self, Ended, Starter};
 use hoardling_sys::{Error, volume};
-use slint::Timer;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -212,18 +212,18 @@ pub fn first_or_sent(dir: &Path, command: &Command) -> First {
     (first, notice)
 }
 
-/// Opens the history for `then`. As long as that fails in a way that may pass, it tries again until
-/// this time: after signing in, a backup or a virus scanner can have the file for itself.
-pub fn open_history(
-    path: PathBuf,
-    until: Instant,
-    then: impl FnOnce(Result<Opened, hoardling_core::Error>) + 'static,
-) {
-    match Store::open(&path) {
-        Err(e) if e.may_pass() && Instant::now() < until => {
-            Timer::single_shot(TRY_AGAIN, move || open_history(path, until, then));
+/// Opens the history. As long as that fails in a way that may pass, it tries again until this time:
+/// after signing in, a backup or a virus scanner can have the file for itself, and its drive can still be
+/// on its way. That, and putting a change of the encryption in order that was cut off, can take long, so
+/// no window may wait for it.
+pub fn open_history(path: &Path, until: Instant) -> (Vault, Went) {
+    let mut vault = Vault::default();
+    loop {
+        let went = lock_work::open(&mut vault, path);
+        if Instant::now() >= until || !went.may_pass() {
+            return (vault, went);
         }
-        opened => then(opened),
+        thread::sleep(TRY_AGAIN);
     }
 }
 

@@ -4,6 +4,7 @@ use crate::clipboard::{self, Aim, Chosen, Done, Order, Requests, is_late};
 use crate::commands::paste::{Pastes, copy_and_stay, takes_found};
 use crate::commands::{self, Here};
 use crate::cues;
+use crate::data_folder::HISTORY;
 use crate::direction::is_rtl;
 use crate::groups_view::{self, Groups, Pick};
 use crate::hands;
@@ -16,6 +17,7 @@ use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
 use crate::limits;
 use crate::listing::{self, Listing, MOST_ROWS, Wanted};
+use crate::lock_run::LockRun;
 use crate::log;
 use crate::notice_queue::{Cause, Notice};
 use crate::notice_view::{self, NoticeView};
@@ -28,7 +30,7 @@ use crate::rows::{Rows, Shows, Style, app_name, pixels, source_name, when};
 use crate::screens::commands::Choice;
 use crate::screens::groups;
 use crate::screens::settings::{Lasting, count as count_limits, refresh as refresh_settings};
-use crate::screens::status::{Held, Status, ended_early, recovery};
+use crate::screens::status::{Held, Status, ended_early};
 use crate::screens::{self, Head, News, Page};
 use crate::script_thread::ScriptThread;
 use crate::settings::{self, ClickDoes, HotkeyAgain, Loaded, OpenAt, OpenOn, Settings};
@@ -38,6 +40,7 @@ use crate::startup::{LoginEntry, check_login_entry, is_portable};
 use crate::sync_run::{self, SyncRun};
 use crate::themes;
 use crate::timers::{Due, SKIP_FOR, Timers};
+use crate::vault::Vault;
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
     Clips, Describe, Frame, KeyHint, MainWindow, PickRow, Place, PreviewData, PreviewFile,
@@ -311,6 +314,7 @@ pub struct View {
     way_back: RefCell<Vec<(Screen, String)>>,
     /// There are no clips to go back to: the history is locked or cannot be opened.
     pub(crate) no_history: Cell<bool>,
+    pub(crate) lock: LockRun,
     /// The commands used last in the command list, newest first.
     recent: RefCell<Vec<&'static str>>,
     /// The clips in the window.
@@ -408,11 +412,13 @@ impl View {
     /// thread.
     pub fn new(
         dir: &Path,
-        store: Store,
+        vault: impl Into<Vault>,
         mut loaded: Loaded,
         platform: Box<dyn Platform>,
         post: impl Fn(Call) + Clone + Send + Sync + 'static,
     ) -> io::Result<Rc<View>> {
+        let vault = vault.into();
+        let no_history = vault.store.is_none();
         let lang = language(&loaded.settings);
         let held = limits::check(dir, &mut loaded.settings, &lang);
         limits::keep(dir, &loaded.settings);
@@ -422,7 +428,7 @@ impl View {
         let (end, ended) = mpsc::channel();
         let images = Images::default();
         let under_way = images.under_way.clone();
-        let jobs = worker::spawn(store, &loaded.settings, move |reply| {
+        let jobs = worker::spawn(vault, &loaded.settings, move |reply| {
             if matches!(reply, Reply::Stopped) {
                 // The history is closed by now, so a slow drive holds up nothing but the end.
                 under_way.wait();
@@ -477,7 +483,8 @@ impl View {
             settling: Timer::default(),
             searched: RefCell::default(),
             way_back: RefCell::default(),
-            no_history: Cell::default(),
+            no_history: Cell::new(no_history),
+            lock: LockRun::default(),
             recent: RefCell::default(),
             rows: RefCell::default(),
             pictures,
@@ -556,7 +563,7 @@ impl View {
         if !loaded.settings.tray_icon {
             self.show_tray_icon(false);
         }
-        let collects = !loaded.settings.active_group.is_empty();
+        let collects = !loaded.settings.active_group.is_empty() && !self.no_history.get();
         drop(loaded);
         self.tell_recording();
         // It is there before the view, also if it has just been stopped.
@@ -571,14 +578,8 @@ impl View {
         self.heard(health::Event::Seen { change });
     }
 
-    /// What the start has met before there was a view: how open the data folder was, and
-    /// `Opened::recovered_from`. `began` is when it went to the history.
-    pub fn on_start(
-        self: &Rc<Self>,
-        folder: Option<OpenFolder>,
-        old: Option<PathBuf>,
-        began: SystemTime,
-    ) {
+    /// What the start has met before there was a view: how open the data folder was.
+    pub fn on_start(self: &Rc<Self>, folder: Option<OpenFolder>) {
         if ended_early(&self.dir) {
             self.held.borrow_mut().ended_early = true;
             let lang = self.lang();
@@ -597,9 +598,6 @@ impl View {
             self.tell(Cause::OpenFolder, &said);
         }
         self.held.borrow_mut().folder = folder;
-        if let Some(old) = old {
-            recovery::at_start(self, old, began);
-        }
     }
 
     /// The only way into `health`, so that the status screen shows what comes of it.
@@ -1245,7 +1243,17 @@ impl View {
         if self.first.get() {
             self.go(Screen::Start, "");
         } else {
-            self.once_left(|view| view.show(Desk::open));
+            self.once_left(|view| view.show_first(Desk::open));
+        }
+    }
+
+    /// `show` for the clips. Without a history there are none, and its page says why.
+    fn show_first(self: &Rc<Self>, find: fn(&Desk, &dyn Platform, &MainWindow, OpenAt)) {
+        let was_open = self.is_open();
+        self.show(find);
+        if !was_open && self.lock.has_page() {
+            self.going.replace(Some(Going::to(Screen::Unlock, "")));
+            self.arrive();
         }
     }
 
@@ -1283,7 +1291,7 @@ impl View {
         }
         self.remember_target();
         self.once_left(move |view| {
-            view.show(Desk::open);
+            view.show_first(Desk::open);
             view.clipboard.opened_for(&mut aim);
             ask(view, aim);
         });
@@ -1295,8 +1303,12 @@ impl View {
     /// main one.
     pub fn start_hidden(self: &Rc<Self>, show: impl FnOnce(&str) -> Result<(), Error>) {
         let has_icon = self.settings().tray_icon;
-        let is_told = !self.is_paused()
-            || (has_icon && show(&self.lang().say("screens.not-recording", &[])).is_ok());
+        let why = if self.lock.is_locked() {
+            "screens.locked"
+        } else {
+            "screens.not-recording"
+        };
+        let is_told = !self.is_paused() || (has_icon && show(&self.lang().say(why, &[])).is_ok());
         if !is_told {
             self.open();
         }
@@ -1599,9 +1611,6 @@ impl View {
     }
 
     fn set_out(self: &Rc<Self>, going: Going) {
-        if screens::is_later(going.to) {
-            return;
-        }
         if !self.is_open() {
             self.remember_target();
             return self.once_left(move |view| {
@@ -1650,9 +1659,12 @@ impl View {
     /// The second half of a change of screens. Does nothing if none is due.
     fn arrive(self: &Rc<Self>) {
         let window = self.window.borrow().as_ref().map(MainWindow::clone_strong);
-        let (Some(going), Some(window)) = (self.going.take(), window) else {
+        let (Some(mut going), Some(window)) = (self.going.take(), window) else {
             return;
         };
+        if self.no_history.get() && self.is_open() && screens::needs_clips(going.to) {
+            going = Going::to(Screen::Unlock, "");
+        }
         let left = self.page.take();
         let was_page = left.is_some();
         match left {
@@ -1832,6 +1844,18 @@ impl View {
         self.no_history.set(on);
         self.sync.set_no_history(on);
         self.tell_recording();
+    }
+
+    /// There is no open history. Nothing is read from the clipboard until there is one, or what was copied
+    /// to unlock it could be the first clip in it.
+    pub(crate) fn stay_closed(&self) {
+        self.held.borrow_mut().closed = true;
+        self.stop_recording();
+        self.set_no_history(true);
+    }
+
+    pub(crate) fn history(&self) -> PathBuf {
+        self.dir.join(HISTORY)
     }
 
     /// Whether this screen is open and nobody is on the way to another one.
@@ -2029,6 +2053,11 @@ impl View {
         if loaded.pause_recording {
             let why = self.lang().say("screens.unread-settings", &[]);
             return Err((Cause::UnreadSettings, why));
+        }
+        if self.no_history.get() {
+            let (problem, lang) = (Problem::NoHistory, self.lang());
+            let why = format!("{} {}", problem.sentence(&lang), problem.todo(&lang));
+            return Err((Cause::RecordingNotResumed, why));
         }
         if self.is_history_gone() {
             let (problem, lang) = (Problem::NotSaved(NotSaved::Other), self.lang());
@@ -2338,7 +2367,7 @@ impl View {
     }
 
     /// It is open again. Its end had stopped the recording, which goes on unless the person had paused it.
-    pub(crate) fn on_history_back(&self) {
+    pub(crate) fn on_history_back(self: &Rc<Self>) {
         let is_paused = {
             let mut held = self.held.borrow_mut();
             if !mem::take(&mut held.closed) {
@@ -2346,9 +2375,15 @@ impl View {
             }
             held.paused
         };
+        self.set_no_history(false);
         self.heard(health::Event::Saved);
         self.end_notice(Cause::NotSaved);
         self.end_notice(Cause::HistoryClosed);
+        // Nobody could ask the history for these until now.
+        count_limits(self);
+        if !self.loaded.borrow().settings.active_group.is_empty() {
+            groups::check(self);
+        }
         if !is_paused {
             self.pause(false);
         }
@@ -2469,10 +2504,10 @@ impl View {
         }
         self.tell(Cause::NotPasted, &text);
         if same_target {
-            self.show(Desk::open_again);
+            self.show_first(Desk::open_again);
         } else {
             self.remember_target();
-            self.once_left(|view| view.show(Desk::open_again));
+            self.once_left(|view| view.show_first(Desk::open_again));
         }
     }
 
@@ -2991,6 +3026,9 @@ impl View {
     fn list(&self, input: &str) {
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
+        if self.no_history.get() {
+            return;
+        }
         let window = self.window.borrow();
         let clips = window.as_ref().map(|window| window.global::<Clips>());
         let shows = Shows::of(&self.loaded.borrow().settings);

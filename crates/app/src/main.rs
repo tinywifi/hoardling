@@ -6,14 +6,16 @@ use hoardling::cli_output;
 use hoardling::data_folder::{HISTORY, told};
 use hoardling::health::OpenFolder;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
+use hoardling::lock_run;
+use hoardling::lock_work::Went;
 use hoardling::log;
 use hoardling::notice_queue::Cause;
 use hoardling::opening::select_backend;
 use hoardling::screens::editor;
 use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, Rights, first_or_sent, open_history};
+use hoardling::vault::Vault;
 use hoardling::view::{self, Gate, View};
-use hoardling_core::{Error, Opened};
 use hoardling_sys::{notice, rights};
 use std::env;
 use std::ffi::OsString;
@@ -22,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 fn main() -> ExitCode {
@@ -106,18 +109,22 @@ fn run(
         // Nobody waits in front of the screen for one that starts with the computer.
         let patience = Duration::from_secs(if hidden { 30 } else { 5 });
         let began = SystemTime::now();
-        open_history(
-            folder.join(HISTORY),
-            Instant::now() + patience,
-            move |opened| {
+        let until = Instant::now() + patience;
+        let opening = thread::Builder::new().name("opening".into());
+        let opening = opening.spawn(move || {
+            let opened = open_history(&folder.join(HISTORY), until);
+            let _ = slint::invoke_from_event_loop(move || {
                 let started = start(&folder, hidden, opened, open_folder, began, rights);
                 // It may exist only this once.
                 follow(
                     started.map_err(|why| together(Some(&why), notice.as_ref())),
                     server,
                 );
-            },
-        );
+            });
+        });
+        if let Err(e) = opening {
+            view::give_up(&format!("Hoardling cannot start: {e}"), end);
+        }
     });
     let ran = selected
         .and_then(|()| started.map_err(|e| e.to_string()))
@@ -172,21 +179,21 @@ fn end_or_explain(command: &Command, why: &str) -> Answer {
 fn start(
     dir: &Path,
     hidden: bool,
-    opened: Result<Opened, Error>,
+    (vault, went): (Vault, Went),
     open_folder: Option<OpenFolder>,
     began: SystemTime,
     rights: Rights,
 ) -> Result<Arc<Gate>, String> {
-    let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
     let (loaded, first) = Settings::for_start(dir);
     let paused = loaded.pause_recording;
     let platform = hoardling_sys::start(|event| {
         view::post(Box::new(move |view| view.on_event(event)));
     })
     .map_err(|e| format!("Hoardling cannot follow the clipboard: {e}"))?;
-    let view = View::new(dir, opened.store, loaded, platform, view::post)
+    let view = View::new(dir, vault, loaded, platform, view::post)
         .map_err(|e| format!("Hoardling cannot start: {e}"))?;
-    view.on_start(open_folder, opened.recovered_from, began);
+    view.on_start(open_folder);
+    lock_run::came(&view, went, began);
     view.on_rights(rights);
     editor::sweep(&view);
     view.install();

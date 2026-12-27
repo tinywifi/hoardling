@@ -32,7 +32,7 @@ impl Worker {
         Worker::with(Store::in_memory().unwrap(), settings)
     }
 
-    fn with(store: Store, settings: &Settings) -> Worker {
+    fn with(vault: impl Into<Vault>, settings: &Settings) -> Worker {
         let (send, replies) = mpsc::channel();
         let reply = move |reply| {
             // Only sync needs the news that the history closes and opens.
@@ -40,7 +40,7 @@ impl Worker {
                 let _ = send.send(reply);
             }
         };
-        let jobs = worker::spawn(store, settings, reply).unwrap();
+        let jobs = worker::spawn(vault, settings, reply).unwrap();
         Worker { jobs, replies }
     }
 
@@ -869,6 +869,31 @@ fn opens(path: &Path) -> Job {
 }
 
 #[test]
+fn a_run_can_begin_without_a_history_and_its_first_one_brings_no_deleted_clips_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let Added::New(id) = store.add(&capture(&[("text/plain", b"gone")])).unwrap() else {
+        panic!("it was there");
+    };
+    store.delete(&[id]).unwrap();
+    drop(store);
+
+    let worker = Worker::with(Vault::default(), &Settings::default());
+    worker.send(list("", 7));
+    assert!(matches!(worker.next(), Reply::NoRows { ticket: 7, .. }));
+    worker.send(opens(&path));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    let (tell, undone) = mpsc::channel();
+    worker.send(Job::With(Box::new(move |store| {
+        let _ = tell.send(store.undo_delete().unwrap());
+        nothing()
+    })));
+    assert_eq!(undone.recv_timeout(PATIENCE), Ok(None));
+}
+
+#[test]
 fn a_copy_that_waits_when_the_history_is_locked_is_lost_and_counted() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
@@ -925,7 +950,7 @@ fn a_history_that_did_not_open_again_keeps_its_store_and_the_copies() {
         Vault {
             store: None,
             shut: vault.store,
-            was_encrypted: vault.was_encrypted,
+            ..Vault::default()
         }
     }));
     worker.send(copy(&[("text/plain", b"during")]));
@@ -940,8 +965,7 @@ fn a_history_that_did_not_open_again_keeps_its_store_and_the_copies() {
     assert!(matches!(worker.next(), Reply::Problem(_, why) if why.contains("not done")));
     worker.send(on_the_lock(|vault| Vault {
         store: vault.shut,
-        shut: None,
-        was_encrypted: vault.was_encrypted,
+        ..Vault::default()
     }));
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));

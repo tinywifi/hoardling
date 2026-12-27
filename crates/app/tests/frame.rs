@@ -1218,17 +1218,6 @@ fn without_a_history_escape_closes_the_window() {
 }
 
 #[test]
-fn a_page_of_a_later_version_does_not_open() {
-    let app = App::open_with(&["one"]);
-    app.go(Screen::Settings);
-    app.view.go(Screen::Unlock, "");
-    app.view.go_and_back(Screen::Unlock, "", "");
-    settle();
-    let frame = app.window().global::<Frame>().get_shown();
-    assert_eq!(frame, Screen::Settings);
-}
-
-#[test]
 fn a_setting_opens_in_its_section() {
     let app = App::open_with(&["one"]);
     let place = || {

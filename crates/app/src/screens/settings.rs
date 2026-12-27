@@ -68,6 +68,9 @@ impl Lasting {
 /// Has the worker count what the open questions need. Belongs after every new question and after every
 /// change of the settings. Nothing is asked twice: what is new meanwhile is counted afterwards.
 pub(crate) fn count(view: &Rc<View>) {
+    if view.no_history.get() && view.shown() != Screen::Settings {
+        return;
+    }
     let (lasting, settings) = (&view.settings_screen, view.settings());
     let mut questions = lasting.questions.borrow_mut();
     if lasting.counting.get() {

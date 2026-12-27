@@ -5,9 +5,10 @@ mod desk;
 use desk::*;
 use hoardling::health::{NotSaved, OpenFolder, Problem};
 use hoardling::keymap::readable;
+use hoardling::lock_run;
 use hoardling::notice_queue::Cause;
 use hoardling::settings::{Every, Loaded, PatternRule, ScheduledBackup, Settings};
-use hoardling::startup::LoginEntry;
+use hoardling::startup::{LoginEntry, open_history};
 use hoardling::worker::{ENDED_EARLY, Job};
 use hoardling::{Commands, Condition, Frame, Screen};
 use hoardling_core::{Rescue, Seen, Source, Store};
@@ -639,7 +640,7 @@ fn an_end_that_cut_off_work_is_said_at_the_next_start() {
     let log = app.dir.path().join("log.txt");
     fs::write(&log, line).unwrap();
     hoardling::log::keep_in(app.dir.path());
-    app.view.on_start(None, None, SystemTime::now());
+    app.view.on_start(None);
     // The start after this one stays quiet.
     let log = fs::read_to_string(log).unwrap();
     assert!(log.contains("The start after it has said so."), "{log}");
@@ -654,8 +655,7 @@ fn an_end_that_cut_off_work_is_said_at_the_next_start() {
 #[test]
 fn a_data_folder_that_was_open_stays_said() {
     let app = app(Settings::default());
-    app.view
-        .on_start(Some(OpenFolder::WasOpen), None, SystemTime::now());
+    app.view.on_start(Some(OpenFolder::WasOpen));
     assert!(!app.view.is_open());
     app.see();
     assert_eq!(app.points(), ["folder-was-open"]);
@@ -780,9 +780,9 @@ impl Old {
     /// The start of the app on this folder.
     fn start(self) -> App {
         let loaded = Settings::load(self.dir.path());
-        let opened = Store::open(&self.path).unwrap();
-        let app = App::in_dir(self.dir, Fake::default(), opened.store, loaded);
-        app.view.on_start(None, opened.recovered_from, self.began);
+        let (vault, went) = open_history(&self.path, Instant::now());
+        let app = App::in_dir(self.dir, Fake::default(), vault, loaded);
+        lock_run::came(&app.view, went, self.began);
         app
     }
 }
@@ -1004,12 +1004,12 @@ fn a_history_that_cannot_be_set_aside_stays_in_use() {
         &old.path,
         "INSERT INTO meta (key, value) VALUES ('damaged', 1)",
     );
-    // Another Hoardling is at work on it.
     let lock = old.dir.path().join("hoardling.db.lock");
-    let lock = hoardling_core::lock::hold_lock(fs::File::create(lock).unwrap()).unwrap();
     let app = old.start();
     app.see();
     app.until("the news", |app| app.points() == ["damaged-in-use"]);
+    // Another Hoardling is at work on it.
+    let lock = hoardling_core::lock::hold_lock(fs::File::create(lock).unwrap()).unwrap();
     app.click("Begin a new history");
     app.until("the answer", |app| {
         app.notice().starts_with("No new history was begun: ")

@@ -12,6 +12,7 @@ use hoardling::notice_queue::Cause;
 use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::settings_view::Unsaved;
 use hoardling::startup::{LoginEntry, open_history};
+use hoardling::unlock_view::{Shut, State};
 use hoardling::view;
 use hoardling::worker::Job;
 use hoardling::{Clips, PreviewKind};
@@ -22,7 +23,7 @@ use i_slint_backend_testing::ElementHandle;
 use slint::language::ColorScheme;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, SharedString};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::fs;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -1553,30 +1554,24 @@ fn copies_that_wait_for_a_locked_history_get_time_at_the_end() {
 
 #[test]
 fn a_history_that_cannot_be_opened_is_tried_again() {
-    i_slint_backend_testing::init_no_event_loop();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     // A folder in its place looks like a file that another program does not share.
     fs::create_dir(&path).unwrap();
-    let opened = Rc::new(RefCell::new(None));
-    let open = |patience| {
-        let slot = opened.clone();
-        let until = Instant::now() + patience;
-        open_history(path.clone(), until, move |opened| {
-            slot.replace(Some(opened.map(drop)));
-        });
-    };
-    open(PATIENCE);
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(3));
-    assert!(opened.borrow().is_none());
+    let again = path.clone();
+    let opening = thread::spawn(move || open_history(&again, Instant::now() + PATIENCE));
+    thread::sleep(Duration::from_millis(1500));
+    assert!(!opening.is_finished());
     fs::remove_dir(&path).unwrap();
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(3));
-    assert!(matches!(opened.take(), Some(Ok(()))));
+    let (vault, went) = opening.join().unwrap();
+    assert!(vault.store.is_some() && went.is_open);
+    drop(vault);
 
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    open(Duration::ZERO);
-    assert!(matches!(opened.take(), Some(Err(_))));
+    let (vault, went) = open_history(&path, Instant::now());
+    assert!(vault.store.is_none() && !went.is_open);
+    assert_eq!(went.page, Some(State::Shut(Shut::Unreadable)));
 }
 
 #[test]

@@ -11,7 +11,6 @@ use crate::scripts::{Ran, Report, Said, Use};
 use crate::settings::{Settings, replace_private};
 use crate::sync_run::{self, Arrived};
 use crate::tidy::{self, Chore, Tidy};
-use crate::unlock_view::WasEncrypted;
 use crate::vault::{Vault, VaultWork};
 use crate::view::Call;
 use hoardling_core::script::{Outcome, ScriptClip};
@@ -215,11 +214,11 @@ pub enum Reply {
 
 /// Starts the thread that owns the database. `reply` is called on that thread.
 pub fn spawn(
-    store: Store,
+    vault: impl Into<Vault>,
     settings: &Settings,
     reply: impl Fn(Reply) + Send + 'static,
 ) -> io::Result<Sender<Job>> {
-    spawn_with(store, settings, Pace::default(), reply)
+    spawn_with(vault, settings, Pace::default(), reply)
 }
 
 /// How long the worker waits for what. Only tests change it.
@@ -240,15 +239,16 @@ impl Default for Pace {
 }
 
 fn spawn_with(
-    store: Store,
+    vault: impl Into<Vault>,
     settings: &Settings,
     pace: Pace,
     reply: impl Fn(Reply) + Send + 'static,
 ) -> io::Result<Sender<Job>> {
+    let mut vault = vault.into();
+    let store = vault.store.take();
     let mut worker = Worker {
         store: None,
-        shut: None,
-        was_encrypted: WasEncrypted::default(),
+        vault,
         at_work: None,
         reply,
         tidy: new_tidy(&pace, settings),
@@ -282,7 +282,9 @@ fn spawn_with(
     thread::Builder::new()
         .name("history".into())
         .spawn(move || {
-            worker.go_on_with(store);
+            if let Some(store) = store {
+                worker.go_on_with(store);
+            }
             worker.run(&queue);
         })?;
     Ok(jobs)
@@ -310,9 +312,8 @@ struct Work {
 struct Worker<F> {
     /// `None` while there is work on it, and while it is locked or cannot be opened.
     store: Option<Store>,
-    /// As in `Vault`.
-    shut: Option<Store>,
-    was_encrypted: WasEncrypted,
+    /// What work on the lock needs besides, so the store in it is never here.
+    vault: Vault,
     at_work: Option<Work>,
     reply: F,
     tidy: Tidy,
@@ -687,7 +688,7 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 
     fn begin_work(&mut self, work: Reopening) -> Result<(), String> {
-        if self.at_work.is_some() || self.shut.is_some() {
+        if self.at_work.is_some() || self.vault.shut.is_some() {
             return Err(not_done());
         }
         let unwanted = self.remove_unwanted().map(|e| (still_there(&e), e));
@@ -752,8 +753,7 @@ impl<F: Fn(Reply)> Worker<F> {
         let keeps_copies = self.store.is_some();
         let _ = give.send(Vault {
             store: self.store.take(),
-            shut: self.shut.take(),
-            was_encrypted: mem::take(&mut self.was_encrypted),
+            ..mem::take(&mut self.vault)
         });
         self.at_work = Some(Work {
             done,
@@ -770,13 +770,12 @@ impl<F: Fn(Reply)> Worker<F> {
         };
         match work.done.join() {
             Ok((vault, call)) => {
-                self.shut = vault.shut;
-                self.was_encrypted = vault.was_encrypted;
-                if let Some(store) = vault.store {
+                self.vault = vault;
+                if let Some(store) = self.vault.store.take() {
                     self.go_on_with(store);
                     self.look_for_deleted();
                     (self.reply)(Reply::Open(true));
-                } else if work.locks && self.shut.is_none() {
+                } else if work.locks && self.vault.shut.is_none() {
                     self.lose_the_rest();
                 }
                 (self.reply)(Reply::Then(call));
