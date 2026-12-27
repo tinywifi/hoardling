@@ -24,6 +24,10 @@ const MAX_ITEMS: usize = 10_000;
 const TIME_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 250 });
 // Waiting for programs is not script time, so it needs an end of its own.
 const PROGRAMS_LIMIT: Duration = Duration::from_secs(5);
+// What a script gives is cut there. A file for clips leaves out a clip with much longer names.
+const MAX_TITLE_CHARS: usize = 1_000;
+// As for a group that the person names.
+const MAX_GROUP_CHARS: usize = 100;
 const REGEX_MAX_PATTERN: usize = 1_000;
 const REGEX_MAX_HAYSTACK: usize = 64 * 1024;
 const REGEX_MAX_PROGRAM: usize = 64 * 1024;
@@ -236,11 +240,11 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
         Ok(())
     });
     engine.register_set("title", |c: &mut ScriptClip, v: Dynamic| {
-        c.title = from_dynamic(v)?;
+        c.title = from_dynamic(v)?.map(|title| start_of(title, MAX_TITLE_CHARS));
         Ok(())
     });
     engine.register_set("group", |c: &mut ScriptClip, v: Dynamic| {
-        c.group = from_dynamic(v)?;
+        c.group = from_dynamic(v)?.map(|group| start_of(group, MAX_GROUP_CHARS));
         Ok(())
     });
 
@@ -257,6 +261,13 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
         run_program(name, text, &run_deadline, &calls)
     });
     engine
+}
+
+fn start_of(mut text: String, most_chars: usize) -> String {
+    if let Some((end, _)) = text.char_indices().nth(most_chars) {
+        text.truncate(end);
+    }
+    text
 }
 
 fn to_dynamic(value: &Option<String>) -> Dynamic {
@@ -670,6 +681,29 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.message.contains("time limit"), "{e}");
+    }
+
+    #[test]
+    fn a_long_title_or_group_is_cut() {
+        let long = "\u{e4}".repeat(MAX_TITLE_CHARS + 1);
+        let given = ScriptClip {
+            title: Some(long.clone()),
+            text: Some(long.clone()),
+            ..ScriptClip::default()
+        };
+        // One that the person gave stays as it is.
+        let keep = Script::compile("clip.group = clip.text;").unwrap();
+        let Outcome::Keep(kept) = keep.run(given.clone()).unwrap() else {
+            panic!("skipped");
+        };
+        assert_eq!(kept.title, given.title);
+        assert_eq!(kept.group, Some("\u{e4}".repeat(MAX_GROUP_CHARS)));
+        let cut = Script::compile("clip.title = clip.text;").unwrap();
+        let Outcome::Keep(cut) = cut.run(given).unwrap() else {
+            panic!("skipped");
+        };
+        assert_eq!(cut.title, Some("\u{e4}".repeat(MAX_TITLE_CHARS)));
+        assert_eq!(cut.text, Some(long));
     }
 
     #[test]

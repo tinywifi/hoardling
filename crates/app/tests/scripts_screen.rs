@@ -1216,7 +1216,7 @@ fn everything_that_is_said_is_in_view_above_the_lines() {
 fn a_long_head_scrolls_with_the_arrows() {
     i_slint_backend_testing::init_no_event_loop();
     let script =
-        "// use: demand\nlet t = \"word \";\nfor i in 0..10 { t += t; }\nclip.title = t;\n";
+        "// use: demand\nlet t = \"word\\n\";\nfor i in 0..10 { t += t; }\nclip.title = t;\n";
     let fixture = asking(script);
     let heading = || {
         let found = fixture.find("\u{201c}s\u{201d} would change the clip like this.");
@@ -1342,7 +1342,7 @@ fn a_second_press_on_the_example_does_nothing_to_the_new_script() {
 #[test]
 fn a_question_starts_at_its_top_after_another_was_scrolled() {
     let script =
-        "// use: demand\nlet t = \"word \";\nfor i in 0..10 { t += t; }\nclip.title = t;\n";
+        "// use: demand\nlet t = \"word\\n\";\nfor i in 0..10 { t += t; }\nclip.title = t;\n";
     let fixture = asking_here(script);
     let heading = || {
         let found = fixture.find("\u{201c}s\u{201d} would change the clip like this.");
