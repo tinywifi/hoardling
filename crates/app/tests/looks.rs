@@ -1287,3 +1287,36 @@ fn still_gives_a_long_question_room_above_cancel() {
         );
     }
 }
+
+#[test]
+fn small_pictures_grow_with_the_row() {
+    for look in Look::ALL {
+        let app = open(look, &["one", "two"]);
+        let window = app.window();
+        let image = slint::Image::from_rgb8(slint::SharedPixelBuffer::new(64, 64));
+        let mut rows: Vec<_> = window.get_rows().iter().collect();
+        rows[1].kind = PreviewKind::Image;
+        rows[1].thumbnail = image;
+        window.set_rows(ModelRc::new(VecModel::from(rows)));
+        let clips = window.global::<Clips>();
+        let height = |lines| {
+            clips.set_lines(lines);
+            settle();
+            let row = app
+                .rows()
+                .into_iter()
+                .find(|row| row.accessible_item_index() == Some(1))
+                .unwrap();
+            let photo = row
+                .query_descendants()
+                .match_inherits("Image")
+                .find_first()
+                .unwrap();
+            assert!(photo.size().height <= row.size().height);
+            photo.size().height
+        };
+        let one = height(1);
+        let three = height(3);
+        assert_eq!(three - one, clips.get_more_lines(), "{look:?}");
+    }
+}

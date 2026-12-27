@@ -120,7 +120,7 @@ component SheetRow inherits Rectangle {
         height: self.width;
         if root.data.marked: Symbol { tick: true; ink: root.fine; }
         if !root.data.marked && root.data.kind == PreviewKind.image: Image {
-            width: 100%; height: 100%;
+            width: 100%; height: parent.height + Clips.more-lines;
             source: root.data.thumbnail;
             image-fit: cover;
             changed source => { }

@@ -192,9 +192,10 @@ component Entry inherits Rectangle {
     }
     if picture: Rectangle {
         x: Menu.column;
-        y: (root.selected ? 12px : 4px) * Theme.scale + (root.selected ? 0px : Clips.more-lines / 2);
+        property <length> extra: !root.selected && root.data.kind == PreviewKind.image ? Clips.more-lines : 0px;
+        y: root.selected ? 12px * Theme.scale : 4px * Theme.scale + (Clips.more-lines - extra) / 2;
         width: root.media;
-        height: (root.selected ? 78px : 28px) * Theme.scale;
+        height: (root.selected ? 78px : 28px) * Theme.scale + extra;
         if root.data.kind == PreviewKind.colour: Rectangle {
             background: root.data.colour;
             border-width: root.selected ? 2 * Theme.stroke : Theme.stroke;
@@ -203,7 +204,7 @@ component Entry inherits Rectangle {
         if root.data.kind == PreviewKind.image: Image {
             width: 100%; height: 100%;
             source: root.data.thumbnail;
-            image-fit: contain;
+            image-fit: !root.selected && Clips.lines > 1 ? cover : contain;
         }
     }
     if !selected && data.kind == PreviewKind.files: Path {

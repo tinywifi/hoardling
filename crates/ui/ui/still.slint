@@ -80,7 +80,7 @@ component Symbol inherits Rectangle {
         accessible-role: none;
         source: root.data.thumbnail;
         width: 32px * Theme.scale;
-        height: parent.height;
+        height: parent.height + Clips.more-lines;
         image-fit: cover;
     }
     if number.is-empty && data.kind == PreviewKind.colour: Rectangle {

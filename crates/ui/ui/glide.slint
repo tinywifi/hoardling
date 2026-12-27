@@ -57,14 +57,14 @@ component GlideRow inherits Rectangle {
         if root.digit.is-empty && root.photo: Rectangle {
             x: (root.selected ? 12px : 6px) * root.s;
             width: (root.selected ? 112px : 28px) * root.s;
-            height: (root.selected ? 70px : 20px) * root.s;
+            height: (root.selected ? 70px : 20px) * root.s + root.more-lines;
             border-radius: 4px * root.s;
             clip: true;
             Image {
                 width: 100%;
                 height: 100%;
                 source: root.data.thumbnail;
-                image-fit: contain;
+                image-fit: root.more-lines > 0px ? cover : contain;
                 changed source => { }
             }
         }

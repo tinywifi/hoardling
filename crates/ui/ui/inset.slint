@@ -39,13 +39,14 @@ component Reversed inherits TextInput {
 
 component Picture inherits Rectangle {
     in property <image> source;
+    in property <bool> crop;
     border-radius: Theme.radius * Theme.scale;
     clip: true;
     Image {
         width: 100%;
         height: 100%;
         source: root.source;
-        image-fit: contain;
+        image-fit: root.crop ? cover : contain;
         changed source => { }
     }
 }
@@ -100,7 +101,8 @@ export component InsetEntry inherits Rectangle {
             x: parent.middle - self.width / 2;
             width: 22 * root.unit;
             if root.data.kind == PreviewKind.image: Picture {
-                height: 14 * root.unit;
+                height: 14 * root.unit + Clips.more-lines;
+                crop: Clips.lines > 1;
                 source: root.data.thumbnail;
             }
             if root.data.kind == PreviewKind.colour: Rectangle {

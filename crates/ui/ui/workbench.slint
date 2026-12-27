@@ -131,7 +131,7 @@ component Entry inherits Rectangle {
     mark := Rectangle {
         x: Theme.rail;
         width: (root.photo ? 24px : Theme.rail) * Theme.scale;
-        height: Theme.rail * Theme.scale;
+        height: Theme.rail * Theme.scale + (root.photo ? Clips.more-lines : 0px);
         if root.photo: Image { width: parent.width; height: parent.height; source: root.data.thumbnail; image-fit: cover; }
         if root.swatch: Rectangle {
             background: root.data.colour;
