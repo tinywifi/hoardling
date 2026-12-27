@@ -1114,7 +1114,7 @@ text = "Beendet Hoardling."
 
 [say.sync.send]
 not-found = "Der andere Computer ist unter seiner Adresse nicht erreichbar. Prüfen Sie, ob er eingeschaltet und im selben Netzwerk ist. Hat er eine neue Adresse, koppeln Sie ihn neu."
-refused = "Der andere Computer hat den Clip nicht angenommen. Vielleicht ist dort die Aufzeichnung angehalten, die Synchronisierung ausgeschaltet oder beschäftigt, oder diese Art von Clips wird nicht angenommen; das ist anfangs auch bei Dateien so. Ließen sich Dateien nicht speichern, nennt Hoardling dort den Grund."
+refused = "Der andere Computer hat den Clip nicht angenommen. Vielleicht ist dort die Aufzeichnung angehalten, die Synchronisierung ausgeschaltet oder beschäftigt, oder diese Art von Clips wird nicht angenommen; das ist anfangs auch bei Dateien so. War der Clip zu groß oder ließen sich Dateien nicht speichern, nennt Hoardling dort den Grund."
 no-answer = "Der andere Computer hat nicht geantwortet. Vielleicht ist er im Ruhezustand, oder seine Firewall sperrt Port {port}: Wecken Sie ihn und erlauben Sie Hoardling in der Firewall. Hat er eine neue Adresse, koppeln Sie ihn neu."
 wrong-key = "Die beiden Computer sind vielleicht nicht mehr gekoppelt. Versuchen Sie es noch einmal. Bleibt der Fehler, koppeln Sie sie neu."
 cancelled = "Das Senden wurde abgebrochen. Senden Sie den Clip erneut, wenn er doch dorthin soll."
@@ -1181,7 +1181,7 @@ sending = "Wird an {name} gesendet. Mit Esc brechen Sie ab."
 [say.sync.notice]
 not-reached = "Clips haben {name} nicht erreicht."
 refused = "Dateien von {name} wurden nicht gespeichert."
-too-large = "Ein Clip von {name} war größer als Ihre Grenze und wurde nicht gespeichert. Erhöhen Sie „Maximale Clipgröße“, um solche Clips zu speichern."
+too-large = "Ein Clip von {name} war größer, als Ihre Grenzen erlauben, und wurde nicht gespeichert. Erhöhen Sie „Maximale Clipgröße“ oder „Größe des Verlaufs“, um solche Clips zu speichern."
 not-saved = "Die Änderung ließ sich nicht speichern und geht beim nächsten Start verloren. Prüfen Sie, ob in den Datenordner geschrieben werden kann."
 kind-off = "Clips von {name} wurden nicht gespeichert."
 not-started = "Die Synchronisierung funktioniert nicht: {why}."

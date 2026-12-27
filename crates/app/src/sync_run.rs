@@ -9,14 +9,16 @@ use crate::notice_queue::Cause;
 use crate::peers::{Outgoing, PeerId, Peers, Switches, WhyNot, allowed, app_in_history};
 use crate::recording::Recording;
 use crate::screens::sync as screen;
+use crate::settings::Settings;
 use crate::sync_net::{
     self, Listener, PORT, PairError, Received, Refusal, SendError, What, lends_rights, to_path,
 };
 use crate::sync_view::{self, Fault, Reach};
 use crate::view::{Call, View};
-use crate::worker::{Job, now_ms};
+use crate::worker::{self, Job, now_ms};
 use hoardling_core::{
-    Added, App, AppList, Capture, ClipId, Error, Format, Kind, Origin, Source, Store, is_blank_text,
+    Added, App, AppList, Capture, ClipId, Error, Format, Kind, Limits, Origin, Source, Store,
+    is_blank_text,
 };
 use hoardling_sync::new_code;
 use hoardling_sys::machine::computer_name;
@@ -176,11 +178,11 @@ enum Trouble {
 }
 
 impl SyncRun {
-    pub(crate) fn new(recording: Arc<Recording>, skip_apps: &[String]) -> SyncRun {
+    pub(crate) fn new(recording: Arc<Recording>, settings: &Settings) -> SyncRun {
         SyncRun {
             port: Cell::new(PORT),
             state: Cell::new(State::Off),
-            door: Arc::new(Door::new(Rules::new(recording, skip_apps))),
+            door: Arc::new(Door::new(Rules::new(recording, settings))),
             errands: RefCell::default(),
             last_errands: RefCell::default(),
             peers: RefCell::default(),
@@ -234,8 +236,8 @@ impl SyncRun {
     }
 
     /// What is recorded from now on is also what may arrive and leave.
-    pub(crate) fn set_rules(&self, recording: Arc<Recording>, skip_apps: &[String]) {
-        self.door.inside().rules = Arc::new(Rules::new(recording, skip_apps));
+    pub(crate) fn set_rules(&self, recording: Arc<Recording>, settings: &Settings) {
+        self.door.inside().rules = Arc::new(Rules::new(recording, settings));
     }
 
     /// While the history is locked nothing is taken, so that the sender hears of it, and nobody pairs.
@@ -475,15 +477,26 @@ fn stop(view: &Rc<View>) {
 struct Rules {
     recording: Arc<Recording>,
     skip_apps: AppList,
+    limits: Limits,
+    max_clip_bytes: u64,
 }
 
 impl Rules {
-    fn new(recording: Arc<Recording>, skip_apps: &[String]) -> Rules {
+    fn new(recording: Arc<Recording>, settings: &Settings) -> Rules {
         Rules {
             recording,
             // An entry that cannot be used pauses the recording.
-            skip_apps: AppList::new(skip_apps).0,
+            skip_apps: AppList::new(&settings.skip_apps).0,
+            limits: worker::limits(settings),
+            max_clip_bytes: worker::max_clip_bytes(settings),
         }
+    }
+
+    /// Whether a clip of so many bytes from another computer can stay. One that takes more than all of
+    /// them together may would go again at once.
+    fn have_room_for(&self, size: usize) -> bool {
+        let size = size as u64;
+        size <= self.max_clip_bytes && !self.limits.is_too_much_received(1, size)
     }
 
     /// Whether a clip of the history would not be recorded today, as far as the history still knows
@@ -735,6 +748,11 @@ impl Taker {
             (self.post)(Box::new(move |view| left_out(view, from, why)));
             return false;
         }
+        if !rules.have_room_for(arrived.size()) {
+            arrived.delete_files();
+            (self.post)(Box::new(move |view| too_large(view, from)));
+            return false;
+        }
         arrived.note_files();
         let takes_back = arrived.takes_back();
         match self.jobs.send(Job::Received(Box::new(arrived))) {
@@ -802,7 +820,11 @@ impl Arrived {
             return Ok(Box::new(|_| {}));
         }
         let from = self.from;
-        let added = store.add_received(clip, &from.to_string())?;
+        let added = if self.door.rules().have_room_for(self.size()) {
+            store.add_received(clip, &from.to_string())?
+        } else {
+            Added::TooLarge
+        };
         Ok(match added {
             Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
                 self.door.forget_others(id, from);
@@ -1729,7 +1751,7 @@ mod tests {
     use crate::desk::{self, App as Hoardling, HOTKEY, PATIENCE};
     use crate::palette::Applies;
     use crate::peers::Kinds;
-    use crate::settings::{PatternRule, Settings};
+    use crate::settings::PatternRule;
     use crate::sync_net::to_uri;
     use crate::{Clips, Condition, MainWindow, Screen, SyncField, SyncPage, SyncSwitch, Syncing};
     use hoardling_sync::Peer;
@@ -2464,6 +2486,34 @@ mod tests {
         until(&app, "the file to go", || !here.exists());
         app.wait();
         assert_eq!(app.lines(), nothing());
+    }
+
+    /// All received clips together get half of the size, and a clip may be larger than that.
+    #[test]
+    fn a_clip_that_is_larger_than_the_share_of_received_ones_is_refused_and_told() {
+        let settings = Settings {
+            max_history_mb: Some(1),
+            ..desk::sheet()
+        };
+        let app = Hoardling::with(Store::in_memory().unwrap(), settings);
+        app.view.on_event(HOTKEY);
+        app.until("the window", |app| app.view.is_open());
+        turn_on(&app);
+        let other = Other::of(&app, "Laptop", false);
+        let send = |size: usize, number| {
+            let clip = Capture {
+                formats: vec![desk::format("text/plain", &"x".repeat(size))],
+                ..desk::capture("")
+            };
+            other.send_clip(clip, number)
+        };
+        assert_eq!(send((512 << 10) + 1, 1), Err(SendError::Refused));
+        until(&app, "the notice", || !footer(&app).is_empty());
+        let said = footer(&app);
+        assert!(said.contains("from Laptop was larger"), "{said}");
+        assert!(said.contains("“Size of the history”"), "{said}");
+        assert_eq!(send(512 << 10, 2), Ok(()));
+        until(&app, "the clip", || app.lines().len() == 1);
     }
 
     /// The clean-up would come after a quiet time, and this computer does not give one.
@@ -3223,7 +3273,7 @@ mod tests {
         let loaded = Settings::load(Path::new("no such folder"));
         let lang = Arc::new(Lang::new("en", &[]));
         let recording = Arc::new(Recording::new(&loaded, lang));
-        let door = Arc::new(Door::new(Rules::new(recording, &[])));
+        let door = Arc::new(Door::new(Rules::new(recording, &loaded.settings)));
         let (jobs, queue) = mpsc::channel();
         let taker = Taker {
             turn: door.turn(true),

@@ -459,7 +459,7 @@ other = "lines"
 
 [say.sync.send]
 not-found = "The other computer cannot be reached at its address. Check that it is on and on the same network. If it has a new address, pair it again."
-refused = "The other computer did not take the clip. Recording may be paused there, sync may be off or busy, or this kind of clip may be turned off, as files are at first. If files could not be saved, Hoardling on that computer says why."
+refused = "The other computer did not take the clip. Recording may be paused there, sync may be off or busy, or this kind of clip may be turned off, as files are at first. If the clip was too large or files could not be saved, Hoardling on that computer says why."
 no-answer = "The other computer did not answer. It may be asleep, or its firewall may block port {port}: wake it and allow Hoardling in the firewall. If it has a new address, pair it again."
 wrong-key = "The two computers may not be paired any more. Try again, and pair them again if this stays."
 cancelled = "Sending was cancelled. Send the clip again if you still want it there."
@@ -526,7 +526,7 @@ sending = "Sending to {name}. Press Esc to stop."
 [say.sync.notice]
 not-reached = "Clips did not reach {name}."
 refused = "Files from {name} were not saved."
-too-large = "A clip from {name} was larger than your limit and was not kept. Raise “Maximum clip size” to keep such clips."
+too-large = "A clip from {name} was larger than your limits allow and was not kept. Raise “Maximum clip size” or “Size of the history” to keep such clips."
 not-saved = "The change could not be saved and is lost at the next start. Check that the data folder can be written to."
 kind-off = "Clips from {name} were not kept."
 not-started = "Sync is not working: {why}."

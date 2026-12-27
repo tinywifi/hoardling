@@ -321,7 +321,7 @@ impl Reach {
         faults
     }
 
-    /// The history here did not take a clip that the sender was told had arrived.
+    /// A clip was larger than the limits here allow. The sender hears at most that it was refused.
     pub fn too_large(
         &mut self,
         lang: &Lang,
@@ -1927,7 +1927,7 @@ mod tests {
         ] {
             assert_eq!(open_folder_button(&lang, why), None, "{why:?}");
         }
-        let large = "A clip from Desk was larger than your limit and was not kept. Raise “Maximum clip size” to keep such clips.";
+        let large = "A clip from Desk was larger than your limits allow and was not kept. Raise “Maximum clip size” or “Size of the history” to keep such clips.";
         assert_eq!(
             Reach::default()
                 .too_large(&lang, &peers, &id, at(0))

@@ -428,7 +428,7 @@ impl View {
             }
             answer(Box::new(move |view| view.on_reply(reply)));
         })?;
-        let sync = SyncRun::new(recording.clone(), &loaded.settings.skip_apps);
+        let sync = SyncRun::new(recording.clone(), &loaded.settings);
         let done = move |done| post(Box::new(move |view| view.on_clipboard(done)));
         let clipboard = clipboard::spawn(platform.clipboard(), recording, jobs.clone(), done)?;
         let pictures = Rc::new(Pictures::new(jobs.clone()));
@@ -2053,8 +2053,7 @@ impl View {
     fn shared(&self, recording: Recording) -> Arc<Recording> {
         let recording = Arc::new(recording);
         let loaded = self.loaded.borrow();
-        self.sync
-            .set_rules(recording.clone(), &loaded.settings.skip_apps);
+        self.sync.set_rules(recording.clone(), &loaded.settings);
         recording
     }
 
