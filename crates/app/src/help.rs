@@ -127,8 +127,6 @@ pub fn entry(id: &str) -> Option<&'static Entry> {
 /// settings among them do nothing, also when the settings file has them on. To offer one, take its
 /// id out of this list.
 const LATER: &[&str] = &[
-    "buffer-copy",
-    "buffer-paste",
     "encrypted-database",
     "change-password",
     "sync",
@@ -424,7 +422,7 @@ mod tests {
         for screen in [Screen::Sync, Screen::Unlock] {
             assert!(screens::is_later(screen), "{screen:?}");
         }
-        assert!(is_later("buffer-copy:2") && !is_later("run-script"));
+        assert!(is_later("pair:2") && !is_later("buffer-copy:2"));
     }
 
     /// Those that move about in the list belong to the list. "Paste by number" is nine commands, and the
@@ -449,8 +447,8 @@ mod tests {
 
     #[test]
     fn no_description_names_what_a_later_version_brings() {
-        let english = ["sync", "paired", "buffer", ".key"];
-        let german = ["synchron", "gekoppelt", "puffer", ".key"];
+        let english = ["sync", "paired", ".key"];
+        let german = ["synchron", "gekoppelt", ".key"];
         for (code, words) in [("en", english), ("de", german)] {
             let lang = Lang::new(code, &[]);
             for entry in offered() {

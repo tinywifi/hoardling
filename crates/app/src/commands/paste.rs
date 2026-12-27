@@ -401,7 +401,7 @@ fn ask(view: &Rc<View>, begun: Begun, names: &[String], typing: Option<TypingQue
 }
 
 /// For what never has a question.
-fn send_now(view: &Rc<View>, clips: Vec<ClipId>, what: What) {
+pub(super) fn send_now(view: &Rc<View>, clips: Vec<ClipId>, what: What) {
     send(view, order(view, clips, what), view.aim());
 }
 
@@ -419,7 +419,8 @@ fn send(view: &Rc<View>, mut order: Order, aim: Aim) {
         allowed.must_ask(target, administrator, elevated)
     };
     // If it is late by now, `hand_over` says so.
-    if must_ask && !matches!(order.what, What::Copy) && !is_late(aim.at) {
+    let pastes = !matches!(order.what, What::Copy | What::CopyTo(_));
+    if must_ask && pastes && !is_late(aim.at) {
         // Nobody who sent a command waits for a question, and a later yes would paste after all.
         if let Some(report) = &order.report {
             let why =

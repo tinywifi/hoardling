@@ -2132,6 +2132,9 @@ administrator-yes = "Paste into it"
 administrator-no = "Do not paste"
 no-path = "This clip has no path to a file on this computer."
 not-opened = "Not opened: {why}."
+buffer = "Buffer {number}"
+buffer-copy = "Copy to which buffer?"
+buffer-paste = "Paste from which buffer?"
 no-programs = "Hoardling runs as administrator and does not start other programs. Quit it and start it without administrator rights to use them."
 
 [say.paste.type-long]
@@ -2162,6 +2165,8 @@ script = "one of your scripts keeps it back"
 scripts-late = "your scripts take too long. Try again"
 ended = "the line was replaced by another one"
 keys-held = "the keys were still held down"
+rules = "your rules cannot be used right now, so Hoardling cannot tell what they leave out"
+no-copy-keys = "no keys for copying are known for this app. Add them in the settings under “{setting}”"
 
 [say.history]
 no-clip = "No clip is chosen. Choose a clip first."

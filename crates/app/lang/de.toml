@@ -2782,6 +2782,9 @@ administrator-yes = "Dort einfügen"
 administrator-no = "Nicht einfügen"
 no-path = "Dieser Clip hat keinen Pfad zu einer Datei auf diesem Computer."
 not-opened = "Nicht geöffnet: {why}."
+buffer = "Puffer {number}"
+buffer-copy = "In welchen Puffer kopieren?"
+buffer-paste = "Aus welchem Puffer einfügen?"
 no-programs = "Hoardling läuft als Administrator und startet keine anderen Programme. Beenden Sie es und starten Sie es ohne Administratorrechte, um sie zu nutzen."
 
 [say.paste.type-long]
@@ -2812,6 +2815,8 @@ script = "eines Ihrer Skripte hält es zurück"
 scripts-late = "Ihre Skripte brauchen zu lange. Versuchen Sie es noch einmal"
 ended = "eine neue Warteschlange hat diese ersetzt"
 keys-held = "die Tasten waren noch gedrückt"
+rules = "Ihre Regeln lassen sich gerade nicht verwenden, deshalb weiß Hoardling nicht, was sie auslassen"
+no-copy-keys = "für diese App sind keine Kopiertasten bekannt. Tragen Sie sie in den Einstellungen unter „{setting}“ ein"
 
 [say.history]
 no-clip = "Es ist kein Clip ausgewählt. Wählen Sie zuerst einen Clip aus."
