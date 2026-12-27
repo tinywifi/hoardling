@@ -5,7 +5,7 @@ use crate::listing::{Head, Listing, Rest, Sought, Wanted, list};
 use crate::log;
 use crate::notice_queue::Cause;
 use crate::preview::{Picture, Preview, hidden_line};
-use crate::recording::{Judged, Recording};
+use crate::recording::{Judged, Recording, Treated};
 use crate::settings::{Settings, replace_private};
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
@@ -57,6 +57,16 @@ pub type Look = Box<dyn FnOnce(Option<&Store>) -> Call + Send>;
 pub(crate) const MARK_WAIT: Duration = Duration::from_millis(500);
 /// The mark itself can come later than that, since the clipboard may have to be read once more for it.
 const SETTLED: Duration = Duration::from_millis(1500);
+/// How long after a copy its cleaned text goes on the system clipboard. Nobody would see that text as
+/// private, so it waits until its program cannot mark the copy any more. On Windows a mark raises the
+/// number of the clipboard, so one that is only processed later is not missed.
+const REPLACE_AFTER: Duration = if cfg!(target_os = "macos") {
+    SETTLED
+} else {
+    MARK_WAIT
+};
+/// Another program that always puts back its own text would go on forever.
+const MOST_ANSWERS: u32 = 5;
 
 /// What a clip held when it was read for a paste after which it goes for good.
 pub struct Wipe {
@@ -230,11 +240,15 @@ fn spawn_with(
         unsaved: VecDeque::new(),
         not_kept: 0,
         fresh: Vec::new(),
+        moved: Vec::new(),
         unwanted: Vec::new(),
         returned: Vec::new(),
+        overwritten: Vec::new(),
         stuck: Vec::new(),
         pasted: Vec::new(),
         at_closing: Vec::new(),
+        replaces: None,
+        replaced: None,
         try_at: None,
         rest: None,
         pictures: Vec::new(),
@@ -290,11 +304,16 @@ struct Worker<F> {
     not_kept: usize,
     /// The new clips that can still be marked as private.
     fresh: Vec<Fresh>,
+    /// The clips that were there before a copy that can still be marked, and that got something from
+    /// it besides its text.
+    moved: Vec<(ClipId, Made)>,
     /// Those that were, until they are removed.
     unwanted: Vec<ClipId>,
     /// Those that were, but that the person had deleted before the copy brought them back. They are
     /// deleted again, so an undo still finds them.
     returned: Vec<ClipId>,
+    /// Clips that stay, but still have something of a private copy with the same text.
+    overwritten: Vec<ClipId>,
     /// Private copies that could not be removed and are still stored.
     stuck: Vec<ClipId>,
     /// Those that go because they were pasted, until they are removed.
@@ -302,6 +321,10 @@ struct Worker<F> {
     /// When the new clips were last used, as the history was closed. In another history the same
     /// numbers stand for other clips.
     at_closing: Vec<(ClipId, i64)>,
+    /// The cleaned text of the last copy, until it goes on the system clipboard.
+    replaces: Option<Replaces>,
+    /// The last one that went there.
+    replaced: Option<Replaced>,
     try_at: Option<Instant>,
     /// What the newest list came without.
     rest: Option<Rest>,
@@ -345,14 +368,60 @@ impl Made {
                 .iter()
                 .any(|source| may_be_same_program(source, marked))
     }
+
+    /// A program can take several steps for one copy, and it marks what the last one left.
+    fn follow(&mut self, next: &Made) {
+        if next.by.iter().any(|by| self.is_right_before(by, next.at)) {
+            self.at = next.at;
+            self.number = next.number;
+        }
+    }
+}
+
+struct Replaces {
+    id: ClipId,
+    made: Made,
+    formats: Vec<Format>,
+}
+
+struct Replaced {
+    id: ClipId,
+    /// What a copy of it would have as `Made::hash`.
+    hash: [u8; 32],
+    at: Instant,
+    /// How many times in a row a copy has followed at once that had to be cleaned as well.
+    answers: u32,
 }
 
 struct Unsaved {
     clip: Capture,
     made: Made,
+    treated: Treated,
     /// What to say once it is saved.
     remarks: Vec<String>,
     try_until: Instant,
+}
+
+impl Unsaved {
+    fn add(&self, store: &mut Store) -> Result<Added, Error> {
+        match &self.treated.cleaned {
+            Some(cleaned) => store.add_cleaned(&self.clip, cleaned),
+            None => store.add(&self.clip),
+        }
+    }
+
+    /// Fails at once while another program writes.
+    fn try_add(&self, store: &mut Store) -> Result<Added, Error> {
+        match &self.treated.cleaned {
+            Some(cleaned) => store.try_add_cleaned(&self.clip, cleaned),
+            None => store.try_add(&self.clip, &self.made.hash),
+        }
+    }
+
+    /// Whether the clip gets more from it than the text, which another clip can have already.
+    fn has_more(&self) -> bool {
+        self.treated.cleaned.is_some() || self.clip.origin != Origin::default()
+    }
 }
 
 impl<F: Fn(Reply)> Worker<F> {
@@ -381,6 +450,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 match next(queue, due) {
                     Ok(job) => waiting.push_back(job),
+                    Err(RecvTimeoutError::Timeout) if self.replace_copy() => {}
                     Err(RecvTimeoutError::Timeout) if self.store.is_none() => {}
                     // It only looked after a job that is held.
                     Err(RecvTimeoutError::Timeout)
@@ -451,13 +521,15 @@ impl<F: Fn(Reply)> Worker<F> {
     /// The first job that is held, if it can be done now.
     fn settled(&self, held: &mut VecDeque<(Job, Instant)>) -> Option<Job> {
         let (_, since) = held.front()?;
-        let is_old = |one: &Fresh| one.made.at.elapsed() >= SETTLED;
+        let is_old = |made: &Made| made.at.elapsed() >= SETTLED;
         let is_at_rest = self.store.is_none()
             || self.unsaved.is_empty()
                 && self.unwanted.is_empty()
                 && self.returned.is_empty()
+                && self.overwritten.is_empty()
                 && self.pasted.is_empty()
-                && self.fresh.iter().all(is_old);
+                && self.fresh.iter().map(|one| &one.made).all(is_old)
+                && self.moved.iter().map(|(_, made)| made).all(is_old);
         if self.at_work.is_none() && is_at_rest {
             return held.pop_front().map(|(job, _)| job);
         }
@@ -488,7 +560,14 @@ impl<F: Fn(Reply)> Worker<F> {
         self.look_for_own_times();
         self.store.as_ref()?;
         let tidy_at = self.tidy.due().map(|(_, at)| at);
-        self.try_at.into_iter().chain(tidy_at).min()
+        let replace_at = self
+            .replaces
+            .as_ref()
+            .map(|one| one.made.at + REPLACE_AFTER);
+        [self.try_at, tidy_at, replace_at]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn go_on_with(&mut self, mut store: Store) {
@@ -505,6 +584,10 @@ impl<F: Fn(Reply)> Worker<F> {
         let is_same =
             |id| matches!(store.row(id), Ok(Some(row)) if known.contains(&(id, row.used_at)));
         self.fresh.retain(|one| is_same(one.id));
+        self.moved.retain(|(id, _)| is_same(*id));
+        self.overwritten.retain(|id| is_same(*id));
+        self.replaces.take_if(|one| !is_same(one.id));
+        self.replaced.take_if(|one| !is_same(one.id));
         self.unwanted.retain(|id| is_same(*id));
         self.returned.retain(|id| is_same(*id));
         // In another history it stays said: the file that has the copy was not looked at.
@@ -546,9 +629,10 @@ impl<F: Fn(Reply)> Worker<F> {
         if self.at_work.is_some() {
             return Err(not_done());
         }
+        let overwritten = self.forget_overwritten().map(|e| (still_there(&e), e));
         let unwanted = self.remove_unwanted().map(|e| (still_there(&e), e));
         let pasted = self.remove_pasted().map(|e| (not_wiped(&e), e));
-        for (problem, e) in unwanted.into_iter().chain(pasted) {
+        for (problem, e) in overwritten.into_iter().chain(unwanted).chain(pasted) {
             // The work would find the private copy, and a backup would keep it for good.
             if e.is_locked() {
                 // The window has already taken the clips away.
@@ -559,11 +643,13 @@ impl<F: Fn(Reply)> Worker<F> {
             (self.reply)(problem);
         }
         if let Some(store) = &self.store {
-            let new = self.fresh.iter().map(|one| one.id);
+            let moved = self.moved.iter().map(|(id, _)| *id);
+            let new = self.fresh.iter().map(|one| one.id).chain(moved);
             let marked = self
                 .unwanted
                 .iter()
                 .chain(&self.returned)
+                .chain(&self.overwritten)
                 .chain(&self.stuck)
                 .chain(self.pasted.iter().map(|wipe| &wipe.id));
             let marked = marked.copied();
@@ -636,7 +722,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 let number = copied.number;
                 let name = copied.source.program.clone();
                 match recording.judge(*copied) {
-                    Judged::Save(clip, remarks) => {
+                    Judged::Save(clip, remarks, treated) => {
                         let app = clip.source_app.clone();
                         let made = Made {
                             by,
@@ -644,7 +730,7 @@ impl<F: Fn(Reply)> Worker<F> {
                             number,
                             hash: clip.hash(),
                         };
-                        self.capture(clip, remarks, made);
+                        self.capture(clip, remarks, treated, made);
                         self.name(app, name);
                     }
                     Judged::LeftOut(why) => self.say(why),
@@ -656,6 +742,7 @@ impl<F: Fn(Reply)> Worker<F> {
                     Some(number) => made.number == number,
                     None => made.is_right_before(&source, at),
                 };
+                self.replaces.take_if(|one| is_it(&one.made));
                 self.unsaved.retain(|one| !is_it(&one.made));
                 for one in self.fresh.extract_if(.., |one| is_it(&one.made)) {
                     if one.was_deleted {
@@ -664,6 +751,10 @@ impl<F: Fn(Reply)> Worker<F> {
                         self.unwanted.push(one.id);
                     }
                 }
+                let moved = self.moved.extract_if(.., |(_, made)| is_it(made));
+                let stays = |id: &ClipId| !self.unwanted.contains(id);
+                let moved = moved.map(|(id, _)| id).filter(stays);
+                self.overwritten.extend(moved);
                 self.save();
                 Ok(())
             }
@@ -715,7 +806,7 @@ impl<F: Fn(Reply)> Worker<F> {
             Job::With(work) => {
                 // It may be about the last copy. That waits for another program as long as the work does: a
                 // clearing would throw it away, and no undo could bring it back.
-                self.save_by(|store, clip, _| store.add(clip));
+                self.save_by(Unsaved::add);
                 let store = self.store.as_mut().ok_or_else(not_done)?;
                 let call = work(store);
                 if store.take_cleared() {
@@ -872,24 +963,26 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    fn capture(&mut self, clip: Capture, remarks: Vec<String>, made: Made) {
-        // A program can take several steps for one copy, and it marks what the last one left.
+    fn capture(&mut self, clip: Capture, remarks: Vec<String>, treated: Treated, made: Made) {
         let saved = self.fresh.iter_mut().map(|one| &mut one.made);
         let waiting = self.unsaved.iter_mut().map(|one| &mut one.made);
         for earlier in saved.chain(waiting).filter(|one| one.hash == made.hash) {
-            let is_step = |source| earlier.is_right_before(source, made.at);
-            if made.by.iter().any(is_step) {
-                earlier.at = made.at;
-                earlier.number = made.number;
-            }
+            earlier.follow(&made);
+        }
+        if self.is_only_put_back(&made) {
+            return;
         }
         let keeps = self.at_work.as_ref().is_some_and(|w| w.keeps_copies);
         if self.store.is_none() && !keeps {
             return (self.reply)(Reply::NoHistory);
         }
-        let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
-        let unsaved: usize = self.unsaved.iter().map(|one| size(&one.clip)).sum();
-        if unsaved > 0 && unsaved + size(&clip) > MOST_UNSAVED {
+        let size = |clip: &Capture, treated: &Treated| {
+            let copied = clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
+            copied + treated.cleaned.as_ref().map_or(0, String::len)
+        };
+        let waiting = self.unsaved.iter();
+        let unsaved: usize = waiting.map(|one| size(&one.clip, &one.treated)).sum();
+        if unsaved > 0 && unsaved + size(&clip, &treated) > MOST_UNSAVED {
             if keeps {
                 self.not_kept += 1;
                 return;
@@ -900,6 +993,7 @@ impl<F: Fn(Reply)> Worker<F> {
         self.unsaved.push_back(Unsaved {
             clip,
             made,
+            treated,
             remarks,
             try_until: Instant::now() + self.pace.keep_trying,
         });
@@ -913,7 +1007,7 @@ impl<F: Fn(Reply)> Worker<F> {
         texts: Vec<String>,
         recording: &Recording,
     ) -> Result<(), String> {
-        self.save_by(|store, clip, _| store.add(clip));
+        self.save_by(Unsaved::add);
         let store = self.store.as_mut().ok_or_else(not_done)?;
         // A mark may have taken the source out since its text was read.
         if self.unwanted.contains(&from)
@@ -975,14 +1069,14 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    // Fails at once while another program writes.
     fn save(&mut self) {
-        self.save_by(Store::try_add);
+        self.save_by(Unsaved::try_add);
     }
 
     // Goes in order, so that the last copy ends up on top.
-    fn save_by(&mut self, add: fn(&mut Store, &Capture, &[u8; 32]) -> Result<Added, Error>) {
+    fn save_by(&mut self, add: fn(&Unsaved, &mut Store) -> Result<Added, Error>) {
         self.try_at = None;
+        self.forget_overwritten();
         self.remove_unwanted();
         self.remove_pasted();
         let Some(store) = &mut self.store else {
@@ -990,7 +1084,7 @@ impl<F: Fn(Reply)> Worker<F> {
         };
         let mut failed = false;
         while let Some(next) = self.unsaved.pop_front() {
-            let added = add(store, &next.clip, &next.made.hash);
+            let added = add(&next, store);
             if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
                 self.unsaved.push_front(next);
@@ -1001,19 +1095,39 @@ impl<F: Fn(Reply)> Worker<F> {
                 // This copy has not been pasted yet, and the clip still has its mark.
                 self.pasted.retain(|wipe| wipe.id != id);
             }
+            let is_recent =
+                |made: &Made| next.made.at.saturating_duration_since(made.at) <= MARK_WAIT;
             if let Ok(Added::New(id) | Added::Restored(id)) = added {
-                let now = next.made.at;
-                self.fresh
-                    .retain(|one| now.saturating_duration_since(one.made.at) <= MARK_WAIT);
+                self.fresh.retain(|one| is_recent(&one.made));
                 self.fresh.push(Fresh {
                     id,
                     was_deleted: matches!(added, Ok(Added::Restored(_))),
-                    made: next.made,
+                    made: next.made.clone(),
+                });
+            }
+            if let Ok(Added::Moved(id) | Added::Restored(id)) = added
+                && next.has_more()
+            {
+                // Steps that differ can have the same cleaned text.
+                let steps = self.fresh.iter_mut().filter(|one| one.id == id);
+                steps.for_each(|one| one.made.follow(&next.made));
+                self.moved.retain(|(_, made)| is_recent(made));
+                self.moved.push((id, next.made.clone()));
+            }
+            if let Ok(Added::New(id) | Added::Moved(id) | Added::Restored(id)) = added
+                && next.treated.everywhere
+                && let Some(cleaned) = &next.treated.cleaned
+            {
+                self.replaces = Some(Replaces {
+                    id,
+                    formats: next.clip.cleaned(cleaned).formats,
+                    made: next.made.clone(),
                 });
             }
             (self.reply)(match added {
                 Ok(Added::New(id) | Added::Moved(id) | Added::Restored(id)) => {
-                    if let Err(e) = collect(store, id, &mut self.collects) {
+                    let group = next.treated.group.as_deref();
+                    if let Err(e) = file(store, id, group, &mut self.collects) {
                         let why =
                             format!("The last copy was saved, but not put into its group: {e}");
                         (self.reply)(Reply::Problem(Cause::HistoryTrouble, why));
@@ -1074,6 +1188,31 @@ impl<F: Fn(Reply)> Worker<F> {
         None
     }
 
+    /// The same for what is left of private copies in clips that stay.
+    fn forget_overwritten(&mut self) -> Option<Error> {
+        let store = self
+            .store
+            .as_mut()
+            .filter(|_| !self.overwritten.is_empty())?;
+        let forgotten = store.try_forget_copy(&self.overwritten);
+        if forgotten.as_ref().is_err_and(Error::may_pass) {
+            self.try_at = Some(Instant::now() + TRY_AGAIN);
+            return forgotten.err();
+        }
+        let clips = mem::take(&mut self.overwritten);
+        (self.reply)(match forgotten {
+            Ok(()) => {
+                self.tidy.clips_removed(Instant::now());
+                Reply::Changed
+            }
+            Err(e) => {
+                self.stuck.extend(clips);
+                still_there(&e)
+            }
+        });
+        None
+    }
+
     /// The same for the clips that go after one paste.
     fn remove_pasted(&mut self) -> Option<Error> {
         let store = self.store.as_mut().filter(|_| !self.pasted.is_empty())?;
@@ -1093,6 +1232,45 @@ impl<F: Fn(Reply)> Worker<F> {
             Err(e) => (self.reply)(not_wiped(&e)),
         }
         None
+    }
+
+    /// Whether another clipboard manager has only copied what we had put on the clipboard. Saving that
+    /// would lose the copy as it was, and cleaning it again could go on forever.
+    fn is_only_put_back(&self, made: &Made) -> bool {
+        let (Some(store), Some(last)) = (&self.store, &self.replaced) else {
+            return false;
+        };
+        let is_answer = made.at.saturating_duration_since(last.at) <= SETTLED;
+        is_answer
+            && made.hash == last.hash
+            && matches!(store.recent(1, None).as_deref(), Ok([newest]) if newest.id == last.id)
+    }
+
+    /// Hands the cleaned text of the last copy over once it is time for it, and says whether it was.
+    fn replace_copy(&mut self) -> bool {
+        let is_due = |one: &mut Replaces| one.made.at.elapsed() >= REPLACE_AFTER;
+        let Some(next) = self.replaces.take_if(is_due) else {
+            return false;
+        };
+        let is_answer =
+            |last: &&Replaced| next.made.at.saturating_duration_since(last.at) <= SETTLED;
+        let last = self.replaced.as_ref().filter(is_answer);
+        let answers = last.map_or(0, |last| last.answers + 1);
+        // The person can have turned it off since.
+        if self.settings.clean_clipboard && answers <= MOST_ANSWERS {
+            let mut formats = next.formats;
+            self.replaced = Some(Replaced {
+                id: next.id,
+                hash: hash_of(&mut formats),
+                at: Instant::now(),
+                answers,
+            });
+            let number = next.made.number;
+            (self.reply)(Reply::Then(Box::new(move |view| {
+                view.clipboard.replace(number, formats);
+            })));
+        }
+        true
     }
 
     fn look_for_stuck(&mut self) {
@@ -1126,16 +1304,25 @@ impl<F: Fn(Reply)> Worker<F> {
                 let _ = store.note_private(&self.unwanted);
                 log::note("history", &format!("{left}: {e}"));
             }
-        } else if !self.unwanted.is_empty() || !self.pasted.is_empty() {
+            if !self.overwritten.is_empty()
+                && let Err(e) = store.forget_copy(&self.overwritten)
+            {
+                log::note("history", &format!("{left}: {e}"));
+            }
+        } else if !(self.unwanted.is_empty()
+            && self.overwritten.is_empty()
+            && self.pasted.is_empty())
+        {
             log::note("history", &format!("{left}: {NOT_OPEN}"));
         }
         for next in &self.unsaved {
             let saved = match &mut self.store {
-                Some(store) => store
-                    .add(&next.clip)
+                Some(store) => next
+                    .add(store)
                     .and_then(|added| match added {
                         Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
-                            collect(store, id, &mut self.collects)
+                            let group = next.treated.group.as_deref();
+                            file(store, id, group, &mut self.collects)
                         }
                         Added::TooLarge => Ok(()),
                     })
@@ -1284,6 +1471,24 @@ impl<F: Fn(Reply)> Worker<F> {
             }
         }
     }
+}
+
+/// Into the group that a rule names, which is made if it is missing. A clip that is in a group already
+/// stays there, since a person can have chosen it. Without a rule it goes the way of all new clips.
+fn file(
+    store: &mut Store,
+    id: ClipId,
+    rule: Option<&[String]>,
+    collects: &mut Option<GroupId>,
+) -> Result<(), Error> {
+    let Some(path) = rule else {
+        return collect(store, id, collects);
+    };
+    if store.row(id)?.is_some_and(|row| row.group.is_some()) {
+        return Ok(());
+    }
+    let group = store.group_at(path)?;
+    store.set_group(&[id], group)
 }
 
 // Into the group for new clips, also a clip that was there and came to the top again. A group

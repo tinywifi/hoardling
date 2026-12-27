@@ -2376,6 +2376,11 @@ impl View {
                 let said = self.lang().say("privacy.not-cleared", &[("why", &why)]);
                 self.tell(Cause::NotDone, &said);
             }
+            Done::NotReplaced(e) => {
+                let why = e.to_string();
+                let said = self.lang().say("copy.not-replaced", &[("why", &why)]);
+                self.tell(Cause::NotDone, &said);
+            }
             Done::Copied {
                 change,
                 not_working,
