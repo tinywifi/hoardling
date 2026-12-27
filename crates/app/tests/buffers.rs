@@ -1030,3 +1030,35 @@ fn the_file_of_a_picture_follows_its_clip_and_not_the_buffers() {
     let path = app.pastes_path(1, Key::Shift);
     assert_eq!(fs::read(path).unwrap(), b"a picture");
 }
+
+/// The history is busy, as during an import, until it is too late for the second answer.
+#[test]
+fn a_late_answer_during_a_paste_as_a_path_goes_into_its_buffer() {
+    for private in [false, true] {
+        let app = begin("before", with(|_| {}));
+        app.copies_picture();
+        app.is_in("notepad.exe");
+        if private {
+            app.fake
+                .select_private(capture("secret"), of("notepad.exe"));
+        }
+        app.sends("buffer-copy:1");
+        app.opens(2);
+        let held = app.hold_history();
+        app.enters_with(Key::Shift);
+        app.answers_late("notepad.exe", "chosen");
+        thread::sleep(Duration::from_millis(1200));
+        drop(held);
+        app.wait();
+        assert_eq!(app.buffer(1), "chosen", "{private} {:?}", app.texts());
+        app.until("the path", |app| app.fake.sent().len() == 2);
+        let [path] = &app.files()[..] else {
+            panic!("{private}: no file");
+        };
+        let path = path.to_str().unwrap();
+        assert_eq!(text(&app.fake.sent()[1].clipboard), path, "{private}");
+        app.hears();
+        assert_eq!(app.clipboard(), path, "{private}");
+        assert_eq!(app.texts().len(), 2, "{private}");
+    }
+}

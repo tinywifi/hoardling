@@ -1,6 +1,6 @@
 //! What the thread of the clipboard does for a command that pastes, copies or types clips.
 
-use super::{Aim, Chosen, Done, LATEST, LOOK, Turn, lock};
+use super::{Aim, Chosen, Done, LATEST, LOOK, Turn, lock, wait_for};
 use crate::buffers::{Front, blocked};
 use crate::help;
 use crate::instance::Answer;
@@ -681,12 +681,12 @@ impl<F: Fn(Done)> Desk<'_, F> {
         Ok(clip)
     }
 
+    /// The late answer of an app to a buffer copy can come meanwhile, and is known only for a short time.
     fn ask<T>(&self, job: impl FnOnce(mpsc::Sender<T>) -> Job) -> Result<T, Done> {
         let (to, answer) = mpsc::channel();
         let _ = self.turn.jobs.send(job(to));
-        let now = Instant::now();
-        let until = self.until.get().unwrap_or(now + LATEST);
-        let answer = answer.recv_timeout(until.saturating_duration_since(now));
+        let until = self.until.get().unwrap_or(Instant::now() + LATEST);
+        let answer = wait_for(&answer, until, || self.turn.read_what_nobody_has(false));
         answer.map_err(|_| self.given_up("late"))
     }
 
