@@ -246,7 +246,7 @@ fn a_question_takes_every_key() {
         assert_eq!(window.get_query(), "", "{look:?}");
         assert_eq!(window.get_selected(), 0, "{look:?}");
         assert!(!clips.get_previewing() && clips.get_question());
-        assert_eq!(answers.take(), [], "{look:?}");
+        assert!(answers.take().is_empty(), "{look:?}");
 
         // Cancel has the focus first.
         app.press(Key::Return);
@@ -263,7 +263,7 @@ fn a_question_takes_every_key() {
         // Holding Enter from before does not answer.
         let text = SharedString::from(Key::Return);
         app.send(WindowEvent::KeyPressRepeated { text });
-        assert_eq!(answers.take(), [], "{look:?}");
+        assert!(answers.take().is_empty(), "{look:?}");
 
         clips.set_question(false);
         window.set_notice("".into());
