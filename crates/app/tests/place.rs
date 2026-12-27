@@ -519,6 +519,27 @@ fn the_hotkey_steps_through_the_clips_and_shift_goes_back() {
     }
 }
 
+/// Windows can leave the keyboard to the app in front.
+#[test]
+fn the_hotkey_tries_again_if_the_window_did_not_get_the_keyboard() {
+    let app = stepping(Look::Menu, "Alt+V");
+    app.view.close();
+    app.fake.refuse("come_forward");
+    app.view.on_event(HOTKEY);
+    app.until("the clips", |app| app.lines().len() == 2);
+    app.fake.refuse_nothing();
+    let tries = |app: &App| {
+        let calls = app.fake.calls();
+        calls.iter().filter(|call| **call == "come_forward").count()
+    };
+    let before = tries(&app);
+    app.view.on_event(HOTKEY);
+    assert_eq!(tries(&app), before + 1);
+    assert_eq!(app.selected_line(), "two", "it did not step");
+    app.view.on_event(HOTKEY);
+    assert_eq!(app.selected_line(), "one");
+}
+
 #[test]
 fn shift_goes_back_only_with_the_hotkey_and_the_choice() {
     let app = stepping(Look::Menu, "Alt+V");

@@ -1311,9 +1311,13 @@ impl View {
         }
         let _ = window.show();
         let on_top = self.loaded.borrow().settings.on_top;
-        note_window(opening::with_handle(window, |handle| {
-            self.platform.come_forward(handle, on_top)
-        }));
+        let came =
+            opening::with_handle(window, |handle| self.platform.come_forward(handle, on_top));
+        if let Some(Err(_)) = came {
+            // So the hotkey tries again. Once the window has the keyboard after all, it says so.
+            self.behind.set(true);
+        }
+        note_window(came);
         if comes {
             self.desk.settle(window);
         }
