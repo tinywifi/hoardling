@@ -99,11 +99,9 @@ pub struct SyncRun {
     /// The clips of copies that a mark can still come for, each with the number of its wait.
     young: RefCell<HashMap<ClipId, u64>>,
     numbers: Cell<u64>,
-    /// What was sent and can be there, the last one at the end. It stays when sync is turned off or the
-    /// history is closed, because a mark can still come.
+    /// What is on its way or can be there, the last one at the end. It stays when sync is turned off or
+    /// the history is closed, because a mark can still come.
     there: RefCell<VecDeque<Sent>>,
-    /// The numbers of those on their way that are to be taken back once it is known if they arrived.
-    unwanted: RefCell<Vec<i64>>,
     /// The number of the last clip that went out.
     last_sent: Cell<i64>,
     /// The computers that still have a private copy, because it could not be taken back.
@@ -138,7 +136,10 @@ struct Going {
 struct Sent {
     clip: ClipId,
     to: PeerId,
-    at: Instant,
+    /// None while it is on its way.
+    ended: Option<Instant>,
+    /// It has to be taken back once it is known that some of it went out.
+    unwanted: bool,
     /// For the other computer, which can take the clip out again by it.
     number: i64,
 }
@@ -191,7 +192,6 @@ impl SyncRun {
             young: RefCell::default(),
             numbers: Cell::default(),
             there: RefCell::default(),
-            unwanted: RefCell::default(),
             last_sent: Cell::default(),
             still_there: RefCell::default(),
         }
@@ -1216,48 +1216,42 @@ fn set_out(view: &Rc<View>, to: PeerId, number: u64, found: Found) {
     }) else {
         return;
     };
+    let mut there = run.there.borrow_mut();
+    there.push_back(Sent {
+        clip,
+        to,
+        ended: None,
+        unwanted: false,
+        number: sent_as,
+    });
+    if there.len() > MOST_KNOWN {
+        there.pop_front();
+    }
+    drop(there);
     let kind = outgoing.clip.kind();
     let post = view.post.clone();
-    sync_net::send(&peers, &to, outgoing, cancel, move |result| {
+    sync_net::send(&peers, &to, outgoing, cancel, move |(result, began)| {
         post(Box::new(move |view| {
-            let at = Instant::now();
-            let sent = Sent {
-                clip,
-                to,
-                at,
-                number: sent_as,
-            };
-            look_after(view, sent, &result);
+            look_after(view, sent_as, began);
             ended(view, to, number, kind, result);
         }));
     });
 }
 
-/// Remembers where a clip can be by now. It may have arrived even if the answer was lost.
-fn look_after(view: &Rc<View>, sent: Sent, result: &Result<(), SendError>) {
-    let run = &view.sync;
-    let is_unwanted = {
-        let mut unwanted = run.unwanted.borrow_mut();
-        let at = unwanted.iter().position(|one| *one == sent.number);
-        at.map(|at| unwanted.swap_remove(at)).is_some()
+/// If some of a clip went out, it may have arrived, even if the answer was lost.
+fn look_after(view: &Rc<View>, number: i64, began: bool) {
+    let mut there = view.sync.there.borrow_mut();
+    let Some(at) = there.iter().position(|sent| sent.number == number) else {
+        return;
     };
-    let stayed_here = matches!(
-        result,
-        Err(SendError::NotAllowed(_)
-            | SendError::NotFound
-            | SendError::NoAnswer
-            | SendError::WrongKey)
-    );
-    if stayed_here {
+    if began && !there[at].unwanted {
+        there[at].ended = Some(Instant::now());
         return;
     }
-    if is_unwanted {
-        return take_back(view, sent);
-    }
-    let mut there = run.there.borrow_mut();
-    there.push_back(sent);
-    if there.len() > MOST_KNOWN {
-        there.pop_front();
+    let sent = there.remove(at);
+    drop(there);
+    if let Some(sent) = sent.filter(|_| began) {
+        take_back(view, sent);
     }
 }
 
@@ -1382,19 +1376,20 @@ pub(crate) fn taken_back(clips: Vec<(ClipId, Instant)>) -> Call {
             let Some(going) = going.filter(|going| is_one(going.parcel.clip)) else {
                 continue;
             };
-            if let Some(sent_as) = going.out {
-                going.cancel.store(true, Ordering::Relaxed);
-                run.unwanted.borrow_mut().push(sent_as);
-            }
+            going.cancel.store(true, Ordering::Relaxed);
         }
         keep_here(view, is_one);
-        let there = run.there.take();
-        let is_marked = |sent: &Sent| {
+        let mut back = Vec::new();
+        run.there.borrow_mut().retain_mut(|sent| {
+            let Some(ended) = sent.ended else {
+                sent.unwanted |= is_one(sent.clip);
+                return true;
+            };
             let mut clips = clips.iter();
-            clips.any(|(clip, since)| *clip == sent.clip && sent.at >= *since)
-        };
-        let (back, rest) = there.into_iter().partition::<VecDeque<_>, _>(is_marked);
-        run.there.replace(rest);
+            let is_marked = clips.any(|(clip, since)| *clip == sent.clip && ended >= *since);
+            back.extend(is_marked.then_some(*sent));
+            !is_marked
+        });
         for sent in back {
             take_back(view, sent);
         }
@@ -1871,9 +1866,15 @@ mod tests {
                 by_hand: true,
             };
             let (tell, told) = mpsc::channel();
-            sync_net::send(&self.peers, &self.us, clip, Arc::default(), move |result| {
-                let _ = tell.send(result);
-            });
+            sync_net::send(
+                &self.peers,
+                &self.us,
+                clip,
+                Arc::default(),
+                move |(result, _)| {
+                    let _ = tell.send(result);
+                },
+            );
             told.recv_timeout(PATIENCE).unwrap()
         }
 
@@ -2922,18 +2923,70 @@ mod tests {
         // one more step of the first copy.
         for text in ["two", "one"] {
             let app = on_with(&["one"]);
-            let silent = Silent::new();
-            add(&app, "Laptop", [7; 32], silent.port(), true);
+            let other = Other::of(&app, "Laptop", true);
+            let between = Between::new(&app, &other);
             copy_from(&app, text, "helper.exe");
-            let stream = silent.connection(&app);
+            let stream = between.socket.connection(&app);
             mark_the_last(&app);
-            // It can have arrived all the same, so the other computer is told too.
-            let second = silent.connection(&app);
-            assert!(is_closed(stream));
-            drop(second);
-            until(&app, "the notice", || !footer(&app).is_empty());
-            assert!(footer(&app).contains("could not be taken back"));
+            app.until("the mark", |app| {
+                let there = app.view.sync.there.borrow();
+                there.iter().all(|sent| sent.unwanted)
+            });
+            between.pass(stream, |_, _| {});
+            long_after(&app);
+            assert_eq!(other.texts(), nothing());
             assert_eq!(app.lines(), ["one"]);
+            // Nothing of the clip has gone out, so there is nothing to take back.
+            assert!(between.socket.0.accept().is_err());
+            assert_eq!(footer(&app), "");
+        }
+    }
+
+    #[test]
+    fn a_private_clip_that_the_other_computer_did_not_let_in_is_not_told() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        other.peers.set_switches(&other.us, Switches::default());
+        copy(&app, "secret");
+        until(&app, "the end", || {
+            !app.view.sync.notice().text.is_empty() && app.view.sync.lines.borrow().is_empty()
+        });
+        mark_the_last(&app);
+        app.until("the clip to go", |app| app.lines() == ["one"]);
+        long_after(&app);
+        assert_eq!(footer(&app), "");
+    }
+
+    /// The clip is there, but the mark comes before the answer that says so.
+    #[test]
+    fn a_private_clip_whose_answer_is_late_is_taken_back_or_told() {
+        for sync_stays_on in [true, false] {
+            let app = on_with(&["one"]);
+            let other = Other::of(&app, "Laptop", true);
+            let between = Between::new(&app, &other);
+            copy(&app, "secret");
+            let (answers, wait) = mpsc::channel::<()>();
+            between.pass(between.socket.connection(&app), move |number, _| {
+                if number == 2 {
+                    let _ = wait.recv();
+                }
+            });
+            until(&app, "the copy there", || other.texts() == ["secret"]);
+            if !sync_stays_on {
+                turn(&app.view, false);
+            }
+            mark_the_last(&app);
+            app.until("the clip to go", |app| app.lines() == ["one"]);
+            if sync_stays_on {
+                between.pass(between.socket.connection(&app), |_, _| {});
+                let number = other.numbers.borrow()[0];
+                until(&app, "the news there", || other.back() == [number]);
+                assert_eq!(footer(&app), "");
+            } else {
+                until(&app, "the notice", || !footer(&app).is_empty());
+                assert!(footer(&app).contains("Laptop"), "{}", footer(&app));
+            }
+            drop(answers);
         }
     }
 

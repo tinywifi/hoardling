@@ -207,20 +207,23 @@ fn not_elevated() -> Result<(), WhyNot> {
 }
 
 /// Sends one clip on a thread of its own, where `done` is called too. Only if the system has no
-/// thread to give, it is called right here. `Ok` means that the other machine kept the clip.
+/// thread to give, it is called right here. `Ok` means that the other machine kept the clip. `done`
+/// also hears whether any of the clip itself went out: if not, nothing of it can be there.
 pub fn send(
     peers: &Peers,
     to: &PeerId,
     c: Outgoing,
     cancel: Arc<AtomicBool>,
-    done: impl FnOnce(Result<(), SendError>) + Send + 'static,
+    done: impl FnOnce((Result<(), SendError>, bool)) + Send + 'static,
 ) {
     let (peers, to, may) = (peers.clone(), *to, not_elevated());
     let work = move || {
-        may.map_err(SendError::NotAllowed)?;
-        deliver(&peers, &to, c, &cancel)
+        let began = Cell::new(false);
+        let may = may.map_err(SendError::NotAllowed);
+        let sent = may.and_then(|()| deliver(&peers, &to, c, &cancel, &began));
+        (sent, began.get())
     };
-    in_background(work, Err(SendError::CutOff), done);
+    in_background(work, (Err(SendError::CutOff), false), done);
 }
 
 /// Has a machine delete the clip that went there under this number. No switch of ours stops that.
@@ -263,6 +266,7 @@ fn deliver(
     to: &PeerId,
     mut c: Outgoing,
     cancel: &AtomicBool,
+    began: &Cell<bool>,
 ) -> Result<(), SendError> {
     let find = || {
         let machine = peers.find(to);
@@ -292,8 +296,8 @@ fn deliver(
         Ok(())
     };
     let stop = || cancelled() || why_not().is_err();
-    let may_be_there = Cell::new(false);
     let sent = connect(machine.address, &stop).and_then(|mut wire| {
+        wire.began = Some(began);
         let machine = find()?;
         let formats = still_allowed(&machine.switches, kind, clip, formats);
         let mut formats = formats.map_err(SendError::NotAllowed)?;
@@ -303,12 +307,10 @@ fn deliver(
             formats.push(numbered(NUMBER, clip.number));
         }
         let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
-        may_be_there.set(wire.proved);
         sent.map_err(|e| wire.why(&e))
     });
     match sent {
-        // Only this says for sure that nothing of the clip has left.
-        Err(SendError::Cancelled) if !cancelled() && !may_be_there.get() => {
+        Err(SendError::Cancelled) if !cancelled() && !began.get() => {
             Err(why_not().err().unwrap_or(SendError::Cancelled))
         }
         sent => sent,
@@ -1093,6 +1095,10 @@ struct Wire<'a> {
     heard: bool,
     /// The other side has shown whose it is: only after that we write once more.
     proved: bool,
+    /// The other side has let the clip in, so what we write from now on is the clip itself.
+    let_in: bool,
+    /// Learns that some of the clip has been written.
+    began: Option<&'a Cell<bool>>,
 }
 
 impl<'a> Wire<'a> {
@@ -1113,6 +1119,8 @@ impl<'a> Wire<'a> {
             wrote: false,
             heard: false,
             proved: false,
+            let_in: false,
+            began: None,
         })
     }
 
@@ -1170,6 +1178,7 @@ impl Read for Wire<'_> {
         let most = if self.heard { self.answer } else { SILENCE };
         let count = self.wait(most, |s| s.read(buf))?;
         self.heard |= count > 0;
+        self.let_in |= self.proved && count > 0;
         Ok(count)
     }
 }
@@ -1179,6 +1188,9 @@ impl Write for Wire<'_> {
         let count = self.wait(SILENCE, |s| s.write(buf))?;
         self.wrote = true;
         self.proved |= self.heard;
+        if let Some(began) = self.began.filter(|_| self.let_in) {
+            began.set(true);
+        }
         Ok(count)
     }
 
@@ -1493,7 +1505,7 @@ mod tests {
             cancel: Arc<AtomicBool>,
         ) -> mpsc::Receiver<Result<(), SendError>> {
             let (tell, told) = mpsc::channel();
-            send(&self.peers, to, clip, cancel, move |r| {
+            send(&self.peers, to, clip, cancel, move |(r, _)| {
                 tell.send(r).unwrap();
             });
             told
