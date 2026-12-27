@@ -1004,17 +1004,21 @@ fn a_history_that_cannot_be_set_aside_stays_in_use() {
         &old.path,
         "INSERT INTO meta (key, value) VALUES ('damaged', 1)",
     );
-    // Another Hoardling is at work on it.
-    let lock = old.dir.path().join("hoardling.db.lock");
-    let lock = hoardling_core::lock::hold_lock(fs::File::create(lock).unwrap()).unwrap();
+    let (path, log) = (old.path.clone(), old.path.with_extension("db-wal"));
     let app = old.start();
     app.see();
     app.until("the news", |app| app.points() == ["damaged-in-use"]);
+    // Another Hoardling is at work on it.
+    let lock = fs::File::create(path.with_extension("db.lock")).unwrap();
+    let lock = hoardling_core::lock::hold_lock(lock).unwrap();
     app.click("Begin a new history");
+    // The history cannot be opened again either for as long as that goes on.
+    app.until("the closed history", |_| !log.exists());
+    std::thread::sleep(Duration::from_secs(2));
+    drop(lock);
     app.until("the answer", |app| {
         app.notice().starts_with("No new history was begun: ")
     });
-    drop(lock);
     app.copy("two");
     app.press(Key::Escape);
     app.arrived(Screen::Clips);
