@@ -1,5 +1,5 @@
 use crate::before_update;
-use crate::expire::Picked;
+use crate::expire::{Picked, UNPROTECTED};
 use crate::limit::retry;
 use crate::lock::{LockError, delete_readable_copies};
 use crate::search::{HEAD_BYTES, StopAt, one_i, read_head, searched_texts};
@@ -67,7 +67,7 @@ pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
 const LOG_PAGES: u32 = 4096;
 const LOG_PAGES_IN_STEPS: u32 = 256;
 const LOCK_POLL: Duration = Duration::from_millis(2);
-const LOCK_POLLS: i32 = 1000;
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 // Index pages one step of `compact` writes. A step can go over, because FTS5
 // only stops between two trigrams.
 const MERGE_PAGES: i32 = 8;
@@ -662,7 +662,8 @@ impl Store {
     }
 
     /// Stores a text that a tool made. A clip with this text keeps all it has and
-    /// only moves to the top, or comes back if it was deleted.
+    /// only moves to the top, or comes back if it was deleted. If another computer
+    /// sent it, it counts as made here from now on.
     pub fn add_made(&mut self, c: &Capture) -> Result<Added, Error> {
         let hash = c.hash();
         let known = self
@@ -904,6 +905,15 @@ impl Store {
         Ok(format_set(&self.conn, id, false)?)
     }
 
+    /// The lists of files in all other clips, also in those that an undo can bring back.
+    pub fn other_file_lists(&self, id: ClipId) -> Result<Vec<Vec<u8>>, Error> {
+        let mut lists = self
+            .conn
+            .prepare("SELECT data FROM formats WHERE name = 'text/uri-list' AND clip_id != ?1")?;
+        let lists = lists.query_map([id.0], |r| r.get(0))?;
+        Ok(lists.collect::<Result<_, _>>()?)
+    }
+
     /// The formats as copied, if the text was cleaned. Empty if not.
     pub fn original(&self, id: ClipId) -> Result<Vec<Format>, Error> {
         Ok(format_set(&self.conn, id, true)?)
@@ -952,6 +962,29 @@ impl Store {
             self.ignore(self.release_pages(FREE_PAGES_PER_DELETE));
         }
         Ok(removed)
+    }
+
+    /// Takes a clip out for good that `add_received` has stored as a new one from `from`, but only
+    /// if it is still as it came: with the content of this hash and without a title, and nothing
+    /// protects it from the limits. One that is deleted and waits for an undo goes too. Returns
+    /// whether the clip is gone by now.
+    pub fn take_back(&mut self, id: ClipId, hash: &[u8; 32], from: &str) -> Result<bool, Error> {
+        let is_gone = self.write(|tx| {
+            let as_it_came: Option<bool> = tx
+                .prepare_cached(&format!(
+                    "SELECT hash = ?2 AND received_from IS ?3
+                         AND (deleted_at IS NOT NULL OR ({UNPROTECTED} AND title IS NULL))
+                     FROM clips WHERE id = ?1"
+                ))?
+                .query_row(params![id.0, hash, from], |r| r.get(0))
+                .optional()?;
+            if as_it_came == Some(true) {
+                delete_in(tx, &[id])?;
+            }
+            Ok(as_it_came != Some(false))
+        })?;
+        self.ignore(self.release_pages(FREE_PAGES_PER_DELETE));
+        Ok(is_gone)
     }
 
     /// Like `delete_now`, but fails at once while another program writes, as `try_add` does.
@@ -1535,10 +1568,17 @@ impl Store {
 }
 
 // SQLite's own busy timeout sleeps up to 100 ms between tries, which can miss
-// the pauses between the steps of `compact` many times in a row.
+// the pauses between the steps of `compact` many times in a row. The end goes by
+// the clock, because on a busy Mac each of these sleeps can take ten times as long.
 fn wait_for_lock(tries: i32) -> bool {
+    thread_local! {
+        static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    if tries == 0 {
+        SINCE.set(Some(Instant::now()));
+    }
     std::thread::sleep(LOCK_POLL);
-    tries < LOCK_POLLS
+    SINCE.get().is_some_and(|since| since.elapsed() < LOCK_WAIT)
 }
 
 pub(crate) fn schema_version(conn: &Connection, migrations: &[&str]) -> Result<usize, Error> {
@@ -1663,9 +1703,11 @@ pub(crate) fn add_in(
     let id = match existing {
         Some((id, ..)) if from.is_some() => {
             conn.prepare_cached(&format!(
-                "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK} WHERE id = ?1"
+                "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK},
+                    received_from = CASE WHEN ?4 THEN NULL ELSE received_from END
+                 WHERE id = ?1"
             ))?
-            .execute(params![id, seq, c.at])?;
+            .execute(params![id, seq, c.at, from == Some("")])?;
             index_clip(conn, id)?;
             return Ok(added(ClipId(id)));
         }
@@ -2491,6 +2533,14 @@ mod tests {
             matches!(err, Error::NewerSchema { found, supported: 1 } if found > 1),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_wait_for_a_lock_ends_by_the_clock_and_not_by_the_number_of_tries() {
+        assert!(wait_for_lock(0));
+        thread::sleep(LOCK_WAIT);
+        assert!(!wait_for_lock(1));
+        assert!(wait_for_lock(0), "the next wait begins anew");
     }
 
     #[test]

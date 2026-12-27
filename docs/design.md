@@ -11,7 +11,7 @@ less memory at idle than SparkClip, and have an interface of its own.
 - Window visible within 50 ms of the hotkey. Search results within 30 ms.
 - No measurable CPU use at idle. Capture is event driven on Windows. macOS has no
   clipboard event, so there it polls a change counter.
-- No network traffic of its own unless update checks are turned on. A backup goes to the folder
+- No network traffic of its own unless sync or update checks are turned on. A backup goes to the folder
   that was chosen for it, also if that is on a network drive.
 - No low-level keyboard or mouse hooks. Hotkeys are registered with the system.
 
@@ -43,18 +43,20 @@ A Cargo workspace. The main crates:
 
 - `hoardling-core`: clips, storage, search, groups, transforms, rules and
   the import from Ditto. No platform or UI code, so all of it is testable anywhere.
+- `hoardling-sync`: the protocol for pairing and for sending clips. It works over any
+  stream and opens no sockets.
 - `hoardling-sys`: clipboard, hotkeys, simulated paste, foreground app, tray, OCR
   and autostart, behind a `Platform` trait. One module each for Windows and macOS.
 - `hoardling-ui`: the window, written in Slint. Compiling it takes long and about
   2 GB of memory. As a crate of its own it is compiled once, and not again after
   every change to the program.
-- `hoardling`: settings, commands, and the
+- `hoardling`: settings, commands, the sockets for sync, and the
   wiring between the others.
 
 The UI thread owns the window. One worker thread owns the database connection and
 handles capture, search and expiry through a channel. A second thread has a
 connection of its own and only copies SQLite's log, because that waits for the
-drive. OCR threads exist only while there is work for them.
+drive. OCR threads and those that send clips exist only while there is work for them.
 
 Slint uses its software renderer, so no GPU driver is loaded. Hiding the window
 drops thumbnails, list rows and the preview. What stays resident is the listener,
@@ -62,7 +64,7 @@ the hotkeys, the tray icon and a small SQLite page cache.
 
 ### Optional features
 
-These start switched off, and each has a switch of its own: OCR, outside programs,
+These start switched off, and each has a switch of its own: sync, OCR, outside programs,
 update checks, window titles and page addresses, scheduled backups, the notice on
 copy, the sound on copy, Win+V and elevated mode.
 
@@ -72,7 +74,8 @@ SQLite must not be older than 3.55.0, because older ones leave pieces of deleted
 clips in the file.
 
 Features that are on follow nearly the same rule: they load on first use and are
-released after two idle minutes. Small tools such as text changes and QR codes have
+released after two idle minutes. The exception is receiving over sync, which has to
+keep listening. Small tools such as text changes and QR codes have
 no switch, because unused code costs no memory worth saving.
 
 Starting Hoardling a second time shows the window that is already running, so the

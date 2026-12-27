@@ -664,9 +664,9 @@ mod tests {
         assert_eq!(ids(&plan), harmless);
         // A build without a key for updates does not know their switch.
         let no_updates = usize::from(crate::update::build_key().is_none());
-        let left_out = 25 - usize::from(!hotkey_warns) - no_updates;
+        let left_out = 26 - usize::from(!hotkey_warns) - no_updates;
         assert_eq!(plan.left_out.len(), left_out);
-        assert_eq!(plan.unknown.len(), 2 + no_updates);
+        assert_eq!(plan.unknown.len(), 1 + no_updates);
         assert!(apply(&plan, &mut now).is_empty());
         if hotkey_warns {
             assert!(now == Settings::default());

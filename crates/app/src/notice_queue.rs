@@ -84,6 +84,11 @@ pub enum Cause {
     ThemeFile,
     Deleted,
     Update,
+    /// A clip from another computer that was not kept, or why sync does not work.
+    Sync,
+    /// A private copy is still on another computer, or here although the other one took it back. Ends
+    /// when the person closes it.
+    NotTakenBack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

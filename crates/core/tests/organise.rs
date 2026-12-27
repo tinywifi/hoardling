@@ -1138,6 +1138,64 @@ fn a_received_clip_tells_who_sent_it_until_it_is_copied_here() {
 }
 
 #[test]
+fn a_received_clip_can_be_taken_back_only_as_it_came() {
+    type Change = fn(&mut Store, ClipId);
+    let changes: [(&str, bool, Change); 13] = [
+        ("nothing", true, |_, _| {}),
+        ("used", true, |s, id| s.touch(id, NOW + 1).unwrap()),
+        ("deleted", true, |s, id| {
+            s.delete(&[id]).unwrap();
+        }),
+        ("gone", true, |s, id| {
+            s.delete_now(&[id]).unwrap();
+        }),
+        ("rewritten", false, |s, id| {
+            s.set_text(id, "my own words").unwrap();
+        }),
+        ("copied here", false, |s, _| {
+            s.add(&text("theirs")).unwrap();
+        }),
+        ("kept", false, |s, id| {
+            s.set_keep(&[id], true).unwrap();
+        }),
+        ("pinned", false, |s, id| {
+            s.set_pin(&[id], Some(Pin::Top)).unwrap();
+        }),
+        ("named", false, |s, id| {
+            s.set_title(id, Some("Door code")).unwrap();
+        }),
+        ("named and deleted", true, |s, id| {
+            s.set_title(id, Some("Door code")).unwrap();
+            s.delete(&[id]).unwrap();
+        }),
+        ("an own one became the same", false, |s, _| {
+            let own = add(s, "mine");
+            s.set_text(own, "theirs").unwrap();
+        }),
+        ("made here too", false, |s, _| {
+            s.add_made(&text("theirs")).unwrap();
+        }),
+        ("rewritten and deleted", false, |s, id| {
+            s.set_text(id, "my own words").unwrap();
+            s.delete(&[id]).unwrap();
+        }),
+    ];
+    let hash = received("theirs").hash();
+    for (what, goes, change) in changes {
+        let mut store = Store::in_memory().unwrap();
+        let Added::New(id) = store.add_received(&received("theirs"), "desk").unwrap() else {
+            panic!("not new")
+        };
+        add(&mut store, "other");
+        change(&mut store, id);
+        assert!(!store.take_back(id, &hash, "laptop").unwrap() || what == "gone");
+        assert_eq!(store.take_back(id, &hash, "desk").unwrap(), goes, "{what}");
+        assert_eq!(store.holds(id).unwrap(), !goes, "{what}");
+        assert_eq!(find(&store, "other"), ["other"]);
+    }
+}
+
+#[test]
 fn a_clip_that_arrives_again_only_moves_to_the_top() {
     let mut store = Store::in_memory().unwrap();
     let Added::New(id) = store.add_cleaned(&rich_link(), "see x").unwrap() else {

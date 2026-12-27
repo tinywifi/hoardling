@@ -84,8 +84,9 @@ export component Page inherits Rectangle {
     view := Flickable {
         mouse-drag-pan-enabled: false;
         // Slint scrolls to what gets the focus, smoothly, so this has to take it back for a moment.
+        // A row that says where it is before the page is laid out would pull the page below its top.
         changed content-y => {
-            if settling.running {
+            if settling.running || self.content-y > 0 {
                 self.content-y = 0;
             }
         }
@@ -168,6 +169,8 @@ component Computers inherits Described {
     callback shown(y: length, height: length);
 
     property <int> current;
+    // In a narrow window the note goes below the name, which says which computer it is.
+    property <bool> stacked: root.width < 480px * Theme.scale;
     // Enter does nothing for a moment after the marked computer went away.
     property <bool> paused;
     property <int> count: root.rows.length;
@@ -316,7 +319,7 @@ component Computers inherits Described {
                             color: line.ink;
                         }
 
-                        QuietLabel {
+                        if !root.stacked: QuietLabel {
                             accessible-role: none;
                             text: row.note;
                             color: line.faint;
@@ -327,6 +330,13 @@ component Computers inherits Described {
                             text: "\u{203a}";
                             color: line.faint;
                         }
+                    }
+
+                    if root.stacked && !row.note.is-empty: QuietLabel {
+                        accessible-role: none;
+                        text: row.note;
+                        color: line.faint;
+                        wrap: word-wrap;
                     }
 
                     if !row.below.is-empty: QuietLabel {
@@ -755,7 +765,7 @@ component Offering inherits Page {
     }
 
     // In a low window the addresses go beside the two numbers, so that the code stays in view.
-    property <bool> short: root.height < 320px;
+    property <bool> short: root.height < 320px && root.width >= 480px * Theme.scale;
 
     if !root.short: Loud {
         name: Syncing.code-help.label;

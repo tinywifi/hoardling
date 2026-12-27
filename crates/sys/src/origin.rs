@@ -49,6 +49,7 @@ pub(crate) fn settle(owner: Option<(App, Seen)>, front: Front, title_wanted: boo
         guessed,
         remote: false,
         private: false,
+        stays_here: false,
     }
 }
 
@@ -189,6 +190,7 @@ mod tests {
             guessed: false,
             remote: false,
             private: false,
+            stays_here: false,
         }
     }
 
