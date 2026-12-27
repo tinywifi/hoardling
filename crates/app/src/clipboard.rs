@@ -367,6 +367,7 @@ impl<F: Fn(Done)> Turn<F> {
                 }
                 Request::Paste(order, aim) => {
                     let done = self.carry_out(&order, &aim);
+                    order.tell_command_line(&done);
                     (self.done)(done);
                 }
                 Request::Forget => {
@@ -707,6 +708,7 @@ mod tests {
             settings: Settings::default(),
             lang: Arc::new(Lang::new("en", &[])),
             own_keys: true,
+            report: None,
         }
     }
 

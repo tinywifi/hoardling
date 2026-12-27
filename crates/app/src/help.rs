@@ -135,15 +135,6 @@ const LATER: &[&str] = &[
     "run-script",
     "outside-programs",
     "programs",
-    "command-line",
-    "cli-pause",
-    "cli-resume",
-    "cli-list",
-    "cli-print",
-    "cli-search",
-    "cli-copy",
-    "cli-paste",
-    "cli-add",
     "cli-export",
     "cli-import",
     "cli-backup",
@@ -360,7 +351,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::System, "ocr", "Read text in images", "Adds a command that finds words in a picture, using the reader built into Windows or macOS. Nothing is sent.", Control::Switch).not_measured(),
     setting(Area::System, "notice-on-copy", "Show a notice on copy", "Shows a small message with the number of clips saved. It never takes the keyboard away from the app you are in.", Control::Switch).not_measured(),
     setting(Area::System, "sound-on-copy", "Play a sound on copy", "Plays a short system sound when a clip is saved.", Control::Switch).not_measured(),
-    setting(Area::System, "command-line", "Command line control", "Lets commands such as hoardling list read and change the history. Any program you run could then do the same.", Control::Switch).not_measured(),
+    setting(Area::System, "command-line", "Command line control", "Lets commands such as hoardling list use the history. Any program of this account can then read your clips and paste into the app in front.", Control::Switch).not_measured(),
     setting(Area::System, "update-check", "Look for updates", "Asks the download server once a day if there is a new version, and installs nothing by itself. The server sees your IP address but no clips.", Control::Switch).not_measured(),
     setting(Area::System, "elevated-mode", "Paste into administrator windows", "Runs Hoardling as administrator to paste into administrator windows, which trusts your other programs with those rights (Windows only, asked when you start it yourself, never at sign-in). Scheduled backups, sync and editing in another program are then off.", Control::Switch).not_measured(),
     command(Area::System, "status", "Status", "Shows if recording, hotkeys and pasting work, and what to do if one of them does not."),
@@ -372,8 +363,8 @@ pub const ALL: &[Entry] = &[
     command(Area::CommandLine, "cli-list", "hoardling list", "Prints the newest clips, one line each, with their id."),
     command(Area::CommandLine, "cli-print", "hoardling print <id>", "Prints one clip, or sends an image on to a file or another program."),
     command(Area::CommandLine, "cli-search", "hoardling search <words>", "Prints the clips that match, with the same syntax as the search field."),
-    command(Area::CommandLine, "cli-copy", "hoardling copy <n>", "Puts the clip at that place in the list on the clipboard."),
-    command(Area::CommandLine, "cli-paste", "hoardling paste <n>", "Pastes the clip at that place in the list."),
+    command(Area::CommandLine, "cli-copy", "hoardling copy <id>", "Puts the clip with this id on the clipboard."),
+    command(Area::CommandLine, "cli-paste", "hoardling paste <id>", "Pastes the clip with this id. Into a terminal, the lines of a clip can run as commands."),
     command(Area::CommandLine, "cli-add", "hoardling add [text]", "Saves text as a new clip, typed after the command or sent by another program. Other programs can see the words of a command, so send a secret through standard input."),
     command(Area::CommandLine, "cli-export", "hoardling export <file>", "Writes the history, or one clip with --id, to a file. The file is not encrypted."),
     command(Area::CommandLine, "cli-import", "hoardling import <file>", "Adds the clips from a file."),
@@ -433,8 +424,8 @@ mod tests {
 
     #[test]
     fn no_description_names_what_a_later_version_brings() {
-        let english = ["script", "buffer", "command line", ".key"];
-        let german = ["skript", "puffer", "befehlszeile", ".key"];
+        let english = ["script", "buffer", ".key"];
+        let german = ["skript", "puffer", ".key"];
         for (code, words) in [("en", english), ("de", german)] {
             let lang = Lang::new(code, &[]);
             for entry in offered() {

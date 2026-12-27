@@ -442,4 +442,23 @@ public static class Bench {
         }, IntPtr.Zero);
         return found;
     }
+
+    // Milliseconds from the keys until the job shows a window, or -1. A thread of its own looks for it:
+    // this one has the window in front, and Windows holds it up while another comes there.
+    public static double Open(IntPtr job, int[] keys, double patience) {
+        double seen = -1, until = Now() + patience;
+        var look = new Thread(() => {
+            while (seen < 0 && Now() < until) {
+                if (Window(job) != null) seen = Now();
+                for (double next = Now() + 0.25; Now() < next; ) Thread.SpinWait(20);
+            }
+        });
+        look.IsBackground = true;
+        look.Start();
+        Thread.Sleep(5);
+        double began = Now();
+        if (!Press(keys)) throw new Exception("the keys were not sent");
+        while (look.IsAlive) Pump(1);
+        return seen < 0 ? -1 : seen - began;
+    }
 }

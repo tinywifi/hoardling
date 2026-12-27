@@ -70,6 +70,7 @@ use std::{io, mem, thread};
 use system::System;
 
 mod images;
+mod line;
 mod system;
 
 mod system_keys;
@@ -173,6 +174,17 @@ pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
         }
         Command::Quit => Box::new(|view| view.quit()),
         Command::QuitForUpdate => Box::new(|view| view.make_way()),
+        command @ (Command::List
+        | Command::Search(_)
+        | Command::Print(_)
+        | Command::Copy(_)
+        | Command::Paste(_)
+        | Command::Add(_)) => {
+            let until = Instant::now() + OBEY_WAIT;
+            return obey_in_turn(post, move |view, tell| {
+                view.obey_history(command, until, tell)
+            });
+        }
         _ => return Err("this version of Hoardling cannot do that yet".into()),
     };
     post(call);
@@ -231,7 +243,7 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
 }
 
 fn takes_commands(settings: &Settings) -> bool {
-    settings.command_line && !help::is_later("command-line")
+    settings.command_line
 }
 
 /// What the thread of the command line has to know of the view.
@@ -3312,7 +3324,11 @@ impl View {
     pub(crate) fn hand_over(self: &Rc<Self>, order: Order, aim: Aim, closes: bool) {
         if is_late(aim.at) {
             // The window stays, so that the same key can be pressed again.
-            return self.tell_at_once(&order.not_done(&order.why("late")));
+            let why = order.not_done(&order.why("late"));
+            if let Some(report) = &order.report {
+                let _ = report.send(Err(why.clone()));
+            }
+            return self.tell_at_once(&why);
         }
         if closes && self.is_in_front() {
             self.leave_the_front();
