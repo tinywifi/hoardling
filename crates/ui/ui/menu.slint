@@ -181,6 +181,7 @@ component Entry inherits Rectangle {
         y: root.selected ? 3px * Theme.scale : 0px;
         width: Menu.column;
         height: root.selected ? Menu.column : parent.height;
+        accessible-role: none;
         text: root.number;
         horizontal-alignment: center;
         font-size: root.selected ? Theme.row : Theme.title;
@@ -188,6 +189,7 @@ component Entry inherits Rectangle {
     }
     if !data.order.is-empty && !selected: Label {
         x: 4px * Theme.scale;
+        accessible-role: none;
         text: "✓";
     }
     if picture: Rectangle {
@@ -219,6 +221,7 @@ component Entry inherits Rectangle {
         x: parent.width - Menu.edge - self.width;
         y: root.meta - self.height / 2;
         width: data.pinned ? Menu.edge : self.preferred-width;
+        accessible-role: none;
         text: data.pinned || root.joined ? "" : data.age + data.age-unit;
         color: root.quiet;
     }
@@ -314,6 +317,7 @@ component Entry inherits Rectangle {
         detail := QuietLabel {
             width: parent.width;
             height: parent.height;
+            accessible-role: none;
             text: root.joined ? @tr("{} clips, in the order you picked them", Clips.picked.length)
                 : root.picture || data.size.is-empty ? data.source : data.source.is-empty ? data.size : @tr("{}, {}", data.source, data.size);
             color: root.quiet;

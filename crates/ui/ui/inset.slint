@@ -70,6 +70,7 @@ export component InsetEntry inherits Rectangle {
         y: 0;
         height: root.picture ? Theme.row : parent.height;
         width: self.preferred-width;
+        accessible-role: none;
         text: root.data.age + root.data.age-unit;
         color: root.detail;
     }
@@ -85,6 +86,7 @@ export component InsetEntry inherits Rectangle {
             border-width: root.number.is-empty ? Theme.stroke : 0px;
             border-color: root.ink;
             Label {
+                accessible-role: none;
                 text: root.number.is-empty ? root.data.order : root.number;
                 color: root.ink;
                 horizontal-alignment: center;
@@ -124,6 +126,7 @@ export component InsetEntry inherits Rectangle {
             x: age.x - 10 * root.unit - self.width;
             width: self.preferred-width;
             color: root.detail;
+            accessible-role: none;
             text: root.data.more.is-empty ? root.data.source : "+" + root.data.more;
             visible: !root.data.more.is-empty || self.x >= line.x + line.preferred-width + 10 * root.unit;
         }
@@ -190,6 +193,7 @@ export component InsetEntry inherits Rectangle {
             Label {
                 width: 100%;
                 height: parent.height / 3;
+                accessible-role: none;
                 text: root.data.source;
                 color: root.ink;
             }
@@ -212,6 +216,7 @@ export component InsetEntry inherits Rectangle {
             x: 10 * root.unit;
             y: 0;
             height: 17 * root.unit;
+            accessible-role: none;
             text: !root.number.is-empty ? root.number : root.data.order;
             color: root.ink;
             font-size: Theme.small;

@@ -1320,3 +1320,32 @@ fn small_pictures_grow_with_the_row() {
         assert_eq!(three - one, clips.get_more_lines(), "{look:?}");
     }
 }
+
+#[test]
+fn row_details_are_not_separate_screen_reader_stops() {
+    for look in [Look::Menu, Look::Glide, Look::Inset, Look::Workbench] {
+        let app = open(look, &["one", "two"]);
+        let window = app.window();
+        let mut rows: Vec<_> = window.get_rows().iter().collect();
+        for row in &mut rows {
+            row.age = "17".into();
+            row.age_unit = "m".into();
+            row.source = "Paint".into();
+        }
+        window.set_rows(ModelRc::new(VecModel::from(rows)));
+        app.hold(Key::Control);
+        for row in app.rows() {
+            for text in row
+                .query_descendants()
+                .match_accessible_role(AccessibleRole::Text)
+                .find_all()
+            {
+                let label = text.accessible_label().unwrap_or_default();
+                assert!(
+                    !label.contains("Paint") && !matches!(label.as_str(), "17m" | "1" | "2"),
+                    "{look:?}: {label}"
+                );
+            }
+        }
+    }
+}
