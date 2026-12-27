@@ -120,7 +120,7 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
         Screen::Compare => Rc::new(compare::ComparePage::default()),
         Screen::Qr => Rc::new(qr::QrPage::default()),
         Screen::Status => Rc::new(status::Status::default()),
-        Screen::Sync => Rc::new(sync::Sync),
+        Screen::Sync => Rc::new(sync::Sync::default()),
         Screen::Transfer => Rc::new(transfer::Transfer::default()),
         Screen::Unlock => Rc::new(unlock::Unlock),
     })

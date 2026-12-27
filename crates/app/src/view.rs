@@ -35,6 +35,7 @@ use crate::settings::{self, ClickDoes, HotkeyAgain, Loaded, OpenAt, OpenOn, Sett
 use crate::settings_view::{State, Unsaved, keep_old_limits, section_of, sections};
 use crate::shape;
 use crate::startup::{LoginEntry, check_login_entry, is_portable};
+use crate::sync_run::{self, SyncRun};
 use crate::themes;
 use crate::timers::{Due, SKIP_FOR, Timers};
 use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
@@ -270,7 +271,7 @@ pub struct View {
     pub(crate) settings_screen: Lasting,
     lang: RefCell<Arc<Lang>>,
     gate: Arc<Gate>,
-    jobs: Sender<Job>,
+    pub(crate) jobs: Sender<Job>,
     pub(crate) clipboard: Requests,
     pub(crate) scripts: Arc<ScriptThread>,
     /// Gets something once the history is closed.
@@ -359,6 +360,7 @@ pub struct View {
     /// The backups that are made without anybody asking.
     pub backups: Backups,
     pub(crate) held: RefCell<Held>,
+    pub sync: SyncRun,
     system_keys: system_keys::SystemKeys,
     paused: Cell<bool>,
     /// What was said about the rule that cannot be used, if nothing but that rule keeps the recording
@@ -428,6 +430,7 @@ impl View {
             }
             answer(Box::new(move |view| view.on_reply(reply)));
         })?;
+        let sync = SyncRun::new(recording.clone(), &loaded.settings);
         let scripts = Arc::new(ScriptThread::new(dir, elevated()));
         scripts.allow(&loaded.settings);
         let _ = jobs.send(Job::Scripts(scripts.clone()));
@@ -502,6 +505,7 @@ impl View {
             health: RefCell::default(),
             backups: Backups::default(),
             held: RefCell::default(),
+            sync,
             system_keys: system_keys::SystemKeys::default(),
             paused: Cell::default(),
             broken_rule: RefCell::default(),
@@ -511,6 +515,7 @@ impl View {
         view.slips.set(view.loaded.borrow().settings.paper_slips);
         view.start(problem);
         count_limits(&view);
+        sync_run::follow_settings(&view);
         Ok(view)
     }
 
@@ -719,6 +724,7 @@ impl View {
             .store(takes_commands(&settings), Ordering::SeqCst);
         self.scripts.allow(&settings);
         self.follow_rules();
+        sync_run::follow_settings(self);
         // Setup already owns the exact registration it is committing.
         if !self.first.get() {
             self.follow_keys(&old, &settings);
@@ -790,7 +796,7 @@ impl View {
     fn follow_rules(&self) {
         let recording = Recording::new(&self.loaded.borrow(), self.lang.borrow().clone());
         let problem = recording.problem();
-        self.clipboard.set_recording(Arc::new(recording));
+        self.clipboard.set_recording(self.shared(recording));
         let old = self.broken_rule.take();
         if old.is_some() {
             self.end_notice(Cause::BrokenRule);
@@ -1824,6 +1830,7 @@ impl View {
     /// Whether Esc closes the window on every screen, because there are no clips to go back to.
     pub fn set_no_history(&self, on: bool) {
         self.no_history.set(on);
+        self.sync.set_no_history(on);
         self.tell_recording();
     }
 
@@ -1844,6 +1851,9 @@ impl View {
         }
         if page.is_none() && news == News::Front {
             self.keys_changed();
+        }
+        if news == News::Clips {
+            sync_run::look_again(self);
         }
         if matches!(news, News::Clips | News::Hotkeys) {
             // After the list, which the person waits for.
@@ -1969,6 +1979,7 @@ impl View {
             return;
         }
         self.held.borrow_mut().paused_since = Some(now_ms());
+        self.sync.set_paused(true);
         self.clipboard.pause();
         self.keep_clipboard(true);
         if self.clipboard.is_skipping() {
@@ -2037,11 +2048,20 @@ impl View {
             let why = sentence(&format!("Copies are still not recorded: {e}"));
             return Err((Cause::RecordingNotResumed, why));
         }
-        self.clipboard.resume(number, Arc::new(recording));
+        self.clipboard.resume(number, self.shared(recording));
         self.paused.set(false);
+        self.sync.set_paused(false);
         self.keep_clipboard(false);
         self.heard(health::Event::ListenerStarted);
         Ok(number)
+    }
+
+    /// Sync goes by the same rules as the clipboard.
+    fn shared(&self, recording: Recording) -> Arc<Recording> {
+        let recording = Arc::new(recording);
+        let loaded = self.loaded.borrow();
+        self.sync.set_rules(recording.clone(), &loaded.settings);
+        recording
     }
 
     /// For the person.
@@ -2054,6 +2074,7 @@ impl View {
     /// their way are still saved.
     pub fn make_way(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
+        self.sync.end();
         self.stop_reading();
         let wait = if self.images.under_way.is_empty() {
             QUIT_WAIT
@@ -2100,6 +2121,7 @@ impl View {
     /// `finish` for an installer that closes the program through the system.
     pub fn make_way_at_once(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
+        self.sync.end();
         self.end_pages();
         // Nothing waits until the window has come to rest.
         self.write_place();
@@ -2164,6 +2186,9 @@ impl View {
 
     /// For something that is over, solved or not so any more.
     pub fn end_notice(&self, cause: Cause) {
+        if cause == Cause::NotTakenBack {
+            self.sync.forget_still_there();
+        }
         self.notices.end(cause);
         self.draw_notice();
     }
@@ -2218,7 +2243,7 @@ impl View {
             "status" => self.go(Screen::Status, ""),
             "settings" => self.go(Screen::Settings, ""),
             "cancel" => {}
-            "dismiss" => self.notices.end(cause),
+            "dismiss" => self.end_notice(cause),
             id => drop(self.run_on(id, &self.marked())),
         }
         self.draw_notice();
@@ -2274,6 +2299,7 @@ impl View {
                 self.show_status();
             }
             Reply::Then(call) => call(self),
+            Reply::Open(open) => self.sync.set_history_open(open),
             Reply::Problem(cause, text) => {
                 if cause == Cause::PrivateNotRemoved {
                     self.held.borrow_mut().private_stuck = true;

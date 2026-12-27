@@ -729,6 +729,7 @@ mod tests {
             guessed: false,
             remote: false,
             private: false,
+            stays_here: false,
         }
     }
 

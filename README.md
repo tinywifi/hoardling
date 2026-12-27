@@ -61,8 +61,9 @@ Choose a look the first time you open Hoardling. You can change it and the accen
 
 ## What stays on your computer
 
-Hoardling needs no account and sends no clips anywhere. [Update checks](docs/updates.md) are off
-by default. Your [history](docs/data-folder.md) is stored unencrypted. System clipboard sharing
+Hoardling needs no account and no server. It sends clips only if you pair your own computers for
+[sync](docs/guide.md#sync), which is off by default, as are [update checks](docs/updates.md).
+Your [history](docs/data-folder.md) is stored unencrypted. System clipboard sharing
 and backups to a shared folder can still put copies elsewhere.
 
 Hoardling skips copies marked private. Some password managers leave that mark out.
@@ -90,8 +91,8 @@ page of their own.
 
 The release build still needs a full [test by hand](docs/manual-checks.md) on Windows and macOS.
 
-Planned for later releases, and not part of this one: sync between computers, a history
-locked with a password, Touch ID or Windows Hello, copy buffers, and more control from the command line.
+Planned for later releases, and not part of this one: a history locked with a password, Touch ID or
+Windows Hello, copy buffers, and more control from the command line.
 
 ## Build from source
 

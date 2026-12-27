@@ -114,12 +114,53 @@ from another computer may not name an app, so "Apps to leave out" cannot stop it
 apps" does. A rule works for new copies and does not remove clips that are already there.
 
 For a short while, "Pause recording" stops everything until you turn it off, and "Skip the next
-copy" leaves out one copy within the next minute.
+copy" leaves out one copy within the next minute. During a pause, clips that your other computers
+send are refused too.
 
 The history is not encrypted. Anybody who can open your account or take your drive can read it.
 Two settings help when somebody looks at your screen or uses your computer after you. "Hide clip
 text" shows only titles or the first few letters, and "Clear the system clipboard" empties the
 clipboard some seconds after you copy or paste.
+
+## Sync
+
+Sync sends clips from one of your computers to another over your own network. It uses no server and
+no account, and the clips are encrypted on the way. Both computers have to be on, with Hoardling
+running.
+
+1. Turn on "Sync with your other computers" on both.
+2. Use "Pair a computer" on the first one. It shows a code of eight digits, addresses and a port.
+3. Use "Pair a computer" on the second one and type them in. A code works for one try only. If it
+   fails, take a new one.
+
+After that, "Send to a computer" sends the selected clips. Nothing else is sent unless you turn on
+"Send every copy" for a computer. "What is sent" and "What is accepted" set for each computer if
+text, pictures and files may pass. Files are not accepted until you allow them. Clips from apps under
+"Never send from these apps" are not sent at all. Clips from "Apps to leave out" and what "Text to
+leave out" matches are not sent either. When a clip arrives, only "Text to leave out" is applied to it.
+
+A clip with its own expiry time stays on the other computer after that time. "Send every copy" leaves
+it out, and Hoardling asks before you send it yourself.
+
+Clips from other computers can take up half as much as your limits for the history allow, on top of
+your own clips, and 2 GB if you have set no "Size of the history". Beyond that, the oldest of them go.
+Your own clips never go because of them. A clip that is larger than that share is not taken, and
+the computer that should get it says why.
+
+Deleting a clip here does not delete it there. Only a copy that its app marks as private too late is
+taken back from the computers that got it, and Hoardling tells you if one of them may still have it.
+What somebody has changed, kept, named or copied there stays. "Forget a
+computer" ends the pairing, but the other computer keeps what it has received. While sync is on,
+others in the same network can see that your computer is listening, but cannot read the clips. If the
+computers do not find each other, look if the firewall lets Hoardling through. [How sync works](sync.md)
+has the details.
+
+## Scripts
+
+If you can write a few lines of code, a script can do on each copy or paste what no setting does, such as
+putting all links into one group. "Scripts" in the settings turns them on, and "Run a script" shows the
+folder for them and an example. A script does nothing until you have looked at it and said yes.
+[Scripts](scripts.md) says what they can do, and [what sync does with them](scripts.md#with-sync).
 
 ## Backups
 
@@ -131,7 +172,7 @@ a folder on another drive if you can, because a backup on the same drive is lost
 but kept beside it.
 
 A backup holds your clips but not your settings. "Export settings" writes those to a file of their
-own. To take only some clips to another computer use "Export clips", and to use them in another
+own. To take only some clips along as a file use "Export clips", and to use them in another
 program use "Export as text or CSV". Exported files are not encrypted.
 
 If you delete something because nobody should see it, remember the backups that were made before.

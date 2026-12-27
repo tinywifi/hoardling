@@ -143,7 +143,7 @@ impl Recording {
     /// For text that was not copied: a tool made it, a picture was read, or it came from another
     /// computer. Only the patterns for text count. With the reason if it must not be saved.
     pub fn judge_text(&self, text: &str) -> Result<(), Option<String>> {
-        let why = |key, rule: &str| Some(self.lang.say(key, &[("rule", rule)]));
+        let why = |key, rule: &str| Some(self.because(key, rule));
         match self.rules.judge_text(text, &App::default()) {
             Outcome::Save { .. } => Ok(()),
             Outcome::LeftOut { rule } => Err(why("copy.left-out", &rule)),

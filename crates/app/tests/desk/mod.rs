@@ -110,6 +110,8 @@ impl App {
             if let Ok(call) = self.calls.recv_timeout(Duration::from_millis(10)) {
                 call(&self.view);
             }
+            // A platform that draws starts its timers by the real clock, which `settle` alone falls behind.
+            slint::platform::update_timers_and_animations();
             settle();
         }
     }

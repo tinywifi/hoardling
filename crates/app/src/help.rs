@@ -131,14 +131,6 @@ const LATER: &[&str] = &[
     "buffer-paste",
     "encrypted-database",
     "change-password",
-    "sync",
-    "pair",
-    "unpair",
-    "send-to",
-    "peer-send",
-    "peer-receive",
-    "sync-every-copy",
-    "never-send-apps",
     "history-size",
     "cli-export",
     "cli-import",
@@ -275,7 +267,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Editing, "qr-code", "Show as a QR code", "Draws the text as a code that a phone can scan, if it is not too long. Nothing is sent anywhere."),
     command(Area::Editing, "counts", "Counts", "Shows the number of characters, words, lines and bytes."),
     command(Area::Editing, "read-image", "Read text in this image", "Finds the words in a picture and makes them a new clip. Everything happens on this computer."),
-    command(Area::Recording, "pause", "Pause recording", "Stops saving what you copy until you turn it back on. Copying and pasting in other apps still works."),
+    command(Area::Recording, "pause", "Pause recording", "Stops saving what you copy and what your other computers send, until you turn it back on. Copying and pasting in other apps still works."),
     command(Area::Recording, "skip-next", "Skip the next copy", "Leaves out the next thing you copy, if you copy it within a minute, and then records again."),
     setting(Area::Recording, "skip-apps", "Apps to leave out", "Nothing copied from these apps is saved. Give a name or a full path, with * for any letters.", Control::List),
     setting(Area::Recording, "only-apps", "Only these apps", "Saves copies from these apps and no others. Leave it empty to record all apps.", Control::List),
@@ -291,9 +283,9 @@ pub const ALL: &[Entry] = &[
     setting(Area::Recording, "clean-line-ends", "Trim line ends on copy", "Removes spaces at the end of every line in the text Hoardling saves, which then loses its formatting. The copy as it was is kept with the clip.", Control::Switch).not_measured(),
     setting(Area::Recording, "clean-replace", "Replace text on copy", "Runs your search and replace patterns, for all apps or one, on the text Hoardling saves, which then loses its formatting. The copy as it was is kept with the clip.", Control::List).not_measured(),
     setting(Area::Recording, "clean-clipboard", "Use cleaned text everywhere", "Also puts the cleaned text on the system clipboard, so that a normal paste uses it. Formatting is lost.", Control::Switch),
-    setting(Area::History, "max-clips", "Number of clips", "Deletes the oldest clips above this number for good, and counts only those that can go. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }).not_measured(),
+    setting(Area::History, "max-clips", "Number of clips", "Deletes the oldest clips above this number for good (received ones above half of it), and counts only those that can go. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }).not_measured(),
     setting(Area::History, "max-age-days", "Keep history for", "Deletes clips that were not used for this many days, for good. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }),
-    setting(Area::History, "max-history-mb", "Size of the history", "Deletes the oldest clips above this amount of data for good, and counts only those that can go. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }),
+    setting(Area::History, "max-history-mb", "Size of the history", "Deletes the oldest clips above this amount for good (received ones above half of it), and counts only those that can go. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }),
     setting(Area::History, "kind-limits", "Limits by kind", "Deletes images, files or other clips for good after their own number of days, which counts instead of “Keep history for”. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::List).not_measured(),
     setting(Area::History, "max-clip-mb", "Maximum clip size", "Copies above this size are not saved. You are told when that happens.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: false }).not_measured(),
     setting(Area::History, "clear-on-quit", "Clear history when quitting", "Deletes the history for good when Hoardling closes, unless it is locked, but not an older one that a restore has kept. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Switch),
@@ -341,8 +333,8 @@ pub const ALL: &[Entry] = &[
     command(Area::Transfer, "backup-now", "Back up now", "Writes a copy of the whole history to a file you choose.").not_measured(),
     command(Area::Transfer, "restore-backup", "Restore a backup", "Replaces the history with a backup, and keeps the history you have now beside it.").not_measured(),
     setting(Area::Transfer, "scheduled-backup", "Back up regularly", "Writes a copy of the history to a folder you choose, every day or every week, and keeps the newest few. If the history shrinks a lot, one backup from before stays as well, so if you clear it for privacy, delete the backups too.", Control::List).not_measured(),
-    command(Area::Transfer, "export-settings", "Export settings", "Writes settings, keys and rules to one file. What belongs to this computer, such as folders and programs, is left out."),
-    command(Area::Transfer, "import-settings", "Import settings", "Takes over settings from a file and shows what changes first. It does not turn on anything that runs programs or types by itself."),
+    command(Area::Transfer, "export-settings", "Export settings", "Writes settings, keys and rules to one file. Paired computers and what belongs to this computer, such as folders and programs, are left out."),
+    command(Area::Transfer, "import-settings", "Import settings", "Takes over settings from a file and shows what changes first. It does not turn on sync or anything that runs programs, types by itself or opens this computer to others."),
     setting(Area::Sync, "sync", "Sync with your other computers", "Lets you send clips to computers you paired, over the local network and encrypted. While it is on, this computer listens for them, and others on the network can see the open port.", Control::Switch).not_measured(),
     command(Area::Sync, "pair", "Pair a computer", "Shows this computer's address, port and an eight-digit code, or takes the ones another computer shows. Each code allows one try."),
     command(Area::Sync, "unpair", "Forget a computer", "Stops sending to it and refuses what it sends."),
@@ -358,7 +350,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::System, "sound-on-copy", "Play a sound on copy", "Plays a short system sound when a clip is saved.", Control::Switch).not_measured(),
     setting(Area::System, "command-line", "Command line control", "Lets commands such as hoardling list use the history. Any program of this account can then read your clips and paste into the app in front.", Control::Switch).not_measured(),
     setting(Area::System, "update-check", "Look for updates", "Asks the download server once a day if there is a new version, and installs nothing by itself. The server sees your IP address but no clips.", Control::Switch).not_measured(),
-    setting(Area::System, "elevated-mode", "Paste into administrator windows", "Runs Hoardling as administrator to paste into administrator windows, which trusts your other programs with those rights (Windows only, asked when you start it yourself, never at sign-in). Scheduled backups and editing in another program are then off.", Control::Switch).not_measured(),
+    setting(Area::System, "elevated-mode", "Paste into administrator windows", "Runs Hoardling as administrator to paste into administrator windows, which trusts your other programs with those rights (Windows only, asked when you start it yourself, never at sign-in). Scheduled backups, sync and editing in another program are then off.", Control::Switch).not_measured(),
     command(Area::System, "status", "Status", "Shows if recording, hotkeys and pasting work, and what to do if one of them does not."),
     command(Area::System, "quit", "Quit", "Closes Hoardling. Nothing is recorded until you start it again."),
     command(Area::CommandLine, "cli-show", "hoardling show", "Opens the window."),
@@ -398,7 +390,7 @@ mod tests {
                 let _ = settings.set(id, true.into());
             }
         }
-        assert!(settings.sync && settings.encrypted_database);
+        assert!(settings.encrypted_database);
         let state = State {
             elevated: true,
             lends_rights: true,
@@ -415,15 +407,13 @@ mod tests {
                 assert!(hits.iter().all(|hit| hit.row.entry.id != *id), "{id}");
             }
             for section in &sections {
-                assert!(section.id != "sync" && !section.groups.is_empty());
+                assert!(!section.groups.is_empty());
                 assert!(section.groups.iter().all(|group| !group.items.is_empty()));
             }
         }
         assert!(LATER.iter().all(|id| commands::find(id).is_none()));
         assert!(offered().all(|entry| !LATER.contains(&entry.id)));
-        for screen in [Screen::Sync, Screen::Unlock] {
-            assert!(screens::is_later(screen), "{screen:?}");
-        }
+        assert!(screens::is_later(Screen::Unlock));
         assert!(is_later("buffer-copy:2") && !is_later("run-script"));
     }
 
@@ -449,8 +439,8 @@ mod tests {
 
     #[test]
     fn no_description_names_what_a_later_version_brings() {
-        let english = ["sync", "paired", "buffer", ".key"];
-        let german = ["synchron", "gekoppelt", "puffer", ".key"];
+        let english = ["buffer", ".key"];
+        let german = ["puffer", ".key"];
         for (code, words) in [("en", english), ("de", german)] {
             let lang = Lang::new(code, &[]);
             for entry in offered() {

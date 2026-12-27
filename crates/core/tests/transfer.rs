@@ -267,6 +267,16 @@ fn an_import_brings_back_a_clip_that_waits_for_an_undo() {
 }
 
 #[test]
+fn a_clip_that_is_imported_too_is_not_a_received_one() {
+    let mut store = Store::in_memory().unwrap();
+    let Added::New(id) = store.add_received(&text("both", 1), "desk").unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(import(&mut store, &[incoming("both", 2)]), came(0, 1));
+    assert_eq!(store.details(id).unwrap().unwrap().received_from, None);
+}
+
+#[test]
 fn a_clip_out_of_a_deleted_group_comes_back_without_it() {
     let mut store = Store::in_memory().unwrap();
     let id = add(&mut store, "a", 100);

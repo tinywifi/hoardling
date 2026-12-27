@@ -52,6 +52,7 @@ pub mod shape;
 pub mod startup;
 pub mod status_view;
 pub mod sync_net;
+pub mod sync_run;
 pub mod sync_view;
 pub mod themes;
 mod tidy;
@@ -65,3 +66,10 @@ pub mod worker;
 pub mod wrap;
 
 pub use hoardling_ui::*;
+
+// The desk of the tests outside, for a test that needs what only the crate can do.
+#[cfg(test)]
+extern crate self as hoardling;
+#[cfg(test)]
+#[path = "../tests/desk/mod.rs"]
+mod desk;

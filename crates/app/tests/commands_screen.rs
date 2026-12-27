@@ -68,6 +68,7 @@ fn applies(id: &str) -> Applies {
             Applies::No
         }
         "edit-outside" => Applies::Because("This is off."),
+        "send-to" => Applies::Because("Sync is off."),
         _ => Applies::Yes,
     }
 }
