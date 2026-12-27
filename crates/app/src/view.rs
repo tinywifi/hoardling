@@ -3833,6 +3833,33 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_window_asks_whether_other_apps_may_be_used() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let fake = Fake::default();
+        fake.let_use_apps(false);
+        let view = View::new(Path::new(""), store, loaded, Box::new(fake), |_| {}).unwrap();
+        view.open();
+        let missing = health::Problem::Pasting(Blocked::NeedsPermission);
+        assert_eq!(view.health.borrow().status().pasting, Some(missing));
+    }
+
+    #[test]
+    fn a_copy_that_was_saved_shows_that_the_history_is_open_again() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.open();
+        view.on_reply(Reply::NoHistory);
+        assert!(view.is_history_gone());
+        view.on_reply(Reply::Saved);
+        assert!(!view.is_history_gone());
+    }
+
+    #[test]
     fn a_key_waits_for_the_present_search_and_not_after_it_failed() {
         i_slint_backend_testing::init_no_event_loop();
         let loaded = Settings::load(Path::new("no such folder"));
