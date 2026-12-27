@@ -139,6 +139,28 @@ fn whoever_switches_it_off_again_in_time_keeps_the_old_copy() {
 }
 
 #[test]
+fn a_second_change_of_mind_asks_for_the_rights_only_once() {
+    if has_rights() {
+        return;
+    }
+    let app = app_that_asks(true);
+    turn_on(&app);
+    app.until("the question", asked);
+    let settings = Settings {
+        elevated_mode: false,
+        ..app.view.settings()
+    };
+    app.view.change_settings(settings);
+    turn_on(&app);
+    app.wait();
+    let calls = app.fake.calls();
+    let asked = calls.iter().filter(|call| **call == "start_elevated");
+    assert_eq!(asked.count(), 1);
+    mock_elapsed_time(WATCH_NEW);
+    app.until("the end", |app| !app.view.is_open());
+}
+
+#[test]
 fn the_rights_stay_until_the_end() {
     if !has_rights() {
         return;
@@ -243,10 +265,14 @@ struct Site {
 impl Site {
     /// With the key of the build that asks it.
     fn new(version: &str) -> (Site, &'static str) {
+        Site::from("2026-05-01", version)
+    }
+
+    fn from(date: &str, version: &str) -> (Site, &'static str) {
         let hash = Sha256::digest(SETUP);
         let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
         let size = SETUP.len();
-        let mut manifest = format!("version = \"{version}\"\ndate = 2026-05-01\n");
+        let mut manifest = format!("version = \"{version}\"\ndate = {date}\n");
         for platform in ["windows-x86_64", "windows-aarch64", "macos"] {
             manifest += &format!(
                 "[{platform}]\nfile = \"new.exe\"\nsize = {size}\nsha256 = \"{hash}\"\nurl = \"https://example.com/new.exe\"\n"
@@ -325,6 +351,27 @@ fn a_newer_version_is_told_once() {
 }
 
 #[test]
+fn a_newer_version_stays_when_the_server_goes_back_to_an_older_one() {
+    let (site, key) = Site::new("99.0.0");
+    let app = app_that_looks(&site, key);
+    mock_elapsed_time(MINUTE);
+    app.until("the answer", |app| app.view.newer().is_some());
+
+    // As if that were long ago.
+    let file = app.dir.path().join("update-check");
+    let noted = fs::read_to_string(&file).unwrap();
+    let (_, seen) = noted.split_once('\n').unwrap();
+    fs::write(&file, format!("0\n{seen}")).unwrap();
+    let (older, key) = Site::from("2026-04-01", "0.0.1");
+    app.view.watch_for_updates(older, key);
+    mock_elapsed_time(MINUTE);
+    app.until("the next answer", |app| {
+        app.view.checked() == Some(Checked::Older)
+    });
+    assert_eq!(app.view.newer().unwrap().version, "99.0.0");
+}
+
+#[test]
 fn nobody_is_asked_for_a_newer_version_unless_the_person_wants_it() {
     let (site, key) = Site::new("99.0.0");
     let app = App::new();
@@ -357,6 +404,31 @@ fn a_server_that_does_not_answer_holds_nothing_up() {
     assert_eq!(site.asked(), 1);
     drop(slow);
     app.until("the answer", |app| app.view.newer().is_some());
+}
+
+#[test]
+fn a_newer_version_is_downloaded_once_at_a_time() {
+    let (site, key) = Site::new("99.0.0");
+    let app = app_that_looks(&site, key);
+    let downloads = tempfile::tempdir().unwrap();
+    mock_elapsed_time(MINUTE);
+    app.until("the answer", |app| app.view.newer().is_some());
+    let before = site.asked();
+    let slow = site.slow.lock().unwrap();
+    for _ in 0..2 {
+        let dir = downloads.path().into();
+        assert!(app.view.save_update(site.clone(), dir));
+    }
+    app.until("the request", |_| site.asked() > before);
+    app.wait();
+    assert_eq!(site.asked(), before + 1);
+    // The second would find the file of the first and say that it does not work.
+    let notice = app.window().get_notice();
+    assert!(!notice.contains("could not be downloaded"), "{notice}");
+    drop(slow);
+    app.until("the file", |app| {
+        app.window().get_notice().contains("new.exe")
+    });
 }
 
 #[test]
