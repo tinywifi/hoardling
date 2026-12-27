@@ -16,14 +16,14 @@ InstallerSwitches:
   SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART
 UpgradeBehavior: install
 ProductCode: '{CBC0E224-E587-409B-9F73-76330F875D70}_is1'
-ReleaseDate: 2026-12-26
+ReleaseDate: 2026-12-27
 # One setup file holds both programs and installs the one that fits.
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/tinywifi/hoardling/releases/download/v0.1.0/Hoardling-0.1.0-setup.exe
-  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+  InstallerSha256: 0B64A8F7B3A584E2B5652687575880B500BAB9B16F57D77D3EB226D838416D4D
 - Architecture: arm64
   InstallerUrl: https://github.com/tinywifi/hoardling/releases/download/v0.1.0/Hoardling-0.1.0-setup.exe
-  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+  InstallerSha256: 0B64A8F7B3A584E2B5652687575880B500BAB9B16F57D77D3EB226D838416D4D
 ManifestType: installer
 ManifestVersion: 1.28.0

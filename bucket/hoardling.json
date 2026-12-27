@@ -11,11 +11,11 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/tinywifi/hoardling/releases/download/v0.1.0/Hoardling-0.1.0-x64-portable.zip",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+            "hash": "c1505566da01ce9c277e799f9ac4901d227ced60cf44f8e5d240fd1338f819dc"
         },
         "arm64": {
             "url": "https://github.com/tinywifi/hoardling/releases/download/v0.1.0/Hoardling-0.1.0-arm64-portable.zip",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+            "hash": "b7a4430c92777594ad96db52df2293ba4ebf2b20389099fd7cf53f61044bb93d"
         }
     },
     "extract_dir": "Hoardling",
