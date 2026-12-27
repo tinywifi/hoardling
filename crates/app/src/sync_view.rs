@@ -723,9 +723,8 @@ pub fn waiting_step(lang: &Lang) -> PairStep {
 pub fn ended_step(lang: &Lang, peers: &Peers, result: &Result<PeerId, PairError>) -> PairStep {
     match result {
         Ok(id) => {
-            // A portable copy takes its key along, and `others` leaves such a machine out.
-            let me = peers.identity().public();
-            if peers.find(id).is_some_and(|m| m.peer().public == me) {
+            // A portable copy takes its key along, and such a machine is not in the list.
+            if *id == peers.own_id() {
                 return PairStep::Failed(lang.say("sync.step.same-folder", &[]));
             }
             let name = name_of(lang, peers, id).unwrap_or_default();

@@ -2831,6 +2831,36 @@ mod tests {
         assert!(to.0.accept().is_err());
     }
 
+    /// The other one has the same key, so it could send here and nobody would see it in the list.
+    #[test]
+    fn a_copy_of_this_data_folder_is_not_paired() {
+        let app = on_with(&["one"]);
+        let us = app.view.sync.peers().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::copy(app.dir.path().join("sync.key"), dir.path().join("sync.key")).unwrap();
+        let theirs = Peers::load(dir.path(), Some(&[])).unwrap();
+        let me = Peer {
+            name: "Copy".into(),
+            public: us.identity().public(),
+        };
+        let id = us.add(me, here(1));
+        paired(&app.view, &us, 0, true, Ok(id));
+        app.wait();
+        let saved = Peers::load(app.dir.path(), Some(&[])).unwrap();
+        assert!(us.list().is_empty() && saved.list().is_empty());
+        let port = app.view.sync.listens().unwrap();
+        let sent = hoardling_sync::send(
+            TcpStream::connect(here(port)).unwrap(),
+            theirs.identity(),
+            &Peer {
+                name: "Copy".into(),
+                public: us.identity().public(),
+            },
+            &[desk::format("text/plain", "from the copy")],
+        );
+        assert!(sent.is_err());
+    }
+
     #[test]
     fn a_code_ends_when_the_screen_is_left() {
         let app = on_with(&["one"]);

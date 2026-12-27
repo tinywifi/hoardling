@@ -406,10 +406,18 @@ impl Peers {
         Some(known.complete(machine))
     }
 
+    pub(crate) fn own_id(&self) -> PeerId {
+        PeerId(self.0.me.public())
+    }
+
     /// Adding a machine again gives it the new name and address, and keeps its switches and a
-    /// name that a person typed.
+    /// name that a person typed. A copy of our own data folder has our key and is not added: whoever
+    /// has such a copy could send clips here, and nobody would see it in the list.
     pub fn add(&self, peer: Peer, address: SocketAddr) -> PeerId {
         let id = PeerId::from(&peer);
+        if id == self.own_id() {
+            return id;
+        }
         let mut known = self.known();
         match known.machines.iter_mut().find(|m| m.id == id) {
             Some(machine) => {
@@ -874,6 +882,17 @@ pub(crate) mod tests {
         assert_eq!(list[0].name, "new name");
         assert!(list[0].address == address("10.0.0.9:1"));
         assert_eq!(list[0].switches, Switches::default());
+    }
+
+    #[test]
+    fn our_own_key_does_not_get_into_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
+        let public = peers.identity().public();
+        let name = "Copy".to_string();
+        let id = peers.add(Peer { name, public }, address("192.168.1.5:4000"));
+        assert_eq!(id, peers.own_id());
+        assert!(peers.list().is_empty());
     }
 
     #[test]
