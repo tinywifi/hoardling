@@ -963,7 +963,7 @@ mod tests {
                     let clip = &clips[id.0 as usize - 1];
                     let wipe = clip.wipe.as_ref();
                     let _ = to.send(Ok(Stored {
-                        about: ScriptClip::default(),
+                        about: clip.about.clone(),
                         formats: clip.formats.clone(),
                         template: clip.template,
                         wipe: wipe.map(|wipe| Wipe { id, ..*wipe }),
@@ -1914,6 +1914,26 @@ mod tests {
             assert!(said[0].contains("passed over: 1"), "{said:?}");
             assert_eq!(thread.sent().pop(), Some(pasted("three")));
         }
+    }
+
+    #[test]
+    fn a_script_knows_the_clip_that_is_pasted_and_the_cursor_stays_behind_what_it_made() {
+        let script = "// use: paste\nclip.text = `${clip.title}, ${clip.group}, ${clip.app}`;";
+        let (_dir, scripts) = scripts(&[("a.rhai", script)]);
+        let clip = Stored {
+            about: ScriptClip {
+                text: None,
+                app: Some("mail.exe".into()),
+                title: Some("a title".into()),
+                group: Some("work".into()),
+            },
+            ..template("<{=cursor}>")
+        };
+        let thread = Thread::new(vec![clip]);
+        let said = thread.carry_out(scripted(PASTE, &[1], &scripts));
+        assert_eq!(thread.sent(), [pasted("a title, work, mail.exe")]);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].contains("cursor"), "{said:?}");
     }
 
     #[test]

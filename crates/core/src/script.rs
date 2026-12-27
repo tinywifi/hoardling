@@ -44,6 +44,16 @@ pub struct ScriptClip {
     pub group: Option<String>,
 }
 
+impl ScriptClip {
+    /// No script runs on it then.
+    pub fn is_too_large(&self) -> bool {
+        [&self.text, &self.app, &self.title, &self.group]
+            .into_iter()
+            .flatten()
+            .any(|field| field.len() > MAX_STRING_BYTES)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Keep(ScriptClip),
@@ -111,11 +121,7 @@ impl Script {
         clip: ScriptClip,
         runner: Option<Runner<'_>>,
     ) -> Result<Outcome, ScriptError> {
-        let fields = [&clip.text, &clip.app, &clip.title, &clip.group];
-        if fields
-            .iter()
-            .any(|f| f.as_ref().is_some_and(|v| v.len() > MAX_STRING_BYTES))
-        {
+        if clip.is_too_large() {
             return Err(ScriptError {
                 message: "clip is too large for scripts".to_owned(),
                 line: None,

@@ -419,7 +419,9 @@ impl Scripts {
 
         let allowed = switches.outside_programs && !switches.elevated;
         let late = || clock().saturating_duration_since(start) >= TOTAL_TIME;
-        let mut current = clip.clone();
+        // Not a copy of a text that no script gets.
+        let is_too_large = clip.is_too_large();
+        let mut current = None;
         let mut said = Vec::new();
         let (mut failed, mut found, mut was_late) = (false, false, false);
         for item in items {
@@ -458,6 +460,15 @@ impl Scripts {
                     continue;
                 }
             };
+            if is_too_large {
+                failed = true;
+                said.push(Said::Failed {
+                    name: name.clone(),
+                    line: None,
+                    why: Why::ClipTooLarge,
+                });
+                continue;
+            }
             // What the runner said is safe to show; what a script throws is not.
             let refused = RefCell::new(None);
             let watched = |program: &str, input: &str| {
@@ -474,13 +485,9 @@ impl Scripts {
             let watched: Option<Runner<'_>> = if allowed { Some(&watched) } else { None };
             // After a failure no change is kept, but the later scripts still
             // run, so that one which drops private copies can still do so.
-            let input = if failed {
-                clip.clone()
-            } else {
-                current.clone()
-            };
-            match script.run_with(input, watched) {
-                Ok(Outcome::Keep(changed)) => current = changed,
+            let input = current.as_ref().filter(|_| !failed).unwrap_or(&clip);
+            match script.run_with(input.clone(), watched) {
+                Ok(Outcome::Keep(changed)) => current = Some(changed),
                 Ok(Outcome::Skip) => {
                     return Ran {
                         outcome: Outcome::Skip,
@@ -506,11 +513,11 @@ impl Scripts {
             if !said.is_empty() {
                 said.push(Said::Left);
             }
-            current = clip;
+            current = None;
         }
         let error = (!said.is_empty()).then_some(Report(said));
         Ran {
-            outcome: Outcome::Keep(current),
+            outcome: Outcome::Keep(current.unwrap_or(clip)),
             error,
             failed,
         }
@@ -721,7 +728,6 @@ fn describe(
         Why::OperationLimit(number())
     } else {
         [
-            ("clip is too large for scripts", Why::ClipTooLarge),
             ("text is too long for a pattern search", Why::TextTooLong),
             ("pattern is too long", Why::PatternTooLong),
             ("pattern has too many groups", Why::TooManyGroups),

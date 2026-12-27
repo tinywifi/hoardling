@@ -1360,9 +1360,11 @@ impl<F: Fn(Reply)> Worker<F> {
 
     /// For the scripts, without the text.
     fn about(&self, store: &Store, id: ClipId) -> Result<ScriptClip, Error> {
-        let row = match store.row(id)? {
-            Some(row) if self.settings.scripts => row,
-            _ => return Ok(ScriptClip::default()),
+        if !self.settings.scripts {
+            return Ok(ScriptClip::default());
+        }
+        let Some(row) = store.row(id)? else {
+            return Ok(ScriptClip::default());
         };
         let group = match row.group {
             Some(id) => store.groups()?.into_iter().find(|group| group.id == id),
@@ -2004,6 +2006,46 @@ mod tests {
         history.jobs.send(copy("drop")).unwrap();
         ask(&history);
         assert_eq!(next(), "four");
+    }
+
+    #[test]
+    fn a_paste_script_can_know_the_title_the_group_and_the_app_of_a_clip() {
+        let mut history = Scripted::new("// use: paste\n", Pace::default());
+        history.free = None;
+        let Job::Capture(mut copied, recording, at) = copy("one") else {
+            panic!("no copy");
+        };
+        copied.capture.source_app = Some("mail.exe".into());
+        let job = Job::Capture(copied, recording, at);
+        history.jobs.send(job).unwrap();
+        let id = history.rows()[0].id;
+        let name = Job::With(Box::new(move |store| {
+            store.set_title(id, Some("a title")).unwrap();
+            let group = store.group_at(&["work".into()]).unwrap();
+            store.set_group(&[id], group).unwrap();
+            Box::new(|_| {})
+        }));
+        history.jobs.send(name).unwrap();
+        let about = |settings: Settings| {
+            let settings = Job::Settings(Box::new(settings));
+            history.jobs.send(settings).unwrap();
+            let (to, stored) = mpsc::channel();
+            history.jobs.send(Job::Fetch { id, to }).unwrap();
+            let stored = stored.recv_timeout(Duration::from_secs(20)).unwrap();
+            stored.unwrap().about
+        };
+        let on = Settings {
+            scripts: true,
+            ..Settings::default()
+        };
+        let known = ScriptClip {
+            text: None,
+            app: Some("mail.exe".into()),
+            title: Some("a title".into()),
+            group: Some("work".into()),
+        };
+        assert_eq!(about(on), known);
+        assert_eq!(about(Settings::default()), ScriptClip::default());
     }
 
     #[test]
