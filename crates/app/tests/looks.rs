@@ -205,6 +205,10 @@ fn a_sentence_waits_while_a_button_is_down() {
         let button = PointerEventButton::Left;
         app.send(WindowEvent::PointerMoved { position });
         app.send(WindowEvent::PointerPressed { position, button });
+        if look == Look::Glide {
+            app.press_with(Key::Control, "p");
+            assert!(!app.window().global::<Clips>().get_previewing());
+        }
         app.view.tell(Cause::SettingsProblem, "Something happened.");
         settle();
         assert_eq!(app.window().get_notice(), "", "{look:?}");

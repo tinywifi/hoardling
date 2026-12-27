@@ -395,6 +395,10 @@ export global Clips {
     // What the open large preview does with a command before the window gets it.
     public function handle(command: string) -> bool {
         if command == "preview" {
+            // Glide removes the row that still has to receive the release.
+            if root.pointer-down && Theme.look == LookName.glide {
+                return true;
+            }
             // Sheet and Workbench always have it in sight.
             root.previewing = !root.previewing && root.rows.length > 0 && Theme.look != LookName.sheet && Theme.look != LookName.workbench;
             return true;
