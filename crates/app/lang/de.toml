@@ -211,7 +211,7 @@ last = "Dort, wo es zuletzt war"
 
 [say.choice.open-on]
 newest = "Der neueste Clip"
-last = "Zuletzt benutzt: Clip oder Gruppe"
+last = "Der zuletzt benutzte Clip"
 
 [say.choice.enter-does]
 paste = "Einfügen"
@@ -472,10 +472,6 @@ other = "ms"
 one = "MB"
 other = "MB"
 
-[say.unit.percent]
-one = "%"
-other = "%"
-
 [say.unit.lines]
 one = "Zeile"
 other = "Zeilen"
@@ -572,10 +568,10 @@ label = "Im Verlauf anzeigen"
 text = "Leert die Suche, lässt diesen Clip aber ausgewählt, damit Sie sehen, was Sie kurz davor und danach kopiert haben."
 [help.clear]
 label = "Suche leeren, dann schließen"
-text = "Leert das Suchfeld. Ist es schon leer, wird das Fenster geschlossen."
+text = "Geht einen Schritt zurück: aus der großen Vorschau, der Auswahl mehrerer Clips, der Suche. Ist nichts mehr übrig, wird das Fenster geschlossen."
 [help.commands]
 label = "Befehle"
-text = "Listet alles auf, was Hoardling kann. Geben Sie > in das Suchfeld ein."
+text = "Findet Befehle und Einstellungen über ihren Namen und zeigt nur Befehle, für die es gerade etwas zu tun gibt. Geben Sie > in das Suchfeld ein."
 [help.up]
 label = "Vorheriger Clip"
 text = "Bewegt die Auswahl um eins nach oben."
@@ -605,7 +601,7 @@ label = "Mehrere auswählen"
 text = "Nimmt Clips zur Auswahl hinzu, damit Sie sie zusammen einfügen, verschieben oder löschen können."
 [help.preview]
 label = "Große Vorschau"
-text = "Zeigt den ausgewählten Clip im ganzen Fenster. Erneut ausführen, um zurückzukehren."
+text = "Zeigt den ausgewählten Clip groß. In Blatt und Werkbank ist er immer groß zu sehen."
 [help.scroll-up]
 label = "Vorschau nach oben"
 text = "Zeigt frühere Zeilen des Clips in der Vorschau."
@@ -794,7 +790,7 @@ label = "Datum und Uhrzeit einfügen"
 text = "Fügt das aktuelle Datum und die Uhrzeit im gewählten Format ein."
 [help.timestamp-format]
 label = "Format für Datum und Uhrzeit"
-text = "Wie Datum und Uhrzeit beim Einfügen geschrieben werden. YYYY, MM, DD, HH, mm und ss stehen für Jahr, Monat, Tag, Stunde, Minute und Sekunde."
+text = "Wie Datum und Uhrzeit beim Einfügen geschrieben werden. YYYY, MM, DD, HH, mm und ss stehen für Jahr, Monat, Tag, Stunde, Minute und Sekunde, auch mitten in Wörtern."
 [help.edit]
 label = "Bearbeiten"
 text = "Öffnet den Text des Clips im eingebauten Editor. Beim Speichern bleibt nur reiner Text, und die alte Formatierung lässt sich nicht zurückholen."
@@ -815,7 +811,7 @@ label = "HTML-Quelltext anzeigen"
 text = "Zeigt das HTML hinter einem formatierten Clip anstelle seines Textes."
 [help.fixed-width]
 label = "Schrift mit fester Breite"
-text = "Zeigt Text in einer Schrift, in der jeder Buchstabe gleich breit ist, damit Spalten untereinander stehen."
+text = "Zeigt Text in der Vorschau in einer Schrift, in der jeder Buchstabe gleich breit ist, damit Spalten untereinander stehen."
 [help.qr-code]
 label = "Als QR-Code anzeigen"
 text = "Zeigt den Text als Code, den ein Smartphone scannen kann, wenn der Text nicht zu lang ist. Es wird nichts gesendet."
@@ -890,7 +886,7 @@ label = "Maximale Clipgröße"
 text = "Kopien über dieser Größe werden nicht gespeichert. Sie werden benachrichtigt, wenn das passiert."
 [help.clear-on-quit]
 label = "Verlauf beim Beenden leeren"
-text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird, außer er ist gesperrt, aber nicht den alten, den eine Wiederherstellung daneben aufbewahrt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
+text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird, aber nicht den alten, den eine Wiederherstellung daneben aufbewahrt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.history-size]
 label = "Größe auf dem Datenträger"
 text = "Zeigt, wo der Verlauf gespeichert ist, wie groß er ist und welche Clips den meisten Platz belegen."
@@ -899,7 +895,7 @@ label = "Verlaufsdatei verkleinern"
 text = "Gibt den Speicherplatz gelöschter Clips wieder frei. Bei großem Verlauf kann das eine Weile dauern."
 [help.kept-first]
 label = "Behaltene Clips zuerst"
-text = "Zeigt alle behaltenen Clips oben in der Liste, nicht nur die angehefteten."
+text = "Zeigt alle behaltenen Clips oben in der Liste aller Clips, nicht nur die angehefteten."
 [help.private-copies]
 label = "Private Inhalte auslassen"
 text = "Speichert nichts, was ein Passwortmanager oder Browser als privat kennzeichnet; das tun aber nicht alle. Das ist immer an."
@@ -923,10 +919,10 @@ label = "Tastenkürzel erneut drücken"
 text = "Schließt das Fenster oder geht zum nächsten Clip, wenn Sie das wählen. Dann führt die zusätzlich gedrückte Umschalttaste zurück, außer das Tastenkürzel enthält sie bereits."
 [help.open-at]
 label = "Wo sich das Fenster öffnet"
-text = "An der Einfügemarke, am Mauszeiger, in der Bildschirmmitte oder dort, wo es zuletzt war. Meldet eine App ihre Einfügemarke nicht, wird der Mauszeiger verwendet."
+text = "An der Einfügemarke, am Mauszeiger, in der Bildschirmmitte oder dort, wo es auf diesem Bildschirm zuletzt war. Meldet eine App ihre Einfügemarke nicht, wird der Mauszeiger verwendet."
 [help.open-on]
 label = "Was zuerst ausgewählt ist"
-text = "Beginnt beim neuesten Clip oder bei dem Clip oder der Gruppe, die Sie zuletzt benutzt haben."
+text = "Beginnt beim neuesten Clip oder bei dem Clip, den Sie zuletzt benutzt haben. Beim Beenden vergisst Hoardling, welcher das war."
 [help.reset-place]
 label = "Fenster zurücksetzen"
 text = "Setzt das Fenster in normaler Größe zurück in die Mitte dieses Bildschirms."
@@ -950,7 +946,7 @@ label = "Zeilenhöhe"
 text = "Legt fest, wie viele Zeilen jedes Clips die Liste zeigt."
 [help.preview-width]
 label = "Größe der Vorschau"
-text = "Legt fest, wie viel Platz die Vorschau in Menü, Blatt und Werkbank einnimmt."
+text = "Eine höhere Zahl gibt der Vorschau in Menü, Blatt und Werkbank mehr Platz."
 [help.image-zoom]
 label = "Zoom"
 text = "Macht ein Bild in der Vorschau größer oder kleiner."
@@ -980,7 +976,7 @@ label = "Tasten im Fenster"
 text = "Ändert die Taste eines beliebigen Befehls. Auf eine schon belegte Taste werden Sie hingewiesen."
 [help.command-hotkeys]
 label = "Tastenkürzel für Befehle"
-text = "Führt einen Befehl aus, egal in welcher App Sie gerade sind und ohne das Fenster zu öffnen, zum Beispiel ein Textwerkzeug für den neuesten Clip."
+text = "Führt einen Befehl aus, egal in welcher App Sie gerade sind, und fügt zum Beispiel den neuesten Clip als reinen Text ein, ohne das Fenster zu öffnen. Die meisten Textwerkzeuge öffnen das Fenster und zeigen zuerst ihr Ergebnis."
 [help.hotkeys-off-in]
 label = "Apps ohne Tastenkürzel"
 text = "Schaltet die Tastenkürzel von Hoardling aus, solange eine dieser Apps im Vordergrund ist, damit ein Remotedesktop die Tasten bekommt."
@@ -2818,6 +2814,7 @@ kept-first-on = "Behaltene Clips stehen oben."
 kept-first-off = "Behaltene Clips stehen an ihrem gewohnten Platz."
 expiry-never = "Nie"
 expires-now = "Läuft jetzt ab"
+goes-after-paste = "Wird nach einem Einfügen gelöscht"
 time-empty = "Geben Sie eine Zeit ein, zum Beispiel „3 Tage“ oder „2 Std“."
 time-unknown = "Das ist keine Zeit. Geben Sie eine ganze Zahl und eine Einheit ein, zum Beispiel „3 Tage“ oder „2 Std“."
 time-m = "„m“ kann Minuten oder Monate bedeuten. Geben Sie „min“ für Minuten ein, oder verwenden Sie Tage oder Wochen."

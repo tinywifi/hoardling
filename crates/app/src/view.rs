@@ -9,9 +9,10 @@ use crate::groups_view::{self, Groups, Pick};
 use crate::hands;
 use crate::health::{self, Action, Health, ListenerFault, NotSaved, OpenFolder, Problem};
 use crate::help;
+use crate::history_view::{Say, expires};
 use crate::hotkeys::{Press, window_chord};
 use crate::instance::{Answer, wait_for_the_end};
-use crate::keymap::{global_hotkey, readable};
+use crate::keymap::{global_hotkey, readable, window_warning};
 use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
 use crate::limits;
@@ -22,7 +23,7 @@ use crate::notice_view::{self, NoticeView};
 use crate::opening::{self, Desk};
 use crate::palette::{Applies, MOST_RECENT};
 use crate::pictures::Pictures;
-use crate::preview::{Content, Picture, Preview, Size};
+use crate::preview::{Content, Ends, Picture, Preview, Size};
 use crate::recording::Recording;
 use crate::rows::{Rows, Shows, Style, app_name, pixels, source_name, when};
 use crate::screens::commands::Choice;
@@ -2521,9 +2522,18 @@ impl View {
         if covered && id.starts_with("paste-row:") {
             return true;
         }
-        repeated && !MOVES.contains(&id.as_str())
+        let taken = repeated && !MOVES.contains(&id.as_str())
             || self.run(&id, repeated)
-            || self.type_in_search(text, held)
+            || self.type_in_search(text, held);
+        // The field has a use for some keys, and a screen has keys of its own.
+        let is_for_field = || {
+            let keys = &self.loaded.borrow().settings.keys;
+            window_warning(&id, keys.chord(&id)).is_some()
+        };
+        if !taken && self.rests_on(Screen::Clips) && !is_for_field() {
+            self.tell_nothing_to_do(&id);
+        }
+        taken
     }
 
     /// The same as Esc, for a person who clicks on it in the footer of a screen: whatever has the focus gets
@@ -2694,7 +2704,9 @@ impl View {
     fn run_late(self: &Rc<Self>, window: &MainWindow, id: &str, at: Instant) {
         if !self.run_in_window(window, id, at) {
             self.in_window.replace(Some((id.into(), at)));
-            self.run_on(id, &self.marked());
+            if !self.run_on(id, &self.marked()) {
+                self.tell_nothing_to_do(id);
+            }
             self.in_window.take();
         }
     }
@@ -2934,6 +2946,18 @@ impl View {
         self.search.set(Search::UnderWay);
         self.clicked.set(false);
         self.go(Screen::Clips, "");
+    }
+
+    /// Writes the beginning of a filter behind what is typed. Its value is still to come.
+    pub(crate) fn start_filter(self: &Rc<Self>, start: &str) {
+        let typed = self.search_text();
+        let typed = typed.strip_suffix(start).unwrap_or(&typed);
+        let gap = if typed.is_empty() || typed.ends_with(' ') {
+            ""
+        } else {
+            " "
+        };
+        self.search_clips(&format!("{typed}{gap}{start}"));
     }
 
     fn on_search(self: &Rc<Self>) {
@@ -3188,6 +3212,9 @@ impl View {
                 let source = store.map(|store| {
                     let formats = store.formats(id).map_err(|e| e.to_string())?;
                     let mut source = Preview::source(&formats);
+                    if let Some(source) = &mut source {
+                        source.ends = Ends::of(store, id);
+                    }
                     if let Some((source, sought)) = source.as_mut().zip(sought) {
                         sought.mark(source);
                     }
@@ -3731,8 +3758,15 @@ fn preview_data(row: &Row, preview: Preview, fixed_width: bool, lang: &Lang) -> 
     let in_files = preview.file_matches.iter();
     let in_files = in_files.map(|(name, folder)| name.len() + folder.len());
     let matches = preview.matches.len() + in_files.sum::<usize>();
+    let expires = preview.ends.expires_at.map(|at| expires(at, now_ms()));
+    let wiped = preview
+        .ends
+        .after_paste
+        .then(|| Say::new("goes-after-paste"));
+    let ends = expires.into_iter().chain(wiped).map(|say| say.said(lang));
     let mut data = PreviewData {
         source: source_name(row),
+        ends: ends.collect::<Vec<_>>().join("   ·   ").into(),
         detail: size
             .map_or(when.clone(), |size| format!("{size}, {when}"))
             .into(),

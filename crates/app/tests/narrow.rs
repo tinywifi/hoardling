@@ -11,6 +11,7 @@ use hoardling::{
     settings::{Look, Settings},
 };
 use hoardling_core::{Added, Store};
+use i_slint_backend_testing::ElementHandle;
 use i_slint_core::{
     item_rendering::{PlainOrStyledText, RenderString},
     items::{ComplexText, Flickable, ItemRc, SimpleText, StyledTextItem, TextInput},
@@ -76,7 +77,12 @@ fn fixture(look: Look, lang: &str, backup: &Path) -> (App, Here) {
     };
     store.set_group(&[id], Some(group)).unwrap();
     store.add(&capture("Meeting notes for Tuesday")).unwrap();
-    store.add(&capture("Meeting notes for Wednesday")).unwrap();
+    let Added::New(last) = store.add(&capture("Meeting notes for Wednesday")).unwrap() else {
+        unreachable!()
+    };
+    let in_a_month = capture("").at + 30 * 86_400_000;
+    store.set_expires_at(&[last], Some(in_a_month)).unwrap();
+    store.set_wipe_after_paste(&[last], true).unwrap();
     let here = Here {
         clips: store.recent(2, None).unwrap(),
         ..Here::default()
@@ -127,6 +133,18 @@ fn pages(app: &App, mut here: Here, backup: &Path, mut draw: impl FnMut(&str)) {
         clip_screens::wait(2);
     };
     draw("clips");
+    assert!(app.view.run("preview", false));
+    let ends = || window.get_preview().ends;
+    app.until("the preview", |_| !ends().is_empty());
+    draw("preview");
+    let said = ends();
+    let mut said = ElementHandle::find_by_accessible_label(&window, &said);
+    assert!(said.next().is_some_and(|text| text.size().width > 0.));
+    assert!(app.view.run("preview", false));
+    // Nobody draws the window here, and only an event makes Slint drop what is not there any more.
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerExited);
     app.view.end_notice(Cause::Hotkey("hotkey"));
     app.view.tell(
         Cause::SettingsProblem,

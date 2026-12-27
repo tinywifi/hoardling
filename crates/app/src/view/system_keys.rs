@@ -428,7 +428,7 @@ impl View {
         })));
     }
 
-    fn tell_nothing_to_do(&self, id: &str) {
+    pub(super) fn tell_nothing_to_do(&self, id: &str) {
         let lang = self.lang();
         let command = hotkeys::command_name(id, &lang).unwrap_or_else(|| id.into());
         self.tell(

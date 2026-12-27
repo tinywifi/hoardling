@@ -4,7 +4,7 @@ use crate::health::NotSaved;
 use crate::listing::{Head, Listing, Rest, Sought, Wanted, list};
 use crate::log;
 use crate::notice_queue::Cause;
-use crate::preview::{Picture, Preview, hidden_line};
+use crate::preview::{Ends, Picture, Preview, hidden_line};
 use crate::recording::{Judged, Recording, Treated};
 use crate::settings::{Settings, replace_private};
 use crate::tidy::{self, Chore, Tidy};
@@ -926,6 +926,7 @@ impl<F: Fn(Reply)> Worker<F> {
             } else if let Some(sought) = sought {
                 sought.mark(&mut preview);
             }
+            preview.ends = Ends::of(store, id);
             (self.reply)(Reply::Preview(id, preview));
         }
         made

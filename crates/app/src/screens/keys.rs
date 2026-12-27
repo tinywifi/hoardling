@@ -160,13 +160,15 @@ impl Listing<'_> {
             entry.control == Control::None
                 && entry.area != Area::CommandLine
                 && !entry.id.starts_with("buffer-")
-                // It stands for nine keys, one for each number.
-                && entry.id != "paste-row"
+                // The first stands for nine keys, one for each number, and the second is for the mouse.
+                && !["paste-row", "select-more"].contains(&entry.id)
         });
         let window = listed.clone().map(|entry| self.window_row(entry.id));
         let more = listed
             // These move about in the list of clips, or in what is typed there.
             .filter(|entry| !matches!(entry.area, Area::Moving | Area::Finding))
+            // Another app has no preview and no second clip for them.
+            .filter(|entry| !["image-zoom", "show-source", "compare"].contains(&entry.id))
             .filter(|entry| !commands.iter().any(|id| id == entry.id))
             .map(|entry| {
                 let target = Target::Command(entry.id.into());
