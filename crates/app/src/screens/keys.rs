@@ -6,6 +6,7 @@ use crate::hotkeys::{self, Hotkeys, Press, Problem, Refusal, Slot, Target};
 use crate::keymap::{self, Keymap, readable};
 use crate::keys::Stroke;
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::settings::Settings;
 use crate::settings_view::hotkey_warning;
 use crate::view::{Owner, View};
@@ -399,7 +400,12 @@ impl Keys {
         self.notes.borrow_mut().remove(id);
         if let Some(problem) = view.take_key(&slot) {
             let why = problem.why.sentence(&view.lang());
-            self.notes.borrow_mut().insert(id.into(), why);
+            if problem.why == Refusal::OnlyWay {
+                // The row still has its keys, and then it shows no note.
+                view.tell(Cause::CommandRefused, &why);
+            } else {
+                self.notes.borrow_mut().insert(id.into(), why);
+            }
         }
         self.refill(view, window);
     }

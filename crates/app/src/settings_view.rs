@@ -536,6 +536,7 @@ fn item_of(settings: &Settings, state: State, entry: &'static help::Entry, lang:
         locked: match entry.id {
             "private-copies" => true,
             "win-v" | "elevated-mode" => state.macos,
+            "tray-icon" => icon_is_only_way_in(settings, state),
             _ => false,
         },
         joined: entry.id == "kind-limits",
@@ -1041,6 +1042,13 @@ pub(crate) fn held_limit(questions: &[Question], lang: &Lang) -> Option<(&'stati
     Some((held.id, text))
 }
 
+/// Whether nothing but the icon opens the window. On a Mac, starting Hoardling again does not. A hotkey
+/// that does not work is as good as none.
+fn icon_is_only_way_in(settings: &Settings, state: State) -> bool {
+    let works = !settings.hotkey.is_empty() && state.faults.iter().all(|f| f.id != "hotkey");
+    state.macos && settings.tray_icon && !works
+}
+
 // Keys of the language table. Each note names other settings by their labels.
 fn note(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
     let cleans = settings.clean_links
@@ -1049,6 +1057,7 @@ fn note(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
         || !settings.clean_replace.is_empty();
     match id {
         "win-v" | "elevated-mode" if state.macos => Some("note.windows-only"),
+        "tray-icon" if icon_is_only_way_in(settings, state) => Some("note.icon-only-way"),
         "command-line" if state.elevated => Some("note.admin-command-line"),
         "outside-programs" | "programs" | "outside-editor" if state.elevated => {
             Some("note.admin-programs")
@@ -3043,6 +3052,44 @@ mod tests {
         assert_eq!(locked(normal), ["private-copies"]);
         assert_eq!(locked(mac), ["private-copies", "elevated-mode", "win-v"]);
         assert_eq!(held(&plain, admin, "ocr"), None);
+    }
+
+    #[test]
+    fn on_a_mac_the_icon_stays_while_no_hotkey_opens_the_window() {
+        let icon = |settings: &Settings, state| {
+            let list = sections(settings, state, &english());
+            let icon = item(&list, "tray-icon").unwrap();
+            assert_eq!(icon.locked, icon.held.is_some());
+            icon.locked
+        };
+        let mac = State {
+            macos: true,
+            ..State::default()
+        };
+        let with_key = Settings::default();
+        let without = Settings {
+            hotkey: String::new(),
+            ..Settings::default()
+        };
+        assert!(!icon(&with_key, mac) && icon(&without, mac));
+        assert!(!icon(&without, State::default()));
+        // One that another program has opens nothing either.
+        let faults = [Fault {
+            id: "hotkey",
+            on: None,
+            sentence: String::new(),
+        }];
+        let taken = State {
+            faults: &faults,
+            ..mac
+        };
+        assert!(icon(&with_key, taken));
+        // A hidden icon can always come back.
+        let hidden = Settings {
+            tray_icon: false,
+            ..without
+        };
+        assert!(!icon(&hidden, mac));
     }
 
     #[test]

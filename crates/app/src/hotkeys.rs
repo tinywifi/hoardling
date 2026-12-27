@@ -83,6 +83,8 @@ pub enum Refusal {
     NotReleased {
         keys: String,
     },
+    /// Without it nothing would open the window any more.
+    OnlyWay,
 }
 
 impl Refusal {
@@ -135,6 +137,7 @@ impl Refusal {
                 lang.say("keys.refused.lost", &[("new", &new), ("old", &old)])
             }
             Refusal::NotReleased { keys } => say("keys.refused.not-released", keys),
+            Refusal::OnlyWay => lang.say("keys.refused.only-way", &[]),
         }
     }
 }
@@ -1778,6 +1781,7 @@ mod tests {
             },
             Refusal::NotReleased { keys: keys() },
             Refusal::Editing { keys: keys() },
+            Refusal::OnlyWay,
         ];
         // A new reason does not compile here until it is in the list above.
         for why in &all {
@@ -1797,7 +1801,8 @@ mod tests {
                 | Refusal::StillHeld { .. }
                 | Refusal::Lost { .. }
                 | Refusal::NotReleased { .. }
-                | Refusal::Editing { .. } => {}
+                | Refusal::Editing { .. }
+                | Refusal::OnlyWay => {}
             }
         }
         let german = Lang::new("de", &[]);
