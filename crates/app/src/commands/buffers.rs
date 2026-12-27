@@ -22,6 +22,10 @@ pub(super) const COMMANDS: &[Command] = &[
 
 /// A key names the buffer. In the command list the person still has to choose one.
 fn with_buffer(view: &Rc<View>, here: &Here, does: &str, what: fn(u8) -> What) {
+    if view.no_history.get() {
+        // The buffers are in the history, and nothing is read from the clipboard while that is closed.
+        return view.remark(&view.why_not_recording());
+    }
     if let Ok(slot) = here.which.parse() {
         return send_now(view, Vec::new(), what(slot));
     }

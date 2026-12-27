@@ -17,10 +17,10 @@ use hoardling::{
     Commands, Condition, Editor, EditorAct, Frame, Screen, Transfer, TransferAction, TransferPage,
     Unlock, UnlockPage,
 };
-use hoardling_core::{Capture, ClipId, Format, Origin, Rescue, Store, lock};
+use hoardling_core::{Capture, ClipId, Format, Origin, Rescue, Source, Store, lock};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::presence::PresenceError;
-use hoardling_sys::{Event, notice};
+use hoardling_sys::{Event, Platform, notice};
 use i_slint_backend_testing::mock_elapsed_time;
 use rusqlite::Connection;
 use slint::platform::{Key, WindowEvent};
@@ -918,6 +918,58 @@ fn a_clip_that_is_open_in_another_program_is_taken_over_and_its_file_goes() {
     let told = app.say("external.at-lock");
     assert!(last_notice().is_none_or(|said| said.contains(&told)));
     assert_eq!(app.unlock(), ["outside"]);
+}
+
+// The copy buffers, which are in the history.
+
+/// An app can answer the keys for copying late, and then it is the person who has copied.
+#[test]
+fn a_buffer_that_waits_for_its_text_is_forgotten_when_the_history_locks() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    app.copy("two");
+    app.lists(&["two", "one"]);
+    app.view.close();
+    app.fake.set_app(hoardling_core::App {
+        program: Some("notepad.exe".into()),
+        path: Some("notepad.exe".into()),
+    });
+    assert!(app.view.run_on("buffer-copy:1", &Here::default()));
+    app.until("the keys", |app| !app.fake.sent().is_empty());
+    app.lock();
+    app.wait();
+    let late = Source {
+        path: Some("notepad.exe".into()),
+        ..source("notepad.exe")
+    };
+    app.fake.copy(capture("a word of mine"), vec![late]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.wait();
+    let there = app.fake.clipboard().text(1000).unwrap();
+    assert!(there.is_some_and(|there| there == "a word of mine"));
+
+    assert_eq!(app.unlock(), ["two", "one"]);
+    let (tell, told) = mpsc::channel();
+    app.view.send(Job::With(Box::new(move |store| {
+        let _ = tell.send(store.buffer(1).unwrap().len());
+        Box::new(|_| {})
+    })));
+    assert_eq!(told.recv_timeout(PATIENCE), Ok(0));
+}
+
+#[test]
+fn the_keys_of_the_buffers_do_nothing_while_the_history_is_locked() {
+    let app = start(encrypted(&["one"]));
+    let selected = capture("a word of mine");
+    app.fake.select(selected, vec![source("notepad.exe")]);
+    for id in ["buffer-copy:1", "buffer-paste:1"] {
+        let _ = notice::show("nothing");
+        assert!(app.view.run_on(id, &Here::default()));
+        app.wait();
+        assert!(app.fake.sent().is_empty(), "{id}");
+        let locked = app.say("screens.locked");
+        assert!(last_notice().is_none_or(|said| said == locked), "{id}");
+    }
 }
 
 // Files with another password.

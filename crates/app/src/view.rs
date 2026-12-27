@@ -1323,15 +1323,18 @@ impl View {
     /// main one.
     pub fn start_hidden(self: &Rc<Self>, show: impl FnOnce(&str) -> Result<(), Error>) {
         let has_icon = self.settings().tray_icon;
-        let why = if self.lock.is_locked() {
-            "screens.locked"
-        } else {
-            "screens.not-recording"
-        };
-        let is_told = !self.is_paused() || (has_icon && show(&self.lang().say(why, &[])).is_ok());
+        let is_told = !self.is_paused() || (has_icon && show(&self.why_not_recording()).is_ok());
         if !is_told {
             self.open();
         }
+    }
+
+    pub(crate) fn why_not_recording(&self) -> String {
+        let why = match self.lock.is_locked() {
+            true => "screens.locked",
+            false => "screens.not-recording",
+        };
+        self.lang().say(why, &[])
     }
 
     /// `find` is where. A window that is open stays where it is.

@@ -980,8 +980,8 @@ pub(crate) fn lock(view: &Rc<View>) {
 }
 
 /// What lies outside the history and still goes into it. A new way for a clip to leave the history gets a
-/// line here or in `after_lock`: what the copy buffers have borrowed of the clipboard goes back here, and
-/// the files of pictures that were pasted as a path go away there.
+/// line here or in `after_lock`. What a copy buffer waits for is forgotten in `View::forget_clips`, before
+/// the history is closed.
 fn before_lock(view: &Rc<View>) {
     editor::before_lock(view);
 }
