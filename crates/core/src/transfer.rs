@@ -700,11 +700,7 @@ fn swap_in(history: &Path) -> Result<Option<PathBuf>, Error> {
         return Err(Error::StillOpen);
     }
     let kept = match Store::set_aside_alone(history) {
-        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => {
-            // An unfinished one of a history that is gone. The key of the backup would delete it.
-            lock::keep_copies(history, None)?;
-            None
-        }
+        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => None,
         kept => Some(kept?),
     };
     if history.try_exists()? {
@@ -837,9 +833,11 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 // Finishes a restore that has already moved the history out of the way, and
 // forgets one that has not. Has to come before anything else opens the history, and
 // only while `lock::alone` holds.
-pub(crate) fn finish(history: &Path) -> io::Result<()> {
+pub(crate) fn finish(history: &Path) -> Result<(), LockError> {
     let [ready, key] = [READY, READY_KEY].map(|ending| with_ending(history, ending));
     if ready.try_exists()? && !history.try_exists()? {
+        // An unfinished one of a history that is gone. The key of the backup would delete it.
+        lock::keep_copies(history, None)?;
         keep_leftovers(history)?;
         // A copy, because this can end before the history itself is in its place.
         if key.try_exists()? {

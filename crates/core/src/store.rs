@@ -3377,6 +3377,44 @@ mod tests {
         }
     }
 
+    // The key file is lost and the history gone, and nobody but this copy has the clips.
+    #[test]
+    fn a_crash_in_a_restore_does_not_cost_an_unfinished_copy() {
+        let mut readable = a_finished_copy();
+        // The version comes last.
+        readable[60..64].fill(0);
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup.db");
+        let mut store = Store::open(&backup).unwrap().store;
+        store.add(&clip("in the backup")).unwrap();
+        assert!(store.encrypt(PASSWORD).refused.is_none());
+        let key = store.key().unwrap().copy();
+        drop(store);
+        let path = dir.path().join("clips.db");
+        fs::write(with_ending(&path, ".new"), &readable).unwrap();
+        let steps = at_each_step(&path, || {
+            crate::restore(&backup, Some(crate::Unlock::Key(&key)), &path).unwrap();
+        });
+        assert!(steps.iter().any(|(step, _)| *step == 18));
+        for (step, files) in steps {
+            let dir = tempfile::tempdir().unwrap();
+            let path = lay_out(&files, dir.path());
+            // Twice, because the copy goes once the key has opened the history.
+            for _ in 0..2 {
+                let said = Store::open(&path).err();
+                if matches!(said, Some(Error::NeedsPassword { .. })) {
+                    drop(Store::open_with(&path, &key).unwrap());
+                }
+            }
+            let left = files_in(dir.path());
+            assert!(
+                left.values().any(|file| *file == readable),
+                "step {step}: {:?}",
+                left.keys()
+            );
+        }
+    }
+
     // As `decrypt` leaves it.
     fn a_finished_copy() -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
