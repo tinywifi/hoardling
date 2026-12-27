@@ -279,6 +279,22 @@ fn a_double_click_does_what_the_setting_says_with_the_clip_that_was_clicked() {
 }
 
 #[test]
+fn a_double_click_does_not_paste_again_what_its_first_half_has_pasted() {
+    let settings = with(|s| {
+        s.click_does = ClickDoes::Paste;
+        s.stay_open = true;
+    });
+    let app = open(settings, &["one", "two", "three"]);
+    app.click(1);
+    app.click(1);
+    app.pastes(&["two"]);
+    // The next one counts again.
+    pause();
+    app.click(2);
+    app.pastes(&["two", "one"]);
+}
+
+#[test]
 fn several_clips_go_in_the_order_in_which_they_were_picked() {
     let settings = with(|s| s.paste_separator = " + ".into());
     let app = open(settings, &["one", "two", "three", "four"]);

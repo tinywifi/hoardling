@@ -332,6 +332,8 @@ pub struct View {
     /// The command that the window itself is doing, with the time of its key. The window reports a move
     /// by key like a click, and Enter and the number of a row like a double click.
     in_window: RefCell<Option<(String, Instant)>>,
+    /// When a click has pasted.
+    click_pasted: Cell<Option<Instant>>,
     pub(crate) pastes: Pastes,
     saying: Timer,
     /// What there is to say, and what of it is in the window.
@@ -474,6 +476,7 @@ impl View {
             pressed: RefCell::default(),
             clicked: Cell::default(),
             in_window: RefCell::default(),
+            click_pasted: Cell::default(),
             pastes: Pastes::default(),
             saying: Timer::default(),
             notices: NoticeView::default(),
@@ -2656,7 +2659,10 @@ impl View {
         match does {
             ClickDoes::Select => {}
             ClickDoes::CopyOnly => copy_and_stay(self, &self.row_at(index)),
-            ClickDoes::Paste => drop(self.run_on("paste", &self.row_at(index))),
+            ClickDoes::Paste => {
+                self.click_pasted.set(Some(Instant::now()));
+                self.run_on("paste", &self.row_at(index));
+            }
         }
     }
 
@@ -3246,6 +3252,14 @@ impl View {
         match command.as_ref().map(|(id, _)| id.as_str()) {
             _ if plain => self.run_on("paste-plain", &self.marked()),
             Some("paste") => self.run_on(enter_does.name(), &self.marked()),
+            // The window can stay open, and then the first half of a double click has pasted already.
+            None if self
+                .click_pasted
+                .take()
+                .is_some_and(|at| at.elapsed() < double_click_time()) =>
+            {
+                false
+            }
             None => self.run_on(double_click_does.name(), &self.row_at(index)),
             _ => self.run_on("paste", &self.row_at(index)),
         };
