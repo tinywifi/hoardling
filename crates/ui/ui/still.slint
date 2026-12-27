@@ -261,8 +261,8 @@ component Entry inherits Rectangle {
             enabled: !Clips.question;
             primary: true;
             room: parent.width - 28px * root.s;
-            hint: Clips.primary;
-            run => { Clips.command(self.hint.id); }
+            hint: Clips.enter-hint();
+            run => { Clips.enter(); }
         }
     }
 }
@@ -390,8 +390,8 @@ component LargePreview inherits Rectangle {
             visible: !Clips.question;
             enabled: !Clips.question;
             primary: true;
-            hint: Clips.primary;
-            run => { Clips.command(self.hint.id); }
+            hint: Clips.enter-hint();
+            run => { Clips.enter(); }
         }
     }
 }

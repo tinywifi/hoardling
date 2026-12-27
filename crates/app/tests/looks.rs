@@ -419,6 +419,13 @@ fn the_keys_go_to_the_places_and_the_actions_and_back() {
         app.press(Key::Backtab);
         assert_eq!(clips.get_keys_go_to(), KeysGoTo::Places, "{look:?}");
         assert_eq!(clips.get_place_marked(), "all");
+        if matches!(look, Look::Sheet | Look::Still | Look::Inset) {
+            assert!(
+                ElementHandle::find_by_accessible_label(&window, "Open")
+                    .any(|e| e.accessible_role() == Some(AccessibleRole::Button)),
+                "{look:?}"
+            );
+        }
         app.press(Key::DownArrow);
         let next = match look {
             // Kept clips have a button of their own there.

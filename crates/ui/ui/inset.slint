@@ -726,13 +726,13 @@ export component InsetBar inherits Rectangle {
         x: parent.width - self.width - 8 * root.unit;
         // Leave room for input and wrap the long joined action before its destination.
         width: min(self.natural, parent.width - (self.natural > parent.width - 92 * root.unit ? 200 : 72) * root.unit);
-        label: Clips.primary.action;
+        label: Clips.enter-hint().action;
         key: Clips.primary.key;
         primary: root.primary;
         current: Clips.at-primary;
         size: Theme.body;
         ink: root.primary ? (Theme.hc ? Theme.accent : Theme.focus) : Theme.quiet;
-        invoked => { Clips.command(Clips.primary.id); }
+        invoked => { Clips.enter(); }
     }
 }
 
