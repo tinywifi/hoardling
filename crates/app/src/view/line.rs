@@ -1,19 +1,16 @@
 //! What the command line asks of the history. Nothing is given that the window does not show.
 
-use super::{Call, MOST_ROWS, View};
+use super::{Call, View};
 use crate::cli::Command;
 use crate::cli_output;
 use crate::clipboard::What;
 use crate::commands::paste;
 use crate::instance::Answer;
-use crate::listing::{self, Wanted};
 use crate::preview::hidden_line;
 use crate::recording::Recording;
-use crate::rows::Shows;
 use crate::screens::News;
-use crate::settings::Settings;
 use crate::worker::{Job, now_ms};
-use hoardling_core::{Added, Capture, ClipId, Format, Row, Store};
+use hoardling_core::{Added, Capture, ClipId, Format, Query, Store};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -37,29 +34,27 @@ impl View {
             let _ = tell.send(Err(NOT_OPEN.into()));
             return;
         }
-        let settings = self.settings();
+        let hides = self.loaded.borrow().settings.hide_text;
         match command {
-            Command::List => self.answer(tell, move |store| listed(store, "", &settings)),
+            Command::List => self.answer(tell, move |store| listed(store, "", hides)),
             Command::Search(words) => {
-                self.answer(tell, move |store| listed(store, &words, &settings));
+                self.answer(tell, move |store| listed(store, &words, hides));
             }
-            Command::Print(id) if settings.hide_text => {
+            Command::Print(id) if hides => {
                 let _ = tell.send(Err(format!(
                     "clip {} is not printed while Hide clip text is on",
                     id.0
                 )));
             }
             Command::Print(id) => self.answer(tell, move |store| printed(store, id)),
-            Command::Copy(n) => self.with_row(n, until, tell, |view, row, tell| {
-                paste::for_command_line(view, row.id, What::Copy, tell);
-            }),
-            Command::Paste(n) => self.with_row(n, until, tell, |view, row, tell| {
+            Command::Copy(id) => self.use_clip(id, What::Copy, tell),
+            Command::Paste(id) => {
                 let what = What::Paste {
                     plain: false,
                     enter: false,
                 };
-                paste::for_command_line(view, row.id, what, tell);
-            }),
+                self.use_clip(id, what, tell);
+            }
             Command::Add(_) if self.is_paused() => {
                 let _ = tell.send(Err("Hoardling records nothing while it is paused".into()));
             }
@@ -78,40 +73,29 @@ impl View {
         })));
     }
 
-    /// The clip with number `n` in the list as `list` prints it, from 1 at its top.
-    fn with_row(
-        &self,
-        n: u32,
-        until: Instant,
-        tell: Sender<Answer>,
-        then: impl FnOnce(&Rc<View>, Row, Sender<Answer>) + Send + 'static,
-    ) {
-        let settings = self.settings();
+    fn use_clip(&self, id: ClipId, what: What, tell: Sender<Answer>) {
+        // Now, not once the history has answered: the person may be elsewhere by then, and what
+        // comes too late is refused.
+        let aim = self.aim();
         self.send(Job::Read(Box::new(move |store| {
             let row = store
                 .ok_or_else(|| NOT_OPEN.to_string())
-                .and_then(|store| rows(store, "", &settings))
-                .and_then(|rows| {
-                    let row = rows.into_iter().nth(n as usize - 1);
-                    row.ok_or_else(|| format!("there is no clip number {n}"))
-                });
-            match row {
+                .and_then(|store| store.row(id).map_err(|e| e.to_string()))
+                .and_then(|row| row.ok_or_else(|| format!("there is no clip {}", id.0)));
+            let why = match row {
                 // Its questions can only be answered in the window.
                 Ok(row) if row.template => {
-                    let why = "this clip is a template, so use it from the window";
-                    let _ = tell.send(Err(why.into()));
-                    Box::new(|_| {})
+                    "this clip is a template, so use it from the window".into()
                 }
-                Ok(row) => Box::new(move |view: &Rc<View>| {
-                    if Instant::now() < until {
-                        then(view, row, tell);
-                    }
-                }) as Call,
-                Err(why) => {
-                    let _ = tell.send(Err(why));
-                    Box::new(|_| {})
+                Ok(_) => {
+                    return Box::new(move |view: &Rc<View>| {
+                        paste::for_command_line(view, id, what, aim, tell);
+                    }) as Call;
                 }
-            }
+                Err(why) => why,
+            };
+            let _ = tell.send(Err(why));
+            Box::new(|_| {})
         })));
     }
 
@@ -161,30 +145,40 @@ fn add(store: &mut Store, recording: &Recording, text: String) -> Answer {
     }
 }
 
-/// The rows that the window has when it opens, so that a number means the same clip in both.
-fn rows(store: &Store, words: &str, settings: &Settings) -> Result<Vec<Row>, String> {
-    let wanted = Wanted {
-        input: words.into(),
-        limit: MOST_ROWS,
-        kept_first: Shows::of(settings).kept_first,
-        all_kept_first: settings.kept_first,
-        ..Wanted::default()
-    };
-    Ok(listing::list(store, &wanted, 0)?.0.rows)
-}
-
-fn listed(store: &Store, words: &str, settings: &Settings) -> Answer {
-    let mut rows = rows(store, words, settings)?;
-    rows.truncate(LISTED);
-    if settings.hide_text {
+/// The newest clips, or the newest that match.
+fn listed(store: &Store, words: &str, hides: bool) -> Answer {
+    let now = now_ms();
+    let query = Query::parse(words, now, hoardling_sys::utc_offset_minutes(now));
+    let query = query.map_err(|e| e.to_string())?;
+    // One more than is shown, to know whether there are more.
+    let found = store.search_report(&query, LISTED as u32 + 1);
+    let found = found.map_err(|e| e.to_string())?;
+    let mut rows = found.rows;
+    let mut note = Vec::new();
+    if found.cut_short {
+        note.push("the search did not get through every clip, so a clip may be missing".into());
+    }
+    if rows.len() > LISTED {
+        rows.truncate(LISTED);
+        note.push(format!(
+            "only the newest {LISTED} are shown, there are more"
+        ));
+    }
+    if hides {
         for row in &mut rows {
             row.preview = hidden_line(row);
         }
     }
-    Ok(cli_output::list(&rows, now_ms()))
+    let mut lines = cli_output::list(&rows, now);
+    if !note.is_empty() {
+        // `cli_output::split_note` takes it off again.
+        lines.push(0);
+        lines.extend(note.join("\n").into_bytes());
+    }
+    Ok(lines)
 }
 
-/// The text of a clip, or else its picture, or else the names of its files.
+/// The text of a clip, or else its picture, or else the addresses of its files.
 fn printed(store: &Store, id: ClipId) -> Answer {
     let text = |e: hoardling_core::Error| e.to_string();
     if store.row(id).map_err(text)?.is_none() {

@@ -3306,7 +3306,11 @@ impl View {
     pub(crate) fn hand_over(self: &Rc<Self>, order: Order, aim: Aim, closes: bool) {
         if is_late(aim.at) {
             // The window stays, so that the same key can be pressed again.
-            return self.tell_at_once(&order.not_done(&order.why("late")));
+            let why = order.not_done(&order.why("late"));
+            if let Some(report) = &order.report {
+                let _ = report.send(Err(why.clone()));
+            }
+            return self.tell_at_once(&why);
         }
         if closes && self.is_in_front() {
             self.leave_the_front();

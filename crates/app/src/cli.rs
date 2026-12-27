@@ -19,8 +19,9 @@ Without a command it starts, or shows the window if it is already running.
   hide            Hide the window
   pause           Stop recording what you copy
   resume          Record what you copy again
-  copy <n>        Put clip n on the clipboard, 1 being the top of the list
-  paste <n>       Paste clip n into the app in front
+  copy <id>       Put a clip on the clipboard, by the id that list shows
+  paste <id>      Paste a clip into the app in front
+                  Into a terminal, the lines of a clip can run as commands.
   add [text]      Add text as a clip, read from standard input if not given
   search <words>  List the clips that match
   list            List the newest clips with their ids
@@ -65,9 +66,8 @@ pub enum Command {
     Hide,
     Pause,
     Resume,
-    /// Clips are numbered from 1 at the top of the list.
-    Copy(u32),
-    Paste(u32),
+    Copy(ClipId),
+    Paste(ClipId),
     Add(String),
     Search(String),
     List,
@@ -97,8 +97,8 @@ impl Command {
             "hide" => Command::Hide,
             "pause" => Command::Pause,
             "resume" => Command::Resume,
-            "copy" => Command::Copy(clip_number(name, &argument)?),
-            "paste" => Command::Paste(clip_number(name, &argument)?),
+            "copy" => Command::Copy(clip_id(name, &argument)?),
+            "paste" => Command::Paste(clip_id(name, &argument)?),
             "add" if argument.is_empty() => return Err("there is no text to add".into()),
             "add" => Command::Add(argument),
             "search" if argument.trim().is_empty() => {
@@ -156,9 +156,8 @@ impl Command {
     pub(crate) fn argument(&self) -> Option<Cow<'_, str>> {
         Some(match self {
             Command::Start { hidden: true } => "hidden".into(),
-            Command::Copy(n) | Command::Paste(n) => n.to_string().into(),
             Command::Add(text) | Command::Search(text) => text.into(),
-            Command::Print(id) => id.0.to_string().into(),
+            Command::Copy(id) | Command::Paste(id) | Command::Print(id) => id.0.to_string().into(),
             Command::ExportClip(id, path) => format!("{} {}", id.0, path.to_str()?).into(),
             Command::Export(path) | Command::Import(path) | Command::Backup(path) => {
                 path.to_str()?.into()
@@ -166,13 +165,6 @@ impl Command {
             _ => "".into(),
         })
     }
-}
-
-fn clip_number(name: &str, text: &str) -> Result<u32, String> {
-    text.parse()
-        .ok()
-        .filter(|&n| n > 0)
-        .ok_or_else(|| format!("{name} needs the number of a clip, starting at 1"))
 }
 
 fn clip_id(name: &str, text: &str) -> Result<ClipId, String> {
@@ -428,8 +420,8 @@ mod tests {
             (&["hide"], Command::Hide),
             (&["pause"], Command::Pause),
             (&["resume"], Command::Resume),
-            (&["copy", "3"], Command::Copy(3)),
-            (&["paste", "1"], Command::Paste(1)),
+            (&["copy", "3"], Command::Copy(ClipId(3))),
+            (&["paste", "1"], Command::Paste(ClipId(1))),
             (&["add", "two", "words"], Command::Add("two words".into())),
             (&["search", "red", "car"], Command::Search("red car".into())),
             (&["export", "a.zip"], Command::Export(here("a.zip"))),
@@ -525,7 +517,13 @@ mod tests {
         for name in NAMES {
             let listed = help.contains(&format!("\n  {name} "));
             assert_eq!(listed, !is_later(name), "{name}");
-            let taken = parse([name.into()]);
+            // Not `parse`, which would read the input of the test run for `add`.
+            let args = [OsString::from(name)];
+            let taken = if is_later(name) {
+                parse(args)
+            } else {
+                parse_with(args, &mut io::empty())
+            };
             assert_eq!(taken.is_err_and(|why| why.contains("unknown")), !listed);
         }
         assert!(
@@ -558,7 +556,7 @@ mod tests {
             &["copy", "0"],
             &["copy", "-1"],
             &["copy", "two"],
-            &["copy", "99999999999"],
+            &["copy", "99999999999999999999"],
             &["paste", "1", "2"],
             &["search"],
             &["search", " "],
@@ -618,7 +616,7 @@ mod tests {
         assert_eq!(add, "add (7 bytes)");
         let search = format!("{:?}", Command::Search("hunter2".into()));
         assert_eq!(search, "search (7 bytes)");
-        assert_eq!(format!("{:?}", Command::Copy(4)), "copy 4");
+        assert_eq!(format!("{:?}", Command::Copy(ClipId(4))), "copy 4");
         assert_eq!(format!("{:?}", Command::Pause), "pause");
     }
 
@@ -631,8 +629,8 @@ mod tests {
             Command::Hide,
             Command::Pause,
             Command::Resume,
-            Command::Copy(7),
-            Command::Paste(u32::MAX),
+            Command::Copy(ClipId(7)),
+            Command::Paste(ClipId(i64::MAX)),
             Command::Add("a\nb\0c \u{1f980}".into()),
             Command::Search(" x ".into()),
             Command::List,

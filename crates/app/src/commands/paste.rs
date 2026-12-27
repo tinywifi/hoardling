@@ -206,11 +206,21 @@ pub(crate) fn copy_and_stay(view: &Rc<View>, here: &Here) {
     }
 }
 
-/// `copy-only` or `paste` for one clip, with the answer once the clipboard's thread is done.
-pub(crate) fn for_command_line(view: &Rc<View>, clip: ClipId, what: What, report: Sender<Answer>) {
+/// `copy-only` or `paste` for one clip, with the answer once the clipboard's thread is done. `aim`
+/// is from the moment when the command came.
+pub(crate) fn for_command_line(
+    view: &Rc<View>,
+    clip: ClipId,
+    what: What,
+    aim: Aim,
+    report: Sender<Answer>,
+) {
     let mut order = order(view, vec![clip], what);
     order.report = Some(report);
-    let aim = view.aim();
+    if matches!(order.what, What::Copy) {
+        // The window stays as it is.
+        return view.hand_over(order, aim, false);
+    }
     send(view, order, aim);
 }
 
@@ -408,6 +418,13 @@ fn send(view: &Rc<View>, mut order: Order, aim: Aim) {
     };
     // If it is late by now, `hand_over` says so.
     if must_ask && !matches!(order.what, What::Copy) && !is_late(aim.at) {
+        // Nobody who sent a command waits for a question, and a later yes would paste after all.
+        if let Some(report) = &order.report {
+            let why =
+                "this needs a yes for an app that runs as administrator, so paste from the window";
+            let _ = report.send(Err(why.into()));
+            return;
+        }
         return ask_for_administrator(view, order, aim);
     }
     order.own_keys = !(elevated && administrator);

@@ -1067,7 +1067,10 @@ fn commands_reach_the_window() {
         done(command);
     }
     assert_eq!(app.calls("come_forward"), ["pause", "resume"]);
-    assert!(app.answer(Command::Copy(1)).is_err());
+    assert!(
+        app.answer(Command::Copy(hoardling_core::ClipId(1)))
+            .is_err()
+    );
 }
 
 #[test]
