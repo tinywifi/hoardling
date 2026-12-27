@@ -160,6 +160,17 @@ fn a_restore_that_ended_early_does_not_cost_an_unfinished_copy() {
 }
 
 #[test]
+fn a_history_can_be_opened_right_after_it_could_not_be_set_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    // Because of this one it takes the lock before it finds no history.
+    fs::write(path.with_extension("db.new"), "half a copy").unwrap();
+    assert!(Store::set_aside(&path).is_err());
+    assert!(path.with_extension("db.lock").exists());
+    Store::open(&path).unwrap();
+}
+
+#[test]
 fn an_old_history_with_a_spoiled_beginning_counts_as_unreadable() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
