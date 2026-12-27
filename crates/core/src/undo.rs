@@ -30,10 +30,12 @@ impl Store {
     /// Deletes every clip that the limits could remove, as one step for an undo.
     /// Clips that are kept, pinned, in a group or have a hotkey stay.
     pub fn clear_history(&mut self) -> Result<usize, Error> {
-        self.delete_step(|tx, step| {
+        let deleted = self.delete_step(|tx, step| {
             let sql = format!("UPDATE clips SET deleted_at = ?1 WHERE {UNPROTECTED}");
             Ok(tx.prepare_cached(&sql)?.execute([step])?)
-        })
+        })?;
+        self.cleared = true;
+        Ok(deleted)
     }
 
     /// The same without an undo, also for what was deleted before. This is for a
@@ -64,23 +66,35 @@ impl Store {
         Ok(removed.fold(Ok(()), std::io::Result::and)?)
     }
 
+    /// Whether `clear_history` has run since the last call. A copy from before it that is not in the
+    /// history yet must not get there any more.
+    pub fn take_cleared(&mut self) -> bool {
+        std::mem::take(&mut self.cleared)
+    }
+
+    /// How many clips there are, without the deleted ones.
+    pub fn clips(&self) -> Result<u64, Error> {
+        self.count("clips WHERE deleted_at IS NULL")
+    }
+
     /// How many clips `clear_history` would delete.
     pub fn clearable(&self) -> Result<u64, Error> {
-        self.count(UNPROTECTED)
+        self.count(&format!("clips WHERE {UNPROTECTED}"))
     }
 
-    /// How many deleted clips are still in the file, also those that no undo can
+    /// How many deleted clips and groups are still in the file, also those that no undo can
     /// bring back any more. `end_undo` and then `purge_deleted` remove them all.
     pub fn deleted_waiting(&self) -> Result<u64, Error> {
-        self.count("deleted_at IS NOT NULL")
+        let clips = self.count("clips WHERE deleted_at IS NOT NULL")?;
+        Ok(clips + self.count("clip_groups WHERE deleted_at IS NOT NULL")?)
     }
 
-    fn count(&self, which: &str) -> Result<u64, Error> {
-        let sql = format!("SELECT COUNT(*) FROM clips WHERE {which}");
-        let clips: i64 = self
+    fn count(&self, what: &str) -> Result<u64, Error> {
+        let sql = format!("SELECT COUNT(*) FROM {what}");
+        let found: i64 = self
             .conn
             .run(|conn| Ok(conn.prepare_cached(&sql)?.query_row([], |r| r.get(0))?))?;
-        Ok(clips.max(0) as u64)
+        Ok(found.max(0) as u64)
     }
 
     /// Brings back what the last delete removed and returns how many clips that
@@ -114,6 +128,15 @@ impl Store {
             self.undo_ended = step;
         }
         Ok(())
+    }
+
+    /// How far `end_undo` has gone, for `end_undo_until` on the next `Store` for this history.
+    pub fn undo_ended(&self) -> i64 {
+        self.undo_ended
+    }
+
+    pub fn end_undo_until(&mut self, ended: i64) {
+        self.undo_ended = self.undo_ended.max(ended);
     }
 
     /// Removes for good some of what can no longer be undone, oldest first, and

@@ -185,7 +185,8 @@ pub fn compile(loaded: &Loaded, lang: &Lang) -> Compiled {
     }
 }
 
-fn list_id(list: RuleList) -> &'static str {
+/// Its id in `help`.
+pub fn list_id(list: RuleList) -> &'static str {
     match list {
         RuleList::SkipApps => "skip-apps",
         RuleList::OnlyApps => "only-apps",

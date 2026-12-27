@@ -1,3 +1,4 @@
+use crate::help;
 use hoardling_core::ClipId;
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = concat!("hoardling ", env!("CARGO_PKG_VERSION"));
 
-pub const HELP: &str = "\
+const HELP: &str = "\
 Hoardling keeps a history of what you copy.
 
 Usage: hoardling [command]
@@ -18,8 +19,9 @@ Without a command it starts, or shows the window if it is already running.
   hide            Hide the window
   pause           Stop recording what you copy
   resume          Record what you copy again
-  copy <n>        Put clip n on the clipboard, 1 being the top of the list
-  paste <n>       Paste clip n into the app in front
+  copy <id>       Put a clip on the clipboard, by the id that list shows
+  paste <id>      Paste a clip into the app in front
+                  Into a terminal, the lines of a clip can run as commands.
   add [text]      Add text as a clip, read from standard input if not given
   search <words>  List the clips that match
   list            List the newest clips with their ids
@@ -33,7 +35,9 @@ Without a command it starts, or shows the window if it is already running.
   --hidden        Start without showing the window
   --help          Show this help
   --version       Show the version
+";
 
+const HELP_ON_SECRETS: &str = "
 Other programs can see the words of a command, so give a secret to add as input.
 ";
 
@@ -41,6 +45,8 @@ const NAMES: [&str; 15] = [
     "show", "hide", "pause", "resume", "copy", "paste", "add", "search", "list", "print",
     "compact", "export", "import", "backup", "quit",
 ];
+
+const FOR_UPDATE: &str = "quit-for-update";
 
 /// The longest text that `add` takes.
 pub(crate) const MAX_TEXT: usize = 64 * 1024 * 1024;
@@ -60,9 +66,8 @@ pub enum Command {
     Hide,
     Pause,
     Resume,
-    /// Clips are numbered from 1 at the top of the list.
-    Copy(u32),
-    Paste(u32),
+    Copy(ClipId),
+    Paste(ClipId),
     Add(String),
     Search(String),
     List,
@@ -74,6 +79,9 @@ pub enum Command {
     Import(PathBuf),
     Backup(PathBuf),
     Quit,
+    /// From an installer, which puts another version in the place of this one or removes it. Not in the
+    /// help. The history is not cleared for it.
+    QuitForUpdate,
     Help,
     Version,
 }
@@ -89,8 +97,8 @@ impl Command {
             "hide" => Command::Hide,
             "pause" => Command::Pause,
             "resume" => Command::Resume,
-            "copy" => Command::Copy(clip_number(name, &argument)?),
-            "paste" => Command::Paste(clip_number(name, &argument)?),
+            "copy" => Command::Copy(clip_id(name, &argument)?),
+            "paste" => Command::Paste(clip_id(name, &argument)?),
             "add" if argument.is_empty() => return Err("there is no text to add".into()),
             "add" => Command::Add(argument),
             "search" if argument.trim().is_empty() => {
@@ -108,6 +116,7 @@ impl Command {
             "import" => Command::Import(file(name, argument)?),
             "backup" => Command::Backup(file(name, argument)?),
             "quit" => Command::Quit,
+            FOR_UPDATE => Command::QuitForUpdate,
             _ => return Err("the Hoardling that is running does not know this command".into()),
         })
     }
@@ -132,18 +141,23 @@ impl Command {
             Command::Import(_) => "import",
             Command::Backup(_) => "backup",
             Command::Quit => "quit",
+            Command::QuitForUpdate => FOR_UPDATE,
             Command::Help => "--help",
             Command::Version => "--version",
         }
+    }
+
+    /// Whether the Hoardling that gets it ends.
+    pub fn quits(&self) -> bool {
+        matches!(self, Command::Quit | Command::QuitForUpdate)
     }
 
     /// None if a file name is not valid text.
     pub(crate) fn argument(&self) -> Option<Cow<'_, str>> {
         Some(match self {
             Command::Start { hidden: true } => "hidden".into(),
-            Command::Copy(n) | Command::Paste(n) => n.to_string().into(),
             Command::Add(text) | Command::Search(text) => text.into(),
-            Command::Print(id) => id.0.to_string().into(),
+            Command::Copy(id) | Command::Paste(id) | Command::Print(id) => id.0.to_string().into(),
             Command::ExportClip(id, path) => format!("{} {}", id.0, path.to_str()?).into(),
             Command::Export(path) | Command::Import(path) | Command::Backup(path) => {
                 path.to_str()?.into()
@@ -151,13 +165,6 @@ impl Command {
             _ => "".into(),
         })
     }
-}
-
-fn clip_number(name: &str, text: &str) -> Result<u32, String> {
-    text.parse()
-        .ok()
-        .filter(|&n| n > 0)
-        .ok_or_else(|| format!("{name} needs the number of a clip, starting at 1"))
 }
 
 fn clip_id(name: &str, text: &str) -> Result<ClipId, String> {
@@ -206,7 +213,27 @@ impl fmt::Debug for Command {
 /// Takes the arguments after the program name. `add` without text reads it
 /// from standard input.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    if let Some(name) = args.first().and_then(|name| name.to_str())
+        && is_later(name)
+    {
+        return Err(unknown(name));
+    }
     parse_with(args, &mut io::stdin().lock())
+}
+
+fn is_later(name: &str) -> bool {
+    help::is_later(&format!("cli-{name}"))
+}
+
+/// What `--help` prints.
+pub fn help() -> String {
+    let is_offered = |line: &&str| !line.split_whitespace().next().is_some_and(is_later);
+    let mut help: String = HELP.split_inclusive('\n').filter(is_offered).collect();
+    if !is_later("add") {
+        help += HELP_ON_SECRETS;
+    }
+    help
 }
 
 /// Lets a program without a console of its own print to the one it was started
@@ -265,6 +292,7 @@ fn parse_with(
         "--help" | "-h" | "help" => return Ok(Command::Help),
         "--version" | "-V" => return Ok(Command::Version),
         "--elevated" => return elevated(rest),
+        FOR_UPDATE => {}
         name if !NAMES.contains(&name) => return Err(unknown(name)),
         _ => {}
     }
@@ -325,8 +353,14 @@ fn full_path(name: &str, path: &str) -> Result<String, String> {
 
 fn unknown(typed: &str) -> String {
     let word = typed.trim_start_matches('-').to_lowercase();
-    let mut names = NAMES;
-    names.sort_by_key(|name| (!name.starts_with(&word), distance(&word, name)));
+    let mut names = NAMES.to_vec();
+    names.retain(|name| !is_later(name));
+    // Of two that are as far, the one with the typed letters, so that swapped ones are found.
+    let strange = |name: &str| word.chars().filter(|&c| !name.contains(c)).count();
+    names.sort_by_key(|name| {
+        let starts = name.starts_with(&word);
+        (!starts, distance(&word, name), strange(name))
+    });
     format!(
         "unknown command \"{typed}\", the closest is \"{}\" (see hoardling --help)",
         names[0]
@@ -370,7 +404,7 @@ mod tests {
 
     #[test]
     fn every_command_parses() {
-        let cases: [(&[&str], Command); 17] = [
+        let cases: [(&[&str], Command); 18] = [
             (&["list"], Command::List),
             (&["print", "42"], Command::Print(ClipId(42))),
             (&["compact"], Command::Compact),
@@ -386,14 +420,15 @@ mod tests {
             (&["hide"], Command::Hide),
             (&["pause"], Command::Pause),
             (&["resume"], Command::Resume),
-            (&["copy", "3"], Command::Copy(3)),
-            (&["paste", "1"], Command::Paste(1)),
+            (&["copy", "3"], Command::Copy(ClipId(3))),
+            (&["paste", "1"], Command::Paste(ClipId(1))),
             (&["add", "two", "words"], Command::Add("two words".into())),
             (&["search", "red", "car"], Command::Search("red car".into())),
             (&["export", "a.zip"], Command::Export(here("a.zip"))),
             (&["import", "b c.db"], Command::Import(here("b c.db"))),
             (&["backup", "d.db"], Command::Backup(here("d.db"))),
             (&["quit"], Command::Quit),
+            (&["quit-for-update"], Command::QuitForUpdate),
         ];
         for (args, want) in cases {
             assert_eq!(parsed(args), Ok(want), "{args:?}");
@@ -477,15 +512,36 @@ mod tests {
     }
 
     #[test]
+    fn a_command_of_a_later_version_is_neither_taken_nor_in_the_help() {
+        let help = help();
+        for name in NAMES {
+            let listed = help.contains(&format!("\n  {name} "));
+            assert_eq!(listed, !is_later(name), "{name}");
+            // Not `parse`, which would read the input of the test run for `add`.
+            let args = [OsString::from(name)];
+            let taken = if is_later(name) {
+                parse(args)
+            } else {
+                parse_with(args, &mut io::empty())
+            };
+            assert_eq!(taken.is_err_and(|why| why.contains("unknown")), !listed);
+        }
+        assert!(
+            ["show", "hide", "quit"]
+                .into_iter()
+                .all(|name| !is_later(name))
+        );
+        assert!(help.contains("--version"));
+    }
+
+    #[test]
     fn unknown_commands_name_the_closest() {
         for (typed, want) in [
             ("shwo", "show"),
-            ("pste", "paste"),
-            ("resme", "resume"),
-            ("sea", "search"),
+            ("hid", "hide"),
+            ("qiut", "quit"),
             ("SHOW", "show"),
             ("--quit", "quit"),
-            ("exprot", "export"),
         ] {
             let message = parsed(&[typed, "extra"]).unwrap_err();
             assert!(message.contains(&format!("\"{typed}\"")), "{message}");
@@ -500,7 +556,7 @@ mod tests {
             &["copy", "0"],
             &["copy", "-1"],
             &["copy", "two"],
-            &["copy", "99999999999"],
+            &["copy", "99999999999999999999"],
             &["paste", "1", "2"],
             &["search"],
             &["search", " "],
@@ -560,7 +616,7 @@ mod tests {
         assert_eq!(add, "add (7 bytes)");
         let search = format!("{:?}", Command::Search("hunter2".into()));
         assert_eq!(search, "search (7 bytes)");
-        assert_eq!(format!("{:?}", Command::Copy(4)), "copy 4");
+        assert_eq!(format!("{:?}", Command::Copy(ClipId(4))), "copy 4");
         assert_eq!(format!("{:?}", Command::Pause), "pause");
     }
 
@@ -573,8 +629,8 @@ mod tests {
             Command::Hide,
             Command::Pause,
             Command::Resume,
-            Command::Copy(7),
-            Command::Paste(u32::MAX),
+            Command::Copy(ClipId(7)),
+            Command::Paste(ClipId(i64::MAX)),
             Command::Add("a\nb\0c \u{1f980}".into()),
             Command::Search(" x ".into()),
             Command::List,
@@ -585,6 +641,7 @@ mod tests {
             Command::Import(here("x")),
             Command::Backup(here("x")),
             Command::Quit,
+            Command::QuitForUpdate,
         ] {
             let argument = command.argument().unwrap().into_owned();
             let back = Command::from_parts(command.name(), argument);

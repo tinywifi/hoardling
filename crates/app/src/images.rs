@@ -1,9 +1,9 @@
 //! "Read text in this image" and "Save image as a file", without the window.
 
+use crate::lang::Lang;
 use hoardling_core::transform::timestamp;
 use hoardling_core::{Capture, ClipId, Format, Incoming, Origin};
 use hoardling_sys::ocr::OcrError;
-use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
@@ -12,20 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-const TITLE: &str = "Text from image";
 const PNG: &str = "image/png";
-
-#[cfg(windows)]
-const NO_LANGUAGE: &str = "Windows has no language installed for reading text. Open Settings, \
-    Time & language, Language & region, and add the language of the text with its text \
-    recognition feature.";
-#[cfg(not(windows))]
-const NO_LANGUAGE: &str = "No language for reading text is installed. Open the system settings \
-    and add the language of the text under Language & Region.";
-
-/// For the caller to show when the rules of "Text to leave out" match the text.
-pub const LEFT_OUT: &str = "The text was not stored, because of a rule in Text to leave out. \
-    Change the rule if this text should be kept.";
 
 /// The one reading that may be under way. The app keeps it, not the window, so
 /// that closing the window leaves a job alone.
@@ -65,14 +52,13 @@ pub enum Refused {
     NoPicture,
 }
 
-impl fmt::Display for Refused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Refused::Busy => {
-                "Another picture is still being read. Wait for it to finish, or cancel it."
-            }
-            Refused::NoPicture => "This clip holds no picture. Choose an image clip.",
-        })
+impl Refused {
+    pub fn said(self, lang: &Lang) -> String {
+        let key = match self {
+            Refused::Busy => "images.busy",
+            Refused::NoPicture => "images.no-picture",
+        };
+        lang.say(key, &[])
     }
 }
 
@@ -99,10 +85,10 @@ impl Reading {
         (cancel.strong_count() > 0).then_some(*clip)
     }
 
-    pub fn cancel(&self) {
-        if let Some(cancel) = self.0.as_ref().and_then(|(_, c)| c.upgrade()) {
-            cancel.store(true, Ordering::Relaxed);
-        }
+    /// `false` when there was nothing to cancel.
+    pub fn cancel(&self) -> bool {
+        let cancel = self.0.as_ref().and_then(|(_, cancel)| cancel.upgrade());
+        cancel.is_some_and(|cancel| !cancel.swap(true, Ordering::Relaxed))
     }
 }
 
@@ -125,7 +111,7 @@ impl Finished {
     /// Call it on the thread that calls `Reading::cancel`, just before storing,
     /// so that a cancel that came late still leaves no clip. Before storing a
     /// `Clip`, check that the clip it was read from is still there.
-    pub fn outcome(self, at: i64) -> Outcome {
+    pub fn outcome(self, at: i64, lang: &Lang) -> Outcome {
         if self.cancel.load(Ordering::Relaxed) {
             return Outcome::Cancelled;
         }
@@ -145,17 +131,21 @@ impl Finished {
                     },
                     group: Vec::new(),
                     keep: false,
-                    title: Some(TITLE.into()),
+                    title: Some(lang.say("images.title", &[])),
+                    app_name: None,
                 },
             },
-            Err(OcrError::NoLanguage) => Outcome::Failed(NO_LANGUAGE.into()),
-            Err(OcrError::BadImage) => Outcome::Failed(
-                "This picture could not be read, or it is too large. Open it in a picture \
-                 program, make it smaller and copy the picture again."
-                    .into(),
-            ),
+            Err(OcrError::NoLanguage) => {
+                let key = if cfg!(windows) {
+                    "images.no-language-windows"
+                } else {
+                    "images.no-language"
+                };
+                Outcome::Failed(lang.say(key, &[]))
+            }
+            Err(OcrError::BadImage) => Outcome::Failed(lang.say("images.not-readable", &[])),
             Err(OcrError::Failed(reason)) => {
-                Outcome::Failed(format!("The text could not be read: {reason}. Try again."))
+                Outcome::Failed(lang.say("images.not-read", &[("reason", &reason)]))
             }
         }
     }
@@ -173,35 +163,22 @@ pub enum SaveError {
     Failed(io::Error),
 }
 
-impl fmt::Display for SaveError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SaveError::NoPicture => Refused::NoPicture.fmt(f),
-            SaveError::Exists => write!(
-                f,
-                "A file of that name is already there. Choose another name, or replace it."
-            ),
-            SaveError::Folder => write!(
-                f,
-                "There is a folder of that name. Choose another name for the picture."
-            ),
-            SaveError::NotReplaced(_) => write!(
-                f,
-                "The file could not be replaced. Close the program that has it open, \
-                 or choose another name."
-            ),
+impl SaveError {
+    pub fn said(&self, lang: &Lang) -> String {
+        let key = match self {
+            SaveError::NoPicture => return Refused::NoPicture.said(lang),
+            SaveError::Exists => "images.exists",
+            SaveError::Folder => "images.folder",
+            SaveError::NotReplaced(_) => "images.not-replaced",
             // Only the kind: the error itself can name the temporary file.
-            SaveError::Failed(e) => write!(
-                f,
-                "The picture was not saved: {}. Check the folder and its free space, \
-                 then try again.",
-                io::Error::from(e.kind())
-            ),
-        }
+            SaveError::Failed(e) => {
+                let reason = io::Error::from(e.kind()).to_string();
+                return lang.say("images.not-saved", &[("reason", &reason)]);
+            }
+        };
+        lang.say(key, &[])
     }
 }
-
-impl std::error::Error for SaveError {}
 
 /// The local date and time of the clip, and nothing of what it holds.
 pub fn suggested_name(used_at: i64, utc_offset_minutes: i32) -> String {
@@ -309,9 +286,13 @@ mod tests {
             .collect()
     }
 
+    fn english() -> Lang {
+        Lang::new("en", &[])
+    }
+
     fn outcome_of(read: Result<String, OcrError>) -> Outcome {
         let job = Reading::default().start(CLIP, picture()).unwrap();
-        job.run(|_, _| read).outcome(AT)
+        job.run(|_, _| read).outcome(AT, &english())
     }
 
     #[test]
@@ -377,7 +358,8 @@ mod tests {
         for replace in [false, true] {
             let error = save(&path, &picture(), replace).unwrap_err();
             assert!(matches!(error, SaveError::Folder), "{error:?}");
-            assert!(error.to_string().contains("folder"), "{error}");
+            let said = error.said(&english());
+            assert!(said.contains("folder"), "{said}");
         }
         assert_eq!(names(dir.path()), ["a.png"]);
     }
@@ -425,10 +407,8 @@ mod tests {
     fn assert_refused(saved: Result<(), SaveError>, path: &Path) {
         let error = saved.unwrap_err();
         assert!(matches!(error, SaveError::NotReplaced(_)), "{error:?}");
-        assert!(
-            error.to_string().contains("could not be replaced"),
-            "{error}"
-        );
+        let said = error.said(&english());
+        assert!(said.contains("could not be replaced"), "{said}");
         assert_eq!(fs::read(path).unwrap(), b"mine");
         assert_eq!(names(path.parent().unwrap()), ["a.png"]);
     }
@@ -454,7 +434,8 @@ mod tests {
     fn an_error_shows_no_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone").join("a.png");
-        let sentence = save(&path, &picture(), false).unwrap_err().to_string();
+        let error = save(&path, &picture(), false).unwrap_err();
+        let sentence = error.said(&english());
         assert!(!sentence.contains(".hoardling"), "{sentence}");
         assert!(!sentence.contains("gone"), "{sentence}");
     }
@@ -463,13 +444,14 @@ mod tests {
     fn a_cancelled_job_is_over_before_the_next_one_starts() {
         let mut reading = Reading::default();
         let job = reading.start(CLIP, picture()).unwrap();
-        reading.cancel();
+        assert!(reading.cancel());
+        assert!(!reading.cancel(), "it was cancelled before");
         let second = reading.start(ClipId(8), picture());
         assert!(matches!(second, Err(Refused::Busy)));
         let finished = job.run(|_, _| Ok("words".into()));
-        assert_eq!(finished.outcome(AT), Outcome::Cancelled);
+        assert_eq!(finished.outcome(AT, &english()), Outcome::Cancelled);
         let job = reading.start(ClipId(8), picture()).unwrap();
-        let outcome = job.run(|_, _| Ok("words".into())).outcome(AT);
+        let outcome = job.run(|_, _| Ok("words".into())).outcome(AT, &english());
         assert!(matches!(outcome, Outcome::Clip { picture, .. } if picture == ClipId(8)));
     }
 
@@ -520,12 +502,12 @@ mod tests {
             assert!(cancel.load(Ordering::Relaxed));
             Err(OcrError::Failed("it was cancelled".into()))
         });
-        assert_eq!(finished.outcome(AT), Outcome::Cancelled);
+        assert_eq!(finished.outcome(AT, &english()), Outcome::Cancelled);
         // After the child was done, before the app stored anything.
         let job = reading.start(CLIP, picture()).unwrap();
         let finished = job.run(|_, _| Ok("words".into()));
         reading.cancel();
-        assert_eq!(finished.outcome(AT), Outcome::Cancelled);
+        assert_eq!(finished.outcome(AT, &english()), Outcome::Cancelled);
     }
 
     #[test]
@@ -558,7 +540,7 @@ mod tests {
             })
         });
         assert!(matches!(
-            worker.join().unwrap().outcome(AT),
+            worker.join().unwrap().outcome(AT, &english()),
             Outcome::Clip { .. }
         ));
     }
@@ -573,7 +555,7 @@ mod tests {
         assert!(matches!(second, Err(Refused::Busy)));
         let finished = job.run(|_, _| Ok("words".into()));
         assert_eq!(reading.working(), Some(CLIP));
-        finished.outcome(AT);
+        finished.outcome(AT, &english());
         assert_eq!(reading.working(), None);
         // A job that was never run, as when the worker could not take it.
         drop(reading.start(CLIP, picture()).unwrap());

@@ -5,8 +5,11 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification};
-use objc2_foundation::{NSNotification, NSNotificationCenter};
+use objc2_app_kit::{
+    NSColor, NSColorSpace, NSSystemColorsDidChangeNotification, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -14,6 +17,12 @@ use std::rc::Rc;
 pub fn read() -> Contrast {
     Contrast {
         high: NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast(),
+        accent: NSColor::controlAccentColor()
+            .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+            .map(|c| {
+                [c.redComponent(), c.greenComponent(), c.blueComponent()]
+                    .map(|v| (v * 255.).round() as u8)
+            }),
         ..Contrast::default()
     }
 }
@@ -21,6 +30,7 @@ pub fn read() -> Contrast {
 /// Dropping it ends the watch.
 pub struct Watch {
     observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    colours: Retained<ProtocolObject<dyn NSObjectProtocol>>,
 }
 
 /// Main thread only: that is where the system tells about it, and where the
@@ -47,13 +57,25 @@ pub fn watch(on_change: Box<dyn Fn(Contrast)>) -> Result<Watch, Error> {
             &block,
         )
     };
-    Ok(Watch { observer })
+    // SAFETY: dispatch to the main queue where the block and its Rc live.
+    let colours = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSSystemColorsDidChangeNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &block,
+        )
+    };
+    Ok(Watch { observer, colours })
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
         // SAFETY: this is the object that adding the observer returned.
-        unsafe { center().removeObserver((*self.observer).as_ref()) };
+        unsafe {
+            center().removeObserver((*self.observer).as_ref());
+            NSNotificationCenter::defaultCenter().removeObserver((*self.colours).as_ref());
+        }
     }
 }
 

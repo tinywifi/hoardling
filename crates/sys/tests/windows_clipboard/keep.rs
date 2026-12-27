@@ -538,7 +538,7 @@ fn what_was_taken_says_why_there_is_no_content() {
     assert!(matches!(content, Content::Private), "{content:?}");
     assert_eq!(asked, [CF_UNICODETEXT]);
 
-    let (_, content) = take(&[(CF_DIB, vec![0; 200])], Wanted::All);
+    let (_, content) = take(&[(CF_DIBV5, noise())], Wanted::All);
     assert!(matches!(content, Content::TooLarge), "{content:?}");
     let (_, content) = take(&[], Wanted::All);
     assert!(matches!(content, Content::Nothing), "{content:?}");

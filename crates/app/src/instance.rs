@@ -1,8 +1,13 @@
-use crate::cli::{Command, MAX_TEXT};
-use crate::data_folder;
+use crate::cli::{self, Command, MAX_TEXT};
+use crate::data_folder::{self, told};
+use crate::health::OpenFolder;
+use crate::startup::acts_elevated;
+use std::env;
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,9 +21,9 @@ const RETRY: Duration = Duration::from_millis(20);
 /// How long one message may take to send or to arrive.
 const MESSAGE_LIMIT: Duration = Duration::from_secs(2);
 
-/// How long a client waits for its turn. A stuck client can take two message
-/// limits, and the one after it should still be served.
-const TURN_LIMIT: Duration = Duration::from_secs(6);
+/// How long a client waits for its turn. The one before it can take two message limits and a
+/// command that waits 5 s for a busy history, and it should still be served.
+const TURN_LIMIT: Duration = Duration::from_secs(10);
 
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
@@ -45,9 +50,16 @@ pub fn wait_for_the_end() -> ! {
     }
 }
 
-/// Whether this process has more rights than the person's other programs.
+/// Whether this process has more rights than the person's other programs. `acts_elevated` says what
+/// it does not do then. Windows is asked once, so that everybody hears the same.
 pub(crate) fn elevated() -> bool {
-    os::elevated()
+    static ELEVATED: OnceLock<bool> = OnceLock::new();
+    *ELEVATED.get_or_init(|| counts_as_elevated(os::elevated(), env::args_os()))
+}
+
+fn counts_as_elevated(windows_says: bool, args: impl Iterator<Item = OsString>) -> bool {
+    let restarted = matches!(cli::parse(args.skip(1)), Ok(Command::Elevated(..)));
+    acts_elevated(windows_says, restarted)
 }
 
 /// Finds out whether a Hoardling with this data folder is already running, and
@@ -56,26 +68,25 @@ pub(crate) fn elevated() -> bool {
 /// twice, on the screen and over remote desktop.
 ///
 /// This makes the data folder and closes it to other accounts, so call it before anything
-/// is read from there or written to it. An error means that nothing in it may be used. The
-/// text is for the person, also if another Hoardling is running or the start fails later:
+/// is read from there or written to it. An error means that nothing in it may be used. What
+/// others could do is for the person, also if another Hoardling is running or the start fails later:
 /// it may be told only this once. Do not call it for a folder that `history_place` refused.
 ///
 /// The path is that of the folder without links. Use only this one from then on. Another
 /// program could let a link lead elsewhere, and an elevated Hoardling would write there.
-pub fn claim(dir: &Path) -> io::Result<(Claim, PathBuf, Option<String>)> {
+pub fn claim(dir: &Path) -> io::Result<(Claim, PathBuf, Option<OpenFolder>)> {
     let (dir, notice) = data_folder::prepare(dir)?;
     match os::claim(&dir) {
         Ok(claim) => Ok((claim, dir, notice)),
-        Err(e) => Err(match notice {
-            Some(notice) => io::Error::new(e.kind(), format!("{e}. {notice}")),
+        Err(e) => Err(match &notice {
+            Some(notice) => io::Error::new(e.kind(), format!("{e}. {}", told(notice))),
             None => e,
         }),
     }
 }
 
-/// The Hoardling that already runs with this data folder. For `quit`, which has to arrive also
-/// if `claim` refuses the folder, so this makes nothing and changes nothing. One that is only
-/// just starting may be missed.
+/// The Hoardling that already runs with this data folder. Unlike `claim` it makes nothing, changes
+/// nothing and refuses no folder. One that is only just starting may be missed.
 pub fn running(dir: &Path) -> io::Result<Option<Client>> {
     // Written as `claim` does it.
     let dir = data_folder::resolve(dir).or_else(|_| std::path::absolute(dir))?;
@@ -97,7 +108,7 @@ impl Server {
         control_on: impl Fn() -> bool + Send + 'static,
         on: impl Fn(Command) -> Answer + Send + 'static,
     ) -> io::Result<()> {
-        let elevated = os::elevated();
+        let elevated = elevated();
         self.serve(move |command| {
             if allowed(&command, control_on(), elevated) {
                 on(command)
@@ -131,7 +142,8 @@ impl Server {
 /// elevated Hoardling would lend those programs its rights.
 fn allowed(command: &Command, control_on: bool, elevated: bool) -> bool {
     match command {
-        Command::Start { .. } | Command::Show | Command::Hide | Command::Quit => true,
+        Command::Start { .. } | Command::Show | Command::Hide => true,
+        command if command.quits() => true,
         _ => control_on && !elevated,
     }
 }
@@ -154,9 +166,7 @@ fn converse(stream: &mut os::Stream, on: &impl Fn(Command) -> Answer) -> io::Res
         if fits("ok", &bytes) {
             Ok(bytes)
         } else {
-            Err("this is longer than 64 MB, which is too long to print. \
-                 Write the clip to a file with hoardling export --id <id> <file>"
-                .into())
+            Err("this is longer than 64 MB, which is too long to print".into())
         }
     });
     match &answer {
@@ -192,8 +202,12 @@ impl Client {
             )
         })?;
         let mut stream = self.connect()?;
-        // Its window would open where the person who asked cannot see it.
-        if matches!(command, Command::Start { .. } | Command::Show) && self.0.is_elsewhere(&stream)
+        // Its window would open where the person who asked cannot see it, and `copy` and `paste`
+        // would act on the clipboard and the screen over there.
+        if matches!(
+            command,
+            Command::Start { .. } | Command::Show | Command::Copy(_) | Command::Paste(_)
+        ) && self.0.is_elsewhere(&stream)
         {
             return Ok(Err(
                 "Hoardling is already running in another session of this user".into(),
@@ -220,7 +234,7 @@ impl Client {
             Ok((word, bytes)) if word == "ok" => Ok(Ok(bytes)),
             Ok((_, bytes)) => Ok(Err(String::from_utf8_lossy(&bytes).into_owned())),
             // It may be gone before its answer is out.
-            Err(e) if *command == Command::Quit && e.kind() == io::ErrorKind::UnexpectedEof => {
+            Err(e) if command.quits() && e.kind() == io::ErrorKind::UnexpectedEof => {
                 Ok(Ok(Vec::new()))
             }
             Err(e) => Err(e),
@@ -397,12 +411,13 @@ mod tests {
             Command::Show,
             Command::Hide,
             Command::Quit,
+            Command::QuitForUpdate,
         ];
         let controlled = [
             Command::Pause,
             Command::Resume,
-            Command::Copy(1),
-            Command::Paste(1),
+            Command::Copy(ClipId(1)),
+            Command::Paste(ClipId(1)),
             Command::Add("x".into()),
             Command::Search("x".into()),
             Command::List,
@@ -427,6 +442,20 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_copy_counts_as_elevated_whatever_windows_says() {
+        let folder = std::env::temp_dir().into_os_string();
+        let args = |args: &[&str]| {
+            let program = OsString::from("hoardling");
+            let args = args.iter().map(OsString::from);
+            [program].into_iter().chain(args).collect::<Vec<_>>()
+        };
+        let restarted = args(&["--elevated", folder.to_str().unwrap(), "42"]);
+        assert!(counts_as_elevated(false, restarted.into_iter()));
+        assert!(!counts_as_elevated(false, args(&["--hidden"]).into_iter()));
+        assert!(counts_as_elevated(true, args(&[]).into_iter()));
+    }
+
+    #[test]
     fn a_command_that_is_not_allowed_never_reaches_the_app() {
         let dir = tempfile::tempdir().unwrap();
         let (tell, told) = mpsc::channel();
@@ -443,16 +472,16 @@ mod tests {
             .unwrap();
         let client = running(dir.path());
 
-        assert!(client.send(&Command::Paste(1)).unwrap().is_err());
+        assert!(client.send(&Command::Paste(ClipId(1))).unwrap().is_err());
         assert!(client.send(&Command::Quit).unwrap().is_ok());
         // Turning it on counts at once, but never for an elevated copy, which
         // is what the Windows runner tests.
         control.store(true, Relaxed);
-        let answer = client.send(&Command::Paste(2)).unwrap();
-        assert_eq!(answer.is_err(), os::elevated());
+        let answer = client.send(&Command::Paste(ClipId(2))).unwrap();
+        assert_eq!(answer.is_err(), elevated());
 
         let mut want = vec![Command::Quit];
-        want.extend(answer.is_ok().then_some(Command::Paste(2)));
+        want.extend(answer.is_ok().then_some(Command::Paste(ClipId(2))));
         assert_eq!(told.try_iter().collect::<Vec<_>>(), want);
     }
 
@@ -604,7 +633,7 @@ mod tests {
         let server = first(dir.path());
         let client = running(dir.path());
         let started = Instant::now();
-        let error = client.send(&Command::Paste(1)).unwrap_err();
+        let error = client.send(&Command::Paste(ClipId(1))).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < TURN_LIMIT + Duration::from_secs(2));
 
@@ -665,14 +694,14 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_too_long_to_send_says_what_to_do() {
+    fn an_answer_too_long_to_send_says_so() {
         let dir = tempfile::tempdir().unwrap();
         first(dir.path())
             .serve(|_| Ok(vec![0; MAX_MESSAGE]))
             .unwrap();
         let answer = running(dir.path()).send(&Command::Print(ClipId(1)));
         let message = answer.unwrap().unwrap_err();
-        assert!(message.contains("export --id"), "{message}");
+        assert!(message.contains("64 MB"), "{message}");
     }
 
     #[test]

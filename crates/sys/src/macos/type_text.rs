@@ -2,7 +2,7 @@ use super::paste::{
     Desktop, Step, System, TYPING, Target, Typing, in_front, input_method_composes as composing,
     releases,
 };
-use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
+use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one};
 use crate::{Blocked, Error};
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
@@ -13,7 +13,6 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
 use std::ptr::NonNull;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -23,8 +22,8 @@ const ESCAPE: u16 = 0x35;
 const SHIFT: u16 = 0x38;
 const OPTION: u16 = 0x3A;
 const CAPS_LOCK: u16 = 0x39;
-// Seconds an app gets to say which of its windows is focused.
-const ANSWER: f32 = 0.2;
+/// How long an app gets to say which of its windows is focused.
+pub(super) const ANSWER: Duration = Duration::from_millis(200);
 // How long the main thread gets to say which input source is current.
 const MAIN_ANSWER: Duration = Duration::from_secs(1);
 
@@ -43,7 +42,7 @@ pub fn type_text(
     target: &Target,
     text: &str,
     delay: Duration,
-    stop: &AtomicBool,
+    stop: &mut dyn FnMut() -> bool,
 ) -> Result<Typed, Error> {
     let _alone = only_one()?;
     autoreleasepool(|_| {
@@ -67,8 +66,8 @@ pub(super) fn window_to_type_into(
     desktop: &dyn Desktop,
     target: &Target,
 ) -> Result<CFRetained<CFType>, Error> {
-    in_front(desktop, Some(target)).map_err(refused)?;
-    focused_window(target.pid).ok_or_else(|| refused(Blocked::NoTarget))
+    in_front(desktop, Some(target)).map_err(Error::Blocked)?;
+    focused_window(target.pid, ANSWER).ok_or(Error::Blocked(Blocked::NoTarget))
 }
 
 struct Keyboard {
@@ -84,7 +83,7 @@ impl Keys for Keyboard {
         autoreleasepool(|_| {
             !CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, ESCAPE)
                 && System.frontmost() == Some(self.pid)
-                && focused_window(self.pid)
+                && focused_window(self.pid, ANSWER)
                     .is_some_and(|now| self.window.as_ref().is_none_or(|then| *then == now))
         })
     }
@@ -113,7 +112,10 @@ impl Keys for Keyboard {
     fn press(&mut self, piece: Piece) -> Result<(), Error> {
         self.window = match piece {
             Piece::Enter | Piece::Tab => None,
-            Piece::Char(_) => self.window.take().or_else(|| focused_window(self.pid)),
+            Piece::Char(_) => self
+                .window
+                .take()
+                .or_else(|| focused_window(self.pid, ANSWER)),
         };
         let strokes = strokes(piece, &self.layout);
         let chord: Vec<Step> = strokes.iter().map(|(step, _)| *step).collect();
@@ -166,11 +168,12 @@ fn on_main<T: Send + 'static>(
     wait.recv_timeout(limit).ok()
 }
 
-fn focused_window(pid: i32) -> Option<CFRetained<CFType>> {
+/// The window that gets the keys of this app. A sheet counts as one of its own.
+pub(super) fn focused_window(pid: i32, limit: Duration) -> Option<CFRetained<CFType>> {
     // SAFETY: any process id is accepted.
     let app = unsafe { AXUIElement::new_application(pid) };
     // SAFETY: a plain setting on our own reference.
-    unsafe { app.set_messaging_timeout(ANSWER) };
+    unsafe { app.set_messaging_timeout(limit.as_secs_f32()) };
     let mut value: *const CFType = std::ptr::null();
     // SAFETY: `value` outlives the call.
     let status = unsafe {

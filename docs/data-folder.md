@@ -1,8 +1,8 @@
 # The data folder
 
-The data folder holds your clips, settings, scripts and themes. The settings and scripts can
+The data folder holds your clips, settings and themes. The settings can
 start programs. So whoever can read the folder can read your clips, and whoever can write
-there can run programs as you.
+there can run programs as you. The history is not encrypted.
 
 | Copy | Data folder |
 | --- | --- |
@@ -28,12 +28,12 @@ It looks at the folder at each start, before it reads anything from it:
 - **It is private already.** Nothing is changed. This is the usual case.
 - **It is private, but holds files that others can open.** On Windows a file keeps its
   permissions when you move it here from another folder of the same drive. Hoardling looks at
-  what lies directly in the folder, in `scripts` and in `themes`. If others can open any of it,
+  what lies directly in the folder and in `themes`. If others can open any of it,
   everything in the folder is closed to them, and Hoardling tells you.
 - **It is new or empty.** It is made private: only your account can open it. An
   administrator can still take it over.
 - **Other accounts can open it, and it holds your clips or settings.** It is closed to them,
-  with all that is in it, and Hoardling tells you once. Look through your settings, scripts
+  with all that is in it, and Hoardling tells you once. Look through your settings
   and programs then, because someone may have changed them. Restart the computer once too: a
   program of another account that had a file open before can still read it until it ends. If a
   file cannot be closed, Hoardling names it and does not start. Such a file belongs to an
@@ -43,7 +43,7 @@ It looks at the folder at each start, before it reads anything from it:
   control, with everything in it. This happens with an NTFS drive that you use on two
   computers, because each has its own accounts. If it is not yours, choose another folder. If
   it is only a file that you do not know, move it out of the data folder. Later starts notice
-  such a file directly in the folder, in `scripts` and in `themes`.
+  such a file directly in the folder and in `themes`.
 - **You may write to it but not change its permissions.** Hoardling uses it and tells you at
   each start, unless it holds a file of another account. Make your account the owner of the
   folder, with everything in it, or choose another folder. If you do this only for the folder
@@ -52,9 +52,12 @@ It looks at the folder at each start, before it reads anything from it:
   it would take those files away from the people who share them. Choose a new folder.
 - **It is a whole drive, such as `D:\` or `/Volumes/Stick`.** Hoardling does not start, because
   all of the drive would be closed to others. Choose a folder on it.
+- **It is on a server,** as some companies set it up for `%APPDATA%`. Hoardling does not start
+  there, because that can damage the history: set `HOARDLING_DATA` to a folder on this computer,
+  or use the portable copy.
 - **The drive cannot keep files private,** such as a USB stick with FAT or exFAT. Hoardling
   works there and tells you at each start. Everyone who gets hold of the drive can read your
-  clips. Scripts and programs from the settings run there too, if you turned them on.
+  clips. Programs that the settings name are started there too.
 - **Hoardling runs as administrator and other accounts can open the folder.** It does not
   start. Start it once without administrator rights. It then closes the folder, or says what
   to do. As administrator it changes no permissions at all, because another program of yours
@@ -75,17 +78,14 @@ Permissions do not protect a drive that somebody takes away. Whoever is administ
 another computer can read your clips from an NTFS drive too.
 
 Two accounts cannot share one data folder. To have the same clips on two accounts or
-computers, use [sync](sync.md).
+computers, use [sync](sync.md), or "Export clips" to take some along as a file.
 
-## If the history is encrypted
+Sync keeps the key of this computer in `sync.key`, the paired computers in `peers.toml` and the files
+it has received in `received`. Whoever has a copy of the folder, as in a backup of the drive or on a
+lost stick, can pose as this computer to the paired ones until you use "Forget a computer" there.
 
-Three more files lie beside the history `hoardling.db`:
-
-- `hoardling.db.key` holds the key, wrapped with your password. Without it nobody can open the
-  history, not even with the password, so take it along whenever you copy the history.
-- `hoardling.db.lock` is empty. It keeps a second Hoardling away while the encryption changes.
-- `hoardling.db.key.old-` and a time is a key file that was already there when encryption was
-  turned on. It may belong to a history that was moved away.
+The empty file `hoardling.db.lock` beside the history keeps a second Hoardling away while a backup is
+restored. It stays there.
 
 ## Backups
 
@@ -104,6 +104,10 @@ are four exceptions:
 To restore a backup from an NTFS drive on another computer, make your account there its owner
 and give it full control first.
 
+A backup holds no text that you have deleted. So Hoardling makes none while clips you deleted can
+still be brought back with undo, or are still being cleared out of the history. Only if the file of
+the history is damaged can parts of deleted text stay in it for good, and then in a backup as well.
+
 A backup is first written into the data folder as `backup-copy` and copied from there, so that
 somebody who can change files in the backup folder never gets what is in it. The drive with the
 data folder therefore needs free space for one more copy of the history. If there is too little,
@@ -112,17 +116,6 @@ as the backup is done, or at the next start if Hoardling was ended in between. T
 then hold an unfinished backup that ends in `.db.tmp`, which can be your whole history. It is deleted
 at the next start too, unless you switched backups off or chose another folder before that. Then
 delete it yourself.
-
-Beside a backup of an encrypted history lies its key file, named like the backup with `.key` at
-the end. To restore it you need both files and the password from that time, so always move them
-together. Hoardling deletes a backup and its key file together. If you move or delete only the
-backup, its key file stays where it is.
-
-If you turn encryption off, also if you turn it on again later, Hoardling can no longer look into the
-encrypted backups from before. It does not count them and never deletes them, so delete them yourself
-when you no longer need them. While encryption is off, they are all the backups with a key file. If you
-turned it on again, look into the key files with a text editor, without changing them: beside a backup
-from before, the line that begins with `check` is not the same as in `hoardling.db.key`.
 
 If others can write to the folder, they can put files there that are named like your backups.
 Hoardling keeps a list of the backups it made, in the file `backup-id` in the data folder. It
@@ -149,9 +142,15 @@ write there can add a history of their own, and Hoardling may even propose it, a
 as the one from before clips were lost. So choose a backup there only if you know its date and its
 number of clips.
 
+A backup is copied into the data folder and checked there before it takes the place of your
+history, which needs free space for that copy. The history from before is never deleted. It stays
+in the data folder as `hoardling.db.kept-` and a time. Files that begin with `hoardling.db.restore`
+are there while a backup is restored. If Hoardling was ended in the middle, the next start finishes
+the restore or deletes them.
+
 ## Files you export
 
 A file that you export to a place you chose gets the permissions of any new file there. This
-holds for exported settings and pictures, and for `hoardling backup <file>`. Exported settings
+holds for exported settings and pictures. Exported settings
 hold your rules for what is not recorded, so choose a folder of your own if others should not
 read them.

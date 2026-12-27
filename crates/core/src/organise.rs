@@ -87,23 +87,7 @@ impl Store {
     /// Finds the group at the end of a path of names, and creates what is
     /// missing on the way. Blank names are left out.
     pub fn group_at(&mut self, path: &[String]) -> Result<Option<GroupId>, Error> {
-        self.change(|tx| {
-            let mut at = None;
-            for name in path.iter().filter_map(|n| group_name(n).ok()) {
-                let found = tx
-                    .prepare_cached(
-                        "SELECT id FROM clip_groups
-                         WHERE parent IS ?1 AND name = ?2 AND deleted_at IS NULL ORDER BY id",
-                    )?
-                    .query_row(params![at.map(|g: GroupId| g.0), name], |r| r.get(0))
-                    .optional()?;
-                at = Some(match found {
-                    Some(id) => GroupId(id),
-                    None => insert_group(tx, at, name)?,
-                });
-            }
-            Ok(at)
-        })
+        self.change(|tx| Ok(group_at(tx, path)?))
     }
 
     pub fn rename_group(&mut self, id: GroupId, name: &str) -> Result<(), Error> {
@@ -288,6 +272,18 @@ impl Store {
         self.change_formats(id, |_| Ok(vec![plain_text(text)]))
     }
 
+    /// `set_text` for a picture.
+    pub fn set_image(&mut self, id: ClipId, png: &[u8]) -> Result<ClipId, Error> {
+        if png.len() as u64 > self.max_clip_bytes {
+            return Err(Error::TooLarge);
+        }
+        let image = || Format {
+            name: "image/png".into(),
+            data: png.into(),
+        };
+        self.change_formats(id, |_| Ok(vec![image()]))
+    }
+
     /// Undoes the cleaning of a text. Like `set_text`, this can end in another
     /// clip that already has the same text. Without an original nothing changes.
     pub fn restore_original(&mut self, id: ClipId) -> Result<ClipId, Error> {
@@ -383,6 +379,24 @@ impl Store {
     }
 }
 
+pub(crate) fn group_at(conn: &Connection, path: &[String]) -> rusqlite::Result<Option<GroupId>> {
+    let mut at = None;
+    for name in path.iter().filter_map(|n| group_name(n).ok()) {
+        let found = conn
+            .prepare_cached(
+                "SELECT id FROM clip_groups
+                 WHERE parent IS ?1 AND name = ?2 AND deleted_at IS NULL ORDER BY id",
+            )?
+            .query_row(params![at.map(|g: GroupId| g.0), name], |r| r.get(0))
+            .optional()?;
+        at = Some(match found {
+            Some(id) => GroupId(id),
+            None => insert_group(conn, at, name)?,
+        });
+    }
+    Ok(at)
+}
+
 fn group_name(name: &str) -> Result<&str, Error> {
     match name.trim() {
         "" => Err(Error::EmptyName),
@@ -451,7 +465,7 @@ fn replace_formats(conn: &Connection, id: ClipId, formats: Vec<Format>) -> Resul
 }
 
 // Removes clip `from` and hands what was set on it to clip `into`, which keeps
-// whatever it already has. Of two marks that remove a clip the stricter one wins,
+// whatever it already has, but is not one that another computer sent any more. Of two marks that remove a clip the stricter one wins,
 // unless `into` is protected: nobody has marked that one. The caller puts `into`
 // back into the search index.
 fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
@@ -482,7 +496,8 @@ fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
                 ELSE expires_at END,
             wipe_after_paste = CASE WHEN {UNPROTECTED}
                 THEN MAX(wipe_after_paste, ?11) ELSE wipe_after_paste END,
-            template = MAX(template, ?12)
+            template = MAX(template, ?12),
+            received_from = NULL
          WHERE id = ?1"
     ))?
     .execute(params_from_iter(values))?;

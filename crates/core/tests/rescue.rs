@@ -1,5 +1,6 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Format, HotkeyTarget, Limits, Origin, Pin, Query, Rescue, Store,
+    Added, Capture, CleanUp, ClipId, Error, Format, HotkeyTarget, Incoming, Limits, Origin, Pin,
+    Query, Rescue, Store,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -496,6 +497,66 @@ fn begin_to_rescue(old: &Path, store: &mut Store, clips: u64) {
     }
 }
 
+// Copies 300 clips and does something else when 100 of them are there.
+fn rescue_around(new: &Path, old: &Path, between: impl FnOnce(&mut Store)) -> Store {
+    let mut store = open(old);
+    for i in 0..300 {
+        add(&mut store, &text(&format!("w{i}w"), i * 10));
+    }
+    drop(store);
+    let mut store = open(new);
+    let mut rescue = Rescue::open(old, &store).unwrap();
+    while rescue.copied < 100 {
+        assert!(rescue.step(&mut store).unwrap());
+    }
+    between(&mut store);
+    while rescue.step(&mut store).unwrap() {}
+    assert_eq!((rescue.copied, rescue.unreadable), (300, 0));
+    store
+}
+
+fn import_one(store: &mut Store, s: &str, at: i64) {
+    let one = Incoming {
+        capture: text(s, at),
+        group: Vec::new(),
+        keep: false,
+        title: None,
+        app_name: None,
+    };
+    let read = |each: &mut hoardling_core::Clips<'_>| {
+        each(Ok(one.clone()));
+        Ok::<_, ()>(())
+    };
+    assert_eq!(store.import(read, |_| true).unwrap().added, 1);
+}
+
+#[test]
+fn an_import_during_a_rescue_costs_no_clip() {
+    let (_dir, old, new) = two_histories();
+    let store = rescue_around(&new, &old, |store| import_one(store, "an old one", 5));
+    assert_eq!(previews(&store).len(), 301);
+}
+
+#[test]
+fn an_import_during_a_rescue_leaves_the_undo() {
+    let (_dir, old, new) = two_histories();
+    let mut store = rescue_around(&new, &old, |store| {
+        let lowest = store.recent(1000, None).unwrap().last().unwrap().id;
+        store.delete(&[lowest]).unwrap();
+        import_one(store, "between them", 2500);
+    });
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
+    store.end_undo().unwrap();
+    while store.purge_deleted(i64::MAX / 2).unwrap() {}
+    while store.compact(200).unwrap() == CleanUp::More {}
+    store.set_search_budget(Duration::from_secs(60));
+    for i in 0..300 {
+        let word = format!("w{i}w");
+        let found = store.search(&Query::parse(&word, 0, 0).unwrap(), 10);
+        assert_eq!(found.unwrap().len(), 1, "{word}");
+    }
+}
+
 #[test]
 fn going_on_with_a_copy_leaves_what_a_person_has_changed_since() {
     let (_dir, old, new) = two_histories();
@@ -605,6 +666,26 @@ fn a_copy_that_was_cut_short_is_told_at_the_next_start() {
 }
 
 #[test]
+fn a_private_clip_that_could_not_be_deleted_is_known_to_the_next_history() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    let (one, two) = (text("one", 1), text("two", 2));
+    let (one, two) = (add(&mut store, &one), add(&mut store, &two));
+    let holds_private = || {
+        let rescue = Rescue::open(&old, &open(&new)).unwrap();
+        rescue.holds_private()
+    };
+    assert!(!holds_private());
+    store.note_private(&[one]).unwrap();
+    store.note_private(&[two]).unwrap();
+    assert!(holds_private());
+    store.delete_now(&[one]).unwrap();
+    assert!(holds_private());
+    store.delete_now(&[two]).unwrap();
+    assert!(!holds_private());
+}
+
+#[test]
 fn a_person_can_do_without_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
@@ -631,6 +712,29 @@ fn the_rest_of_an_older_history_is_not_forgotten_with_a_newer_one() {
     store.forget_recovered().unwrap();
     drop(store);
     assert_eq!(Store::open(&path).unwrap().recovered_from, Some(first));
+}
+
+#[test]
+fn an_open_history_names_the_one_that_waits_behind_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    add(&mut open(&path), &text("only in the first", 1));
+    let first = Store::set_aside(&path).unwrap();
+    drop(Rescue::open(&first, &open(&path)).unwrap());
+    let second = Store::set_aside(&path).unwrap();
+    let mut store = open(&path);
+    let waits = |store: &Store| {
+        let kept = store.recovered_from().unwrap();
+        kept.map(|kept| kept.file_name().unwrap().to_owned())
+    };
+    let name = |kept: &Path| Some(kept.file_name().unwrap().to_owned());
+    assert_eq!(waits(&store), None);
+    drop(Rescue::open(&second, &store).unwrap());
+    assert_eq!(waits(&store), name(&second));
+    rescue_all(&second, &mut store);
+    assert_eq!(waits(&store), name(&first));
+    rescue_all(&first, &mut store);
+    assert_eq!(waits(&store), None);
 }
 
 // Its room on the disk would only be free after the program has ended.

@@ -1,0 +1,56 @@
+{
+    "version": "0.1.0",
+    "description": "Keeps a history of what you copy, so that you can find it again and paste it.",
+    "homepage": "https://github.com/tinywifi/hoardling",
+    "license": "MIT",
+    "notes": [
+        "Hoardling records only while it runs. Open it from the Start menu, or with: hoardling",
+        "Scoop does not update a program that is running. Close it first with: hoardling quit-for-update",
+        "Your clips and settings are in $persist_dir\\data and stay there when you update or uninstall."
+    ],
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/tinywifi/hoardling/releases/download/v0.1.0/Hoardling-0.1.0-x64-portable.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "arm64": {
+            "url": "https://github.com/tinywifi/hoardling/releases/download/v0.1.0/Hoardling-0.1.0-arm64-portable.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+    },
+    "extract_dir": "Hoardling",
+    "pre_uninstall": [
+        "Start-Process \"$dir\\hoardling.exe\" 'quit-for-update' -Wait",
+        "Get-Process hoardling -ErrorAction Ignore | Where-Object Path -Like \"$(Split-Path $dir)\\*\" | Wait-Process -Timeout 10 -ErrorAction Ignore",
+        "# Scoop runs this for an update too, and that keeps Win+V and the start at login.",
+        "if ($cmd -eq 'uninstall') {",
+        "    Start-Process \"$dir\\hoardling.exe\" 'give-back-win-v' -Wait",
+        "    $keys = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion'",
+        "    if ((Get-ItemProperty \"$keys\\Run\").Hoardling -like \"*$(Split-Path $dir)\\*\") {",
+        "        Remove-ItemProperty \"$keys\\Run\", \"$keys\\Explorer\\StartupApproved\\Run\" Hoardling -ErrorAction Ignore",
+        "    }",
+        "}"
+    ],
+    "bin": "hoardling.exe",
+    "shortcuts": [
+        [
+            "hoardling.exe",
+            "Hoardling"
+        ]
+    ],
+    "persist": "data",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/tinywifi/hoardling/releases/download/v$version/Hoardling-$version-x64-portable.zip"
+            },
+            "arm64": {
+                "url": "https://github.com/tinywifi/hoardling/releases/download/v$version/Hoardling-$version-arm64-portable.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS"
+        }
+    }
+}

@@ -19,9 +19,9 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { BackupLine, Transfer, TransferAction, TransferPage, TransferScreen } from "../ui/transfer.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { BackupLine, Transfer, TransferAction, TransferPage, TransferScreen } from "../../ui/ui/transfer.slint";
 
     export { BackupLine, Describe, Help, Theme, Transfer, TransferAction, TransferPage }
 
@@ -45,7 +45,7 @@ slint::slint! {
                 focus-on-tab-navigation: false;
                 key-pressed(event) => {
                     if event.text == Key.Escape {
-                        if !screen.escape() {
+                        if !Transfer.escape() {
                             root.closed();
                         }
                         return accept;
@@ -818,7 +818,7 @@ fn an_earlier_password_is_asked_about_without_a_number() {
         file.clips = None;
     }
     let restore = transfer_view::restore_list(&lang, all.clone(), now);
-    let question = transfer_view::restore_question(&lang, &restore.rows[0], 7);
+    let question = transfer_view::restore_question(&lang, &restore.rows[0], Some(7));
     assert!(!question[0].contains("cannot"), "{question:?}");
     let (_, _, why) = backups(&lang, all.clone(), now, |_| true, true);
     assert_eq!(why, "");
@@ -1073,7 +1073,7 @@ fn pictures() {
                     data.set_lines(strings(transfer_view::restore_question(
                         lang,
                         &restore.rows[1],
-                        2_203,
+                        Some(2_203),
                     )));
                     data.set_password_needed(state == "confirm-password");
                 }

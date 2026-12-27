@@ -5,6 +5,7 @@ use std::env;
 use std::io::Write;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::thread::{self, JoinHandle};
@@ -17,19 +18,25 @@ use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRES
 use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardFormatNameW, GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE,
-    PeekMessageW, RegisterClassW, WM_RENDERFORMAT, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW,
+    GetWindowThreadProcessId, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+    WM_RENDERFORMAT, WNDCLASSW,
 };
 use windows::core::{PCSTR, PCWSTR, w};
 
 #[path = "windows_clipboard/keep.rs"]
 mod keep;
+#[path = "windows_clipboard/ole.rs"]
+mod ole;
 
 const CF_TEXT: u32 = 1;
 const CF_DIB: u32 = 8;
@@ -248,6 +255,20 @@ fn page(fragment: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Of the clipboard that is open. Nothing if there is no memory behind the format.
+fn raw_data(id: u32) -> Option<Vec<u8>> {
+    unsafe {
+        let global = HGLOBAL(GetClipboardData(id).ok()?.0);
+        let ptr = GlobalLock(global);
+        if ptr.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(ptr as *const u8, GlobalSize(global)).to_vec();
+        let _ = GlobalUnlock(global);
+        Some(bytes)
+    }
+}
+
 // Reads back the memory formats that tests care about.
 fn raw_formats() -> Vec<(u32, Vec<u8>)> {
     open_clipboard(None);
@@ -260,18 +281,8 @@ fn raw_formats() -> Vec<(u32, Vec<u8>)> {
                 break;
             }
             let memory = matches!(id, CF_UNICODETEXT | 15 | 8 | CF_DIBV5) || id >= 0xC000;
-            if !memory {
-                continue;
-            }
-            let Ok(handle) = GetClipboardData(id) else {
-                continue;
-            };
-            let global = HGLOBAL(handle.0);
-            let ptr = GlobalLock(global);
-            if !ptr.is_null() {
-                let bytes = std::slice::from_raw_parts(ptr as *const u8, GlobalSize(global));
-                out.push((id, bytes.to_vec()));
-                let _ = GlobalUnlock(global);
+            if memory && let Some(data) = raw_data(id) {
+                out.push((id, data));
             }
         }
         CloseClipboard().unwrap();
@@ -340,6 +351,21 @@ fn decode_rgba(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let info = reader.next_frame(&mut buf).unwrap();
     assert_eq!(info.color_type, png::ColorType::Rgba);
     (info.width, info.height, buf[..info.buffer_size()].to_vec())
+}
+
+/// A bitmap with 32 bits for a pixel.
+fn bitmap(wide: u32, high: u32, pixel: impl Fn(u32) -> u32) -> Vec<u8> {
+    let mut bitmap = vec![0; 124];
+    for (at, value) in [(0, 124), (4, wide), (8, high), (12, 1 | 32 << 16)] {
+        bitmap[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bitmap.extend((0..wide * high).flat_map(|at| pixel(at).to_le_bytes()));
+    bitmap
+}
+
+/// Its PNG has more than 1000 bytes.
+fn noise() -> Vec<u8> {
+    bitmap(20, 20, |at| at.wrapping_mul(0x9E37_79B9))
 }
 
 const PIXELS: [u8; 16] = [
@@ -542,6 +568,36 @@ fn formats_that_are_never_read_are_not_written_either() {
     assert_eq!(read_capture().text(), Some("theirs"));
 }
 
+/// The text for somebody who asks for it whatever its marks are.
+fn read_on_request() -> Option<String> {
+    let with = Fields {
+        private: true,
+        ..Fields::default()
+    };
+    let copied = clipboard::read(&|_| Wanted::All, with).unwrap()?;
+    copied.capture.text().map(str::to_string)
+}
+
+#[test]
+fn a_field_of_ours_gets_our_own_and_private_texts() {
+    let _turn = serial();
+    clipboard::write(&[text_format("line\r\nours")]).unwrap();
+    assert!(read().unwrap().is_none());
+    assert_eq!(
+        clipboard::text(10).unwrap().as_deref(),
+        Some("line\r\nours")
+    );
+    let marker = format_id("ExcludeClipboardContentFromMonitorProcessing");
+    raw_set(&[
+        (CF_UNICODETEXT, utf16z("secret")),
+        (marker, vec![1, 0, 0, 0]),
+    ]);
+    assert_eq!(clipboard::text(6).unwrap().as_deref(), Some("secret"));
+    assert!(clipboard::text(3).is_err());
+    raw_set(&[(marker, vec![1, 0, 0, 0])]);
+    assert_eq!(clipboard::text(10).unwrap(), None);
+}
+
 #[test]
 fn private_marker_is_skipped() {
     let _turn = serial();
@@ -577,6 +633,7 @@ fn private_marker_is_skipped() {
     ] {
         raw_set(&[secret.clone(), (format_id(marker), vec![1, 0, 0, 0])]);
         assert_eq!(read(), None, "{marker}");
+        assert_eq!(read_on_request().as_deref(), Some("secret"), "{marker}");
     }
 
     let history = format_id("CanIncludeInClipboardHistory");
@@ -591,6 +648,28 @@ fn private_marker_is_skipped() {
             .iter()
             .all(|f| !f.name.starts_with("win:CanInclude"))
     );
+}
+
+#[test]
+fn a_copy_that_is_not_for_other_devices_is_read_and_says_so() {
+    let _turn = serial();
+    let cloud = format_id("CanUploadToCloudClipboard");
+    let text = (CF_UNICODETEXT, utf16z("only here"));
+    // Too short a mark cannot be read, so it counts as a no.
+    let marks = [
+        (Some(vec![0; 4]), true),
+        (Some(vec![0; 2]), true),
+        (Some(vec![1, 0, 0, 0]), false),
+        (None, false),
+    ];
+    for (mark, stays_here) in marks {
+        let marked = mark.clone().map(|mark| (cloud, mark));
+        let items: Vec<_> = Some(text.clone()).into_iter().chain(marked).collect();
+        raw_set(&items);
+        let copied = read().unwrap().expect("it is saved in any case");
+        assert_eq!(copied.source.stays_here, stays_here, "{mark:?}");
+        assert!(!copied.source.private);
+    }
 }
 
 #[test]
@@ -1120,7 +1199,7 @@ fn broken_bitmap_and_html_header_are_skipped() {
 fn a_picture_over_the_limit_is_asked_for_once() {
     let _turn = serial();
     let read = |mut items: Items| {
-        items.extend([(CF_DIBV5, vec![0; 200]), (CF_DIB, vec![0; 200])]);
+        items.extend([(CF_DIBV5, noise()), (CF_DIB, noise())]);
         let owner = Owner::promise(items);
         let with = Fields {
             max_bytes: 100,
@@ -1140,12 +1219,95 @@ fn a_picture_over_the_limit_is_asked_for_once() {
     assert_eq!(asked, [CF_UNICODETEXT, CF_DIBV5]);
     let copied = copied.unwrap().unwrap();
     assert_eq!(names(&copied.capture), ["text/plain"]);
-    let [TooLarge { format, bytes }] = &copied.too_large[..] else {
-        panic!("{:?}", copied.too_large);
+    // Nobody waits for the end of a PNG that is too large already.
+    let too_large = TooLarge {
+        format: "image/png".into(),
+        bytes: None,
     };
-    assert_eq!(format, "image/png");
+    assert_eq!(copied.too_large, [too_large]);
+}
+
+#[test]
+fn a_bitmap_counts_as_the_png_that_is_made_of_it() {
+    let _turn = serial();
+    let other = format_id("Hoardling Test Other");
+    let screen = bitmap(2000, 1000, |_| 0x00FF_FFFF);
+    let with = Fields {
+        max_bytes: 1 << 20,
+        ..Fields::default()
+    };
+    assert!(screen.len() > 4 * with.max_bytes);
+    let read = |rest: usize| {
+        raw_set(&[
+            (CF_DIBV5, screen.clone()),
+            (CF_UNICODETEXT, utf16z("hi")),
+            (other, vec![7; rest]),
+        ]);
+        let copied = clipboard::read(&|_| Wanted::All, with);
+        copied.unwrap().unwrap()
+    };
+    let small = read(100);
+    let all = ["text/plain", "image/png", "win:Hoardling Test Other"];
+    assert_eq!(names(&small.capture), all);
+    assert_eq!(small.too_large, []);
+
+    // The picture goes before what comes after it.
+    let large = read((1 << 20) - 100);
+    assert_eq!(names(&large.capture), all[..2]);
+    let [TooLarge { format, bytes }] = &large.too_large[..] else {
+        panic!("{:?}", large.too_large);
+    };
+    assert_eq!(format, all[2]);
     // The system can round it up.
-    assert!(bytes.is_some_and(|bytes| bytes >= 200), "{bytes:?}");
+    assert!(*bytes >= Some((1 << 20) - 100), "{bytes:?}");
+}
+
+/// Needs an optimised build to tell how long it takes.
+#[test]
+#[ignore = "takes long, and needs 400 MB"]
+fn a_picture_of_three_4k_screens_is_saved() {
+    let _turn = serial();
+    let in_use = || {
+        let mut counters = PROCESS_MEMORY_COUNTERS::default();
+        let size = size_of_val(&counters) as u32;
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) }.unwrap();
+        counters.WorkingSetSize >> 20
+    };
+    // A window with lines on it in each of them.
+    let line = |at: u32| {
+        if at / 11520 % 24 < 14 && at % 7 < 2 {
+            0
+        } else {
+            0x00F0_F0F0
+        }
+    };
+    raw_set(&[(CF_DIBV5, bitmap(3 * 3840, 2160, line))]);
+    let before = in_use();
+    let is_done = AtomicBool::new(false);
+    let started = Instant::now();
+    let (copied, took, most) = thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let looks = std::iter::repeat_with(|| {
+                thread::sleep(Duration::from_millis(2));
+                in_use()
+            });
+            let looks = looks.take_while(|_| !is_done.load(Ordering::SeqCst));
+            looks.max().unwrap_or_default()
+        });
+        let copied = read();
+        let took = started.elapsed().as_millis();
+        is_done.store(true, Ordering::SeqCst);
+        (copied.unwrap().unwrap(), took, watch.join().unwrap())
+    });
+    assert_eq!(copied.too_large, []);
+    let png = data(&copied.capture, "image/png").unwrap();
+    report(&format!(
+        "three 4K screens: a PNG of {} KB in {took} ms, {before} MB in memory before and {most} MB \
+         at most",
+        png.len() >> 10,
+    ));
+    let info = png::Decoder::new(std::io::Cursor::new(png)).read_info();
+    assert_eq!(info.unwrap().info().size(), (3 * 3840, 2160));
 }
 
 #[test]
@@ -1495,6 +1657,351 @@ fn copy_by_another_program_after_our_write_is_reported() {
         data(&read_capture(), "text/plain"),
         Some(b"theirs".as_slice())
     );
+}
+
+const TAKE: &str = "HOARDLING_TEST_TAKE";
+
+/// Not a test of its own: the next one starts it as the program that pastes.
+#[test]
+fn taker() {
+    if env::var_os(TAKE).is_none() {
+        return;
+    }
+    open_clipboard(None);
+    unsafe {
+        GetClipboardData(CF_UNICODETEXT).unwrap();
+        CloseClipboard().unwrap();
+    }
+}
+
+/// The app takes every new number for a new copy.
+#[test]
+fn a_delivery_to_another_program_does_not_look_like_a_new_copy() {
+    let _turn = serial();
+    let count = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&count);
+    let _listener = Listener::new(Box::new(move || seen.set(seen.get() + 1))).unwrap();
+    // With the events since the last look.
+    let look = || {
+        let start = Instant::now();
+        pump_until(|| start.elapsed() > Duration::from_millis(500));
+        (clipboard::change_number(), count.take())
+    };
+    let mut is_the_same = true;
+    for (promises_with_ole, takes_with_ole) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        raw_set(&[]);
+        let goes_on = tempfile::NamedTempFile::new().unwrap();
+        let (owner, program) = if promises_with_ole {
+            let script = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 Add-Type -Namespace Test -Name Ole -MemberDefinition \
+                 '[DllImport(\"ole32.dll\")] public static extern int OleFlushClipboard();'; \
+                 [Windows.Forms.Clipboard]::SetDataObject('promised', $false); \
+                 while (Test-Path '{}') {{ \
+                 [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }}; \
+                 [Test.Ole]::OleFlushClipboard()",
+                goes_on.path().display(),
+            );
+            (None, Some(thread::spawn(move || powershell(&script))))
+        } else {
+            let items = vec![(CF_UNICODETEXT, utf16z("promised"))];
+            (Some(Owner::promise(items)), None)
+        };
+        let start = Instant::now();
+        while unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_err() {
+            assert!(start.elapsed() < Duration::from_secs(60), "no promise");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let (promised, _) = look();
+        // Something else on this system could have taken it by now. OLE does not tell.
+        let too_early = owner.as_ref().map(Owner::asked);
+
+        if takes_with_ole {
+            let text = powershell(
+                "Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::GetText()",
+            );
+            assert_eq!(text, "promised");
+        } else {
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "taker"])
+                .env(TAKE, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let (taken, events) = look();
+
+        // A program that wants its copy to outlive it delivers everything at its end.
+        goes_on.close().unwrap();
+        drop(owner);
+        if let Some(program) = program {
+            program.join().unwrap();
+        }
+        let (ended, last_events) = look();
+        let left = read().map(|copied| copied.and_then(|c| c.capture.text().map(str::to_string)));
+        let name = |is_ole| if is_ole { "OLE" } else { "Win32" };
+        report(&format!(
+            "number, promised with {} and taken with {}: {promised} promised (taken \
+             before us: {too_early:?}), {taken} taken ({events} events), {ended} after the end ({last_events} events), \
+             left: {left:?}",
+            name(promises_with_ole),
+            name(takes_with_ole),
+        ));
+        is_the_same &= (taken, events) == (promised, 0);
+    }
+    assert!(is_the_same, "a delivery changes the number or is told");
+}
+
+/// The owner and the formats, without asking for a text that is only promised.
+fn describe(program: u32) -> String {
+    let owner = unsafe { GetClipboardOwner() }.ok().map(|window| {
+        let (mut class, mut process) = ([0; 64], 0);
+        let len = unsafe { GetClassNameW(window, &mut class) } as usize;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+        let whose = match process {
+            0 => "of nobody",
+            id if id == program => "of the program",
+            _ => "of another program",
+        };
+        format!("{} {whose}", String::from_utf16_lossy(&class[..len]))
+    });
+    let is_unfinished = clipboard::may_be_unfinished();
+    open_clipboard(None);
+    let mut formats = Vec::new();
+    let mut id = 0;
+    loop {
+        id = unsafe { EnumClipboardFormats(id) };
+        if id == 0 {
+            break;
+        }
+        let mut name = [0; 64];
+        let len = unsafe { GetClipboardFormatNameW(id, &mut name) } as usize;
+        let name = String::from_utf16_lossy(&name[..len]);
+        formats.push(match &*name {
+            "" => id.to_string(),
+            "DataObject" | "Ole Private Data" => match raw_data(id) {
+                None => format!("{name} (no handle)"),
+                Some(data) if data.iter().all(|byte| *byte == 0) => {
+                    format!("{name} ({} bytes, all 0)", data.len())
+                }
+                Some(data) => format!("{name} ({} bytes)", data.len()),
+            },
+            _ => name,
+        });
+    }
+    unsafe { CloseClipboard() }.unwrap();
+    format!(
+        "owner {}, unfinished {is_unfinished}, formats {}",
+        owner.as_deref().unwrap_or("none"),
+        formats.join(", ")
+    )
+}
+
+/// `clipboard::delivered` goes by how far the number rises.
+#[test]
+fn a_delivery_can_be_told_from_a_new_copy() {
+    let _turn = serial();
+    let count = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&count);
+    let _listener = Listener::new(Box::new(move || seen.set(seen.get() + 1))).unwrap();
+    let pump_for = |time: Duration| {
+        let start = Instant::now();
+        pump_until(|| start.elapsed() > time);
+    };
+    let wait_for = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "still waiting: {what}"
+            );
+            pump_for(Duration::from_millis(20));
+        }
+        // For the events, and for the number of a program that has just ended.
+        pump_for(Duration::from_millis(500));
+    };
+    let look = |case: &str, stage: &str, id: u32| {
+        let number = clipboard::change_number();
+        let delivered = clipboard::delivered();
+        report(&format!(
+            "OLE copy, {case}, {stage}: number {number}, delivered {delivered:?}, {} events, {}",
+            count.take(),
+            describe(id)
+        ));
+        (number, delivered)
+    };
+    let take = || {
+        // A program that wants the text, and we ourselves, who want everything.
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "taker"])
+            .env(TAKE, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        read().unwrap().unwrap();
+    };
+    let mut wrong = Vec::new();
+
+    let copies = [
+        ("a text", ole::text("promised", false)),
+        ("all kinds", ole::all_kinds("promised", false)),
+    ];
+    for (kinds, copy) in &copies {
+        for is_taken in [false, true] {
+            for delivers in [true, false] {
+                let case = format!("{kinds}, taken {is_taken}, delivers {delivers}");
+                raw_set(&[]);
+                let steps: &[&str] = if delivers {
+                    &[copy, ole::DELIVER]
+                } else {
+                    &[copy]
+                };
+                let mut program = ole::Program::start(steps);
+                let id = program.child.id();
+                wait_for(&case, &mut || program.has_done_it());
+                let (promised, _) = look(&case, "promised", id);
+                if is_taken {
+                    take();
+                }
+                let mut check = |stage: &str| {
+                    let (number, delivered) = look(&case, stage, id);
+                    if number != promised && delivered != Some((promised, number)) {
+                        wrong.push(format!("{case}, {stage}"));
+                    }
+                };
+                check("taken");
+                if delivers {
+                    program.go_on();
+                    wait_for(&case, &mut || program.has_done_it());
+                    check("delivered");
+                }
+                program.go_on();
+                wait_for(&case, &mut || program.has_ended());
+                check("ended");
+            }
+        }
+    }
+
+    // The same program copies once more.
+    for (kinds, copy) in &copies {
+        for is_first_delivered in [false, true] {
+            for is_second_delivered in [false, true] {
+                let case = format!(
+                    "{kinds}, then one format, {is_first_delivered}, {is_second_delivered}"
+                );
+                raw_set(&[]);
+                let second = ole::one_format(is_second_delivered);
+                let first: &[&str] = if is_first_delivered {
+                    &[copy, ole::DELIVER]
+                } else {
+                    &[copy]
+                };
+                let mut program = ole::Program::start(&[first, &[&*second, ole::DELIVER]].concat());
+                let id = program.child.id();
+                wait_for(&case, &mut || program.has_done_it());
+                let (promised, _) = look(&case, "first", id);
+                if is_first_delivered {
+                    program.go_on();
+                    wait_for(&case, &mut || program.has_done_it());
+                }
+                program.go_on();
+                wait_for(&case, &mut || program.has_done_it());
+                let (second, delivered) = look(&case, "second", id);
+                if delivered.is_some_and(|(before, _)| before == promised)
+                    || clipboard::same_since() <= promised
+                {
+                    wrong.push(case.clone());
+                }
+                program.go_on();
+                wait_for(&case, &mut || program.has_done_it());
+                let (number, delivered) = look(&case, "delivers at the end", id);
+                if !is_second_delivered && delivered != Some((second, number)) {
+                    wrong.push(format!("{case}, at the end"));
+                }
+            }
+        }
+    }
+
+    // With nothing left to deliver.
+    for (kinds, copy) in [
+        ("a text", ole::text("at once", true)),
+        ("all kinds", ole::all_kinds("at once", true)),
+    ] {
+        let case = format!("{kinds} at once");
+        raw_set(&[]);
+        let mut program = ole::Program::start(&[&copy, ole::DELIVER, ole::DELIVER]);
+        let id = program.child.id();
+        wait_for(&case, &mut || program.has_done_it());
+        let (copied, _) = look(&case, "copied", id);
+        let mut check = |stage: &str| {
+            look(&case, stage, id);
+            if clipboard::same_since() > copied {
+                wrong.push(format!("{case}, {stage}"));
+            }
+        };
+        for stage in ["delivers again", "and again"] {
+            program.go_on();
+            wait_for(&case, &mut || program.has_done_it());
+            check(stage);
+        }
+        program.go_on();
+        wait_for(&case, &mut || program.has_ended());
+        check("ended");
+    }
+
+    // And another one without OLE, which has no window any more.
+    raw_set(&[]);
+    let mut program = ole::Program::start(&[&copies[0].1, ole::DELIVER]);
+    let id = program.child.id();
+    wait_for("the last one", &mut || program.has_done_it());
+    raw_set(&[(CF_UNICODETEXT, utf16z("other"))]);
+    if look("then another program", "copied", id).1.is_some() {
+        wrong.push("another program".into());
+    }
+    program.go_on();
+    wait_for("the last one", &mut || program.has_done_it());
+    look("then another program", "the first one delivers", id);
+    assert_eq!(wrong, [""; 0]);
+}
+
+#[test]
+fn a_mark_that_is_added_later_is_not_the_same_copy() {
+    let _turn = serial();
+    let owner = owner_window();
+    let add = |id| {
+        open_clipboard(Some(owner));
+        set_data(id, &utf16z("one"));
+        unsafe { CloseClipboard() }.unwrap();
+        clipboard::change_number()
+    };
+    let copy = || {
+        open_clipboard(Some(owner));
+        unsafe { EmptyClipboard() }.unwrap();
+        set_data(CF_UNICODETEXT, &utf16z("one"));
+        unsafe { CloseClipboard() }.unwrap();
+        clipboard::change_number()
+    };
+    for mark in [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "Clipboard Viewer Ignore",
+        "CanIncludeInClipboardHistory",
+    ] {
+        let copied = copy();
+        let changed = add(format_id("Hoardling.Test"));
+        assert_ne!(changed, copied);
+        assert!(clipboard::same_since() <= copied, "{mark}");
+        add(format_id(mark));
+        assert!(clipboard::same_since() > changed, "{mark}");
+    }
+    let copied = copy();
+    copy();
+    assert!(clipboard::same_since() > copied, "copied again");
+    let copied = copy();
+    raw_set(&[]);
+    assert!(clipboard::same_since() > copied, "emptied");
+    unsafe { DestroyWindow(owner) }.unwrap();
 }
 
 // The previous owner gets a message when we empty the clipboard. Here it owns

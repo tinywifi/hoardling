@@ -6,7 +6,7 @@ key does not have it at all.
 
 A check makes two small requests to the releases page: one for the manifest,
 one for its signature. The download is a third request, made only when the user
-asks for it.
+asks for it. The file goes to the user's downloads folder.
 
 ## The manifest
 
@@ -45,7 +45,8 @@ url = "https://github.com/tinywifi/hoardling/releases/download/v1.10.0/Hoardling
   but each needs its own entry. A platform that is left out sees no update.
 - A portable copy is told about a new version but does not download it, because the
   setup file would put a second copy with an empty history beside it. The notice
-  says to extract the new portable zip over the old folder.
+  says to extract the new portable zip over the old folder, or for a copy from
+  Scoop, which commands update it.
 - `file` may use letters, digits, `.`, `-` and `_`, and cannot start or end with
   a dot.
 - `size` is in bytes, at most 256 MiB.

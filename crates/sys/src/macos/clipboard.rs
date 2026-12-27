@@ -3,7 +3,7 @@ use super::origin;
 use crate::clipboard::item_names::{self, MAX_ITEMS};
 use crate::clipboard::{
     NoData, NotSaved, Raised, Reads, Taken, assemble, read_within, reads_for_all, tell_private,
-    wait,
+    too_much_text, wait,
 };
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
@@ -17,12 +17,14 @@ use objc2_app_kit::{
     NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardWriting,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+    NSActivityOptions, NSArray, NSData, NSDictionary, NSProcessInfo, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSTimer,
 };
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::time::Duration;
 
 pub(super) const OWN_TYPE: &str = "cc.tinywifi.hoardling.own";
@@ -67,19 +69,43 @@ const POLL_TOLERANCE_SECONDS: f64 = 0.1;
 /// How many polls after a copy still look if it is marked private by now. A program that marks it
 /// as late as 700 ms after we have read it is still heard.
 const LOOKS_FOR_A_MARK: u8 = 4;
+/// How many polls after a clipboard was emptied still look if something is in it by now, which is
+/// 10 s at least. Each asks for the names of the types only.
+const LOOKS_FOR_A_FILL: u8 = 40;
 
 /// Change count after our own last write, so the poll can skip it.
 static OWN_COUNT: AtomicIsize = AtomicIsize::new(-1);
+/// Change count at which the last read gave up on an empty clipboard. Until then the read notices
+/// itself when the data comes, and names that are asked for too early can hide a mark.
+static EMPTY_COUNT: AtomicIsize = AtomicIsize::new(-1);
 /// True from before we clear the pasteboard until `OWN_COUNT` is stored, so a
 /// poll in between never reports our half-written clip.
 static WRITING: AtomicBool = AtomicBool::new(false);
+/// The program can crash if two threads ask macOS what is on the clipboard at the same time.
+/// The workers take turns by themselves, so they share this, and the listener needs it alone.
+/// A read that was given up can hold it for long, which must not keep a worker waiting.
+static IN_USE: RwLock<()> = RwLock::new(());
+
+pub(super) fn in_use() -> RwLockReadGuard<'static, ()> {
+    IN_USE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// For the main thread, which cannot wait for a read. `None` while a worker uses the clipboard.
+fn alone() -> Option<RwLockWriteGuard<'static, ()>> {
+    match IN_USE.try_write() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
 
 /// Polls the pasteboard change count on the run loop of the thread that
 /// creates it, which is the main thread in the app. It never reads content. A mark
 /// that a program adds to its copy right after it counts as a change, as it does on
-/// Windows. The callback may drop the listener.
+/// Windows, and so does what fills an empty clipboard. The callback may drop the listener.
 pub struct Listener {
     timer: Retained<NSTimer>,
+    awake: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     _fronts: Option<Watch>,
 }
 
@@ -88,6 +114,7 @@ impl Listener {
         let fronts = origin::watch_fronts();
         let last = Cell::new(change_count());
         let looks_left = Cell::new(0u8);
+        let fill_looks_left = Cell::new(0u8);
         let on_change = Rc::new(on_change);
         let tick = RcBlock::new(move |_timer: NonNull<NSTimer>| {
             autoreleasepool(|_| {
@@ -99,14 +126,26 @@ impl Listener {
                 }
                 if now == last.replace(now) || now == OWN_COUNT.load(Ordering::SeqCst) {
                     origin::forget_earlier_fronts();
-                    // It does not raise the number.
+                    // The looks that are left wait for the end of a read.
+                    let Some(_alone) = alone() else {
+                        return;
+                    };
+                    // Neither the data nor a mark raises the number.
                     let looks = looks_left.replace(looks_left.get().saturating_sub(1));
-                    if looks == 0 || !is_private_by_now(&NSPasteboard::generalPasteboard()) {
+                    let fill_looks =
+                        fill_looks_left.replace(fill_looks_left.get().saturating_sub(1));
+                    let was_empty = fill_looks > 0 && EMPTY_COUNT.load(Ordering::SeqCst) == now;
+                    if was_empty && !has_no_types() {
+                        fill_looks_left.set(0);
+                        looks_left.set(LOOKS_FOR_A_MARK);
+                    } else if looks > 0 && is_private_by_now(&NSPasteboard::generalPasteboard()) {
+                        looks_left.set(0);
+                    } else {
                         return;
                     }
-                    looks_left.set(0);
                 } else {
                     looks_left.set(LOOKS_FOR_A_MARK);
+                    fill_looks_left.set(LOOKS_FOR_A_FILL);
                     origin::remember_source();
                 }
                 // Without the listener nobody else may hold it while it runs.
@@ -122,8 +161,15 @@ impl Listener {
         // SAFETY: the mode is a constant. It stands for all the usual ones, since in the
         // default mode alone the timer rests while a menu is open.
         unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        // App Nap holds back the timers of an app that shows no window, and of two copies between
+        // two polls the first is lost. The Mac still goes to sleep by itself.
+        let awake = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str("Looking for new copies"),
+        );
         Ok(Listener {
             timer,
+            awake,
             _fronts: fronts,
         })
     }
@@ -132,6 +178,8 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.timer.invalidate();
+        // SAFETY: it is what `beginActivityWithOptions_reason` gave.
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.awake) };
         origin::forget_source();
     }
 }
@@ -161,15 +209,37 @@ pub(super) fn read_in_time(
     with: Fields,
     unseen: bool,
 ) -> Result<Option<Copied>, NotSaved> {
+    let _in_use = in_use();
     let access = access_behavior(&NSPasteboard::generalPasteboard());
     let limit = match access {
         Access::Ask | Access::Default => ASKING_LIMIT,
         Access::AlwaysAllow | Access::AlwaysDeny | Access::Unknown => LIMIT,
     };
     let read = move |want: &dyn Fn(&Source) -> Wanted| {
+        // It can go on after we have given it up.
+        let _in_use = in_use();
         autoreleasepool(|_| read_pasteboard(want, with, unseen))
     };
     read_within(limit, want, read)
+}
+
+/// See `Clipboard::text`.
+pub fn text(most: usize) -> Result<Option<String>, Error> {
+    let _in_use = in_use();
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::generalPasteboard();
+        let types = pb.types();
+        if !types.is_some_and(|types| types.iter().any(|ty| ty.to_string() == TEXT)) {
+            return Ok(None);
+        }
+        // Nothing comes back when macOS does not let us read.
+        let text = pb.stringForType(&NSString::from_str(TEXT));
+        let text = text.ok_or_else(access_denied)?.to_string();
+        if text.len() > most {
+            return Err(too_much_text());
+        }
+        Ok(Some(text))
+    })
 }
 
 /// Call from a worker thread for the same reasons as `read`. It gives `Error::Busy`
@@ -196,6 +266,7 @@ pub fn change_number() -> i64 {
 /// Whether the clipboard still holds what we wrote last. In doubt it says no, and
 /// an empty clipboard is not ours either.
 pub fn holds_own_copy() -> bool {
+    let _in_use = in_use();
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         let is_marked = || {
@@ -213,6 +284,7 @@ pub fn holds_own_copy() -> bool {
 /// macOS has nothing to hold the clipboard with, so something that is copied in
 /// the moment between the check and the clearing is lost.
 pub fn clear_if_unchanged(number: i64) -> Result<bool, Error> {
+    let _in_use = in_use();
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         let _writing = Raised::new(&WRITING);
@@ -230,6 +302,11 @@ pub(super) fn change_count() -> isize {
 
 /// Looks at the names of the types only, so the system never asks the user.
 pub(super) fn is_empty() -> bool {
+    let _in_use = in_use();
+    has_no_types()
+}
+
+fn has_no_types() -> bool {
     NSPasteboard::generalPasteboard()
         .types()
         .is_none_or(|types| types.is_empty())
@@ -237,6 +314,7 @@ pub(super) fn is_empty() -> bool {
 
 /// Whether it was copied on another device.
 pub(super) fn is_remote() -> bool {
+    let _in_use = in_use();
     NSPasteboard::generalPasteboard()
         .types()
         .is_some_and(|types| types.iter().any(|ty| ty.to_string() == REMOTE_TYPE))
@@ -363,10 +441,14 @@ fn read_pasteboard(
         .map(|item| item.types().iter().map(|t| t.to_string()).collect())
         .collect();
     let item_with = |ty: &str| types.iter().position(|types| types.iter().any(|t| t == ty));
-    if items.is_empty() || item_with(OWN_TYPE).is_some() {
+    if items.is_empty() {
+        EMPTY_COUNT.store(before, Ordering::SeqCst);
         return Ok(None);
     }
-    if has_private_item(&types) {
+    if item_with(OWN_TYPE).is_some() {
+        return Ok(None);
+    }
+    if !with.private && has_private_item(&types) {
         // The name that the app left with it is not read either.
         let has_name = [SOURCE_TYPE, REMOTE_TYPE]
             .iter()
@@ -470,7 +552,7 @@ fn read_pasteboard(
             source.page_address = address.clone();
         }
     }
-    let is_private = is_private_by_now(&pb);
+    let is_private = !with.private && is_private_by_now(&pb);
     let changed = pb.changeCount() != before;
     if is_private {
         if !changed {
@@ -759,6 +841,7 @@ pub(super) fn items_for(formats: &[Format]) -> Result<Items, Error> {
 /// means that another app has copied something in the middle of it, and after any
 /// other error the clipboard is empty.
 pub(super) fn put(items: Items, only_here: bool) -> Result<i64, Error> {
+    let _in_use = in_use();
     if let Some(first) = items.first() {
         set_data(first, b"1", OWN_TYPE);
     }
@@ -930,6 +1013,97 @@ mod tests {
         let size = png.len();
         assert!(matches!(read(size - 1), Err(NoData::TooLarge(Some(bytes))) if bytes == size));
         assert!(matches!(read(0), Err(NoData::TooLarge(None))));
+    }
+
+    /// As a program makes it of a screenshot: made-up letters on white, and noise on every
+    /// fourth part of the width.
+    fn screenshot(wide: usize, high: usize) -> Retained<NSData> {
+        // SAFETY: without planes the system makes the room itself, and the numbers fit together.
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                wide as isize,
+                high as isize,
+                8,
+                4,
+                true,
+                false,
+                objc2_app_kit::NSDeviceRGBColorSpace,
+                wide as isize * 4,
+                32,
+            )
+        };
+        let rep = rep.expect("a picture");
+        // SAFETY: the picture has this many bytes and nobody else uses them.
+        let pixels = unsafe { std::slice::from_raw_parts_mut(rep.bitmapData(), wide * high * 4) };
+        let mix = |value: usize| (value.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as u8;
+        for (at, pixel) in pixels.as_chunks_mut().0.iter_mut().enumerate() {
+            let [x, y] = [at % wide, at / wide];
+            let letter = mix(x / 10 + y / 24 * 1000);
+            let is_ink = x % 10 < 8 && y % 24 < 14 && letter >> (x % 10 / 2) & 1 == 1;
+            let grey = match (x * 4 / wide == 3, is_ink) {
+                (true, _) => (x / 32 + y / 32) as u8 / 2 + mix(at) % 6,
+                (false, true) => 30,
+                (false, false) => 255,
+            };
+            *pixel = [grey, grey, grey, 255];
+        }
+        rep.TIFFRepresentation().expect("a TIFF")
+    }
+
+    /// The memory of this program in bytes, as the Activity Monitor shows it.
+    fn footprint() -> u64 {
+        // SAFETY: zeros are a valid value, and the room has the form that is asked for.
+        unsafe {
+            let mut info: libc::rusage_info_v0 = std::mem::zeroed();
+            let room = (&raw mut info).cast();
+            let failed = libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V0, room);
+            assert_eq!(failed, 0);
+            info.ri_phys_footprint
+        }
+    }
+
+    /// `cargo test --release -p hoardling-sys --lib three_4k_screens -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures time and memory"]
+    fn a_picture_of_three_4k_screens_is_saved() {
+        const LIMIT: usize = 64 << 20;
+        let item = NSPasteboardItem::new();
+        let size = objc2::rc::autoreleasepool(|_| {
+            let tiff = screenshot(3 * 3840, 2160);
+            assert!(item.setData_forType(&tiff, &NSString::from_str(TIFF)));
+            tiff.length()
+        });
+        assert!(size > LIMIT, "{size}");
+        let offers = offers(&[types(&[TIFF])]);
+
+        let most = std::sync::atomic::AtomicU64::new(0);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let before = footprint();
+        let (png, took) = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    most.fetch_max(footprint(), Ordering::Relaxed);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            });
+            let started = std::time::Instant::now();
+            let png = read_offer(&item, &offers[0], LIMIT, &mut Reads::default());
+            let took = started.elapsed();
+            done.store(true, Ordering::Relaxed);
+            (png.ok().expect("the picture"), took)
+        });
+        assert!(hoardling_core::is_png(&png));
+        let mb = |bytes: u64| bytes as f64 / 1e6;
+        println!(
+            "TIFF {:.1} MB, PNG {:.1} MB, {:.1} MB before, {:.1} MB at most, {} ms",
+            mb(size as u64),
+            mb(png.len() as u64),
+            mb(before),
+            mb(most.into_inner()),
+            took.as_millis()
+        );
     }
 
     #[test]

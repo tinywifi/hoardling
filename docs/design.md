@@ -11,7 +11,8 @@ less memory at idle than SparkClip, and have an interface of its own.
 - Window visible within 50 ms of the hotkey. Search results within 30 ms.
 - No measurable CPU use at idle. Capture is event driven on Windows. macOS has no
   clipboard event, so there it polls a change counter.
-- No network traffic unless sync or update checks are turned on.
+- No network traffic of its own unless sync or update checks are turned on. A backup goes to the folder
+  that was chosen for it, also if that is on a network drive.
 - No low-level keyboard or mouse hooks. Hotkeys are registered with the system.
 
 These are targets. The README only ever quotes measured numbers, together with
@@ -38,18 +39,24 @@ the script and machine that produced them.
 
 ## Structure
 
-A Cargo workspace with three crates.
+A Cargo workspace. The main crates:
 
-- `hoardling-core`: clips, storage, search, groups, transforms, rules, scripting,
-  sync protocol. No platform or UI code, so all of it is testable anywhere.
+- `hoardling-core`: clips, storage, search, groups, transforms, rules and
+  the import from Ditto. No platform or UI code, so all of it is testable anywhere.
+- `hoardling-sync`: the protocol for pairing and for sending clips. It works over any
+  stream and opens no sockets.
 - `hoardling-sys`: clipboard, hotkeys, simulated paste, foreground app, tray, OCR
   and autostart, behind a `Platform` trait. One module each for Windows and macOS.
-- `hoardling`: the Slint interface, settings, command line and wiring.
+- `hoardling-ui`: the window, written in Slint. Compiling it takes long and about
+  2 GB of memory. As a crate of its own it is compiled once, and not again after
+  every change to the program.
+- `hoardling`: settings, commands, the sockets for sync, and the
+  wiring between the others.
 
 The UI thread owns the window. One worker thread owns the database connection and
 handles capture, search and expiry through a channel. A second thread has a
 connection of its own and only copies SQLite's log, because that waits for the
-drive. OCR and sync threads exist only while there is work for them.
+drive. OCR threads and those that send clips exist only while there is work for them.
 
 Slint uses its software renderer, so no GPU driver is loaded. Hiding the window
 drops thumbnails, list rows and the preview. What stays resident is the listener,
@@ -57,27 +64,23 @@ the hotkeys, the tray icon and a small SQLite page cache.
 
 ### Optional features
 
-These start switched off, and each has a switch of its own: sync, OCR, scripts,
-outside programs, update checks, the encrypted database, window titles and page
-addresses, scheduled backups, the notice on copy, the sound on copy, command line
-control, Win+V and elevated mode.
+These start switched off, and each has a switch of its own: sync, OCR, outside programs,
+update checks, window titles and page addresses, scheduled backups, the notice on
+copy, the sound on copy, Win+V and elevated mode.
 
 A feature that is off starts no thread, opens no socket and loads no library, and
 its commands are hidden. Turning one off takes effect at once, without a restart.
-The encrypted database is the exception, because SQLite is always built with its
-cipher. So two things differ for everybody, also with the switch off: 48 KB are set
-aside at start, and a large sort stays in memory where it would otherwise move to a
-file. SQLite must not be older than 3.55.0, because older ones leave pieces of deleted
+SQLite must not be older than 3.55.0, because older ones leave pieces of deleted
 clips in the file.
 
 Features that are on follow nearly the same rule: they load on first use and are
-released after two idle minutes. The exception is receiving over sync, which has
-to keep listening. Small tools such as text changes and QR codes have no switch,
-because unused code costs no memory worth saving.
+released after two idle minutes. The exception is receiving over sync, which has to
+keep listening. Small tools such as text changes and QR codes have
+no switch, because unused code costs no memory worth saving.
 
 Starting Hoardling a second time shows the window that is already running, so the
-local channel for that is always open. With command line control off, it accepts
-showing and hiding the window, and quitting, which an installer needs. Nothing else.
+local channel for that is always open. From the command line it takes showing and
+hiding the window, and quitting, which an installer needs.
 
 ## Storage
 
@@ -134,8 +137,8 @@ Once SQLCipher has met a page that it cannot decrypt, it refuses the whole histo
 that connection. So the history is then opened again, and what comes after the damaged
 page can still be read.
 
-`<history>.lock` keeps a second Hoardling away while the encryption changes. It is
-empty and stays there. A key file that is already there when encryption is turned
+`<history>.lock` keeps a second Hoardling away while the encryption changes or a
+backup is restored. It is empty and stays there. A key file that is already there when encryption is turned
 on is kept as `<history>.key.old-<time>`, because it may belong to a history that
 was moved away.
 
@@ -169,8 +172,8 @@ Settings show where the database is, how large it is, and a button that compacts
    Deletes can be undone, so they ask nothing first. Clear the history in one step,
    except for clips that never expire.
 4. **Keys and pasting.** Global hotkeys for the window, single clips, groups and
-   any command, such as a text change, a script or the next clip. Three copy
-   buffers. Rebindable keys with a warning for duplicates. Different copy and paste
+   any command, such as a text change or the next clip.
+   Rebindable keys with a warning for duplicates. Different copy and paste
    keystrokes per app, and apps in which Hoardling's hotkeys are off. Joined paste
    with a separator chosen at the time, or several clips one per key press. Type a
    clip as keystrokes where paste is refused. Templates with date, time, cursor
@@ -186,19 +189,13 @@ Settings show where the database is, how large it is, and a button that compacts
    exclude rules by app, program path, window title, page address and regex, judged
    by the program that owns the clipboard. Choose which formats are kept per app.
    Pause recording. Wipe a clip after one paste, and clear the system clipboard after
-   some seconds. Hide clip text for screen sharing. Optional encrypted database.
+   some seconds. Hide clip text for screen sharing.
 7. **OCR.** Offline, through Windows.Media.Ocr and Apple Vision.
-8. **Sync.** Send to paired machines on the local network with one key. Pairing uses
-   a short code and all traffic is encrypted. Each machine has its own switches for
-   sending, receiving, images and files, and clips from chosen apps are never sent.
-   Off by default.
-9. **Extras.** Import from Ditto or another Hoardling database, import and export,
-   text and CSV export, backup, restore and scheduled backups, on-copy and on-paste
-   scripts that may call outside programs when that is allowed, settings and keys in
-   one file for another machine, command line control including list, print, find and
-   compact, a notice or sound on copy, themes, translations, portable mode, optional
-   Win+V replacement, image export.
-10. **Release.** Windows installer and portable zip, universal macOS disk image,
+8. **Extras.** Import from Ditto or another Hoardling database, import and export,
+   text and CSV export, backup, restore and scheduled backups, settings and keys in
+   one file for another machine, a notice or sound on copy, themes, translations,
+   portable mode, optional Win+V replacement, image export.
+9. **Release.** Windows installer and portable zip, universal macOS disk image,
     update check with signature verification. The Windows installer needs no
     administrator, can run silently, and registers its version for deployment tools.
 
@@ -221,9 +218,21 @@ Any database file can also be picked by hand, which is how it works on macOS.
 The import reads a temporary copy, so the original is never opened for writing
 and Ditto can stay running. It brings over every stored format, the original
 dates, groups and the "never delete" mark. Clips already in Hoardling are merged,
-so importing twice adds nothing. At the end it says how many clips were added,
-merged and skipped, and why. An encrypted or unknown database version is refused
-with a clear message, not half imported.
+so importing twice adds nothing. They keep the formats they have. At the end it
+says how many clips were added, merged and skipped, and why. An encrypted or
+unknown database version is refused with a clear message, not half imported.
+
+An import adds all of its clips or none: if it is cancelled, or the file turns out
+to be cut off, the history is as it was. Each clip goes to the place of its own date
+in the list. One that is there already keeps the later of its two dates, and gets a
+group or a title only if it has none. Undo does not take an import back. It would
+have to delete clips that were there before or have been used since.
+
+An export file and the history of another Hoardling are imported in the same way.
+Pins, hotkeys and copy buffers belong to one history, so a clip with one of those
+arrives as "keep". Clips that were to expire or to be wiped after a paste stay
+where they are. A history that holds anything besides Hoardling's own tables is
+refused, because a trigger in it could change clips later.
 
 The file format is worked out by examining databases that Ditto writes.
 

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hoardling_core::windows_formats::{MAX_DIB_BYTES, NoPng};
 use hoardling_core::{Format, Seen, Source, Wanted, is_blank_text};
 use windows::Win32::Foundation::{
     ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND,
@@ -31,7 +32,9 @@ use windows::core::{PCWSTR, w};
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
 use super::wake::Callback;
-use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, tell_private, wait};
+use crate::clipboard::{
+    NoData, NotSaved, Raised, Taken, assemble, tell_private, too_much_text, wait,
+};
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
 
@@ -170,6 +173,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(super) fn remember_source() {
+    look_at_number();
     let look = look(TITLES.load(Ordering::Relaxed));
     *lock(&LAST) = Some(look);
 }
@@ -189,14 +193,110 @@ pub(super) fn look_at_copy(title: bool) -> Look {
 /// OLE keeps the promised data in a property of the owner's window, which Microsoft does not
 /// document. Without it `read` still waits until the owner answers.
 pub fn may_be_unfinished() -> bool {
-    // SAFETY: plain queries, and a stale window is allowed.
-    let is_promised = unsafe {
-        GetClipboardOwner()
-            .is_ok_and(|owner| !GetPropW(owner, w!("ClipboardDataObjectInterface")).is_invalid())
-    };
+    // SAFETY: plain query.
+    let owner = unsafe { GetClipboardOwner() };
     // SAFETY: plain query.
     let has = |id: &u32| unsafe { IsClipboardFormatAvailable(*id) }.is_ok();
-    is_promised || ![CF_UNICODETEXT, CF_DIB, CF_HDROP].iter().any(has)
+    owner.is_ok_and(has_promised) || ![CF_UNICODETEXT, CF_DIB, CF_HDROP].iter().any(has)
+}
+
+/// Whether the owner of the clipboard has still to deliver with OLE what is there.
+fn has_promised(owner: HWND) -> bool {
+    // SAFETY: plain query, and a stale window is allowed.
+    !unsafe { GetPropW(owner, w!("ClipboardDataObjectInterface")) }.is_invalid()
+}
+
+/// What was known when somebody last looked at the number. The windows of owners only count as
+/// numbers here, since they pass between threads.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    number: u32,
+    owner: Option<usize>,
+    /// The number and the owner of the last copy that was only promised.
+    promise: Option<(u32, usize)>,
+    /// The number of that promise, if nothing but its delivery has happened since.
+    delivered: Option<u32>,
+    /// The first number that is known to be about what is there now.
+    since: u32,
+}
+
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+
+/// The numbers are measured on Windows builds 20348 and 26100, see
+/// `a_delivery_can_be_told_from_a_new_copy`: a delivery raises it by 2, the end of a program that
+/// has not delivered by 1, a delivery with nothing left to deliver by 1, and a new copy with OLE by
+/// 4 or more.
+fn look_at_number() -> Option<Known> {
+    let mut known = lock(&KNOWN);
+    let now = sequence();
+    // SAFETY: plain query.
+    let owner = unsafe { GetClipboardOwner() }.ok();
+    let is_promised = owner.is_some_and(has_promised);
+    // SAFETY: plain query.
+    let has = |id: u32| unsafe { IsClipboardFormatAvailable(id) }.is_ok();
+    let is_from_ole = has(register("DataObject"));
+    let marks = ids().map(|ids| [ids.exclude, ids.viewer_ignore, ids.history]);
+    let may_be_marked = marks.map_or(true, |marks| marks.into_iter().any(has));
+    // SAFETY: plain query.
+    let is_empty = unsafe { CountClipboardFormats() } == 0;
+    if now != sequence() {
+        // This was about two copies, and the event of the second is on its way.
+        return None;
+    }
+    let owner = owner.map(|owner| owner.0 as usize);
+    let last = known.unwrap_or_default();
+    let promise = owner.filter(|_| is_promised).map(|owner| (now, owner));
+    let delivered = last.promise.filter(|(before, by)| {
+        let is_same = match now.wrapping_sub(*before) {
+            1 => owner.is_none(),
+            2 => owner.is_none_or(|owner| owner == *by),
+            _ => false,
+        };
+        promise.is_none() && is_same && is_from_ole
+    });
+    let delivered = delivered.map(|(before, _)| before);
+    let is_same = match now.wrapping_sub(last.number) {
+        0 => true,
+        // Emptying and filling it raises the number by 2 at least. A mark that a program adds to
+        // its copy has to be heard.
+        1 => (owner.is_none() || owner == last.owner) && !may_be_marked && !is_empty,
+        // Two deliveries before anybody could look. A new copy with OLE makes 4 at least.
+        3 => {
+            let was_promised = last
+                .promise
+                .is_some_and(|(before, _)| before == last.number);
+            let is_delivered = was_promised && promise.is_none() && is_from_ole;
+            is_delivered && (owner.is_none() || owner == last.owner) && !may_be_marked
+        }
+        _ => delivered == Some(last.number),
+    };
+    *known = Some(Known {
+        number: now,
+        owner,
+        promise: promise.or(last.promise),
+        delivered,
+        since: if is_same { last.since } else { now },
+    });
+    *known
+}
+
+/// The number of a copy before and after its program has delivered what it had only promised with
+/// OLE, or has ended without that. Programs deliver when they end, and to the system it is a change
+/// like any other.
+///
+/// Whoever wants to know this later has to look while the copy is still promised. The listener does,
+/// and so does `change_number`.
+pub fn delivered() -> Option<(i64, i64)> {
+    let known = look_at_number()?;
+    Some((known.delivered?.into(), known.number.into()))
+}
+
+/// The first number that is known to be about what is there now. Unlike `delivered` this can miss
+/// that a program has overwritten a format of its copy in place.
+pub fn same_since() -> i64 {
+    look_at_number()
+        .map_or_else(sequence, |known| known.since)
+        .into()
 }
 
 /// Meant for the worker thread: blocks for up to a few seconds (more if it
@@ -204,7 +304,8 @@ pub fn may_be_unfinished() -> bool {
 /// clipboard or renders slowly.
 ///
 /// `want` is asked before any data is. It does not know the address of a page yet,
-/// and it can be asked again. Of a copy that is marked private it only hears.
+/// and it can be asked again. Of a copy that is marked private it only hears, unless `with` asks
+/// for that, too.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
     find(want, with).map_err(Error::from)
 }
@@ -222,9 +323,9 @@ pub(super) fn find(
         let Some(private) = is_private(ids, sequence)? else {
             continue;
         };
-        if private {
-            // SAFETY: plain query.
-            let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+        // SAFETY: plain query.
+        let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+        if is_ours || private && !with.private {
             // A newer copy has an event of its own, and perhaps another program.
             if !is_ours && is_same_copy(sequence) {
                 tell_private(want, look.source(false));
@@ -240,6 +341,10 @@ pub(super) fn find(
         if matches!(wanted, Wanted::Nothing { .. }) {
             return Ok(None);
         }
+        // In doubt the copy stays here, but it is saved.
+        let Some(stays_here) = forbids(ids.cloud, sequence).unwrap_or(Some(true)) else {
+            continue;
+        };
         let arrived = Arc::new(Mutex::new(Arrived::default()));
         let (arriving, wants) = (Arc::clone(&arrived), wanted.clone());
         let taking = move |cancelled: &AtomicBool| {
@@ -251,30 +356,78 @@ pub(super) fn find(
         }
         let arrived = mem::take(&mut *lock(&arrived));
         source.page_address = arrived.address;
+        source.stays_here = stays_here;
         let mut too_large = arrived.too_large;
-        let formats = arrived.formats.into_iter();
-        let formats = formats.filter_map(|raw| {
-            if [CF_DIBV5, CF_DIB].contains(&raw.id)
-                && let Some(bytes) = convert::oversized_dib(&raw.data)
-            {
-                too_large.push(TooLarge {
-                    format: raw.name,
-                    bytes: usize::try_from(bytes).ok(),
-                });
-                return None;
+        let mut formats = Vec::new();
+        let mut left = with.max_bytes;
+        for raw in arrived.formats {
+            let too_large_for = |bytes| TooLarge {
+                format: raw.name.clone(),
+                bytes,
+            };
+            if !is_bitmap(raw.id) {
+                let size = raw.data.len();
+                // What was read after a bitmap can be too much together with its PNG.
+                if size > left {
+                    too_large.push(too_large_for(Some(size)));
+                    continue;
+                }
+                left -= size;
+                formats.extend(convert_one(raw, ids));
+                continue;
             }
-            let has_older_form = raw.id == CF_DIBV5;
-            let older = || has_older_form.then(|| older_bitmap(ids, sequence, with.max_bytes))?;
-            convert_one(raw, ids).or_else(older)
-        });
+            let png = match convert::dib_to_png(&raw.data, left) {
+                Err(NoPng::Broken) if raw.id == CF_DIBV5 => older_bitmap(sequence, left),
+                made => made,
+            };
+            match png {
+                Ok(data) => {
+                    left -= data.len();
+                    formats.push(Format {
+                        name: raw.name,
+                        data,
+                    });
+                }
+                Err(NoPng::TooLarge(bytes)) => {
+                    let bytes = bytes.and_then(|bytes| usize::try_from(bytes).ok());
+                    too_large.push(too_large_for(bytes));
+                }
+                Err(NoPng::Broken) => {}
+            }
+        }
         let taken = Taken {
-            formats: formats.collect(),
+            formats,
             reads: arrived.reads,
             wants: vec![wanted],
             too_large,
             number: sequence.into(),
         };
         return assemble(taken, with, source, Vec::new());
+    }
+    Ok(None)
+}
+
+/// See `Clipboard::text`.
+pub fn text(most: usize) -> Result<Option<String>, Error> {
+    // Two bytes for every letter, and most letters are one byte for us. There is also the zero at the
+    // end, and Windows may round the size up. What is too long all the same is found below.
+    let limit = most.saturating_mul(2).saturating_add(16);
+    for _ in 0..NEWER_COPIES {
+        let sequence = sequence();
+        // SAFETY: plain query.
+        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_err() {
+            return Ok(None);
+        }
+        let read = move |_: &AtomicBool| bytes_of(CF_UNICODETEXT, limit);
+        return match with_copy(sequence, read, || None)? {
+            None => continue,
+            Some(Ok(data)) => match convert::utf16_text(&data) {
+                text if text.len() > most => Err(too_much_text()),
+                text => Ok(Some(text)),
+            },
+            Some(Err(NoData::Missing)) => Ok(None),
+            Some(Err(NoData::TooLarge(_))) => Err(too_much_text()),
+        };
     }
     Ok(None)
 }
@@ -287,15 +440,21 @@ pub(super) fn is_private(ids: &'static Ids, sequence: u32) -> Result<Option<bool
     if [ids.own, ids.exclude, ids.viewer_ignore].iter().any(has) {
         return Ok(Some(true));
     }
-    if !has(&ids.history) {
+    forbids(ids.history, sequence)
+}
+
+/// Whether the copy has this marker with a 0. `None` as for `is_private`.
+fn forbids(marker: u32, sequence: u32) -> Result<Option<bool>, Error> {
+    // SAFETY: plain query.
+    if unsafe { IsClipboardFormatAvailable(marker) }.is_err() {
         return Ok(Some(false));
     }
-    let is_marked = |_: &AtomicBool| {
-        // An unreadable marker counts as private.
-        let mark = copy_format(ids.history, 64);
+    let is_zero = move |_: &AtomicBool| {
+        // An unreadable marker counts as one.
+        let mark = copy_format(marker, 64);
         !mark.is_ok_and(|d| d.first_chunk::<4>().is_some_and(|c| *c != [0; 4]))
     };
-    with_copy(sequence, is_marked, || None)
+    with_copy(sequence, is_zero, || None)
 }
 
 /// Runs `work` with the clipboard open. `None` if there is another copy by now.
@@ -532,7 +691,11 @@ fn take(
         }
         match found {
             Ok((id, data)) if is_wanted => {
-                left -= data.len();
+                // Of a bitmap the PNG counts. That is made later, when nobody waits for
+                // the clipboard any more.
+                if !is_bitmap(id) {
+                    left -= data.len();
+                }
                 arrived.formats.push(RawFormat { id, name, data });
             }
             Err(NoData::TooLarge(bytes)) if is_wanted => {
@@ -544,8 +707,17 @@ fn take(
     }
 }
 
-fn first_usable(ways: &[u32], limit: usize, ids: &Ids) -> Result<(u32, Vec<u8>), NoData> {
+fn is_bitmap(id: u32) -> bool {
+    [CF_DIBV5, CF_DIB].contains(&id)
+}
+
+fn first_usable(ways: &[u32], left: usize, ids: &Ids) -> Result<(u32, Vec<u8>), NoData> {
     for id in ways {
+        let limit = if is_bitmap(*id) && left > 0 {
+            MAX_DIB_BYTES
+        } else {
+            left
+        };
         match copy_format(*id, limit) {
             Ok(data) if [ids.png, ids.png_mime].contains(id) && !convert::is_png(&data) => {}
             Ok(data) => return Ok((*id, data)),
@@ -569,15 +741,10 @@ fn address_of_page(ids: &Ids) -> Seen {
 }
 
 /// The picture for programs that know no newer form, for when that one is broken.
-fn older_bitmap(ids: &'static Ids, sequence: u32, limit: usize) -> Option<Format> {
-    let copy = move |_: &AtomicBool| copy_format(CF_DIB, limit).ok();
-    let copied = with_copy(sequence, copy, || None).ok()?;
-    let raw = RawFormat {
-        id: CF_DIB,
-        name: "image/png".into(),
-        data: copied??,
-    };
-    convert_one(raw, ids)
+fn older_bitmap(sequence: u32, limit: usize) -> Result<Vec<u8>, NoPng> {
+    let copy = |_: &AtomicBool| copy_format(CF_DIB, MAX_DIB_BYTES).ok();
+    let copied = with_copy(sequence, copy, || None).ok().flatten().flatten();
+    convert::dib_to_png(&copied.ok_or(NoPng::Broken)?, limit)
 }
 
 /// Needs the clipboard to be open.
@@ -711,8 +878,6 @@ fn convert_one(raw: RawFormat, ids: &Ids) -> Option<Format> {
     } else if id == ids.rtf {
         data.truncate(convert::trim_nul(&data).len());
         data
-    } else if id == CF_DIBV5 || id == CF_DIB {
-        convert::dib_to_png(&data)?
     } else if id == ids.png || id == ids.png_mime {
         data.truncate(convert::trim_png(&data).len());
         data
@@ -738,13 +903,15 @@ fn ansi_to_string(bytes: &[u8]) -> String {
 
 /// Rises with every change of the clipboard, and is 0 when the system does not let
 /// us ask. Data that a program has only promised raises it once more when somebody
-/// asks for it, according to Microsoft. So the same copy can have several numbers:
-/// hand it back to `clear_if_unchanged` instead of comparing it.
+/// asks for it, according to Microsoft, but not in our tests on the builds 20348 and
+/// 26100. What does raise it there is in `look_at_number`. So the same copy can have several
+/// numbers: hand it back to `clear_if_unchanged` instead of comparing it.
 ///
 /// It belongs to whatever is there at this moment. For a copy that was read use
 /// `Copied::number`. After a write, take it first, and use it only if
 /// `holds_own_copy` still says yes afterwards.
 pub fn change_number() -> i64 {
+    look_at_number();
     sequence().into()
 }
 
@@ -1073,8 +1240,8 @@ unsafe extern "system" fn window_proc(
 // Pure data conversion, kept free of Win32 calls so it can be tested anywhere.
 mod convert {
     pub use hoardling_core::windows_formats::{
-        MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, oversized_dib, trim_nul,
-        trim_png, utf16_text,
+        MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, trim_nul, trim_png,
+        utf16_text,
     };
 
     const HTML_PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";
@@ -1230,6 +1397,7 @@ mod convert {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use hoardling_core::windows_formats::NoPng;
 
         fn png_of(w: u32, h: u32, color: png::ColorType, data: &[u8]) -> Vec<u8> {
             let mut out = Vec::new();
@@ -1260,7 +1428,7 @@ mod convert {
             ];
             let dib = png_to_dibv5(&png_of(2, 2, png::ColorType::Rgba, &rgba)).unwrap();
             assert_eq!(u32_at(&dib, 0), Some(124));
-            let back = dib_to_png(&dib).unwrap();
+            let back = dib_to_png(&dib, 1000).unwrap();
             let (info, pixels) = decode(&back);
             assert_eq!(info.color_type, png::ColorType::Rgba);
             assert_eq!(pixels, rgba);
@@ -1270,7 +1438,7 @@ mod convert {
         fn opaque_dib_becomes_rgb_png() {
             let rgb = [1, 2, 3, 4, 5, 6];
             let dib = png_to_dibv5(&png_of(2, 1, png::ColorType::Rgb, &rgb)).unwrap();
-            let (info, pixels) = decode(&dib_to_png(&dib).unwrap());
+            let (info, pixels) = decode(&dib_to_png(&dib, 1000).unwrap());
             assert_eq!(info.color_type, png::ColorType::Rgb);
             assert_eq!(pixels, rgb);
         }
@@ -1291,7 +1459,7 @@ mod convert {
         fn plain_24_bit_dib_is_opaque_and_padded() {
             // One pixel per row, rows padded to four bytes, bottom row first.
             let dib = bgr_dib(1, 2, 24, &[3, 2, 1, 0, 6, 5, 4, 0]);
-            let (_, pixels) = decode(&dib_to_png(&dib).unwrap());
+            let (_, pixels) = decode(&dib_to_png(&dib, 1000).unwrap());
             assert_eq!(pixels, [4, 5, 6, 1, 2, 3]);
         }
 
@@ -1303,7 +1471,7 @@ mod convert {
                 d.extend_from_slice(&mask.to_le_bytes());
             }
             d.extend_from_slice(&[30, 20, 10, 0]);
-            let (info, pixels) = decode(&dib_to_png(&d).unwrap());
+            let (info, pixels) = decode(&dib_to_png(&d, 1000).unwrap());
             assert_eq!(info.color_type, png::ColorType::Rgb);
             assert_eq!(pixels, [10, 20, 30]);
         }
@@ -1314,19 +1482,23 @@ mod convert {
             d[32..36].copy_from_slice(&2u32.to_le_bytes());
             d.extend_from_slice(&[0, 0, 255, 0, 255, 0, 0, 0]);
             d.extend_from_slice(&[1, 0, 0, 0]);
-            let (_, pixels) = decode(&dib_to_png(&d).unwrap());
+            let (_, pixels) = decode(&dib_to_png(&d, 1000).unwrap());
             assert_eq!(pixels, [0, 0, 255, 255, 0, 0]);
         }
 
         #[test]
         fn short_or_lying_dibs_are_rejected() {
-            assert!(dib_to_png(&[]).is_none());
-            assert!(dib_to_png(&bgr_dib(1000, 1000, 32, &[0; 16])).is_none());
-            assert!(dib_to_png(&bgr_dib(i32::MAX, i32::MIN, 32, &[0; 16])).is_none());
-            assert!(dib_to_png(&bgr_dib(0, 1, 24, &[0; 8])).is_none());
+            let broken = Err(NoPng::Broken);
+            assert_eq!(dib_to_png(&[], 1000), broken);
+            assert_eq!(dib_to_png(&bgr_dib(1000, 1000, 32, &[0; 16]), 1000), broken);
+            assert_eq!(
+                dib_to_png(&bgr_dib(i32::MAX, i32::MIN, 32, &[0; 16]), 1000),
+                broken
+            );
+            assert_eq!(dib_to_png(&bgr_dib(0, 1, 24, &[0; 8]), 1000), broken);
             let mut huge_palette = bgr_dib(1, 1, 8, &[0; 8]);
             huge_palette[32..36].copy_from_slice(&u32::MAX.to_le_bytes());
-            assert!(dib_to_png(&huge_palette).is_none());
+            assert_eq!(dib_to_png(&huge_palette, 1000), broken);
         }
 
         #[test]
@@ -1390,5 +1562,29 @@ mod convert {
             let uris = hdrop_to_uris(&d, &|b| String::from_utf8_lossy(b).into_owned()).unwrap();
             assert_eq!(uris, "file:///C:/a.txt");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_that_stops_in_the_middle_leaves_nothing_behind() {
+        let items: Items = vec![
+            (CF_UNICODETEXT, vec![b'a', 0, 0, 0]),
+            (CF_HDROP, vec![0; 24]),
+        ];
+        let left_after = |is_cancelled: &dyn Fn() -> bool| {
+            let written = put_items(ids().unwrap(), &items, || true, is_cancelled);
+            // SAFETY: a plain query.
+            (written.is_ok(), unsafe { CountClipboardFormats() })
+        };
+        // Both, our mark, and the other forms of the text that the system adds.
+        assert!(matches!(left_after(&|| false), (true, 3..)));
+        let asked = std::cell::Cell::new(0);
+        let after_the_text = || asked.replace(asked.get() + 1) == 1;
+        assert_eq!(left_after(&after_the_text), (false, 0));
+        assert_eq!(asked.get(), 2);
     }
 }

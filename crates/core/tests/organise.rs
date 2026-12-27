@@ -633,6 +633,31 @@ fn an_edit_over_the_size_limit_changes_nothing() {
 }
 
 #[test]
+fn an_edited_picture_replaces_every_format() {
+    let mut store = Store::in_memory().unwrap();
+    let mut old = text("");
+    old.formats = vec![format("image/png", "old"), format("text/html", "<img>")];
+    let Added::New(id) = store.add(&old).unwrap() else {
+        panic!("not new")
+    };
+    let mut other = text("");
+    other.formats = vec![format("image/png", "other")];
+    let Added::New(twin) = store.add(&other).unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(store.set_image(id, b"new").unwrap(), id);
+    assert_eq!(store.formats(id).unwrap(), [format("image/png", "new")]);
+    store.set_max_clip_bytes(5);
+    assert!(matches!(
+        store.set_image(id, b"far too large"),
+        Err(Error::TooLarge)
+    ));
+    assert_eq!(store.formats(id).unwrap(), [format("image/png", "new")]);
+    assert_eq!(store.set_image(id, b"other").unwrap(), twin);
+    assert!(matches!(store.set_image(id, b"x"), Err(Error::Missing)));
+}
+
+#[test]
 fn text_from_before_an_edit_is_not_in_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
@@ -1113,6 +1138,64 @@ fn a_received_clip_tells_who_sent_it_until_it_is_copied_here() {
 }
 
 #[test]
+fn a_received_clip_can_be_taken_back_only_as_it_came() {
+    type Change = fn(&mut Store, ClipId);
+    let changes: [(&str, bool, Change); 13] = [
+        ("nothing", true, |_, _| {}),
+        ("used", true, |s, id| s.touch(id, NOW + 1).unwrap()),
+        ("deleted", true, |s, id| {
+            s.delete(&[id]).unwrap();
+        }),
+        ("gone", true, |s, id| {
+            s.delete_now(&[id]).unwrap();
+        }),
+        ("rewritten", false, |s, id| {
+            s.set_text(id, "my own words").unwrap();
+        }),
+        ("copied here", false, |s, _| {
+            s.add(&text("theirs")).unwrap();
+        }),
+        ("kept", false, |s, id| {
+            s.set_keep(&[id], true).unwrap();
+        }),
+        ("pinned", false, |s, id| {
+            s.set_pin(&[id], Some(Pin::Top)).unwrap();
+        }),
+        ("named", false, |s, id| {
+            s.set_title(id, Some("Door code")).unwrap();
+        }),
+        ("named and deleted", true, |s, id| {
+            s.set_title(id, Some("Door code")).unwrap();
+            s.delete(&[id]).unwrap();
+        }),
+        ("an own one became the same", false, |s, _| {
+            let own = add(s, "mine");
+            s.set_text(own, "theirs").unwrap();
+        }),
+        ("made here too", false, |s, _| {
+            s.add_made(&text("theirs")).unwrap();
+        }),
+        ("rewritten and deleted", false, |s, id| {
+            s.set_text(id, "my own words").unwrap();
+            s.delete(&[id]).unwrap();
+        }),
+    ];
+    let hash = received("theirs").hash();
+    for (what, goes, change) in changes {
+        let mut store = Store::in_memory().unwrap();
+        let Added::New(id) = store.add_received(&received("theirs"), "desk").unwrap() else {
+            panic!("not new")
+        };
+        add(&mut store, "other");
+        change(&mut store, id);
+        assert!(!store.take_back(id, &hash, "laptop").unwrap() || what == "gone");
+        assert_eq!(store.take_back(id, &hash, "desk").unwrap(), goes, "{what}");
+        assert_eq!(store.holds(id).unwrap(), !goes, "{what}");
+        assert_eq!(find(&store, "other"), ["other"]);
+    }
+}
+
+#[test]
 fn a_clip_that_arrives_again_only_moves_to_the_top() {
     let mut store = Store::in_memory().unwrap();
     let Added::New(id) = store.add_cleaned(&rich_link(), "see x").unwrap() else {
@@ -1398,6 +1481,7 @@ fn a_template_mark_stays_with_the_clip() {
     store.set_template(a, true).unwrap();
     store.add(&text("a")).unwrap();
     assert!(template(&store, a));
+    assert!(row(&store, a).template && !row(&store, b).template);
     assert_eq!(store.set_text(a, "Dear {name}").unwrap(), a);
     assert!(template(&store, a));
     assert_eq!(store.set_text(a, "b").unwrap(), b);
@@ -1477,11 +1561,13 @@ fn the_numbers_for_the_questions_before_a_clear_match_what_goes() {
     let mut store = store_with_protected_clips();
     assert_eq!(store.clearable().unwrap(), 2);
     assert_eq!(store.deleted_waiting().unwrap(), 0);
+    assert_eq!(store.clips().unwrap(), 6);
     let kept = store.pinned().unwrap()[0].id;
     store.delete(&[kept]).unwrap();
     assert_eq!(store.clear_history().unwrap(), 2);
     assert_eq!(store.clearable().unwrap(), 0);
     assert_eq!(store.deleted_waiting().unwrap(), 3);
+    assert_eq!(store.clips().unwrap(), 3);
 
     store.undo_delete().unwrap();
     assert_eq!(store.clearable().unwrap(), 2);
@@ -1489,6 +1575,18 @@ fn the_numbers_for_the_questions_before_a_clear_match_what_goes() {
     // Out of reach of an undo, but still in the file.
     store.end_undo().unwrap();
     assert_eq!(store.deleted_waiting().unwrap(), 1);
+    purge(&mut store);
+    assert_eq!(store.deleted_waiting().unwrap(), 0);
+    assert_eq!(store.clips().unwrap(), 5);
+}
+
+#[test]
+fn a_deleted_group_without_clips_is_still_in_the_file_too() {
+    let mut store = Store::in_memory().unwrap();
+    let group = store.add_group(None, "Divorce").unwrap();
+    store.remove_group(group, true).unwrap();
+    assert_eq!(store.deleted_waiting().unwrap(), 1);
+    store.end_undo().unwrap();
     purge(&mut store);
     assert_eq!(store.deleted_waiting().unwrap(), 0);
 }

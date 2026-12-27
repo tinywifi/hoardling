@@ -15,7 +15,8 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSData, NSDate, NSDictionary, NSRunLoop, NSString};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[path = "macos_clipboard/keep.rs"]
@@ -361,6 +362,13 @@ fn private_marker_is_skipped() {
     ] {
         copy_elsewhere(&[&[text, (marker, b"")]]);
         assert_eq!(read(), None, "{marker}");
+        let with = Fields {
+            private: true,
+            ..Fields::default()
+        };
+        let on_request = clipboard::read(&|_| Wanted::All, with).unwrap();
+        let on_request = on_request.expect("the copy").capture;
+        assert_eq!(on_request.text(), Some("secret"), "{marker}");
         for name in ["org.nspasteboard.source", "com.apple.is-remote-clipboard"] {
             copy_elsewhere(&[&[text, (marker, b""), (name, b"com.example.editor")]]);
             assert_eq!(read(), None, "{marker} with {name}");
@@ -380,6 +388,26 @@ fn own_write_is_ignored() {
     let read = clipboard::read(&of_ours, Fields::default());
     assert_eq!(read.expect("read"), None);
     assert!(first_item_types().contains(&"cc.tinywifi.hoardling.own".to_string()));
+}
+
+#[test]
+fn a_field_of_ours_gets_our_own_and_private_texts() {
+    let _guard = lock();
+    clipboard::write(&[Format {
+        name: "text/plain".to_string(),
+        data: b"ours".to_vec(),
+    }])
+    .expect("write");
+    assert_eq!(read().expect("read"), None);
+    assert_eq!(clipboard::text(4).expect("text").as_deref(), Some("ours"));
+    copy_elsewhere(&[&[
+        ("public.utf8-plain-text", b"secret"),
+        ("org.nspasteboard.ConcealedType", b""),
+    ]]);
+    assert_eq!(clipboard::text(6).expect("text").as_deref(), Some("secret"));
+    assert!(clipboard::text(5).is_err());
+    copy_elsewhere(&[&[("public.png", b"no text")]]);
+    assert_eq!(clipboard::text(10).expect("text"), None);
 }
 
 #[test]
@@ -559,6 +587,71 @@ fn listener_reports_foreign_changes_only() {
     copy_elsewhere(&[&[("public.utf8-plain-text", b"two")]]);
     spin(1.0);
     assert_eq!(hits.get(), 1, "stopped listener still fired");
+}
+
+#[test]
+fn what_fills_the_clipboard_long_after_it_was_emptied_is_reported() {
+    let _guard = lock();
+    let texts = Rc::new(RefCell::new(Vec::new()));
+    let seen = texts.clone();
+    let _listener = Listener::new(Box::new(move || {
+        let copied = read().expect("read");
+        let text = copied.and_then(|it| data(&it.capture, "text/plain").map(<[u8]>::to_vec));
+        seen.borrow_mut().push(text);
+    }))
+    .expect("listener");
+    let pb = NSPasteboard::generalPasteboard();
+    let add = |ty: &str, data: &[u8]| {
+        let data = NSData::with_bytes(data);
+        assert!(pb.setData_forType(Some(&data), &NSString::from_str(ty)));
+    };
+
+    let number = pb.clearContents();
+    spin(2.5);
+    assert_eq!(*texts.borrow(), [None]);
+    add("public.utf8-plain-text", b"late");
+    assert_eq!(pb.changeCount(), number, "macOS tells of it by itself");
+    spin(0.5);
+    assert_eq!(*texts.borrow(), [None, Some(b"late".to_vec())]);
+    // A mark that comes after that is noticed as well.
+    add("org.nspasteboard.ConcealedType", b"");
+    spin(1.2);
+    assert_eq!(texts.borrow().len(), 3);
+    assert_eq!(texts.borrow().last(), Some(&None));
+}
+
+// Two threads that ask macOS what is on the clipboard at the same time can crash the program.
+#[test]
+fn the_listener_looks_for_a_late_mark_only_after_a_read() {
+    let _guard = lock();
+    let hits = Rc::new(Cell::new(0));
+    let seen = hits.clone();
+    let _listener = Listener::new(Box::new(move || seen.set(seen.get() + 1))).expect("listener");
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"text")]]);
+    spin(0.5);
+    assert_eq!(hits.get(), 1);
+
+    let (begin, has_begun) = mpsc::channel();
+    let (end, may_end) = mpsc::channel::<()>();
+    let reader = thread::spawn(move || {
+        let want = |_: &Source| {
+            let _ = begin.send(());
+            let _ = may_end.recv();
+            Wanted::All
+        };
+        clipboard::read(&want, Fields::default()).map(drop)
+    });
+    has_begun.recv().expect("a read");
+    let mark = NSString::from_str("org.nspasteboard.ConcealedType");
+    let pb = NSPasteboard::generalPasteboard();
+    assert!(pb.setData_forType(Some(&NSData::new()), &mark));
+    // Longer than all the looks take.
+    spin(1.6);
+    assert_eq!(hits.get(), 1, "looked in the middle of a read");
+    drop(end);
+    reader.join().expect("no panic").expect("read");
+    spin(0.6);
+    assert_eq!(hits.get(), 2, "the mark was never noticed");
 }
 
 #[test]

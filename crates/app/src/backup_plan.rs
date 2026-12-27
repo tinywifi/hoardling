@@ -7,6 +7,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hoardling_core::Error;
 use hoardling_core::lock::{self, hold_lock, is_encrypted};
 use hoardling_sys::volume::{self, Access, Links};
 use tempfile::TempPath;
@@ -24,7 +25,7 @@ const ID_LENGTH: usize = 16;
 /// Ends the line of a backup that was not read whole yet.
 const UNREAD: &str = " unread";
 /// In the data folder: the history on its way into a backup.
-const COPY_FILE: &str = "backup-copy";
+pub(crate) const COPY_FILE: &str = "backup-copy";
 const DAY: u64 = 24 * 60 * 60;
 const FIRST_PAUSE: Duration = Duration::from_secs(60);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60 * 60);
@@ -121,7 +122,7 @@ pub enum Step {
         path: PathBuf,
         tell: Option<Trouble>,
     },
-    /// Another run has not finished.
+    /// Another run has not finished, or something was deleted since the caller asked.
     Busy,
     /// `tell` is set the first time only.
     Failed { tell: Option<Trouble> },
@@ -199,6 +200,10 @@ impl BackupPlan {
     /// have put a file of theirs there by then. So the drive of the data folder needs room for one
     /// more copy of the history, and `write` has to say `StorageFull` if there is none.
     ///
+    /// `Store::backup` is refused for as long as `Store::holds_deleted_text` says yes, so that nothing
+    /// a person has deleted stays in a backup. Ask that first and wait with this call until the clean-up
+    /// is through. If something is deleted in between, this is `Step::Busy` and no failure.
+    ///
     /// If what it wrote is encrypted, the key file of the history goes beside the backup as
     /// `<backup>.key`, before the backup has its name. It is removed after its backup. One that belongs
     /// to no backup on the list goes at the next run.
@@ -213,10 +218,13 @@ impl BackupPlan {
     ///    uses no key. Otherwise the plain backups from before the history was encrypted would never
     ///    open, so they would never be removed, and what they hold would stay readable in the folder.
     /// 3. It asks `hoardling_core::holds_only_ours`, because a file from outside can hold a condition
-    ///    that `PRAGMA quick_check` would work on for hours.
-    /// 4. With `Look::Whole` it asks `PRAGMA quick_check(1)`, since damage can pass the step before.
-    /// 5. It counts with `hoardling_core::count_clips`. Deleted clips stay in the table until undo is
+    ///    that SQLite would work on for hours.
+    /// 4. It counts with `hoardling_core::count_clips`. Deleted clips stay in the table until undo is
     ///    over, and with them a history that lost its clips would seem to have them still.
+    ///
+    /// With `Look::Whole` it asks `hoardling_core::check_backup` instead, with the key of step 2. That
+    /// does the other steps as well. It finds clips that `PRAGMA quick_check` does not miss, and lets
+    /// damage in the search index pass, because that can be made again.
     ///
     /// Both close the file before they return. Windows removes no file that is open, and nobody is told
     /// when `backup-copy` stays.
@@ -239,6 +247,34 @@ impl BackupPlan {
         check: impl Fn(&Path, Look) -> Option<u64>,
     ) -> Ran {
         self.run_on(&RealDisk, settings, now, write, check)
+    }
+
+    /// How many backups that exist the next one would remove if only `settings.keep` stay. To be asked
+    /// before the person keeps fewer, also while backups are off, because they can be switched on
+    /// again. `None` if nobody can tell, for example while the drive is away or a backup runs. `clips`
+    /// is how many the history holds, and `check` is the one of `run`. It is as slow as `run`, which
+    /// has to wait for it.
+    pub fn would_remove(
+        &self,
+        settings: &ScheduledBackup,
+        clips: u64,
+        check: impl Fn(&Path, Look) -> Option<u64>,
+    ) -> Option<u64> {
+        // Reading the list would make one.
+        if !self.data_dir.join(ID_FILE).exists() {
+            return Some(0);
+        }
+        let (_lock, tag, mut ours) = lock_and_read(&self.data_dir, &self.machine).ok()??;
+        ours.retain(|b| b.tag == tag);
+        if ours.is_empty() {
+            return Some(0);
+        }
+        let folder = Some(Path::new(&settings.folder)).filter(|folder| folder.is_absolute())?;
+        let names = RealDisk.list(folder).ok()?;
+        let at = |backup: &Backup| folder.join(backup.name());
+        ours.retain(|b| names.contains(&b.name()) && matches!(is_foreign(&at(b)), Ok(false)));
+        ours.sort_by_key(|b| std::cmp::Reverse(b.number));
+        Some(too_many(&ours, at, clips, settings.keep, &check).len() as u64)
     }
 
     fn run_on(
@@ -393,8 +429,11 @@ impl BackupPlan {
                 drop(file);
                 write(&copy.0)
             })
-            .and_then(|()| File::open(&copy.0))
-            .map_err(|e| own_trouble(&e))?;
+            .and_then(|()| File::open(&copy.0));
+        let source = match source {
+            Err(e) if waits_for_clean_up(&e) => return Ok((Step::Busy, FIRST_PAUSE)),
+            source => source.map_err(|e| own_trouble(&e))?,
+        };
         let key = if is_encrypted(&copy.0).map_err(|e| own_trouble(&e))? {
             let history = self.data_dir.join(HISTORY);
             // A key file that is damaged opens nothing either.
@@ -480,6 +519,25 @@ fn prune(
     keep: u32,
     check: &impl Fn(&Path, Look) -> Option<u64>,
 ) -> Vec<Backup> {
+    let mut removed = Vec::new();
+    for old in too_many(ours, &at, clips, keep, check) {
+        // One that stays now is tried again after the next backup.
+        if disk.remove(&at(old)).is_ok() {
+            remove_ours(disk, &key_file(&at(old)));
+            removed.push(old.clone());
+        }
+    }
+    removed
+}
+
+/// Which of them go for a new backup that holds `clips`.
+fn too_many<'a>(
+    ours: &'a [Backup],
+    at: impl Fn(&Backup) -> PathBuf,
+    clips: u64,
+    keep: u32,
+    check: &impl Fn(&Path, Look) -> Option<u64>,
+) -> Vec<&'a Backup> {
     let keep = match keep {
         n @ 1..=MOST_KEPT => n,
         _ => MOST_KEPT,
@@ -501,15 +559,10 @@ fn prune(
         .find(|(_, (b, _))| check(&at(b), Look::Whole).is_some())
         .or_else(|| from_before().next())
         .map(|(place, _)| place);
-    let mut removed = Vec::new();
-    for (place, (old, _)) in good.iter().enumerate().skip(keep as usize - 1) {
-        // One that stays now is tried again after the next backup.
-        if Some(place) != before_the_loss && disk.remove(&at(old)).is_ok() {
-            remove_ours(disk, &key_file(&at(old)));
-            removed.push((*old).clone());
-        }
-    }
-    removed
+    let old = good.iter().enumerate().skip(keep as usize - 1);
+    old.filter(|(place, _)| Some(*place) != before_the_loss)
+        .map(|(_, (backup, _))| *backup)
+        .collect()
 }
 
 /// The history on its way into a backup, alone with us in the data folder. It goes in the end, and
@@ -649,6 +702,23 @@ pub fn is_foreign(path: &Path) -> io::Result<bool> {
         && volume::access(path, Links::Refuse)? == Access::Foreign)
 }
 
+/// When the newest backup was made that is on the list in `data_dir`, without those that are gone from
+/// their folder. A folder that is not there now says nothing about them. It only reads, and fails while
+/// a backup runs.
+pub fn last(data_dir: &Path, folder: &Path) -> io::Result<Option<SystemTime>> {
+    let list = match fs::read(data_dir.join(ID_FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        list => list?,
+    };
+    let has_folder = folder.is_dir();
+    let is_there = |backup: &Backup| {
+        !has_folder || matches!(is_foreign(&folder.join(backup.name())), Ok(false))
+    };
+    let list = String::from_utf8_lossy(&list);
+    let backups = list.lines().filter_map(Backup::read).filter(is_there);
+    Ok(backups.filter_map(|backup| backup.made()).max())
+}
+
 /// Not every drive tells capital letters apart.
 fn begins_with(name: &str, start: &str) -> bool {
     let begins = name.get(..start.len());
@@ -699,6 +769,17 @@ impl Backup {
     fn made(&self) -> Option<SystemTime> {
         UNIX_EPOCH.checked_add(Duration::from_secs(self.seconds))
     }
+}
+
+/// When a backup with this file name was made, whichever copy of the app made it.
+pub fn made_at(name: &str) -> Option<SystemTime> {
+    let name = name
+        .strip_prefix("hoardling-backup-")?
+        .strip_suffix(".db")?;
+    let (rest, seconds) = name.rsplit_once('-')?;
+    let (_, number) = rest.rsplit_once('-')?;
+    number.parse::<u64>().ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(seconds.parse().ok()?))
 }
 
 fn is_named_like_one(name: &str, prefix: &str) -> bool {
@@ -755,6 +836,12 @@ fn lock_and_read(
     bytes.extend_from_slice(data_dir.canonicalize()?.as_os_str().as_encoded_bytes());
     let tag = blake3::hash(&bytes).to_hex()[..16].to_string();
     Ok(Some((lock, tag, list)))
+}
+
+/// Whether `Store::backup` was refused because deleted text is still in the history.
+fn waits_for_clean_up(error: &io::Error) -> bool {
+    let inner = error.get_ref().and_then(|e| e.downcast_ref());
+    matches!(inner, Some(Error::HoldsDeletedText))
 }
 
 fn trouble(error: &io::Error) -> Trouble {
@@ -1044,6 +1131,68 @@ mod tests {
     }
 
     #[test]
+    fn the_number_of_backups_that_would_go_is_the_number_that_goes() {
+        let would_go = |s: &Setup, keep, clips| {
+            let settings = ScheduledBackup {
+                keep,
+                ..s.settings.clone()
+            };
+            s.plan.would_remove(&settings, clips, check)
+        };
+        // None were ever made, and asking leaves nothing behind.
+        let mut s = Setup::new(10);
+        assert_eq!(would_go(&s, 1, 0), Some(0));
+        assert!(s.kept_private().is_empty());
+
+        let first = s.holding(0, 500);
+        let damaged = s.holding(1, 3);
+        let gone = s.holding(2, 3);
+        for day in 3..6 {
+            s.holding(day, 3);
+        }
+        fs::write(damaged, "not ours").unwrap();
+        fs::remove_file(gone).unwrap();
+        // One of the four that are left holds what was lost, so it stays.
+        for (keep, go) in [(1, 3), (2, 2), (3, 1), (4, 0), (10, 0)] {
+            assert_eq!(would_go(&s, keep, 3), Some(go), "{keep}");
+        }
+        assert_eq!(would_go(&s, 1, 500), Some(4));
+        // They may be switched on again.
+        s.settings.every = Every::Off;
+        assert_eq!(would_go(&s, 2, 3), Some(2));
+        s.settings.every = Every::Day;
+
+        let before = s.names();
+        s.settings.keep = 2;
+        let new = s.holding(6, 3);
+        let new = new.file_name().unwrap().to_str().unwrap().to_string();
+        let after = s.names();
+        assert_eq!(
+            before.iter().filter(|name| !after.contains(name)).count(),
+            2
+        );
+        assert!(after.contains(&new) && first.exists());
+
+        // The drive is away, and a relative folder is none.
+        for folder in [
+            "",
+            "backups",
+            s.folder.path().join("away").to_str().unwrap(),
+        ] {
+            s.settings.folder = folder.to_string();
+            assert_eq!(would_go(&s, 1, 3), None, "{folder}");
+        }
+    }
+
+    #[test]
+    fn nobody_can_tell_what_would_go_while_a_backup_runs() {
+        let mut s = Setup::new(5);
+        s.made(0);
+        let _running = lock_and_read(s.data.path(), "this machine").unwrap();
+        assert_eq!(s.plan.would_remove(&s.settings, 0, check), None);
+    }
+
+    #[test]
     fn a_clock_set_back_keeps_the_latest_written() {
         let mut s = Setup::new(1);
         s.made(500);
@@ -1135,6 +1284,16 @@ mod tests {
         assert_eq!(s.run(0).step, Step::Waiting);
         assert!(!Path::new(&ours).exists());
         assert!(made.exists());
+    }
+
+    #[test]
+    fn a_clip_that_is_deleted_meanwhile_is_no_failure_and_holds_nothing_up() {
+        let mut s = Setup::new(5);
+        let refused = |_: &Path| Err(Error::HoldsDeletedText.into());
+        let ran = s.plan.run(&s.settings, at(0), refused, check);
+        assert_eq!((ran.step, ran.again_in), (Step::Busy, Some(FIRST_PAUSE)));
+        assert_eq!(s.names(), [""; 0]);
+        s.made(0);
     }
 
     /// Nothing in the folder can be deleted.
@@ -1495,6 +1654,23 @@ mod tests {
         assert_eq!(s.names().len(), 4);
         s.made(4);
         assert_eq!((s.names().len(), s.plan.foreign), (3, None));
+    }
+
+    #[test]
+    fn the_last_backup_is_the_newest_that_is_on_the_list_and_still_there() {
+        let mut s = Setup::new(3);
+        let folder = s.settings.folder.clone();
+        let last = |data: &Path, folder: &str| last(data, Path::new(folder)).unwrap();
+        assert_eq!(last(s.data.path(), &folder), None);
+        s.made(0);
+        let newest = s.made(1);
+        // Whoever can write there can make files with such names.
+        let theirs = "hoardling-backup-0000000000000000-000009-9999999999.db";
+        fs::write(Path::new(&folder).join(theirs), GOOD).unwrap();
+        assert_eq!(last(s.data.path(), &folder), Some(at(1)));
+        assert_eq!(last(s.data.path(), "no such folder"), Some(at(1)));
+        fs::remove_file(newest).unwrap();
+        assert_eq!(last(s.data.path(), &folder), Some(at(0)));
     }
 
     #[test]

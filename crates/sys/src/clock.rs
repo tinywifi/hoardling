@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 /// How far local time was ahead of UTC at that moment, given in Unix milliseconds. 0 when the
 /// system does not say.
 #[cfg(unix)]
@@ -54,9 +56,35 @@ pub fn utc_offset_minutes(at: i64) -> i32 {
     }
 }
 
+/// How long after a click a second one still makes it a double-click, as the person has set
+/// it. Development builds have no system to ask, and take what Windows starts with.
+pub fn double_click_time() -> Duration {
+    #[cfg(windows)]
+    {
+        // SAFETY: plain query.
+        let ms = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        Duration::from_millis(ms.into())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let seconds = objc2_app_kit::NSEvent::doubleClickInterval();
+        Duration::try_from_secs_f64(seconds).unwrap_or_default()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Duration::from_millis(500)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_for_a_double_click_is_one_that_a_person_can_use() {
+        // Far outside of this it would be in another unit.
+        let time = double_click_time();
+        let likely = Duration::from_millis(100)..=Duration::from_secs(5);
+        assert!(likely.contains(&time), "{time:?}");
+    }
 
     #[test]
     fn offset_is_a_real_time_zone() {

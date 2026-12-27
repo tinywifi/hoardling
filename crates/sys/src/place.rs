@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 #[cfg(any(windows, target_os = "macos", test))]
 use std::{
     sync::atomic::{AtomicBool, Ordering},
-    sync::mpsc::{self, TryRecvError},
+    sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
@@ -15,6 +15,12 @@ pub enum Physical {}
 /// Logical pixels: a point on macOS, 1/96 inch on Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Logical {}
+
+/// What this system measures the desktop in.
+#[cfg(not(target_os = "macos"))]
+pub type Native = Physical;
+#[cfg(target_os = "macos")]
+pub type Native = Logical;
 
 pub trait Unit: Copy {
     /// How many of these make one logical pixel on a monitor of that scale.
@@ -295,7 +301,8 @@ pub(crate) fn from_bottom_left(
 }
 
 /// How long another app may take to say where its caret is. The rest of the
-/// 30 ms is for our own calls and for waking up late.
+/// 30 ms is for our own calls and for waking up late. On macOS the app is asked
+/// for its window before that, with the same limit.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) const PATIENCE: Duration = Duration::from_millis(20);
 
@@ -315,8 +322,17 @@ impl Asking {
         deadline: Instant,
         question: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Option<T> {
+        self.ask_or_later(deadline, question).unwrap_or(None)
+    }
+
+    /// `ask` that hands over where the answer will arrive if there is none by then.
+    pub(crate) fn ask_or_later<T: Send + 'static>(
+        &'static self,
+        deadline: Instant,
+        question: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> Result<Option<T>, Receiver<Option<T>>> {
         if self.0.swap(true, Ordering::Acquire) {
-            return None;
+            return Ok(None);
         }
         let asked = Asked(&self.0);
         let (sender, answer) = mpsc::channel();
@@ -326,14 +342,16 @@ impl Asking {
             drop(asked);
             let _ = sender.send(found);
         });
-        thread.ok()?;
+        if thread.is_err() {
+            return Ok(None);
+        }
         // A wait with a timeout is rounded up to the 15.6 ms clock tick on
         // Windows, while a sleep uses a finer timer.
         loop {
             match answer.try_recv() {
-                Ok(found) => return found,
-                Err(TryRecvError::Disconnected) => return None,
-                Err(TryRecvError::Empty) if Instant::now() >= deadline => return None,
+                Ok(found) => return Ok(found),
+                Err(TryRecvError::Disconnected) => return Ok(None),
+                Err(TryRecvError::Empty) if Instant::now() >= deadline => return Err(answer),
                 Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(1)),
             }
         }
@@ -740,6 +758,20 @@ mod tests {
             assert!(Instant::now() < limit, "never free again");
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn an_answer_that_comes_late_is_not_lost() {
+        static APP: Asking = Asking::new();
+        let (answer, wait) = mpsc::channel::<u32>();
+        let question = move || wait.recv().ok();
+        let later = APP.ask_or_later(Instant::now() + PATIENCE, question);
+        let later = later.expect_err("nobody has answered yet");
+        answer.send(7).unwrap();
+        assert_eq!(later.recv(), Ok(Some(7)));
+        // Who has the answer can ask the next question.
+        let far = Instant::now() + Duration::from_secs(5);
+        assert_eq!(APP.ask(far, || Some(8)), Some(8));
     }
 
     #[test]

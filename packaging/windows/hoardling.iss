@@ -78,7 +78,8 @@ begin
   end;
 end;
 
-{ Closes Hoardling through its own quit command. Never ends it by force. }
+{ Closes Hoardling through its own command for this, which keeps the history even if it is to be }
+{ cleared when quitting. Never ends it by force. }
 function CloseHoardling(Silent: Boolean): Boolean;
 begin
   while IsRunning do
@@ -86,7 +87,7 @@ begin
     if not Silent and (MsgBox('Hoardling is running. Click OK to close it and continue.',
       mbConfirmation, MB_OKCANCEL) <> IDOK) then
       Break;
-    Tell('quit');
+    Tell('quit-for-update');
     if Silent then
       Break;
   end;
@@ -214,10 +215,23 @@ begin
   end;
 end;
 
+{ Clips that were edited in another program and hold changes that Hoardling did not take over. }
+{ The folder is `folder` in crates/app/src/external.rs. }
+procedure RemoveEditing;
+var
+  Folder: String;
+begin
+  Folder := ExpandConstant('{%USERPROFILE}\.hoardling');
+  if DirExists(Folder) and not DelTree(Folder, True, True, True) then
+    MsgBox('Some files from editing clips in another program could not be deleted. They are still in ' +
+      Folder + '. Another program may be using them.', mbError, MB_OK);
+end;
+
 procedure RemoveClips;
 var
   Linked: Boolean;
 begin
+  RemoveEditing;
   if not DirExists(UsualDataFolder) then
     Exit;
   Linked := HoldsLink(UsualDataFolder);

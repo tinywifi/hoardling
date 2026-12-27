@@ -39,10 +39,12 @@ pub struct Fields {
     /// if one of its other texts cannot be read, since they could not judge it.
     pub judged: bool,
     /// The largest size of one format and of all of them together, as the other
-    /// program delivers them: on Windows a text has two bytes for every letter there
-    /// and a picture is not packed. On macOS a TIFF counts as the PNG that is made of
-    /// it. What is over it is named in `Copied::too_large`.
+    /// program delivers them: on Windows a text has two bytes for every letter there. A
+    /// bitmap or a TIFF counts as the PNG that is made of it. What is over it is named
+    /// in `Copied::too_large`.
     pub max_bytes: usize,
+    /// Also a copy that is marked private, for a person who asks for it. Nothing of it may be kept.
+    pub private: bool,
 }
 
 impl Default for Fields {
@@ -52,6 +54,7 @@ impl Default for Fields {
             address: false,
             judged: false,
             max_bytes: MAX_BYTES,
+            private: false,
         }
     }
 }
@@ -62,8 +65,9 @@ impl Default for Fields {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLarge {
     pub format: String,
-    /// `None` if there was no room left, so that nobody has asked for it. For a picture
-    /// with too many pixels it is the unpacked size.
+    /// `None` if there was no room left, so that nobody has asked for it, or if a bitmap
+    /// was given up on the way to a PNG. For a picture with too many pixels it is the
+    /// unpacked size.
     pub bytes: Option<usize>,
 }
 
@@ -73,6 +77,11 @@ pub(crate) enum NoData {
     Missing,
     /// With its size if it is known.
     TooLarge(Option<usize>),
+}
+
+/// For `Clipboard::text`.
+pub(crate) fn too_much_text() -> Error {
+    Error::Os("the text is larger than a clip may be".into())
 }
 
 /// A copy and where it came from.

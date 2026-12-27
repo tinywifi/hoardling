@@ -1,9 +1,10 @@
 use hoardling_core::transform::hex_colour;
-use hoardling_core::{Capture, Format, Kind, Origin, percent_decode};
+use hoardling_core::{Capture, Format, Kind, Origin, Row, percent_decode};
 use png::Transformations;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::borrow::Cow;
 use std::io::Cursor;
+use std::ops::Range;
 
 // The window lays out all the text it gets, seen or not, and stands still for that long.
 const LONGEST_TEXT: usize = 16 * 1024;
@@ -12,13 +13,29 @@ const MOST_PIXELS: u64 = 100_000_000;
 // Between two questions whether to stop, which take a few milliseconds of work on a wide image.
 const ROWS_AT_ONCE: usize = 100;
 
+pub type Found = Vec<Range<usize>>;
+
 /// What the window shows of a clip. The worker makes it, so that a large image never holds up the
 /// window.
 #[derive(Debug, Clone, Default)]
 pub struct Preview {
-    /// Such as "12 characters".
-    pub size: String,
+    pub size: Size,
     pub content: Content,
+    /// What the search found in the text, in bytes.
+    pub matches: Found,
+    /// The same for the name and the folder of each file.
+    pub file_matches: Vec<(Found, Found)>,
+    /// There may be others than these.
+    pub more_matches: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Size {
+    #[default]
+    Unknown,
+    Characters(usize),
+    Files(usize),
+    Pixels(u32, u32),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -59,6 +76,46 @@ impl Preview {
             Kind::Other => Preview::default(),
         })
     }
+
+    /// The HTML of a clip in place of its text. `None` for a clip without any.
+    pub fn source(formats: &[Format]) -> Option<Preview> {
+        let html = formats.iter().find(|f| f.name == "text/html")?;
+        let html = String::from_utf8_lossy(&html.data);
+        Some(Preview {
+            size: Size::Characters(html.chars().count()),
+            content: Content::Text(shortened(&html)),
+            ..Default::default()
+        })
+    }
+
+    /// The same without what is in the clip.
+    pub fn hidden(self, row: &Row) -> Preview {
+        let has_words = row.title.is_some() || matches!(row.kind, Kind::Text | Kind::Files);
+        let content = if has_words {
+            Content::Text(hidden_line(row))
+        } else {
+            Content::Nothing
+        };
+        Preview { content, ..self }
+    }
+}
+
+/// What the list shows of a clip while its text is hidden: the title, or else the first few
+/// characters.
+pub fn hidden_line(row: &Row) -> String {
+    match (&row.title, row.kind) {
+        (Some(title), _) => title.clone(),
+        (None, Kind::Text | Kind::Files) => beginning(&row.preview),
+        // It names the kind and nothing of what is in the clip.
+        (None, Kind::Image | Kind::Other) => row.preview.clone(),
+    }
+}
+
+/// Never more than a quarter, since the text can be a password.
+pub(crate) fn beginning(text: &str) -> String {
+    let shown = (text.chars().count() / 4).min(4);
+    let more = (!text.is_empty()).then_some('…');
+    text.chars().take(shown).chain(more).collect()
 }
 
 fn data<'a>(clip: &'a Capture, name: &str) -> Cow<'a, str> {
@@ -66,39 +123,41 @@ fn data<'a>(clip: &'a Capture, name: &str) -> Cow<'a, str> {
     String::from_utf8_lossy(found.map_or(&[], |f| &f.data))
 }
 
-fn count(n: usize, one: &str) -> String {
-    let plural = if n == 1 { "" } else { "s" };
-    format!("{n} {one}{plural}")
+fn shortened(text: &str) -> String {
+    if text.len() <= LONGEST_TEXT {
+        return text.to_string();
+    }
+    let end = text.floor_char_boundary(LONGEST_TEXT);
+    format!("{}\n…", &text[..end])
 }
 
 fn text(text: &str) -> Preview {
-    let content = if text.len() > LONGEST_TEXT {
-        let end = text.floor_char_boundary(LONGEST_TEXT);
-        Content::Text(format!("{}\n…", &text[..end]))
-    } else {
-        match hex_colour(text) {
-            Some(rgba) => Content::Colour(text.trim().to_string(), rgba),
-            None => Content::Text(text.to_string()),
-        }
+    let content = match hex_colour(text) {
+        Some(rgba) => Content::Colour(text.trim().to_string(), rgba),
+        None => Content::Text(shortened(text)),
     };
     Preview {
-        size: count(text.chars().count(), "character"),
+        size: Size::Characters(text.chars().count()),
         content,
+        ..Default::default()
     }
 }
 
 fn files(list: &str) -> Preview {
-    let uris = || {
-        let lines = list.lines().map(str::trim);
-        lines.filter(|line| !line.is_empty() && !line.starts_with('#'))
-    };
     Preview {
-        size: count(uris().count(), "file"),
-        content: Content::Files(uris().take(MOST_FILES).map(file).collect()),
+        size: Size::Files(uris(list).count()),
+        content: Content::Files(uris(list).take(MOST_FILES).map(file).collect()),
+        ..Default::default()
     }
 }
 
-fn file(uri: &str) -> File {
+/// The files of a `text/uri-list`.
+pub(crate) fn uris(list: &str) -> impl Iterator<Item = &str> {
+    let lines = list.lines().map(str::trim);
+    lines.filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+pub(crate) fn file(uri: &str) -> File {
     let Some(path) = uri.strip_prefix("file://") else {
         return File {
             name: uri.to_string(),
@@ -139,11 +198,72 @@ fn image(clip: &Capture, room: (u32, u32), mut stop: impl FnMut() -> bool) -> Op
     });
     match shrunk {
         Some((pixels, width, height)) => Some(Preview {
-            size: format!("{width} × {height}"),
+            size: Size::Pixels(width, height),
             content: Content::Image(pixels),
+            ..Default::default()
         }),
         None => (!stopped).then(Preview::default),
     }
+}
+
+/// An image as the rows of the list show it.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    /// Fits into the room of the open row.
+    pub large: SharedPixelBuffer<Rgba8Pixel>,
+    /// Covers a square of `CLOSED` in the others. The window takes the nearest pixel when it shrinks an
+    /// image, and between this size and the large one that leaves nothing to recognise.
+    pub small: SharedPixelBuffer<Rgba8Pixel>,
+}
+
+/// In logical pixels.
+const OPEN: (f32, f32) = (256.0, 160.0);
+const CLOSED: f32 = 28.0;
+
+impl Picture {
+    /// `scale` is how many pixels a logical one has. `None` for what is no image, and when `stop` has
+    /// ended it.
+    pub fn of(png: &[u8], scale: f32, stop: impl FnMut() -> bool) -> Option<Picture> {
+        let pixels = |length: f32| (length * scale).round() as u32;
+        let (large, ..) = shrink(png, (pixels(OPEN.0), pixels(OPEN.1)), stop)?;
+        let small = smaller(&large, pixels(CLOSED));
+        Some(Picture { large, small })
+    }
+}
+
+/// So that the shorter side is `side` long, if it is longer. Each pixel is the average of the area it
+/// stands for.
+fn smaller(image: &SharedPixelBuffer<Rgba8Pixel>, side: u32) -> SharedPixelBuffer<Rgba8Pixel> {
+    let (width, height) = (image.width(), image.height());
+    let shorter = width.min(height);
+    if shorter <= side || side == 0 {
+        return image.clone();
+    }
+    let part = |length: u32| (length * side / shorter).max(1);
+    let mut small = SharedPixelBuffer::new(part(width), part(height));
+    let (wide, high) = (small.width(), small.height());
+    let from = |at: u32, whole: u32, parts: u32| at * whole / parts;
+    let pixels = image.as_slice();
+    for (at, pixel) in small.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (at as u32 % wide, at as u32 / wide);
+        let mut sums = [0u32; 4];
+        let mut count = 0;
+        for y in from(y, height, high)..from(y + 1, height, high) {
+            for x in from(x, width, wide)..from(x + 1, width, wide) {
+                let p = pixels[(y * width + x) as usize];
+                let alpha = u32::from(p.a);
+                for (sum, value) in sums.iter_mut().zip([p.r, p.g, p.b]) {
+                    *sum += u32::from(value) * alpha;
+                }
+                sums[3] += alpha;
+                count += 1;
+            }
+        }
+        let [r, g, b, alpha] = sums;
+        let colour = |sum: u32| sum.checked_div(alpha).unwrap_or(0) as u8;
+        *pixel = Rgba8Pixel::new(colour(r), colour(g), colour(b), (alpha / count) as u8);
+    }
+    small
 }
 
 // Goes row by row, so that a large screenshot is never in memory as a whole. Each pixel is the
@@ -211,7 +331,7 @@ fn shrink(
     Some((image, width, height))
 }
 
-fn fit((width, height): (u32, u32), room: (u32, u32)) -> (u32, u32) {
+pub(crate) fn fit((width, height): (u32, u32), room: (u32, u32)) -> (u32, u32) {
     let share = f64::from(room.0) / f64::from(width);
     let share = share.min(f64::from(room.1) / f64::from(height)).min(1.0);
     let part = |side: u32| ((f64::from(side) * share).round() as u32).max(1);
@@ -221,6 +341,61 @@ fn fit((width, height): (u32, u32), room: (u32, u32)) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hoardling_core::ClipId;
+
+    #[test]
+    fn a_hidden_clip_shows_its_title_or_a_few_characters() {
+        let row = |kind, preview: &str, title: Option<&str>| Row {
+            id: ClipId(1),
+            seq: 1,
+            kind,
+            preview: preview.into(),
+            source_app: None,
+            used_at: 0,
+            size: 1,
+            keep: false,
+            group: None,
+            pin: None,
+            title: title.map(String::from),
+            hotkey: None,
+            template: false,
+        };
+        let text = |text: &str| hidden_line(&row(Kind::Text, text, None));
+        assert_eq!(text("correct horse battery"), "corr…");
+        assert_eq!(text("hunter12"), "hu…");
+        assert_eq!(text("äöüß"), "ä…");
+        assert_eq!(text("123"), "…");
+        assert_eq!(text(""), "");
+        assert_eq!(hidden_line(&row(Kind::Files, "plan.txt", None)), "pl…");
+        let titled = row(Kind::Text, "correct horse", Some("Bank"));
+        assert_eq!(hidden_line(&titled), "Bank");
+        let image = row(Kind::Image, "Image 8 × 6", None);
+        assert_eq!(hidden_line(&image), "Image 8 × 6");
+
+        let shown = |content, row: &Row| {
+            let size = Size::Characters(13);
+            let hidden = Preview {
+                size,
+                content,
+                ..Preview::default()
+            }
+            .hidden(row);
+            assert_eq!(hidden.size, size);
+            hidden.content
+        };
+        let picture = || Content::Image(SharedPixelBuffer::new(1, 1));
+        assert!(matches!(shown(picture(), &image), Content::Nothing));
+        let of_text = |content, row: &Row| match shown(content, row) {
+            Content::Text(text) => text,
+            _ => panic!("something else is shown"),
+        };
+        let named = row(Kind::Image, "Image 8 × 6", Some("Map"));
+        assert_eq!(of_text(picture(), &named), "Map");
+        let colour = Content::Colour("#ff0000ff".into(), [255, 0, 0, 255]);
+        assert_eq!(of_text(colour, &row(Kind::Text, "#ff0000ff", None)), "#f…");
+        let whole = Content::Text("correct horse".into());
+        assert_eq!(of_text(whole, &titled), "Bank");
+    }
 
     fn clip(name: &str, data: &[u8]) -> Preview {
         let format = Format {
@@ -244,12 +419,29 @@ mod tests {
     fn long_text_is_cut_on_a_character() {
         let text = format!("a{}", "é".repeat(LONGEST_TEXT / 2));
         let preview = clip("text/plain", text.as_bytes());
-        assert_eq!(preview.size, "8193 characters");
+        assert_eq!(preview.size, Size::Characters(8193));
         let Content::Text(shown) = preview.content else {
             panic!("{:?}", preview.content);
         };
         assert_eq!(shown, format!("{}\n…", &text[..LONGEST_TEXT - 1]));
-        assert_eq!(clip("text/plain", b"a").size, "1 character");
+    }
+
+    #[test]
+    fn the_source_of_a_clip_is_its_html() {
+        let format = |name: &str, data: &str| Format {
+            name: name.into(),
+            data: data.into(),
+        };
+        let both = [format("text/plain", "one"), format("text/html", "<b>é</b>")];
+        let source = Preview::source(&both).unwrap();
+        assert_eq!(source.size, Size::Characters(8));
+        assert!(matches!(source.content, Content::Text(text) if text == "<b>é</b>"));
+        assert!(Preview::source(&both[..1]).is_none());
+
+        let long = [format("text/html", &"a".repeat(LONGEST_TEXT + 1))];
+        let source = Preview::source(&long).unwrap();
+        assert_eq!(source.size, Size::Characters(LONGEST_TEXT + 1));
+        assert!(matches!(source.content, Content::Text(text) if text.ends_with("a\n…")));
     }
 
     #[test]
@@ -278,7 +470,7 @@ mod tests {
     fn files_show_their_folder() {
         let list = "file:///C:/My%20files/a.txt\r\nfile://server/share/b.txt\r\nfile:///Users/me/dir/\r\nfile:///top\r\nhttps://example.org/x\r\n";
         let preview = clip("text/uri-list", list.as_bytes());
-        assert_eq!(preview.size, "5 files");
+        assert_eq!(preview.size, Size::Files(5));
         let Content::Files(files) = preview.content else {
             panic!("{:?}", preview.content);
         };
@@ -323,13 +515,36 @@ mod tests {
             "image/png",
             &png(width, height, png::ColorType::Rgb, &row.repeat(4)),
         );
-        assert_eq!(preview.size, "2000 × 4");
+        assert_eq!(preview.size, Size::Pixels(2000, 4));
         let Content::Image(image) = preview.content else {
             panic!("{:?}", preview.content);
         };
         assert_eq!((image.width(), image.height()), (1000, 2));
         let grey = Rgba8Pixel::new(128, 128, 128, 255);
         assert!(image.as_slice().iter().all(|pixel| *pixel == grey));
+    }
+
+    #[test]
+    fn rows_get_a_picture_for_each_size() {
+        let row: Vec<u8> = (0..800)
+            .flat_map(|x| if x < 400 { [200; 3] } else { [0; 3] })
+            .collect();
+        let data = png(800, 200, png::ColorType::Rgb, &row.repeat(200));
+        let picture = Picture::of(&data, 2.0, || false).unwrap();
+        let size = |image: &SharedPixelBuffer<Rgba8Pixel>| (image.width(), image.height());
+        assert_eq!(size(&picture.large), (512, 128));
+        assert_eq!(size(&picture.small), (224, 56));
+        let small = picture.small.as_slice();
+        assert_eq!((small[0].r, small[223].r, small[223].a), (200, 0, 255));
+
+        // One that is small already is not made larger.
+        let data = png(20, 10, png::ColorType::Rgb, &[7; 600]);
+        let picture = Picture::of(&data, 1.0, || false).unwrap();
+        assert_eq!(
+            (size(&picture.large), size(&picture.small)),
+            ((20, 10), (20, 10))
+        );
+        assert!(Picture::of(b"no image", 1.0, || false).is_none());
     }
 
     #[test]

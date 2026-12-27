@@ -1,0 +1,98 @@
+use super::{Command, Here, always};
+use crate::palette::Applies;
+use crate::screens::commands::Commands;
+use crate::settings::Look;
+use crate::view::View;
+use crate::{Screen, shape};
+use hoardling_core::Kind;
+use std::rc::Rc;
+
+pub(super) const COMMANDS: &[Command] = &[
+    Command {
+        id: "delete",
+        applies: some_clip,
+        run: |view, here| view.delete(here),
+    },
+    Command {
+        id: "search",
+        applies: always,
+        run: |view, _| view.go(Screen::Clips, ""),
+    },
+    Command {
+        id: "commands",
+        applies: not_in_the_list,
+        run: |view, here| view.go_with(Screen::Commands, Rc::new(Commands::on(here.clone()))),
+    },
+    Command {
+        id: "pause",
+        applies: always,
+        run: |view, _| view.switch_pause(),
+    },
+    Command {
+        id: "reset-place",
+        applies: always,
+        run: |view, _| view.reset_place(),
+    },
+    Command {
+        id: "preview",
+        applies: opens_a_preview,
+        run: |view, _| {
+            if let Some(window) = view.window() {
+                shape::run(&window, "preview");
+            }
+        },
+    },
+    Command {
+        id: "image-zoom",
+        applies: one_image,
+        run: |view, _| view.zoom(),
+    },
+    Command {
+        id: "show-source",
+        applies: one_clip,
+        run: |view, here| view.show_source(here),
+    },
+    Command {
+        id: "quit",
+        applies: always,
+        run: |view, _| view.quit(),
+    },
+];
+
+/// The key for the list, pressed in the list. A new one would have lost the clip that this one is for.
+fn not_in_the_list(view: &View, _: &Here) -> Applies {
+    match view.shown() {
+        Screen::Commands => Applies::No,
+        _ => Applies::Yes,
+    }
+}
+
+pub(super) fn one_clip(_: &View, here: &Here) -> Applies {
+    match here.clips[..] {
+        [_] => Applies::Yes,
+        _ => Applies::No,
+    }
+}
+
+/// For the list of commands. In the list of clips the window knows this one by itself.
+fn opens_a_preview(view: &View, here: &Here) -> Applies {
+    match view.settings().look {
+        Look::Sheet | Look::Workbench => Applies::No,
+        _ => some_clip(view, here),
+    }
+}
+
+fn one_image(_: &View, here: &Here) -> Applies {
+    match &here.clips[..] {
+        [row] if row.kind == Kind::Image => Applies::Yes,
+        _ => Applies::No,
+    }
+}
+
+pub(super) fn some_clip(_: &View, here: &Here) -> Applies {
+    if here.clips.is_empty() {
+        Applies::No
+    } else {
+        Applies::Yes
+    }
+}

@@ -1,6 +1,9 @@
 use crate::Error;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -16,16 +19,29 @@ const SUBCLASS: usize = 1;
 
 /// Keeps the window out of the taskbar and out of Alt+Tab, also when the
 /// toolkit writes the styles again, which winit does each time it shows or
-/// hides the window.
+/// hides the window. Windows 11 also gives it the round corners of its own
+/// windows, which one without a frame does not get by itself.
 pub fn prepare(window: WindowHandle<'_>) -> Result<(), Error> {
     let hwnd = own_window(window)?;
     // SAFETY: the window belongs to this thread, and the function needs no data.
     unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        // Every opening asks for this, and all of it lasts as long as the window.
+        if style == out_of_the_taskbar(style) {
+            return Ok(());
+        }
         if !SetWindowSubclass(hwnd, Some(keep_style), SUBCLASS, 0).as_bool() {
             return Err(Error::Os("cannot follow the style of the window".into()));
         }
-        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongW(hwnd, GWL_EXSTYLE, out_of_the_taskbar(style) as i32);
+        let round = DWMWCP_ROUND;
+        // Windows 10 does not know it and leaves the corners as they are.
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const round).cast(),
+            size_of_val(&round) as u32,
+        );
     }
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! The words of the interface. English for commands and settings stays in `help.rs`, other
 //! sentences that can be translated are in `lang/en.toml`, and a translation is one file beside it.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use hoardling_core::transform::timestamp;
@@ -140,6 +141,49 @@ impl Lang {
         written.unwrap_or(stamp)
     }
 
+    /// For a sentence that is written in English where it arises, which may be on another thread or
+    /// in a crate that knows no language. The `[english]` table of a language file has it word for
+    /// word, with `{}` where a value stands. A sentence that the table lacks stays English.
+    pub fn english<'a>(&'a self, said: &'a str) -> Cow<'a, str> {
+        if self.chosen.is_empty() {
+            return said.into();
+        }
+        let exact = |text: &str| self.translated(&format!("english.{text}"));
+        if let Some(text) = exact(said) {
+            return text.into();
+        }
+        // Callers end a sentence with one full stop, whatever it had.
+        if let Some(text) = said.strip_suffix('.').and_then(exact) {
+            return format!("{}.", text.trim_end_matches('.')).into();
+        }
+        let best = self
+            .chosen
+            .iter()
+            .filter_map(|(key, german)| {
+                let pattern = key.strip_prefix("english.")?;
+                // Short ones such as "{} of {}" belong to `@tr` and would fit much else.
+                if pattern.replace("{}", "").len() < 12 {
+                    return None;
+                }
+                let values = captures(pattern, said)?;
+                Some((pattern.len(), german, values))
+            })
+            .max_by_key(|(length, ..)| *length);
+        let Some((_, german, values)) = best else {
+            return said.into();
+        };
+        let mut values = values.into_iter();
+        let mut parts = german.split("{}");
+        let mut text = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            if let Some(value) = values.next() {
+                text.push_str(&self.english(value));
+            }
+            text.push_str(part);
+        }
+        text.into()
+    }
+
     fn translated(&self, key: &str) -> Option<&str> {
         let text = self.chosen.get(key)?;
         (!text.is_empty()).then_some(text)
@@ -151,6 +195,22 @@ pub(crate) fn find(wanted: &str) -> Option<&'static str> {
     let language = wanted.split(['-', '_']).next()?;
     let same = |other: &str| Lang::codes().find(|code| code.eq_ignore_ascii_case(other));
     same(wanted).or_else(|| same(language))
+}
+
+/// What stands in `said` where `pattern` has `{}`, if the rest is the same.
+fn captures<'a>(pattern: &str, said: &'a str) -> Option<Vec<&'a str>> {
+    let mut parts = pattern.split("{}");
+    let mut rest = said.strip_prefix(parts.next()?)?;
+    let mut parts: Vec<&str> = parts.collect();
+    let last = parts.pop()?;
+    let mut values = Vec::new();
+    for part in parts {
+        let at = rest.find(part).filter(|_| !part.is_empty())?;
+        values.push(&rest[..at]);
+        rest = &rest[at + part.len()..];
+    }
+    values.push(rest.strip_suffix(last)?);
+    Some(values)
 }
 
 /// Replaces in one pass, so that a name with braces in it is not filled in again.
@@ -296,7 +356,13 @@ mod tests {
                 wrong.push(format!("placeholders differ: {key} (English: {source:?})"));
             }
         }
-        wrong.extend(given.keys().map(|key| format!("unknown: {key}")));
+        for (key, text) in &given {
+            match key.strip_prefix("english.") {
+                Some(english) if english.matches("{}").count() == text.matches("{}").count() => {}
+                Some(_) => wrong.push(format!("placeholders differ: {key}")),
+                None => wrong.push(format!("unknown: {key}")),
+            }
+        }
         missing.sort();
         wrong.sort();
         (missing, wrong)
@@ -317,8 +383,6 @@ mod tests {
             .collect()
     }
 
-    /// Missing texts only fail with `HOARDLING_LANG_COMPLETE=1`, so that a new English text
-    /// does not break the build of whoever adds it.
     #[test]
     fn language_files_have_no_problems() {
         let (english, not_text) = parse(ENGLISH).unwrap();
@@ -328,13 +392,12 @@ mod tests {
                 assert!(english.contains_key(&format!("{stem}.one")), "{stem}");
             }
         }
-        let complete = std::env::var_os("HOARDLING_LANG_COMPLETE").is_some();
         for (code, _, file) in LANGUAGES {
             let (missing, wrong) = check(code, file, &english);
             println!("{code}: {} missing", missing.len());
             println!("{}", paste_ready(&missing));
             assert!(wrong.is_empty(), "{code}: {wrong:#?}");
-            assert!(!complete || missing.is_empty(), "{code} is incomplete");
+            assert!(missing.is_empty(), "{code} is incomplete");
         }
     }
 
@@ -343,8 +406,8 @@ mod tests {
     fn every_sentence_of_the_editor_has_a_text_in_both_languages() {
         let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
         for (prefix, source, least) in [
-            ("edit.", include_str!("edit_view.rs"), 23),
-            ("external.", include_str!("external.rs"), 9),
+            ("edit.", include_str!("edit_view.rs"), 25),
+            ("external.", include_str!("external.rs"), 12),
         ] {
             let keys: BTreeSet<&str> = source
                 .split('"')

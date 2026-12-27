@@ -1,7 +1,285 @@
 //! Where the window opens, and what is kept of its size and place.
 
-use crate::settings::OpenAt;
-use hoardling_sys::place::{Anchor, LastPlace, Logical, Monitor, Point, Rect, Size, Unit, open_at};
+use crate::{LookName, MainWindow, Theme, settings::OpenAt};
+use hoardling_sys::Platform;
+use hoardling_sys::place::{
+    Anchor, LastPlace, Logical, Monitor, Native, Point, Rect, Size, Unit, open_at,
+};
+use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, WindowHandle};
+use slint::{BackendSelector, ComponentHandle, PlatformError};
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::future::Future;
+use std::path::Path;
+use std::pin::pin;
+use std::task::{Context, Waker};
+
+/// Lies beside the settings.
+pub const FILE: &str = "window.txt";
+
+/// Where the window of the app is. It works in memory only: the view hands what `text` gives to the
+/// worker, which writes it.
+#[derive(Default)]
+pub struct Desk {
+    places: RefCell<Places>,
+    opened: RefCell<Option<Opened<Native>>>,
+    /// Where the window is, or was when it closed.
+    now: Cell<Option<Rect<Native>>>,
+    /// `places` has not heard of `now` yet.
+    moved: Cell<bool>,
+    unwritten: Cell<bool>,
+    /// The size is that of the first start, which is not the one to keep.
+    passing: Cell<bool>,
+}
+
+impl Desk {
+    /// A file that cannot be read only means that the window opens at its normal size.
+    pub fn load(dir: &Path) -> Desk {
+        let text = fs::read_to_string(dir.join(FILE)).unwrap_or_default();
+        Desk {
+            places: RefCell::new(Places::parse(&text)),
+            ..Desk::default()
+        }
+    }
+
+    /// Finds a place for a window that is about to be shown.
+    pub(crate) fn open(&self, platform: &dyn Platform, window: &MainWindow, at: OpenAt) {
+        let (look, scale) = look_of(window);
+        let monitors = platform.monitors();
+        let caret = || platform.caret(&monitors);
+        let places = self.places.borrow();
+        let opened = places.open(look, scale, at, &monitors, caret, platform.pointer());
+        self.stands(opened);
+    }
+
+    /// `open` for a window that comes back by itself. The person has not asked for another place.
+    pub(crate) fn open_again(&self, platform: &dyn Platform, window: &MainWindow, at: OpenAt) {
+        if let (Some(opened), Some(now)) = (&mut *self.opened.borrow_mut(), self.now.get())
+            && opened.monitors == platform.monitors()
+        {
+            opened.rect = now;
+            return;
+        }
+        self.open(platform, window, at);
+    }
+
+    fn stands(&self, opened: Option<Opened<Native>>) {
+        self.now.set(opened.as_ref().map(|opened| opened.rect));
+        self.opened.replace(opened);
+        self.moved.set(false);
+        self.passing.set(false);
+    }
+
+    /// Before the window is shown, and once more afterwards, since the system can have moved it.
+    pub(crate) fn put(&self, window: &MainWindow) {
+        // A new size makes Slint call back.
+        let opened = self.opened.borrow().clone();
+        let is_there =
+            |opened: &Opened<_>| rect_of(window.window()).is_some_and(|now| opened.is_at(now));
+        if let Some(opened) = opened.filter(|opened| !is_there(opened)) {
+            opened.put(
+                |at| move_to(window, at),
+                |size| window.window().set_size(slint_size(size)),
+            );
+        }
+    }
+
+    /// After the window is shown. Where the system has it then is no choice of the person.
+    pub(crate) fn settle(&self, window: &MainWindow) {
+        self.put(window);
+        if let (Some(opened), Some(now)) =
+            (&mut *self.opened.borrow_mut(), rect_of(window.window()))
+        {
+            opened.rect = now;
+            self.now.set(Some(now));
+        }
+    }
+
+    pub(crate) fn place(&self) -> Option<Rect<Native>> {
+        self.now.get()
+    }
+
+    /// The window has another place or size now, whoever wanted it.
+    pub(crate) fn moved(&self, now: Rect<Native>) {
+        self.now.set(Some(now));
+        self.moved.set(true);
+    }
+
+    /// The app has given the window another size.
+    pub(crate) fn resized(&self, size: Size<Logical>) {
+        if let Some(opened) = &mut *self.opened.borrow_mut() {
+            opened.resized(size);
+        }
+    }
+
+    /// The window has another look and this size. Its corner stays where it is if the screen has room
+    /// for that.
+    pub(crate) fn dressed(
+        &self,
+        platform: &dyn Platform,
+        window: &MainWindow,
+        size: Size<Logical>,
+    ) {
+        self.keep(platform);
+        self.resize(platform, window, size);
+    }
+
+    /// A step of the first start has this size. It would not fit where a small window was opened.
+    pub(crate) fn pass(&self, platform: &dyn Platform, window: &MainWindow, size: Size<Logical>) {
+        self.resize(platform, window, size);
+        self.passing.set(true);
+    }
+
+    fn resize(&self, platform: &dyn Platform, window: &MainWindow, size: Size<Logical>) {
+        let Some(now) = self.now.get() else { return };
+        let corner = Anchor::Pointer(Point::new(now.x, now.y));
+        self.stands(fit(look_of(window), &platform.monitors(), corner, size));
+        self.put(window);
+    }
+
+    /// Remembers where the person has put the window.
+    pub(crate) fn keep(&self, platform: &dyn Platform) {
+        if !self.moved.take() || self.passing.get() {
+            return;
+        }
+        if let (Some(opened), Some(now)) = (&mut *self.opened.borrow_mut(), self.now.get())
+            && (self.places.borrow_mut()).keep(&platform.monitors(), opened, now)
+        {
+            self.unwritten.set(true);
+        }
+    }
+
+    /// Forgets the place and the size on this monitor. A window that is open goes to the middle.
+    pub(crate) fn reset(
+        &self,
+        platform: &dyn Platform,
+        window: Option<&MainWindow>,
+        look: LookName,
+    ) {
+        let scale = window.map_or(1.0, |window| look_of(window).1);
+        let monitors = platform.monitors();
+        let pointer = || platform.pointer().map(|p| Rect::new(p.x, p.y, 0.0, 0.0));
+        let Some(now) = self.now.get().or_else(pointer) else {
+            return;
+        };
+        let opened = (self.places.borrow_mut()).reset(look, scale, &monitors, now);
+        self.stands(opened);
+        self.unwritten.set(true);
+        if let Some(window) = window {
+            self.put(window);
+        }
+    }
+
+    /// What the file has to hold now, if that is something new.
+    pub(crate) fn text(&self) -> Option<String> {
+        self.unwritten.take().then(|| self.places.borrow().text())
+    }
+}
+
+fn look_of(window: &MainWindow) -> (LookName, f64) {
+    let theme = window.global::<Theme>();
+    (theme.get_look(), theme.get_scale().into())
+}
+
+/// `None` where the system has no window yet, and while the window has a size that is not its own.
+pub(crate) fn rect_of(window: &slint::Window) -> Option<Rect<Native>> {
+    let rect = window.with_winit_window(|window| {
+        // To answer this on macOS, winit gives a window without a title bar one for a moment. That
+        // sends new events for its size, and whoever asks at such an event never comes to an end.
+        // Nobody can zoom a window like ours there.
+        let is_zoomed = !cfg!(target_os = "macos") && window.is_maximized();
+        let is_itself = !is_zoomed && window.is_minimized() != Some(true);
+        let (at, size) = (window.outer_position().ok()?, window.outer_size());
+        // winit counts in physical pixels everywhere.
+        let scale = window.scale_factor();
+        let unit = Native::per_logical(scale) / scale;
+        is_itself.then(|| {
+            Rect::new(
+                f64::from(at.x) * unit,
+                f64::from(at.y) * unit,
+                f64::from(size.width) * unit,
+                f64::from(size.height) * unit,
+            )
+        })
+    });
+    rect.flatten()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn move_to(window: &MainWindow, at: Point<Native>) {
+    let at = slint::PhysicalPosition::new(at.x as i32, at.y as i32);
+    window.window().set_position(at);
+}
+
+#[cfg(target_os = "macos")]
+fn move_to(window: &MainWindow, at: Point<Native>) {
+    let at = slint::LogicalPosition::new(at.x as f32, at.y as f32);
+    window.window().set_position(at);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn slint_size(size: Size<Native>) -> slint::PhysicalSize {
+    slint::PhysicalSize::new(size.width as u32, size.height as u32)
+}
+
+#[cfg(target_os = "macos")]
+fn slint_size(size: Size<Native>) -> slint::LogicalSize {
+    slint::LogicalSize::new(size.width as f32, size.height as f32)
+}
+
+/// Has to come before anything else asks Slint for something, or it picks its own way.
+pub fn select_backend() -> Result<(), PlatformError> {
+    // Showing a window must not take the keyboard. `Platform::come_forward` does that when it is wanted.
+    let selector = BackendSelector::new()
+        .with_winit_window_attributes_hook(|attributes| attributes.with_active(false));
+    #[cfg(target_os = "macos")]
+    let selector = {
+        use slint::winit_030::winit::{
+            event_loop::EventLoop, platform::macos::EventLoopBuilderExtMacOS,
+        };
+        // Or the start at login takes the front from whatever is there.
+        let mut events = EventLoop::with_user_event();
+        events.with_activate_ignoring_other_apps(false);
+        selector.with_winit_event_loop_builder(events)
+    };
+    selector.select()
+}
+
+/// Goes on with the window once the system has made it, which it does in the next turn of the event
+/// loop. At once where no system makes it, as in tests, and on Linux, where some only make a window
+/// that is to be shown.
+pub(crate) fn once_made(window: &MainWindow, then: impl FnOnce(&MainWindow) + 'static) {
+    let made = pin!(window.window().winit_window());
+    let is_made = made
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready();
+    if is_made || cfg!(not(any(windows, target_os = "macos"))) {
+        return then(window);
+    }
+    let window = window.clone_strong();
+    // It fails only when the event loop has ended.
+    let _ = slint::spawn_local(async move {
+        let made = window.window().winit_window().await;
+        // Whoever holds it keeps a closed window alive.
+        if made.map(drop).is_ok() {
+            then(&window);
+        }
+    });
+}
+
+/// Calls with what the system knows the window by, which nothing has in tests.
+pub(crate) fn with_handle<T>(
+    window: &MainWindow,
+    call: impl FnOnce(Option<WindowHandle<'_>>) -> T,
+) -> Option<T> {
+    let window = window.window();
+    if window.has_winit_window() {
+        window.with_winit_window(|window| call(window.window_handle().ok()))
+    } else {
+        Some(call(None))
+    }
+}
 
 /// Size and place of the window on each monitor it has been on.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -10,6 +288,7 @@ pub struct Places(Vec<Kept>);
 // In logical pixels, so both still fit after the scaling was changed.
 #[derive(Debug, Clone, PartialEq)]
 struct Kept {
+    look: LookName,
     last: LastPlace,
     size: Size<Logical>,
 }
@@ -17,6 +296,7 @@ struct Kept {
 /// The window since it was opened.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Opened<U> {
+    look: LookName,
     /// Where to put it, with its frame if it has one.
     pub rect: Rect<U>,
     size: Size<Logical>,
@@ -39,6 +319,22 @@ impl<U: Unit> Opened<U> {
             size(Size::new(self.rect.width, self.rect.height));
         }
     }
+
+    fn is_at(&self, now: Rect<U>) -> bool {
+        same(now.x, self.rect.x)
+            && same(now.y, self.rect.y)
+            && same(now.width, self.rect.width)
+            && same(now.height, self.rect.height)
+    }
+
+    // The person did not choose this one, so it is not the size to keep.
+    fn resized(&mut self, size: Size<Logical>) {
+        let on = self.monitors.iter().find(|m| m.name == self.on);
+        let unit = on.map_or(1.0, |monitor| U::per_logical(monitor.scale));
+        self.rect.width = (size.width * unit).round();
+        self.rect.height = (size.height * unit).round();
+        self.size = size;
+    }
 }
 
 impl Places {
@@ -47,22 +343,32 @@ impl Places {
         Places(text.lines().filter_map(Kept::parse).collect())
     }
 
-    /// What to write to the disk, a line for each monitor.
+    /// What to write to the disk, a line for each monitor and look.
     pub fn text(&self) -> String {
-        let line = |Kept { last, size }: &Kept| {
+        let line = |Kept { look, last, size }: &Kept| {
+            let prefix = match look {
+                LookName::Sheet => "",
+                LookName::Menu => "menu ",
+                LookName::Workbench => "workbench ",
+                LookName::Glide => "glide ",
+                LookName::Still => "still ",
+                LookName::Inset => "inset ",
+            };
             let (corner, name) = (last.corner, &last.monitor);
             format!(
-                "{} {} {} {} {name}\n",
+                "{prefix}{} {} {} {} {name}\n",
                 corner.x, corner.y, size.width, size.height
             )
         };
         self.0.iter().map(line).collect()
     }
 
-    /// `caret` is only called if the setting asks for it, because another app has to answer.
+    /// `scale` is that of the text. `caret` is only called if the setting asks for it, because another app has to answer.
     /// `None` only without a monitor that has room for a window.
     pub fn open<U: Unit>(
         &self,
+        look: LookName,
+        scale: f64,
         at: OpenAt,
         monitors: &[Monitor<U>],
         caret: impl FnOnce() -> Option<Rect<U>>,
@@ -73,7 +379,10 @@ impl Places {
         let point = pointer.unwrap_or(Point::new(0.0, 0.0));
         let near = caret.unwrap_or(Rect::new(point.x, point.y, 0.0, 0.0));
         let (on, _) = measure(monitors, near)?;
-        let kept = self.0.iter().find(|kept| kept.last.monitor == on.monitor);
+        let kept = self
+            .0
+            .iter()
+            .find(|kept| kept.look == look && kept.last.monitor == on.monitor);
         let last = kept.map_or(&[][..], |kept| std::slice::from_ref(&kept.last));
         let anchor = match (at, caret) {
             (_, Some(line)) => Anchor::Caret(line),
@@ -81,7 +390,8 @@ impl Places {
             (OpenAt::Last, None) => Anchor::Last(last, point),
             _ => Anchor::Centre(point),
         };
-        fit(monitors, anchor, kept.map_or(normal(), |kept| kept.size))
+        let wanted = kept.map_or(normal(look, scale), |kept| kept.size);
+        fit((look, scale), monitors, anchor, wanted)
     }
 
     /// Takes over where the window is now. True if there is something new to write. The place it
@@ -130,15 +440,17 @@ impl Places {
             opened.moved = false;
             return false;
         }
-        opened.moved |= !(same(now.x, opened.rect.x)
-            && same(now.y, opened.rect.y)
-            && same(now.width, opened.rect.width)
-            && same(now.height, opened.rect.height));
+        opened.moved |= !opened.is_at(now);
         if !opened.moved {
             return false;
         }
-        let kept = Kept { last, size: wanted };
-        let place = |old: &&mut Kept| old.last.monitor == kept.last.monitor;
+        let kept = Kept {
+            look: opened.look,
+            last,
+            size: wanted,
+        };
+        let place =
+            |old: &&mut Kept| old.look == opened.look && old.last.monitor == kept.last.monitor;
         match self.0.iter_mut().find(place) {
             Some(old) if *old == kept => return false,
             Some(old) => *old = kept,
@@ -148,45 +460,100 @@ impl Places {
     }
 
     /// Forgets the monitor the window is on, and gives the middle of it at the normal size.
-    pub fn reset<U: Unit>(&mut self, monitors: &[Monitor<U>], now: Rect<U>) -> Option<Opened<U>> {
+    pub fn reset<U: Unit>(
+        &mut self,
+        look: LookName,
+        scale: f64,
+        monitors: &[Monitor<U>],
+        now: Rect<U>,
+    ) -> Option<Opened<U>> {
         let (on, _) = measure(monitors, now)?;
-        self.0.retain(|kept| kept.last.monitor != on.monitor);
+        self.0
+            .retain(|kept| kept.look != look || kept.last.monitor != on.monitor);
         let middle = Point::new(now.x + now.width / 2.0, now.y + now.height / 2.0);
-        fit(monitors, Anchor::Centre(middle), normal())
+        let wanted = normal(look, scale);
+        fit((look, scale), monitors, Anchor::Centre(middle), wanted)
     }
 }
 
 impl Kept {
     fn parse(line: &str) -> Option<Kept> {
+        let (look, line) = match line.split_once(' ')? {
+            ("menu", rest) => (LookName::Menu, rest),
+            ("workbench", rest) => (LookName::Workbench, rest),
+            ("glide", rest) => (LookName::Glide, rest),
+            ("still", rest) => (LookName::Still, rest),
+            ("inset", rest) => (LookName::Inset, rest),
+            _ => (LookName::Sheet, line),
+        };
         let mut parts = line.splitn(5, ' ');
         let mut number = || parts.next()?.parse().ok().filter(|n: &f64| n.is_finite());
         let corner = Point::new(number()?, number()?);
         let size = Size::new(number()?, number()?);
         let monitor = parts.next().filter(|name| !name.is_empty())?.to_string();
         Some(Kept {
+            look,
             last: LastPlace { monitor, corner },
             size,
         })
     }
 }
 
-// These two are also in main.slint.
-fn normal() -> Size<Logical> {
-    Size::new(720.0, 440.0)
+/// The size of a look that the person has not resized. This and `least` are also in main.slint.
+/// `scale` is that of the text.
+pub fn normal(look: LookName, scale: f64) -> Size<Logical> {
+    let (width, height) = match look {
+        LookName::Sheet => (832.0, 520.0),
+        LookName::Menu => (380.0, 460.0),
+        LookName::Workbench => (860.0, 528.0),
+        LookName::Glide => (680.0, 580.0),
+        LookName::Still => (492.0, 426.0),
+        LookName::Inset => (380.0, 368.0),
+    };
+    Size::new(width * scale, height * scale)
 }
 
-fn least() -> Size<Logical> {
-    Size::new(480.0, 260.0)
+fn least(look: LookName, scale: f64) -> Size<Logical> {
+    let (width, height) = match look {
+        LookName::Sheet | LookName::Glide => (480.0, 260.0),
+        LookName::Menu => (380.0, 260.0),
+        LookName::Workbench => (640.0, 260.0),
+        LookName::Still => (480.0, 346.0),
+        LookName::Inset => (380.0, 275.0),
+    };
+    Size::new(width * scale, height * scale)
+}
+
+/// The size after a change of the look. One that the person chose stays where the new look allows it.
+pub(crate) fn after_change(
+    old: LookName,
+    new: LookName,
+    scale: f64,
+    now: Size<Logical>,
+) -> Size<Logical> {
+    let least = least(new, scale);
+    let chosen = !alike(now, normal(old, scale));
+    if chosen && now.width >= least.width && now.height >= least.height {
+        now
+    } else {
+        normal(new, scale)
+    }
+}
+
+pub(crate) fn alike(a: Size<Logical>, b: Size<Logical>) -> bool {
+    same(a.width, b.width) && same(a.height, b.height)
 }
 
 fn fit<U: Unit>(
+    (look, scale): (LookName, f64),
     monitors: &[Monitor<U>],
     anchor: Anchor<'_, U>,
     wanted: Size<Logical>,
 ) -> Option<Opened<U>> {
-    let rect = open_at(monitors, anchor, wanted, least())?;
+    let rect = open_at(monitors, anchor, wanted, least(look, scale))?;
     let (on, size) = measure(monitors, rect)?;
     Some(Opened {
+        look,
         rect,
         size,
         wanted,
@@ -244,7 +611,14 @@ mod tests {
     fn open(places: &Places, at: OpenAt, pointer: (f64, f64)) -> Opened<Physical> {
         let caret = || Some(Rect::new(100.0, 200.0, 1.0, 20.0));
         places
-            .open(at, &two_monitors(), caret, point(pointer))
+            .open(
+                LookName::Sheet,
+                1.0,
+                at,
+                &two_monitors(),
+                caret,
+                point(pointer),
+            )
             .unwrap()
     }
 
@@ -257,7 +631,7 @@ mod tests {
     #[test]
     fn opens_where_the_setting_says() {
         let mut places = Places::default();
-        let normal = |x, y| Rect::new(x, y, 720.0, 440.0);
+        let normal = |x, y| Rect::new(x, y, 832.0, 520.0);
         assert_eq!(
             open(&places, OpenAt::Caret, ON_MAIN).rect,
             normal(100.0, 220.0)
@@ -268,11 +642,11 @@ mod tests {
         );
         assert_eq!(
             open(&places, OpenAt::Centre, ON_MAIN).rect,
-            normal(600.0, 300.0)
+            normal(544.0, 260.0)
         );
         assert_eq!(
             open(&places, OpenAt::Last, ON_MAIN).rect,
-            normal(600.0, 300.0)
+            normal(544.0, 260.0)
         );
 
         put(&mut places, ON_MAIN, normal(50.0, 60.0));
@@ -282,25 +656,33 @@ mod tests {
         );
         assert_eq!(
             open(&places, OpenAt::Centre, ON_MAIN).rect,
-            normal(600.0, 300.0)
+            normal(544.0, 260.0)
         );
     }
 
     #[test]
     fn no_caret_falls_back_to_the_pointer() {
         let opened = Places::default()
-            .open(OpenAt::Caret, &two_monitors(), || None, point(ON_MAIN))
+            .open(
+                LookName::Sheet,
+                1.0,
+                OpenAt::Caret,
+                &two_monitors(),
+                || None,
+                point(ON_MAIN),
+            )
             .unwrap();
-        assert_eq!(opened.rect, Rect::new(500.0, 300.0, 720.0, 440.0));
+        assert_eq!(opened.rect, Rect::new(500.0, 300.0, 832.0, 520.0));
     }
 
     #[test]
     fn without_a_pointer_it_opens_in_the_middle_of_the_main_monitor() {
         for at in [OpenAt::Caret, OpenAt::Pointer, OpenAt::Centre, OpenAt::Last] {
-            let opened = Places::default().open(at, &two_monitors(), || None, None);
+            let opened =
+                Places::default().open(LookName::Sheet, 1.0, at, &two_monitors(), || None, None);
             assert_eq!(
                 opened.unwrap().rect,
-                Rect::new(600.0, 300.0, 720.0, 440.0),
+                Rect::new(544.0, 260.0, 832.0, 520.0),
                 "{at:?}"
             );
         }
@@ -310,7 +692,14 @@ mod tests {
     fn other_settings_do_not_ask_for_the_caret() {
         for at in [OpenAt::Pointer, OpenAt::Centre, OpenAt::Last] {
             let caret = || panic!("asked for {at:?}");
-            Places::default().open(at, &two_monitors(), caret, point(ON_MAIN));
+            Places::default().open(
+                LookName::Sheet,
+                1.0,
+                at,
+                &two_monitors(),
+                caret,
+                point(ON_MAIN),
+            );
         }
     }
 
@@ -320,11 +709,11 @@ mod tests {
         let mut opened = open(&places, OpenAt::Centre, ON_MAIN);
         let rect = Rect::new(1.0, 2.0, 800.0, 500.0);
         assert_eq!(
-            places.open::<Physical>(OpenAt::Last, &[], || None, None),
+            places.open::<Physical>(LookName::Sheet, 1.0, OpenAt::Last, &[], || None, None),
             None
         );
         assert!(!places.keep(&[], &mut opened, rect));
-        assert_eq!(places.reset(&[], rect), None);
+        assert_eq!(places.reset(LookName::Sheet, 1.0, &[], rect), None);
     }
 
     #[test]
@@ -350,7 +739,14 @@ mod tests {
         put(&mut places, ON_MAIN, Rect::new(100.0, 50.0, 800.0, 500.0));
         let mut monitors = two_monitors();
         monitors[0].scale = 1.5;
-        let opened = places.open(OpenAt::Last, &monitors, || None, point(ON_MAIN));
+        let opened = places.open(
+            LookName::Sheet,
+            1.0,
+            OpenAt::Last,
+            &monitors,
+            || None,
+            point(ON_MAIN),
+        );
         assert_eq!(opened.unwrap().rect, Rect::new(150.0, 75.0, 1200.0, 750.0));
 
         // Points on macOS stay as they are.
@@ -360,7 +756,7 @@ mod tests {
             work: Rect::new(0.0, 25.0, 1440.0, 805.0),
             scale: 2.0,
         }];
-        let opened = places.open(OpenAt::Last, &retina, || None, None);
+        let opened = places.open(LookName::Sheet, 1.0, OpenAt::Last, &retina, || None, None);
         assert_eq!(opened.unwrap().rect, Rect::new(100.0, 75.0, 800.0, 500.0));
     }
 
@@ -371,7 +767,14 @@ mod tests {
         let mut small = vec![two_monitors().remove(0)];
         small[0].area = Rect::new(0.0, 0.0, 1280.0, 720.0);
         small[0].work = Rect::new(0.0, 0.0, 1280.0, 680.0);
-        let opened = places.open(OpenAt::Last, &small, || None, point(ON_MAIN));
+        let opened = places.open(
+            LookName::Sheet,
+            1.0,
+            OpenAt::Last,
+            &small,
+            || None,
+            point(ON_MAIN),
+        );
         assert_eq!(opened.unwrap().rect, Rect::new(380.0, 160.0, 900.0, 520.0));
     }
 
@@ -381,8 +784,15 @@ mod tests {
         let left = Rect::new(-3000.0, 400.0, 1600.0, 1000.0);
         put(&mut places, ON_LEFT, left);
         let main = [two_monitors().remove(0)];
-        let opened = places.open(OpenAt::Last, &main, || None, point(ON_LEFT));
-        assert_eq!(opened.unwrap().rect, Rect::new(600.0, 300.0, 720.0, 440.0));
+        let opened = places.open(
+            LookName::Sheet,
+            1.0,
+            OpenAt::Last,
+            &main,
+            || None,
+            point(ON_LEFT),
+        );
+        assert_eq!(opened.unwrap().rect, Rect::new(544.0, 260.0, 832.0, 520.0));
         assert_eq!(open(&places, OpenAt::Last, ON_LEFT).rect, left);
     }
 
@@ -393,7 +803,14 @@ mod tests {
         put(&mut places, ON_MAIN, main);
         let caret = || Some(Rect::new(-3000.0, 1500.0, 2.0, 40.0));
         let mut opened = places
-            .open(OpenAt::Caret, &two_monitors(), caret, point(ON_LEFT))
+            .open(
+                LookName::Sheet,
+                1.0,
+                OpenAt::Caret,
+                &two_monitors(),
+                caret,
+                point(ON_LEFT),
+            )
             .unwrap();
         // Resized, so the size the window opened with no longer counts.
         let left = Rect::new(-3000.0, 100.0, 1800.0, 1200.0);
@@ -422,8 +839,15 @@ mod tests {
             (&two_monitors(), &taskbar_hidden),
         ] {
             let mut places = Places::default();
-            let opened = places.open(OpenAt::Centre, before, || None, point(ON_MAIN));
-            let moved = Rect::new(50.0, 60.0, 720.0, 440.0);
+            let opened = places.open(
+                LookName::Sheet,
+                1.0,
+                OpenAt::Centre,
+                before,
+                || None,
+                point(ON_MAIN),
+            );
+            let moved = Rect::new(50.0, 60.0, 832.0, 520.0);
             assert!(places.keep(after, &mut opened.unwrap(), moved));
             assert_eq!(open(&places, OpenAt::Last, ON_MAIN).rect, moved);
         }
@@ -437,7 +861,14 @@ mod tests {
         let kept = places.clone();
         // There was no room for the whole height.
         let mut opened = places
-            .open(OpenAt::Caret, &two_monitors(), caret, point(ON_MAIN))
+            .open(
+                LookName::Sheet,
+                1.0,
+                OpenAt::Caret,
+                &two_monitors(),
+                caret,
+                point(ON_MAIN),
+            )
             .unwrap();
         assert_eq!(opened.rect.height, 520.0);
 
@@ -461,7 +892,7 @@ mod tests {
         let mut places = Places::default();
         let main = Rect::new(50.0, 60.0, 900.0, 600.0);
         put(&mut places, ON_MAIN, main);
-        let now = Cell::new(Rect::<Physical>::new(0.0, 0.0, 720.0, 440.0));
+        let now = Cell::new(Rect::<Physical>::new(0.0, 0.0, 832.0, 520.0));
         open(&places, OpenAt::Last, ON_MAIN).put(
             |at| now.set(Rect::new(at.x, at.y, now.get().width, now.get().height)),
             |size| {
@@ -510,7 +941,14 @@ mod tests {
         put(&mut places, ON_MAIN, Rect::new(0.0, 0.0, 800.0, 700.0));
         let caret = || Some(Rect::new(100.0, 500.0, 1.0, 20.0));
         let mut opened = places
-            .open(OpenAt::Caret, &two_monitors(), caret, point(ON_MAIN))
+            .open(
+                LookName::Sheet,
+                1.0,
+                OpenAt::Caret,
+                &two_monitors(),
+                caret,
+                point(ON_MAIN),
+            )
             .unwrap();
         assert_eq!(opened.rect, Rect::new(100.0, 520.0, 800.0, 520.0));
 
@@ -524,10 +962,10 @@ mod tests {
     fn a_new_scaling_on_the_way_is_not_a_new_size() {
         let mut places = Places::default();
         let mut opened = open(&places, OpenAt::Pointer, ON_MAIN);
-        let on_left = Rect::new(-3000.0, 400.0, 1440.0, 880.0);
+        let on_left = Rect::new(-3000.0, 400.0, 1664.0, 1040.0);
         assert!(places.keep(&two_monitors(), &mut opened, on_left));
         assert_eq!(open(&places, OpenAt::Last, ON_LEFT).rect, on_left);
-        assert_eq!(places.0[0].size, Size::new(720.0, 440.0));
+        assert_eq!(places.0[0].size, Size::new(832.0, 520.0));
         assert_eq!(places.0.len(), 1);
     }
 
@@ -551,8 +989,10 @@ mod tests {
         put(&mut places, ON_MAIN, main);
         put(&mut places, ON_LEFT, left);
 
-        let mut opened = places.reset(&two_monitors(), left).unwrap();
-        let middle = Rect::new(-2640.0, 640.0, 1440.0, 880.0);
+        let mut opened = places
+            .reset(LookName::Sheet, 1.0, &two_monitors(), left)
+            .unwrap();
+        let middle = Rect::new(-2752.0, 560.0, 1664.0, 1040.0);
         assert_eq!(opened.rect, middle);
         assert!(!places.keep(&two_monitors(), &mut opened, middle));
         assert_eq!(open(&places, OpenAt::Last, ON_LEFT).rect, middle);
@@ -582,5 +1022,79 @@ mod tests {
         assert_eq!(names, ["main", "left one"]);
         assert_eq!(places.0[0].size, Size::new(800.0, 500.0));
         assert_eq!(places.0[0].last.corner, Point::new(10.0, 20.0));
+    }
+
+    #[test]
+    fn each_look_keeps_its_own_place_on_the_same_monitor() {
+        let monitors = two_monitors();
+        let mut places = Places::default();
+        let show = |places: &Places, look| {
+            places
+                .open(look, 1.0, OpenAt::Last, &monitors, || None, point(ON_MAIN))
+                .unwrap()
+        };
+        for (look, width, height) in [
+            (LookName::Menu, 380., 460.),
+            (LookName::Workbench, 860., 528.),
+        ] {
+            let mut opened = show(&places, look);
+            assert_eq!((opened.rect.width, opened.rect.height), (width, height));
+            let rect = Rect::new(width, 10., width, height);
+            assert!(places.keep(&monitors, &mut opened, rect));
+        }
+        let mut places = Places::parse(&places.text());
+        let menu = show(&places, LookName::Menu).rect;
+        assert_eq!(menu.x, 380.);
+        places.reset(LookName::Menu, 1.0, &monitors, menu).unwrap();
+        assert_ne!(show(&places, LookName::Menu).rect.x, 380.);
+        assert_eq!(show(&places, LookName::Workbench).rect.x, 860.);
+        assert_eq!(show(&places, LookName::Sheet).rect.width, 832.);
+    }
+
+    #[test]
+    fn another_look_keeps_a_size_that_the_person_chose_if_it_can() {
+        use LookName::{Inset, Menu, Sheet, Still, Workbench};
+        let size = |width, height| Size::<Logical>::new(width, height);
+        for (old, new, scale, now, then) in [
+            (Sheet, Menu, 1.0, size(832.0, 520.0), size(380.0, 460.0)),
+            (Sheet, Menu, 1.0, size(700.0, 600.0), size(700.0, 600.0)),
+            // Too narrow, and too low.
+            (Menu, Workbench, 1.0, size(500.0, 460.0), size(860.0, 528.0)),
+            (Sheet, Still, 1.0, size(700.0, 300.0), size(492.0, 426.0)),
+            (Sheet, Inset, 2.0, size(1664.0, 1040.0), size(760.0, 736.0)),
+            (Sheet, Inset, 2.0, size(832.0, 520.0), size(760.0, 736.0)),
+            (Sheet, Inset, 2.0, size(832.0, 550.0), size(832.0, 550.0)),
+        ] {
+            let after = after_change(old, new, scale, now);
+            assert_eq!(after, then, "{old:?} to {new:?} from {now:?}");
+        }
+    }
+
+    #[test]
+    fn every_look_opens_with_its_own_size_and_grows_with_the_text() {
+        let area = Rect::<Physical>::new(0.0, 0.0, 3840.0, 2160.0);
+        let monitors = [Monitor {
+            name: "main".into(),
+            area,
+            work: area,
+            scale: 1.0,
+        }];
+        for (look, width, height) in [
+            (LookName::Sheet, 832.0, 520.0),
+            (LookName::Menu, 380.0, 460.0),
+            (LookName::Workbench, 860.0, 528.0),
+            (LookName::Glide, 680.0, 580.0),
+            (LookName::Still, 492.0, 426.0),
+            (LookName::Inset, 380.0, 368.0),
+        ] {
+            for scale in [1.0, 1.25, 2.0] {
+                let places = Places::default();
+                let opened = places.open(look, scale, OpenAt::Centre, &monitors, || None, None);
+                let rect = opened.unwrap().rect;
+                // The system has whole pixels.
+                let whole = |side: f64| (side * scale).round();
+                assert_eq!((rect.width, rect.height), (whole(width), whole(height)));
+            }
+        }
     }
 }

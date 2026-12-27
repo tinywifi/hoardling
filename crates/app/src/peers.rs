@@ -158,8 +158,13 @@ pub struct Outgoing {
     /// history it is the one that `app_in_history` makes. `clip.source_app` is not looked at,
     /// because it holds only one of the two names.
     pub apps: Vec<App>,
+    /// No other clip that this machine sends has the same one. The other machine is told it, so that
+    /// the clip can be taken back.
+    pub number: i64,
     /// The clip is marked to be wiped after one paste.
     pub wipe: bool,
+    /// The clip leaves the history here at a time of its own, and the copy there would stay.
+    pub expires: bool,
     /// The clip came from another machine.
     pub received: bool,
     /// The user chose to send this clip now. It is not on its way only because it was copied.
@@ -206,6 +211,12 @@ pub enum WhyNot {
     OnlyByHand,
     /// The clip is marked to be wiped, so no copy of it may stay on another machine.
     Wipe,
+    /// The clip has an expiry time of its own, so it does not go by itself.
+    Expires,
+    /// A rule keeps such clips out of the history by now, or the rules cannot be used.
+    Rule,
+    /// The clip is gone from the history, or it cannot be read there.
+    NotRead,
     /// The address is not on a local network.
     PublicAddress,
     TooLarge,
@@ -239,6 +250,13 @@ impl fmt::Display for WhyNot {
                 "the clip came from another machine, so it does not go on to the next one by itself"
             }
             WhyNot::Wipe => "the clip is wiped after one paste, so no copy of it is sent",
+            WhyNot::Expires => {
+                "the clip has its own expiry time, and the other machine would keep it, so it does not go by itself"
+            }
+            WhyNot::Rule => {
+                "a rule keeps such clips out of the history by now, or the rules cannot be used"
+            }
+            WhyNot::NotRead => "the clip is gone from the history, or it cannot be read there",
             WhyNot::PublicAddress => "the address of that machine is not on a local network",
             WhyNot::TooLarge => "the clip is larger than 64 MB",
             WhyNot::TooManyFiles => "one clip holds at most 1,000 files",
@@ -260,6 +278,9 @@ pub fn allowed(sw: &Switches, c: &Outgoing) -> Result<AppCheck, WhyNot> {
 pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<AppCheck, WhyNot> {
     if c.wipe {
         return Err(WhyNot::Wipe);
+    }
+    if c.expires && !c.by_hand {
+        return Err(WhyNot::Expires);
     }
     if c.received && !c.by_hand {
         return Err(WhyNot::Received);
@@ -395,10 +416,18 @@ impl Peers {
         Some(known.complete(machine))
     }
 
+    pub(crate) fn own_id(&self) -> PeerId {
+        PeerId(self.0.me.public())
+    }
+
     /// Adding a machine again gives it the new name and address, and keeps its switches and a
-    /// name that a person typed.
+    /// name that a person typed. A copy of our own data folder has our key and is not added: whoever
+    /// has such a copy could send clips here, and nobody would see it in the list.
     pub fn add(&self, peer: Peer, address: SocketAddr) -> PeerId {
         let id = PeerId::from(&peer);
+        if id == self.own_id() {
+            return id;
+        }
         let mut known = self.known();
         match known.machines.iter_mut().find(|m| m.id == id) {
             Some(machine) => {
@@ -717,7 +746,9 @@ pub(crate) mod tests {
                 program: Some(app.to_string()),
                 path: Some(format!(r"C:\Apps\{app}")),
             }],
+            number: 1,
             wipe: false,
+            expires: false,
             received: false,
             by_hand: true,
         }
@@ -865,6 +896,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn our_own_key_does_not_get_into_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
+        let public = peers.identity().public();
+        let name = "Copy".to_string();
+        let id = peers.add(Peer { name, public }, address("192.168.1.5:4000"));
+        assert_eq!(id, peers.own_id());
+        assert!(peers.list().is_empty());
+    }
+
+    #[test]
     fn each_rule_has_its_own_reason() {
         let dir = tempfile::tempdir().unwrap();
         let peers = Peers::load(dir.path(), Some(&["keepass*".to_string()])).unwrap();
@@ -877,6 +919,17 @@ pub(crate) mod tests {
             ..clip("text/plain", "notes")
         };
         assert_eq!(ask(&wiped), Err(WhyNot::Wipe));
+        let by_itself = Outgoing {
+            expires: true,
+            by_hand: false,
+            ..clip("text/plain", "notes")
+        };
+        assert_eq!(ask(&by_itself), Err(WhyNot::Expires));
+        let by_hand = Outgoing {
+            by_hand: true,
+            ..by_itself
+        };
+        assert_eq!(ask(&by_hand), Ok(AppCheck::Clear));
         assert_eq!(
             ask(&clip("secret-format", "notes")),
             Err(WhyNot::Kind(Kind::Other))

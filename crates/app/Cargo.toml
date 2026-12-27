@@ -15,12 +15,14 @@ path = "src/main.rs"
 
 [dependencies]
 blake3.workspace = true
-hoardling-core = { workspace = true, features = ["scripts", "store"] }
+hoardling-core = { workspace = true, features = ["ditto", "scripts", "store"] }
 hoardling-sync.workspace = true
 hoardling-sys.workspace = true
+hoardling-ui.workspace = true
 minisign-verify.workspace = true
 png.workspace = true
 regex.workspace = true
+rusqlite.workspace = true
 semver.workspace = true
 sha2.workspace = true
 slint.workspace = true
@@ -34,6 +36,7 @@ zeroize.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+fontique.workspace = true
 windows = { workspace = true, features = [
     "std",
     "Win32_Foundation",
@@ -52,9 +55,6 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[build-dependencies]
-slint-build.workspace = true
 
 [dev-dependencies]
 global-hotkey.workspace = true
@@ -75,4 +75,9 @@ harness = false
 
 [[test]]
 name = "console"
+harness = false
+
+# macOS has windows only on the main thread.
+[[test]]
+name = "real_window"
 harness = false

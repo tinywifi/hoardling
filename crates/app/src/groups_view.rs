@@ -3,7 +3,9 @@
 //! list rows are read, never the clips themselves.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
+use crate::lang::Lang;
 use hoardling_core::{ClipId, Error, Group, GroupId, Row as Clip, Store};
 
 /// Longest name for a new or renamed group, in characters. The store has no limit of its own.
@@ -14,196 +16,8 @@ pub const DELETE_CLIPS_BY_DEFAULT: bool = false;
 
 const BETWEEN: &str = " \u{203a} ";
 
-/// The sentences in English and German, under the keys they get in the `[say]` table of
-/// `lang/en.toml` and `lang/de.toml`.
-pub const TEXTS: &[(&str, &str, &str)] = &[
-    ("group-title-open", "Open a group", "Eine Gruppe öffnen"),
-    (
-        "group-title-new-parent",
-        "Where should the new group go?",
-        "Wohin soll die neue Gruppe?",
-    ),
-    (
-        "group-title-rename",
-        "Rename which group?",
-        "Welche Gruppe umbenennen?",
-    ),
-    (
-        "group-title-move",
-        "Move which group?",
-        "Welche Gruppe verschieben?",
-    ),
-    (
-        "group-title-move-into",
-        "Move “{group}” into",
-        "„{group}“ verschieben nach",
-    ),
-    (
-        "group-title-delete",
-        "Delete which group?",
-        "Welche Gruppe löschen?",
-    ),
-    (
-        "group-title-move-clips.one",
-        "Move {count} clip to a group",
-        "{count} Clip in eine Gruppe verschieben",
-    ),
-    (
-        "group-title-move-clips.other",
-        "Move {count} clips to a group",
-        "{count} Clips in eine Gruppe verschieben",
-    ),
-    (
-        "group-title-active",
-        "Which group should new clips go into?",
-        "In welche Gruppe sollen neue Clips kommen?",
-    ),
-    (
-        "group-title-name",
-        "Name of the new group",
-        "Name der neuen Gruppe",
-    ),
-    (
-        "group-title-new-name",
-        "New name for “{group}”",
-        "Neuer Name für „{group}“",
-    ),
-    ("group-all-clips", "All clips", "Alle Clips"),
-    ("group-top", "Top level", "Oberste Ebene"),
-    ("group-none", "No group", "Keine Gruppe"),
-    ("group-new", "New group “{name}”", "Neue Gruppe „{name}“"),
-    ("group-no-name", "(no name)", "(ohne Namen)"),
-    (
-        "group-none-yet",
-        "There is no group yet. Make a group first.",
-        "Es gibt noch keine Gruppe. Legen Sie zuerst eine an.",
-    ),
-    (
-        "group-no-clip",
-        "No clip is chosen. Choose a clip first.",
-        "Kein Clip ist ausgewählt. Wählen Sie zuerst einen aus.",
-    ),
-    (
-        "group-not-grouped",
-        "No chosen clip is in a group, so there is nothing to take out.",
-        "Kein ausgewählter Clip liegt in einer Gruppe, es gibt also nichts herauszunehmen.",
-    ),
-    (
-        "group-nowhere",
-        "There is nowhere to move “{group}” to. Make a new group, or rename the one with the same name.",
-        "„{group}“ lässt sich nirgendwohin verschieben. Legen Sie eine neue Gruppe an oder benennen Sie die gleichnamige um.",
-    ),
-    (
-        "group-apart",
-        "The open group and the group filter have no clips in common, so nothing is found. Clear the filter or open another group.",
-        "Die geöffnete Gruppe und der Gruppenfilter haben keine Clips gemeinsam, deshalb wird nichts gefunden. Entfernen Sie den Filter oder öffnen Sie eine andere Gruppe.",
-    ),
-    (
-        "group-gone",
-        "That group is not there any more. Choose another one.",
-        "Diese Gruppe gibt es nicht mehr. Wählen Sie eine andere.",
-    ),
-    (
-        "group-name-empty",
-        "A group needs a name. Type one.",
-        "Eine Gruppe braucht einen Namen. Geben Sie einen ein.",
-    ),
-    (
-        "group-name-long",
-        "That name is too long. Use at most {max} characters.",
-        "Dieser Name ist zu lang. Verwenden Sie höchstens {max} Zeichen.",
-    ),
-    (
-        "group-name-taken",
-        "There is already a group called “{name}” in that place. Choose another name.",
-        "An dieser Stelle gibt es schon eine Gruppe „{name}“. Wählen Sie einen anderen Namen.",
-    ),
-    (
-        "group-footer",
-        "New clips go into “{group}”.",
-        "Neue Clips kommen in „{group}“.",
-    ),
-    (
-        "group-active-missing",
-        "The group for new clips, “{group}”, does not exist any more. New clips are not put into a group until you choose one.",
-        "Die Gruppe für neue Clips, „{group}“, gibt es nicht mehr. Neue Clips kommen in keine Gruppe, bis Sie eine wählen.",
-    ),
-    (
-        "group-active-deleted",
-        "The group for new clips was deleted. New clips are not put into a group until you choose one.",
-        "Die Gruppe für neue Clips wurde gelöscht. Neue Clips kommen in keine Gruppe, bis Sie eine wählen.",
-    ),
-    (
-        "group-delete-ask",
-        "Delete the group “{group}”? Press Esc to keep it.",
-        "Die Gruppe „{group}“ löschen? Mit Esc bleibt sie erhalten.",
-    ),
-    (
-        "group-delete-inside.one",
-        "The group inside it is deleted too.",
-        "Ihre Untergruppe wird mitgelöscht.",
-    ),
-    (
-        "group-delete-inside.other",
-        "The {count} groups inside it are deleted too.",
-        "Ihre {count} Untergruppen werden mitgelöscht.",
-    ),
-    (
-        "group-delete-clips.one",
-        "Should its clip be deleted too?",
-        "Soll auch ihr Clip gelöscht werden?",
-    ),
-    (
-        "group-delete-clips.other",
-        "Should its {count} clips be deleted too?",
-        "Sollen auch ihre {count} Clips gelöscht werden?",
-    ),
-    (
-        "group-delete-no.one",
-        "“No” keeps the clip and marks it Keep. This cannot be undone.",
-        "„Nein“ behält den Clip und markiert ihn als „Behalten“. Das lässt sich nicht rückgängig machen.",
-    ),
-    (
-        "group-delete-no.other",
-        "“No” keeps the clips and marks them Keep. This cannot be undone.",
-        "„Nein“ behält die Clips und markiert sie als „Behalten“. Das lässt sich nicht rückgängig machen.",
-    ),
-    (
-        "group-delete-yes.one",
-        "“Yes” deletes the clip too, and you can undo all of it for 10 minutes or until Hoardling quits.",
-        "„Ja“ löscht auch den Clip. Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen.",
-    ),
-    (
-        "group-delete-yes.other",
-        "“Yes” deletes the clips too, and you can undo all of it for 10 minutes or until Hoardling quits.",
-        "„Ja“ löscht auch die Clips. Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen.",
-    ),
-    (
-        "group-deleted-clips.one",
-        "Deleted “{group}” and {count} clip. Undo brings them back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ und {count} Clip gelöscht. Rückgängig holt beides zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-    (
-        "group-deleted-clips.other",
-        "Deleted “{group}” and {count} clips. Undo brings them back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ und {count} Clips gelöscht. Rückgängig holt alles zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-    (
-        "group-deleted-groups.one",
-        "Deleted “{group}” and the group inside it. Undo brings them back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ samt Untergruppe gelöscht. Rückgängig holt beide zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-    (
-        "group-deleted-groups.other",
-        "Deleted “{group}” and the {count} groups inside it. Undo brings them back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ samt {count} Untergruppen gelöscht. Rückgängig holt alle zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-    (
-        "group-deleted",
-        "Deleted “{group}”. Undo brings it back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ gelöscht. Rückgängig holt sie zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-];
+/// A title has no room for more letters of a path.
+const MAX_SHOWN: usize = 60;
 
 /// A sentence for a person: what `Lang::say` or `Lang::count` takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,7 +29,7 @@ pub struct Say {
 }
 
 impl Say {
-    fn new(key: &'static str) -> Say {
+    pub(crate) fn new(key: &'static str) -> Say {
         Say {
             key,
             count: None,
@@ -233,22 +47,17 @@ impl Say {
         self
     }
 
-    pub fn english(&self) -> String {
-        let key = match self.count {
-            Some(1) => format!("{}.one", self.key),
-            Some(_) => format!("{}.other", self.key),
-            None => self.key.to_string(),
-        };
-        let found = TEXTS.iter().find(|(other, ..)| *other == key);
-        let mut text = found.map_or(self.key, |(_, text, _)| text).to_string();
-        if let Some(count) = self.count {
-            text = text.replace("{count}", &count.to_string());
+    pub fn text(&self, lang: &Lang) -> String {
+        let values: Vec<(&str, &str)> = self.values.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        match self.count {
+            Some(count) => lang.count(self.key, count, &values),
+            None => lang.say(self.key, &values),
         }
-        // No sentence has two values, so a name with braces in it is not filled in again.
-        for (name, value) in &self.values {
-            text = text.replace(&format!("{{{name}}}"), value);
-        }
-        text
+    }
+
+    #[cfg(test)]
+    fn english(&self) -> String {
+        self.text(&Lang::new("en", &[]))
     }
 }
 
@@ -277,7 +86,7 @@ pub enum Target {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Label {
-    /// The path of a group.
+    /// The name of a group, with a number if another one looks the same.
     Group(String),
     Say(Say),
 }
@@ -287,6 +96,13 @@ pub enum Label {
 pub struct Choice {
     pub target: Target,
     pub label: Label,
+    /// The path of the group around it, empty at the top level.
+    pub around: String,
+    pub depth: usize,
+    /// Groups inside it, at every depth.
+    pub inside: u64,
+    /// Where the typed words stand in the name, in characters and in order.
+    pub marks: Vec<Range<usize>>,
     /// Clips in the group and in the groups inside it, which is what opening it shows.
     pub clips: u64,
     pub open: bool,
@@ -307,6 +123,22 @@ pub enum Pick {
     Active,
 }
 
+impl Pick {
+    /// Whether a name that no group has makes one.
+    fn makes(&self) -> bool {
+        matches!(self, Pick::Open | Pick::MoveClips(_) | Pick::Active)
+    }
+
+    /// Stands in the search field while nothing is typed.
+    pub fn hint(&self) -> Say {
+        Say::new(if self.makes() {
+            "groups.find"
+        } else {
+            "groups.find-only"
+        })
+    }
+}
+
 /// What a typed name is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Named {
@@ -324,7 +156,8 @@ pub enum Step {
         then: Named,
         start: String,
     },
-    /// Show the sentences with "No" and "Yes", "No" chosen, then call `answered`. Esc asks nothing.
+    /// Show the sentences under `Groups::delete_title`, then call `answered`. The last two say what
+    /// the two answers do, first the one that keeps the clips, which is chosen. Esc does nothing.
     Ask {
         question: Vec<Say>,
         id: GroupId,
@@ -425,9 +258,9 @@ struct Node {
     /// Where the groups inside it end. They follow it in the list.
     end: usize,
     total: u64,
-    name: String,
-    path: String,
-    /// The names of the path, folded.
+    /// The names that are shown, from the top down to its own.
+    line: Vec<String>,
+    /// The same names folded and without the numbers.
     parts: Vec<String>,
 }
 
@@ -450,26 +283,24 @@ impl Groups {
             if name.is_empty() {
                 name = no_name.to_string();
             }
-            let (mut path, mut parts) = (name.clone(), Vec::new());
-            if let Some(&parent) = group.parent.as_ref().and_then(|p| at.get(p)) {
-                let parent: &Node = &nodes[parent];
-                path = format!("{}{BETWEEN}{name}", parent.path);
-                parts = parent.parts.clone();
-            }
+            let above = group.parent.as_ref().and_then(|p| at.get(p));
+            let (mut line, mut parts) = above.map_or_else(Default::default, |&i: &usize| {
+                (nodes[i].line.clone(), nodes[i].parts.clone())
+            });
             parts.push(fold(&name));
-            let plain = path.clone();
+            line.push(name.clone());
+            let own = line.len() - 1;
             let mut number = 1;
-            while !shown.insert(path.clone()) {
+            while !shown.insert(line.join(BETWEEN)) {
                 number += 1;
-                path = format!("{plain} ({number})");
+                line[own] = format!("{name} ({number})");
             }
             at.insert(group.id, nodes.len());
             nodes.push(Node {
                 end: nodes.len() + 1,
                 total: u64::from(group.clips),
                 group,
-                name,
-                path,
+                line,
                 parts,
             });
         }
@@ -486,6 +317,11 @@ impl Groups {
 
     fn node(&self, id: GroupId) -> Option<&Node> {
         self.at.get(&id).map(|&i| &self.nodes[i])
+    }
+
+    /// How many groups are inside it, at every depth.
+    fn inside(&self, node: &Node) -> u64 {
+        (node.end - self.at[&node.group.id] - 1) as u64
     }
 
     /// Whether `inner` is `outer` or inside it.
@@ -547,19 +383,22 @@ impl Groups {
         if path.iter().all(|n| n.trim().is_empty()) {
             return Ok(None);
         }
-        let missing =
-            || Say::new("group-active-missing").with("group", one_line(&path.join(BETWEEN)));
-        self.find(path).map(Some).ok_or_else(missing)
+        self.find(path).map(Some).ok_or_else(|| {
+            let names = path.iter().map(|n| one_line(n));
+            let line: Vec<String> = names.filter(|n| !n.is_empty()).collect();
+            Say::new("group-active-missing").with("group", short_path(&line))
+        })
     }
 
     /// What the footer says as long as a group for new clips is set.
     pub fn footer(&self, collects: Option<GroupId>) -> Option<Say> {
         let node = self.node(collects?)?;
-        Some(Say::new("group-footer").with("group", &node.path))
+        Some(Say::new("group-footer").with("group", short_path(&node.line)))
     }
 
-    fn label(&self, id: GroupId) -> &str {
-        self.node(id).map_or("", |n| &n.path)
+    fn short_path(&self, id: GroupId) -> String {
+        self.node(id)
+            .map_or_else(String::new, |n| short_path(&n.line))
     }
 
     pub fn title(&self, pick: &Pick) -> Say {
@@ -568,7 +407,9 @@ impl Groups {
             Pick::NewParent => Say::new("group-title-new-parent"),
             Pick::Rename => Say::new("group-title-rename"),
             Pick::MoveWhich => Say::new("group-title-move"),
-            Pick::MoveInto(id) => Say::new("group-title-move-into").with("group", self.label(*id)),
+            Pick::MoveInto(id) => {
+                Say::new("group-title-move-into").with("group", self.short_path(*id))
+            }
             Pick::Delete => Say::new("group-title-delete"),
             Pick::MoveClips(ids) => Say::new("group-title-move-clips").counted(ids.len() as u64),
             Pick::Active => Say::new("group-title-active"),
@@ -578,8 +419,32 @@ impl Groups {
     pub fn name_title(&self, then: &Named) -> Say {
         match then {
             Named::New(_) => Say::new("group-title-name"),
-            Named::Rename(id) => Say::new("group-title-new-name").with("group", self.label(*id)),
+            Named::Rename(id) => {
+                Say::new("group-title-new-name").with("group", self.short_path(*id))
+            }
         }
+    }
+
+    /// The title of the question. The question itself has the path.
+    pub fn delete_title(&self, id: GroupId) -> Say {
+        let name = self.node(id).and_then(|n| n.line.last());
+        let shown = name.map_or_else(String::new, |name| short_name(name));
+        Say::new("group-title-delete-ask").with("group", shown)
+    }
+
+    /// Clips in the group and in the groups inside it, as in `Choice::clips`. The words on the
+    /// answers depend on it.
+    pub fn clips(&self, id: GroupId) -> u64 {
+        self.node(id).map_or(0, |n| n.total)
+    }
+
+    /// What an empty list says.
+    pub fn nothing(&self, pick: &Pick) -> Say {
+        Say::new(if self.nodes.is_empty() && pick.makes() {
+            "groups.empty"
+        } else {
+            "groups.nothing"
+        })
     }
 
     /// The first step of a command. `selected` are the chosen clips.
@@ -617,22 +482,25 @@ impl Groups {
         }
     }
 
-    // A group of this name, in other letters too, directly inside `parent`.
+    // Whether a group has this folded name directly inside `parent`.
     // shortcut: looks at every group, so the targets of a move cost groups squared; index by
     // parent if thousands of groups ever make typing slow.
     fn taken(&self, parent: Option<GroupId>, name: &str, but: Option<GroupId>) -> bool {
-        let name = fold(name);
         self.nodes.iter().any(|n| {
-            n.group.parent == parent && Some(n.group.id) != but && n.parts.last() == Some(&name)
+            n.group.parent == parent
+                && Some(n.group.id) != but
+                && n.parts.last().is_some_and(|other| other == name)
         })
     }
 
     // Whether group `id` may be moved into `parent`.
     fn may_move(&self, id: GroupId, parent: Option<GroupId>) -> bool {
         self.node(id).is_some_and(|node| {
+            // Without its number, which it has only where it is now.
+            let name = node.parts.last();
             node.group.parent != parent
                 && !self.covers(id, parent)
-                && !self.taken(parent, &node.name, Some(id))
+                && name.is_some_and(|name| !self.taken(parent, name, Some(id)))
         })
     }
 
@@ -648,19 +516,27 @@ impl Groups {
 
     /// The rows of the list for what is typed. Every typed word has to be in some name of the
     /// path. Best first: the whole name, the start of the name, the start of a word in it, the
-    /// inside of it, then a name further up; equally good ones keep the order of the tree.
+    /// inside of it, then a name further up; equally good ones keep the order of the tree. The row
+    /// for a new group comes before them.
     pub fn choices(&self, pick: &Pick, typed: &str, chosen: &Chosen) -> Vec<Choice> {
         let whole = fold(&one_line(typed));
         let words: Vec<&str> = whole
             .split([' ', '/', '\u{203a}'])
             .filter(|w| !w.is_empty())
             .collect();
-        let choice = |node: &Node| Choice {
-            target: Target::Group(node.group.id),
-            label: Label::Group(node.path.clone()),
-            clips: node.total,
-            open: chosen.open == Some(node.group.id),
-            collects: chosen.collects == Some(node.group.id),
+        let choice = |node: &Node| {
+            let (name, around) = node.line.split_last()?;
+            Some(Choice {
+                target: Target::Group(node.group.id),
+                label: Label::Group(name.clone()),
+                around: path(around),
+                depth: around.len(),
+                inside: self.inside(node),
+                marks: marks(name, &words),
+                clips: node.total,
+                open: chosen.open == Some(node.group.id),
+                collects: chosen.collects == Some(node.group.id),
+            })
         };
         let mut found: Vec<(u8, &Node)> = self
             .nodes
@@ -676,6 +552,10 @@ impl Groups {
         let special = |target, say| Choice {
             target,
             label: Label::Say(say),
+            around: String::new(),
+            depth: 0,
+            inside: 0,
+            marks: Vec::new(),
             clips: 0,
             open: false,
             collects: false,
@@ -685,13 +565,13 @@ impl Groups {
             let row = self.nowhere(pick, chosen);
             choices.extend(row.map(|key| special(Target::Nowhere, Say::new(key))));
         }
-        choices.extend(found.into_iter().map(|(_, n)| choice(n)));
-        let makes = matches!(pick, Pick::Open | Pick::MoveClips(_) | Pick::Active);
-        if makes && !whole.is_empty() && self.nodes.iter().all(|n| n.parts.last() != Some(&whole)) {
+        let named = |n: &Node| n.parts.last() == Some(&whole);
+        if pick.makes() && !whole.is_empty() && !self.nodes.iter().any(named) {
             let name = one_line(typed);
-            let say = Say::new("group-new").with("name", &name);
+            let say = Say::new("group-new").with("name", isolated(&name));
             choices.push(special(Target::New(name), say));
         }
+        choices.extend(found.into_iter().filter_map(|(_, n)| choice(n)));
         choices
     }
 
@@ -734,7 +614,7 @@ impl Groups {
                         .iter()
                         .any(|n| self.may_move(*id, Some(n.group.id)));
                 if !somewhere {
-                    return Err(Say::new("group-nowhere").with("group", self.label(*id)));
+                    return Err(Say::new("group-nowhere").with("group", self.short_path(*id)));
                 }
                 return Ok(Step::Pick(Pick::MoveInto(*id)));
             }
@@ -768,22 +648,26 @@ impl Groups {
 
     // Without clips there is nothing to ask, and deleting "with clips" can be undone.
     fn delete(&self, id: GroupId) -> Step {
-        let at = self.at[&id];
-        let node = &self.nodes[at];
+        let node = &self.nodes[self.at[&id]];
         if node.total == 0 {
             return Step::Do(Change::Delete {
                 id,
                 with_clips: true,
             });
         }
-        let mut question = vec![Say::new("group-delete-ask").with("group", &node.path)];
-        let inside = node.end - at - 1;
-        if inside > 0 {
-            question.push(Say::new("group-delete-inside").counted(inside as u64));
-        }
-        question.push(Say::new("group-delete-clips").counted(node.total));
-        question.push(Say::new("group-delete-no").counted(node.total));
-        question.push(Say::new("group-delete-yes").counted(node.total));
+        let mut question = vec![
+            Say::new("group-delete-ask").with("group", short_path(&node.line)),
+            Say::new("group-delete-clips").counted(node.total),
+        ];
+        let inside = self.inside(node);
+        let keep = if inside > 0 {
+            question.push(Say::new("group-delete-inside").counted(inside));
+            "group-delete-keep-inside"
+        } else {
+            "group-delete-keep"
+        };
+        question.push(Say::new(keep).counted(node.total));
+        question.push(Say::new("group-delete-all"));
         Step::Ask { question, id }
     }
 
@@ -811,9 +695,8 @@ impl Groups {
         else {
             return None;
         };
-        let at = *self.at.get(id)?;
-        let node = &self.nodes[at];
-        let inside = (node.end - at - 1) as u64;
+        let node = self.node(*id)?;
+        let inside = self.inside(node);
         let say = if node.total > 0 {
             Say::new("group-deleted-clips").counted(node.total)
         } else if inside > 0 {
@@ -821,7 +704,7 @@ impl Groups {
         } else {
             Say::new("group-deleted")
         };
-        Some(say.with("group", &node.path))
+        Some(say.with("group", short_path(&node.line)))
     }
 
     fn checked(
@@ -838,8 +721,8 @@ impl Groups {
             return Err(Say::new("group-name-long").with("max", MAX_NAME.to_string()));
         }
         // The store would take it, but the two could not be told apart.
-        if self.taken(parent, &name, but) {
-            return Err(Say::new("group-name-taken").with("name", name));
+        if self.taken(parent, &fold(&name), but) {
+            return Err(Say::new("group-name-taken").with("name", isolated(&name)));
         }
         Ok(name)
     }
@@ -946,11 +829,55 @@ pub fn after(
     next
 }
 
-// Pasted line breaks and tabs become spaces.
+// Pasted line breaks and tabs become spaces. The characters that turn the direction of the text
+// go, or a name could break out of `isolated` and turn the sentence around it.
 fn one_line(text: &str) -> String {
     let breaks = |c: char| c.is_whitespace() || c.is_control();
+    let turns = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let text = text.replace(turns, "");
     let words: Vec<&str> = text.split(breaks).filter(|w| !w.is_empty()).collect();
     words.join(" ")
+}
+
+// Keeps a name in one piece beside text that runs the other way.
+fn isolated(name: &str) -> String {
+    format!("\u{2068}{name}\u{2069}")
+}
+
+fn path(line: &[String]) -> String {
+    let names: Vec<String> = line.iter().map(|name| isolated(name)).collect();
+    names.join(BETWEEN)
+}
+
+// For a sentence: the group itself, and of those around it the nearest ones.
+fn short_path(line: &[String]) -> String {
+    let Some((name, around)) = line.split_last() else {
+        return String::new();
+    };
+    let mut shown = short_name(name);
+    let mut letters = name.chars().count();
+    for name in around.iter().rev() {
+        letters += BETWEEN.chars().count() + name.chars().count();
+        if letters > MAX_SHOWN {
+            return format!("\u{2026}{BETWEEN}{shown}");
+        }
+        shown = format!("{}{BETWEEN}{shown}", isolated(name));
+    }
+    shown
+}
+
+// Two names often differ only at the end, so the middle goes.
+// shortcut: counts characters, so the cut can go through an emoji that is made of several; cut
+// between graphemes once this package has `unicode-segmentation`.
+fn short_name(name: &str) -> String {
+    let letters: Vec<char> = name.chars().collect();
+    if letters.len() <= MAX_SHOWN {
+        return isolated(name);
+    }
+    let half = MAX_SHOWN / 2;
+    let start: String = letters[..half].iter().collect();
+    let end: String = letters[letters.len() - half..].iter().collect();
+    isolated(&format!("{}\u{2026}{}", start.trim_end(), end.trim_start()))
 }
 
 // Letters are compared as the search of the store does it, which does not export this.
@@ -962,6 +889,41 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
+fn starts_a_word(name: &str, at: usize) -> bool {
+    !name[..at].ends_with(char::is_alphanumeric)
+}
+
+// Each word where it stands best, and those that meet as one.
+fn marks(name: &str, words: &[&str]) -> Vec<Range<usize>> {
+    let mut folded = String::new();
+    // For each byte of `folded` the letter of the name that it came from.
+    let mut from = Vec::new();
+    for (at, letter) in name.chars().enumerate() {
+        folded.push_str(&fold(letter.encode_utf8(&mut [0; 4])));
+        from.resize(folded.len(), at);
+    }
+    let mut found: Vec<Range<usize>> = words
+        .iter()
+        .filter_map(|word| {
+            let mut places = folded.match_indices(word).map(|(at, _)| at);
+            let first = places.clone().next()?;
+            let at = places
+                .find(|at| starts_a_word(&folded, *at))
+                .unwrap_or(first);
+            Some(from[at]..from[at + word.len() - 1] + 1)
+        })
+        .collect();
+    found.sort_by_key(|mark| mark.start);
+    let mut marks: Vec<Range<usize>> = Vec::with_capacity(found.len());
+    for mark in found {
+        match marks.last_mut() {
+            Some(last) if mark.start <= last.end => last.end = last.end.max(mark.end),
+            _ => marks.push(mark),
+        }
+    }
+    marks
+}
+
 // How well the worst placed word fits, 0 being best, unless a word is nowhere.
 fn rank(parts: &[String], whole: &str, words: &[&str]) -> Option<u8> {
     let (name, above) = parts.split_last()?;
@@ -969,12 +931,9 @@ fn rank(parts: &[String], whole: &str, words: &[&str]) -> Option<u8> {
         return Some(0);
     }
     words.iter().try_fold(1, |worst: u8, word| {
-        let word_start = name.match_indices(word).any(|(at, _)| {
-            !name[..at]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric)
-        });
+        let word_start = name
+            .match_indices(word)
+            .any(|(at, _)| starts_a_word(name, at));
         let rank = if name.starts_with(word) {
             1
         } else if word_start {
@@ -1055,14 +1014,26 @@ mod tests {
         }
     }
 
+    /// What a person reads in the rows, with the groups around each group before its name.
     fn labels(choices: &[Choice]) -> Vec<String> {
         choices
             .iter()
             .map(|c| match &c.label {
-                Label::Group(path) => path.clone(),
+                Label::Group(name) if c.around.is_empty() => name.clone(),
+                Label::Group(name) => format!("{}{BETWEEN}{name}", c.around),
                 Label::Say(say) => say.english(),
             })
+            .map(|label| visible(&label))
             .collect()
+    }
+
+    fn visible(text: &str) -> String {
+        text.replace(['\u{2068}', '\u{2069}'], "")
+    }
+
+    /// `name` as it stands in a sentence or a path.
+    fn kept_apart(name: &str) -> String {
+        format!("\u{2068}{name}\u{2069}")
     }
 
     fn done(step: Result<Step, Say>) -> Change {
@@ -1087,7 +1058,7 @@ mod tests {
 
     fn joined(question: &[Say]) -> String {
         let said: Vec<String> = question.iter().map(Say::english).collect();
-        said.join(" ")
+        visible(&said.join(" "))
     }
 
     fn delete(id: GroupId, with_clips: bool) -> Change {
@@ -1108,6 +1079,7 @@ mod tests {
         };
         let choices = f.groups().choices(&Pick::Rename, "", &chosen);
         assert_eq!(labels(&choices), ["Work", "Work › Invoices"]);
+        assert_eq!(choices[1].label, Label::Group("Invoices".into()));
         // Opening a group shows the groups inside it, so they count too.
         assert_eq!(
             (choices[0].clips, choices[0].open, choices[0].collects),
@@ -1151,7 +1123,71 @@ mod tests {
     }
 
     #[test]
-    fn a_last_row_makes_a_group_when_none_has_the_typed_name() {
+    fn a_row_says_where_its_group_is_and_how_much_is_inside() {
+        let mut f = Fixture::new();
+        f.group("Work/Clients/Hofmann/Lease");
+        f.group("Work/Invoices");
+        f.group("משפחה/Photos");
+        let choices = f.groups().choices(&Pick::Rename, "", &Chosen::default());
+        let rows: Vec<_> = choices
+            .iter()
+            .map(|c| (c.label.clone(), c.around.as_str(), c.depth, c.inside))
+            .collect();
+        let work = kept_apart("Work");
+        let clients = format!("{work} › {}", kept_apart("Clients"));
+        let hofmann = format!("{clients} › {}", kept_apart("Hofmann"));
+        let family = kept_apart("משפחה");
+        let name = |name: &str| Label::Group(name.into());
+        assert_eq!(
+            rows,
+            [
+                (name("Work"), "", 0, 4),
+                (name("Clients"), work.as_str(), 1, 2),
+                (name("Hofmann"), clients.as_str(), 2, 1),
+                (name("Lease"), hofmann.as_str(), 3, 0),
+                (name("Invoices"), work.as_str(), 1, 0),
+                (name("משפחה"), "", 0, 1),
+                (name("Photos"), family.as_str(), 1, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_typed_letters_are_marked_in_the_name() {
+        let mut f = Fixture::new();
+        for path in ["Homework at work", "Große Straße", "İstanbul", "Work/Notes"] {
+            f.group(path);
+        }
+        let groups = f.groups();
+        let marked = |typed: &str| {
+            let choices = groups.choices(&Pick::Rename, typed, &Chosen::default());
+            let marks = |c: &Choice| {
+                let ends: Vec<_> = c.marks.iter().map(|mark| (mark.start, mark.end)).collect();
+                (labels(std::slice::from_ref(c)).remove(0), ends)
+            };
+            choices.iter().map(marks).collect::<Vec<_>>()
+        };
+        // At the start of a word, if it is there, and nothing in a name that was found by another.
+        assert_eq!(
+            marked("work"),
+            [
+                ("Work".to_string(), vec![(0, 4)]),
+                ("Homework at work".to_string(), vec![(12, 16)]),
+                ("Work › Notes".to_string(), vec![]),
+            ]
+        );
+        assert_eq!(marked("mewo")[0].1, [(2, 6)]);
+        // In order, whatever was typed first, and as one where they meet.
+        assert_eq!(marked("at home")[0].1, [(0, 4), (9, 11)]);
+        assert_eq!(marked("homew ework")[0].1, [(0, 8)]);
+        // A letter counts as one, also if two others are typed for it.
+        assert_eq!(marked("strasse")[0].1, [(6, 12)]);
+        assert_eq!(marked("ist")[0].1, [(0, 3)]);
+        assert!(marked("").iter().all(|(_, marks)| marks.is_empty()));
+    }
+
+    #[test]
+    fn the_first_row_makes_a_group_when_none_has_the_typed_name() {
         let mut f = Fixture::new();
         f.group("Work/Invoices");
         let clip = f.clip(None);
@@ -1160,8 +1196,12 @@ mod tests {
         let typed = |typed: &str| groups.choices(&pick, typed, &Chosen::default());
         assert_eq!(
             labels(&typed("Inv")),
-            ["Work › Invoices", "New group “Inv”"]
+            ["New group “Inv”", "Work › Invoices"]
         );
+        let Label::Say(new) = typed("Inv").remove(0).label else {
+            panic!("not a sentence");
+        };
+        assert_eq!(new.values[0].1, kept_apart("Inv"));
         assert_eq!(labels(&typed("invoices")), ["Work › Invoices"]);
         assert_eq!(typed("  ").len(), 2);
         // Only where a new group can be used.
@@ -1172,7 +1212,8 @@ mod tests {
                 == 1
         );
 
-        let target = typed("Bills").pop().unwrap().target;
+        let target = typed("Bills").remove(0).target;
+        assert_eq!(target, Target::New("Bills".into()));
         let change = done(groups.picked(&pick, &target));
         let chosen = Chosen {
             clip: Some(clip),
@@ -1276,13 +1317,138 @@ mod tests {
     }
 
     #[test]
+    fn a_twin_is_not_moved_beside_another_group_of_its_name() {
+        let mut f = Fixture::new();
+        f.store.add_group(None, "Work").unwrap();
+        let twin = f.store.add_group(None, "Work").unwrap();
+        let (other, free) = (f.group("Other"), f.group("Free"));
+        f.group("Other/Work");
+        let groups = f.groups();
+        let pick = Pick::MoveInto(twin);
+        // It is shown as "Work (2)", but its name is the same as that of the one in "Other".
+        assert_eq!(
+            labels(&groups.choices(&pick, "", &Chosen::default())),
+            ["Free", "Other › Work", "Work"]
+        );
+        assert_eq!(
+            refused(groups.picked(&pick, &Target::Group(other))),
+            "group-gone"
+        );
+        let change = done(groups.picked(&pick, &Target::Group(free)));
+        change.apply(&mut f.store).unwrap();
+        assert_eq!(f.groups().path(twin), ["Free", "Work"]);
+    }
+
+    #[test]
     fn a_group_with_nowhere_to_go_is_said_so() {
         let mut f = Fixture::new();
         let only = f.group("Only");
+        let refusal = f.groups().picked(&Pick::MoveWhich, &Target::Group(only));
         assert_eq!(
-            refused(f.groups().picked(&Pick::MoveWhich, &Target::Group(only))),
-            "group-nowhere"
+            refusal.clone().unwrap_err().english(),
+            format!(
+                "There is nowhere to move “{}” to. Make a new group, or rename the one with the same name.",
+                kept_apart("Only")
+            )
         );
+        assert_eq!(refused(refusal), "group-nowhere");
+    }
+
+    #[test]
+    fn a_long_path_is_cut_in_front_of_the_group_itself() {
+        let mut f = Fixture::new();
+        let path = "Flat in the old town/Damage in the bathroom/Letters from the insurance/Answers";
+        let answers = f.group(path);
+        let letters = f.groups().node(answers).unwrap().group.parent.unwrap();
+        f.clip(Some(answers));
+        let groups = f.groups();
+        let said = [
+            groups.title(&Pick::MoveInto(answers)),
+            groups.name_title(&Named::Rename(answers)),
+            asked(&groups, answers).remove(0),
+            groups.footer(Some(answers)).unwrap(),
+            groups.deleted(&delete(answers, true)).unwrap(),
+            groups
+                .at_start(&{
+                    let mut path = groups.path(answers);
+                    path[3].push('!');
+                    path
+                })
+                .unwrap_err(),
+        ];
+        let kept = format!("… › {} › ", kept_apart("Letters from the insurance"));
+        for say in &said[..5] {
+            let shown = &say.values[0].1;
+            assert_eq!(*shown, format!("{kept}{}", kept_apart("Answers")));
+        }
+        let missing = &said[5].values[0].1;
+        assert_eq!(*missing, format!("{kept}{}", kept_apart("Answers!")));
+
+        // Whole as long as there is room.
+        let title = groups.title(&Pick::MoveInto(letters));
+        let path = &title.values[0].1;
+        assert!(path.starts_with("… › "), "{path}");
+        let damage = groups.node(letters).unwrap().group.parent.unwrap();
+        assert_eq!(
+            visible(&groups.title(&Pick::MoveInto(damage)).english()),
+            "Move “Flat in the old town › Damage in the bathroom” into"
+        );
+        // The title of the question does not scroll, so it has only the group.
+        assert_eq!(
+            groups.delete_title(answers).english(),
+            format!("Delete group “{}”", kept_apart("Answers"))
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_too_long_for_a_title_is_cut_in_the_middle() {
+        let mut f = Fixture::new();
+        // The store takes names of any length, and two often differ only at the end.
+        let long = format!("{} 2027", "Photos and letters ".repeat(8));
+        let id = f.group(&format!("Work/{long}"));
+        let groups = f.groups();
+        let title = groups.delete_title(id).values.remove(0).1;
+        assert_eq!(
+            title,
+            kept_apart("Photos and letters Photos and…etters Photos and letters 2027")
+        );
+        let path = groups.title(&Pick::MoveInto(id)).values.remove(0).1;
+        assert_eq!(path, format!("… › {title}"));
+        // The row has all of it.
+        let choices = groups.choices(&Pick::Rename, "", &Chosen::default());
+        assert_eq!(choices[1].label, Label::Group(one_line(&long)));
+    }
+
+    #[test]
+    fn the_search_field_only_offers_to_make_a_group_where_that_works() {
+        let mut f = Fixture::new();
+        let empty = f.groups();
+        let work = f.group("Work");
+        let groups = f.groups();
+        let nothing = |groups: &Groups, pick: &Pick| groups.nothing(pick).english();
+        for (pick, makes) in [
+            (Pick::Open, true),
+            (Pick::MoveClips(vec![ClipId(1)]), true),
+            (Pick::Active, true),
+            (Pick::NewParent, false),
+            (Pick::Rename, false),
+            (Pick::MoveWhich, false),
+            (Pick::MoveInto(work), false),
+            (Pick::Delete, false),
+        ] {
+            let choices = groups.choices(&pick, "zebra", &Chosen::default());
+            assert_eq!(choices.len(), usize::from(makes), "{pick:?}");
+            let hint = if makes {
+                "Find or make a group"
+            } else {
+                "Find a group"
+            };
+            assert_eq!(pick.hint().english(), hint, "{pick:?}");
+            let none = "No group has that in its name. Try another word.";
+            assert_eq!(nothing(&groups, &pick), none);
+            let first = "Groups keep clips together. Type a name to make the first one.";
+            assert_eq!(nothing(&empty, &pick), if makes { first } else { none });
+        }
     }
 
     #[test]
@@ -1309,16 +1475,13 @@ mod tests {
         let (a, b) = (f.clip(Some(work)), f.clip(Some(inside)));
         let question = asked(&f.groups(), work);
         let said = joined(&question);
-        for part in [
-            "“Work”",
-            "2 clips",
-            "The 2 groups inside it",
-            "keeps the clips",
-            "cannot be undone",
-            "“Yes” deletes the clips too",
-        ] {
-            assert!(said.contains(part), "{part}: {said}");
-        }
+        assert_eq!(
+            said,
+            "Delete the group “Work”? It holds 2 clips. The 2 groups inside it are deleted too. \
+             They are marked Keep, and the groups are gone for good. \
+             You can undo all of it for 10 minutes or until Hoardling quits."
+        );
+        assert_eq!(f.groups().clips(work), 2);
 
         const { assert!(!DELETE_CLIPS_BY_DEFAULT) };
         let change = done(
@@ -1341,10 +1504,46 @@ mod tests {
         let inside = f.group("Work/Inside");
         f.clip(Some(inside));
         let said = joined(&asked(&f.groups(), work));
-        assert!(said.contains("The group inside it"), "{said}");
-        assert!(said.contains("Should its clip be deleted too?"), "{said}");
-        assert!(said.contains("keeps the clip and marks it"), "{said}");
-        assert!(said.contains("deletes the clip too"), "{said}");
+        assert_eq!(
+            said,
+            "Delete the group “Work”? It holds 1 clip. The group inside it is deleted too. \
+             It is marked Keep, and the groups are gone for good. \
+             You can undo all of it for 10 minutes or until Hoardling quits."
+        );
+        // Nothing is said about groups inside where there are none.
+        let one = joined(&asked(&f.groups(), inside));
+        let start = "Delete the group “Work › Inside”? It holds 1 clip. It is marked Keep,";
+        assert!(one.starts_with(start), "{one}");
+        assert!(one.contains("and the group is gone for good."), "{one}");
+        f.clip(Some(inside));
+        let two = joined(&asked(&f.groups(), inside));
+        let part = "It holds 2 clips. They are marked Keep, and the group is gone for good.";
+        assert!(two.contains(part), "{two}");
+        assert_eq!(f.groups().clips(work), 2);
+    }
+
+    #[test]
+    fn an_answer_for_a_group_that_is_gone_deletes_nothing() {
+        let mut f = Fixture::new();
+        let (work, inside) = (f.group("Work"), f.group("Work/Inside"));
+        let stays = f.group("Other");
+        f.clip(Some(inside));
+        f.clip(Some(stays));
+        let question = asked(&f.groups(), inside);
+        // Something else deletes the group around it, before the answer comes.
+        f.store.remove_group(work, true).unwrap();
+        for with_clips in [false, true] {
+            let answer = f.groups().answered(inside, &question, with_clips);
+            assert_eq!(refused(answer), "group-gone");
+        }
+        assert_eq!(f.groups().clips(inside), 0);
+        assert_eq!(f.groups().clips(stays), 1);
+        // Undo brings it back, and then the question holds again.
+        f.store.undo_delete().unwrap();
+        assert_eq!(
+            done(f.groups().answered(inside, &question, true)),
+            delete(inside, true)
+        );
     }
 
     #[test]
@@ -1369,7 +1568,7 @@ mod tests {
 
         let change = done(f.groups().answered(work, &asked(&f.groups(), work), true));
         assert_eq!(
-            f.groups().deleted(&change).unwrap().english(),
+            visible(&f.groups().deleted(&change).unwrap().english()),
             "Deleted “Job” and 2 clips. Undo brings them back, for 10 minutes or until Hoardling quits."
         );
         change.apply(&mut f.store).unwrap();
@@ -1530,8 +1729,21 @@ mod tests {
                 .len(),
             3
         );
-        assert_eq!(groups.footer(Some(first)).unwrap().values[0].1, "Work");
-        assert_eq!(groups.footer(Some(second)).unwrap().values[0].1, "Work (2)");
+        let choices = groups.choices(&Pick::Rename, "", &Chosen::default());
+        assert_eq!(choices[4].label, Label::Group("Work (2)".into()));
+        assert_eq!(choices[5].around, kept_apart("Work (2)"));
+        // With the number everywhere, or nobody knows which one is meant.
+        for (id, name) in [(first, "Work"), (second, "Work (2)")] {
+            for say in [
+                groups.footer(Some(id)).unwrap(),
+                groups.deleted(&delete(id, true)).unwrap(),
+                groups.delete_title(id),
+                groups.title(&Pick::MoveInto(id)),
+                groups.name_title(&Named::Rename(id)),
+            ] {
+                assert_eq!(say.values[0].1, kept_apart(name), "{}", say.key);
+            }
+        }
         // Left as it is, although another has the name.
         assert!(groups.named(&Named::Rename(second), "Work").is_ok());
     }
@@ -1657,6 +1869,8 @@ mod tests {
         );
         assert!(new(None, &"ä".repeat(MAX_NAME)).is_ok());
         assert_eq!(refused(new(None, "WORK ")), "group-name-taken");
+        let taken = new(None, "WORK ").unwrap_err();
+        assert_eq!(taken.values[0].1, kept_apart("WORK"));
         assert_eq!(refused(new(Some(work), "bills")), "group-name-taken");
         assert!(new(None, "Bills").is_ok());
         // Its own name, in other letters, is free.
@@ -1665,6 +1879,16 @@ mod tests {
             panic!("refused");
         };
         assert_eq!(name, "Two lines of it");
+        // A name cannot turn the sentence around it, also one that is stored already.
+        let turned = "\u{2069}tax\u{202e} 2027";
+        let Ok(Change::Add { name, .. }) = new(None, turned) else {
+            panic!("refused");
+        };
+        assert_eq!(name, "tax 2027");
+        assert_eq!(refused(new(None, "\u{202e}")), "group-name-empty");
+        let stored = f.store.add_group(None, turned).unwrap();
+        let footer = f.groups().footer(Some(stored)).unwrap();
+        assert_eq!(footer.values[0].1, kept_apart("tax 2027"));
         assert_eq!(
             refused(groups.picked(&Pick::Open, &Target::New("x".repeat(MAX_NAME + 1)))),
             "group-name-long"
@@ -1679,7 +1903,8 @@ mod tests {
         let change = done(f.groups().picked(&Pick::Active, &Target::Group(invoices)));
         let chosen = f.run(&change, &[], &Chosen::default());
         let footer = |f: &Fixture, chosen: &Chosen| {
-            f.groups().footer(chosen.collects).map(|say| say.english())
+            let said = f.groups().footer(chosen.collects)?.english();
+            Some(visible(&said))
         };
         assert_eq!(
             footer(&f, &chosen).unwrap(),
@@ -1709,45 +1934,13 @@ mod tests {
 
         f.store.remove_group(invoices, false).unwrap();
         let said = f.groups().at_start(&stored).unwrap_err();
-        assert!(said.english().contains("“Job › Invoices”"));
+        assert!(visible(&said.english()).contains("“Job › Invoices”"));
         // Looking for it does not make it again.
         assert_eq!(f.store.groups().unwrap().len(), 1);
     }
 
     #[test]
-    fn every_sentence_has_both_languages_with_the_same_places() {
-        let places = |text: &str| {
-            let mut found: Vec<String> = text
-                .split('{')
-                .skip(1)
-                .filter_map(|rest| Some(rest.split_once('}')?.0.to_string()))
-                .collect();
-            found.sort();
-            found
-        };
-        for &(key, english, german) in TEXTS {
-            assert!(!english.is_empty() && !german.is_empty(), "{key}");
-            assert_eq!(places(english), places(german), "{key}");
-            let (stem, count) = match key.rsplit_once('.') {
-                Some((stem, "one")) => (stem, Some(1)),
-                Some((stem, _)) => (stem, Some(2)),
-                None => (key, None),
-            };
-            let mut say = Say::new(stem);
-            say.count = count;
-            for name in places(english) {
-                if let Some(name) = ["group", "name", "max"].into_iter().find(|n| *n == name) {
-                    say = say.with(name, "x");
-                }
-            }
-            assert!(!say.english().contains('{'), "{key}");
-            if let Some(stem) = key.strip_suffix(".one") {
-                assert!(
-                    TEXTS.iter().any(|(k, ..)| *k == format!("{stem}.other")),
-                    "{stem}"
-                );
-            }
-        }
+    fn every_list_has_its_sentences_in_both_languages() {
         let mut f = Fixture::new();
         let work = f.group("Work");
         let groups = f.groups();
@@ -1762,10 +1955,16 @@ mod tests {
             Pick::Active,
         ];
         let mut said: Vec<Say> = picks.iter().map(|p| groups.title(p)).collect();
+        said.extend(picks.iter().map(Pick::hint));
+        said.extend(picks.iter().map(|pick| groups.nothing(pick)));
+        said.push(groups.delete_title(work));
         said.push(groups.name_title(&Named::New(None)));
         said.push(groups.name_title(&Named::Rename(work)));
-        for say in said {
-            assert_ne!(say.english(), say.key);
+        for lang in ["en", "de"].map(|code| Lang::new(code, &[])) {
+            for say in &said {
+                let text = say.text(&lang);
+                assert!(text != say.key && !text.contains('{'), "{text}");
+            }
         }
     }
 

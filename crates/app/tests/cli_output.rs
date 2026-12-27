@@ -22,6 +22,7 @@ fn row(id: i64, kind: Kind, preview: &str, age_in_seconds: i64) -> Row {
         pin: None,
         title: None,
         hotkey: None,
+        template: false,
     }
 }
 
@@ -119,7 +120,7 @@ fn print_writes_an_image_to_a_pipe() {
 fn an_image_is_not_written_to_a_terminal() {
     let (code, out, err) = written(Ok(PNG.to_vec()), true);
     assert_eq!((code, out.len()), (1, 0));
-    assert!(err.contains("hoardling export --id"), "{err}");
+    assert!(err.contains("> picture.png"), "{err}");
 }
 
 #[test]
@@ -193,4 +194,31 @@ fn a_reader_that_stops_early_is_no_error() {
     let mut full = Failing(io::ErrorKind::StorageFull);
     assert_eq!(report(Ok("x".into()), false, &mut full, &mut err), 1);
     assert!(!err.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_start_is_heard_behind_a_client_that_does_not_read() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    let dir = tempfile::tempdir().unwrap();
+    let Claim::First(server) = claim(dir.path()).unwrap().0 else {
+        panic!("somebody was first")
+    };
+    let on = |command| {
+        // As long as the app waits for a busy history.
+        if matches!(command, Command::Search(_)) {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+        Ok(vec![b'x'; 10 << 20])
+    };
+    server.listen(|| true, on).unwrap();
+    let mut slow = UnixStream::connect(dir.path().join("run/socket")).unwrap();
+    slow.read_exact(&mut [0]).unwrap();
+    slow.write_all(&8u32.to_le_bytes()).unwrap();
+    slow.write_all(b"search\nx").unwrap();
+    let Claim::Running(second) = claim(dir.path()).unwrap().0 else {
+        panic!("nobody was first")
+    };
+    assert!(second.send(&Command::Show).is_ok());
 }

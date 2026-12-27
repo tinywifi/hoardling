@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use crate::Format;
+use crate::{Capture, Format, Incoming, Origin};
 
 const MAGIC: &[u8; 8] = b"HOARDLNG";
 const VERSION: u16 = 1;
@@ -17,7 +17,7 @@ const FLAGS_KNOWN: u8 = FLAG_KEEP | FLAG_SOURCE | FLAG_TITLE;
 const MAX_FORMAT_BYTES: u64 = 1 << 30;
 pub(crate) const MAX_FORMATS: usize = 256;
 pub(crate) const MAX_GROUP_LEVELS: usize = 64;
-const MAX_NAME_BYTES: u32 = 64 * 1024;
+pub(crate) const MAX_NAME_BYTES: u32 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -27,6 +27,23 @@ pub struct Entry {
     pub title: Option<String>,
     pub group: Vec<String>,
     pub keep: bool,
+}
+
+impl From<Entry> for Incoming {
+    fn from(e: Entry) -> Self {
+        Incoming {
+            capture: Capture {
+                formats: e.formats,
+                source_app: e.source_app,
+                at: e.used_at,
+                origin: Origin::default(),
+            },
+            group: e.group,
+            keep: e.keep,
+            title: e.title,
+            app_name: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -123,7 +140,7 @@ impl<W: Write> Writer<W> {
     }
 }
 
-fn check_entry(e: &Entry) -> io::Result<()> {
+pub(crate) fn check_entry(e: &Entry) -> io::Result<()> {
     let too_long = |s: &str| s.len() > MAX_NAME_BYTES as usize;
     let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_string());
     if e.formats.len() > MAX_FORMATS {

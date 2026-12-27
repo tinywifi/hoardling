@@ -1,7 +1,11 @@
 # Themes
 
 A theme is a small file of colours that you write yourself. It is TOML, plain
-text, and at most 16 KiB large. The setting "Colours from a file" names it.
+text, and at most 16 KiB large. The setting "Colours from a file" names it; give the
+whole path. A file on another computer is not opened.
+
+Hoardling looks at the file while the window is open, so a saved change shows within
+a second. The file replaces the colours of the look and the accent colour.
 
 ## An example
 
@@ -64,5 +68,7 @@ A half-transparent colour is judged as it looks on what lies under it.
 A file with a name that is not listed here, a colour that cannot be read, too
 little contrast or a later version is not used at all. Hoardling says what is
 wrong and on which line or for which two colours.
+
+While it is refused, the window has the colours of the look.
 
 In a high contrast mode of the system, the theme file is not used.

@@ -6,21 +6,25 @@ mod clip_screens;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use clip_screens::*;
-use hoardling::edit_view::qr_picture;
+use hoardling::edit_view::{Picture, qr_picture};
+use hoardling::help::entry;
 use hoardling::lang::Lang;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::MinimalSoftwareWindow;
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Help } from "../ui/describe.slint";
-    import { Keys } from "../ui/parts.slint";
-    import { Qr, QrScreen } from "../ui/qr.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Help } from "../../ui/ui/describe.slint";
+    import { Keys } from "../../ui/ui/parts.slint";
+    import { Qr, QrScreen } from "../../ui/ui/qr.slint";
     import { Around, FooterKey, Frame } from "clip_screens/frame.slint";
 
     export { Around, Describe, FooterKey, Help, Keys, Qr, Theme }
@@ -38,6 +42,10 @@ impl Used for Stage {
     }
 }
 
+type QrWindow = Stage;
+
+include!("../src/screens/qr_desk.rs");
+
 const WIFI: &str = "WIFI:T:WPA;S:Reading room;P:lamp-orchid-42;;";
 const TOO_SMALL: &str = "There is no room for the code here. Make the window larger.";
 
@@ -47,36 +55,8 @@ struct Fixture {
 }
 
 fn open(text: &str, lang: &str) -> Fixture {
-    let lang = Lang::new(lang, &[]);
     let stage = Stage::new().unwrap();
-    let screen = stage.global::<Qr>();
-    let [_, description, cost] = feature(&lang, "qr-code");
-    screen.set_help(Help {
-        label: lang.say("qr.code", &[]).into(),
-        description,
-        cost,
-    });
-    screen.set_hint(lang.say("qr.hint", &[]).into());
-    screen.set_too_small(lang.say("qr.too-small", &[]).into());
-    screen.set_text(text.into());
-    let (weak, text) = (stage.as_weak(), text.to_string());
-    let show = move |room: i32| {
-        let stage = weak.unwrap();
-        let screen = stage.global::<Qr>();
-        match qr_picture(&text, room.max(0) as u32, &lang) {
-            Ok(picture) => {
-                let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                    &picture.pixels,
-                    picture.side,
-                    picture.side,
-                );
-                screen.set_code(Image::from_rgba8(pixels));
-                screen.set_sentence("".into());
-            }
-            Err(sentence) => screen.set_sentence(sentence.into()),
-        }
-    };
-    screen.on_resized(show);
+    connect(&stage, text.into(), Arc::new(Lang::new(lang, &[])));
     let calls = Rc::new(RefCell::new(Vec::new()));
     let log = calls.clone();
     let around = stage.global::<Around>();
@@ -114,11 +94,10 @@ fn a_camera_can_read_it_at_every_size_and_in_both_themes() {
                     wait(1);
                     draw(&screen);
                     let read = scan(&screen);
-                    // One pixel for a square is too little for this reader.
-                    if text == long && (width, scale) == (480, 1.0) {
-                        continue;
-                    }
-                    assert_eq!(read.as_deref(), Some(text), "{width} at {scale}");
+                    // Only one pixel for a square would fit, so there is a sentence instead.
+                    let fits = text != long || (width, scale) != (480, 1.0);
+                    assert_eq!(read.as_deref(), fits.then_some(text), "{width} at {scale}");
+                    assert_eq!(fixture.stage.says(TOO_SMALL), !fits, "{width} at {scale}");
                 }
             }
         }
@@ -201,14 +180,13 @@ fn a_window_without_the_room_says_so() {
     i_slint_backend_testing::init_no_event_loop();
     let fixture = open(&"a".repeat(2_900), "en");
     let stage = &fixture.stage;
-    assert!(!stage.says(TOO_SMALL));
-    stage.resize(480.0, 260.0);
-    wait(1);
-    assert!(stage.says(TOO_SMALL), "{:?}", stage.sentences());
-    assert!(stage.all(AccessibleRole::Image).is_empty());
-    stage.resize(720.0, 440.0);
-    wait(1);
-    assert!(!stage.says(TOO_SMALL));
+    // Its 185 squares need two pixels each.
+    for (height, fits) in [(700.0, true), (440.0, false), (468.0, true)] {
+        stage.resize(900.0, height);
+        wait(1);
+        assert_eq!(stage.says(TOO_SMALL), !fits, "{:?}", stage.sentences());
+        assert_eq!(stage.all(AccessibleRole::Image).is_empty(), !fits);
+    }
 }
 
 #[test]

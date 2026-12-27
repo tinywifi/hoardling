@@ -13,6 +13,7 @@ $work = "$PWD\target\packaging\test"
 $app = "$env:LOCALAPPDATA\Programs\Hoardling"
 $exe = "$app\hoardling.exe"
 $data = "$env:APPDATA\Hoardling"
+$editing = "$env:USERPROFILE\.hoardling"
 $menu = "$([Environment]::GetFolderPath('Programs'))\Hoardling.lnk"
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
@@ -21,7 +22,7 @@ $entries = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 foreach ($key in $run, $approved) {
     if (-not (Test-Path $key)) { $null = New-Item -Force $key }
 }
-if ((Test-Path $app) -or (Test-Path $data) -or $env:HOARDLING_DATA -or (Get-ItemProperty $run).Hoardling) {
+if ((Test-Path $app) -or (Test-Path $data) -or (Test-Path $editing) -or $env:HOARDLING_DATA -or (Get-ItemProperty $run).Hoardling) {
     throw 'Hoardling is installed here, and this test would delete its clips.'
 }
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
@@ -78,7 +79,7 @@ static class StandIn {
     static int Main(string[] args) {
         File.AppendAllText(Environment.GetEnvironmentVariable("STAND_IN_LOG"), args[0] + "\n");
         var quit = new EventWaitHandle(false, EventResetMode.ManualReset, "HoardlingStandIn");
-        if (args[0] == "quit") quit.Set();
+        if (args[0] == "quit-for-update") quit.Set();
         else if (args[0] == "stubborn") Thread.Sleep(300000);
         else if (args[0] == "patient") quit.WaitOne(300000);
         else return 2;
@@ -238,7 +239,7 @@ Set-ItemProperty $approved Hoardling ([byte[]](3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 $process = StartStandIn
 Check 'the uninstaller succeeds' ((Uninstall) -eq 0)
 Check 'the running copy quit' $process.HasExited
-Check 'it was asked to give Win+V back after it quit' (((Get-Content $asked | Select-Object -Last 2) -join ' ') -eq 'quit give-back-win-v')
+Check 'it was asked to give Win+V back after it quit' (((Get-Content $asked | Select-Object -Last 2) -join ' ') -eq 'quit-for-update give-back-win-v')
 CheckRemoved
 Check 'the login entry is gone' (-not (LoginEntry) -and -not (Get-ItemProperty $approved).Hoardling)
 Check 'the clips were kept' ((Hashes) -eq $before)
@@ -246,10 +247,13 @@ Check 'the clips were kept' ((Hashes) -eq $before)
 '== uninstalling by hand, box left empty'
 $null = Install
 Set-ItemProperty $run Hoardling '"D:\Portable\hoardling.exe" --hidden'
+$null = New-Item -ItemType Directory "$editing\editing\one"
+Set-Content "$editing\editing\one\clip.txt" 'changed in another program'
 UninstallByHand $false
 LastWindow
 CheckRemoved
 Check 'the clips were kept' ((Hashes) -eq $before)
+Check 'a clip changed in another program was kept' (Test-Path "$editing\editing\one\clip.txt")
 Check "a portable copy's login entry was kept" ([bool](LoginEntry))
 Remove-ItemProperty $run Hoardling
 
@@ -263,6 +267,7 @@ Check 'it says that clips are left' $true
 LastWindow
 CheckRemoved
 Check 'the file in use is still there' (Test-Path "$data\hoardling.db")
+Check 'a clip changed in another program is gone' (-not (Test-Path $editing))
 $inUse.Close()
 
 '== uninstalling by hand, box ticked'
@@ -339,5 +344,16 @@ $files = (Get-ChildItem -Recurse -File "$work\bärbar\Hoardling").Name | Sort-Ob
 Check 'it has the program, both licence files and the marker' (($files -join ' ') -eq 'hoardling.exe LICENSE.txt portable THIRD-PARTY-NOTICES.txt')
 Check "its program is the $Arch one" ((BuiltFor "$work\bärbar\Hoardling\hoardling.exe") -eq $Arch)
 Check 'its program says its version' ((VersionOf "$work\bärbar\Hoardling\hoardling.exe") -eq "hoardling $Version")
+
+'== the program itself, which had a stand-in above'
+$exe = "$work\bärbar\Hoardling\hoardling.exe"
+$process = Start-Process $exe '--hidden' -PassThru
+$null = $process.Handle
+Start-Sleep 10
+Check 'it starts and stays' (-not $process.HasExited)
+Check 'the portable copy keeps its clips beside itself' (Test-Path "$work\bärbar\Hoardling\data\hoardling.db")
+Check 'it takes the command to quit' ((Run $exe 'quit') -eq 0)
+Check 'it has quit' ($process.WaitForExit(10000))
+if (-not $process.HasExited) { $process.Kill() }
 
 if ($failed) { throw "$failed checks failed" }

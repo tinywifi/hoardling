@@ -4,7 +4,7 @@ use crate::lang::Lang;
 use crate::settings::Settings;
 use crate::settings_view;
 use hoardling_core::ClipId;
-use hoardling_sys::{Error, HotkeyProblem};
+use hoardling_sys::{Error, HotkeyProblem, keyboard};
 
 /// What a hotkey does. Copy buffers are commands, as in `buffer-copy:2`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,17 +19,6 @@ pub enum Target {
 pub trait System {
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;
     fn clear_hotkey(&self, id: u32) -> Result<(), Error>;
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-impl System for hoardling_sys::shell::Shell {
-    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
-        self.set_hotkey(id, keys)
-    }
-
-    fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
-        self.clear_hotkey(id)
-    }
 }
 
 /// A row that can have a key.
@@ -55,6 +44,10 @@ pub enum Refusal {
     NumberPadEnter,
     Unsupported,
     Typing {
+        keys: String,
+    },
+    /// A key that moves or removes in a text field.
+    Editing {
         keys: String,
     },
     EnterOnly {
@@ -119,6 +112,7 @@ impl Refusal {
             Refusal::NumberPadEnter => lang.say("keys.refused.number-pad-enter", &[]),
             Refusal::Unsupported => lang.say("keys.refused.unsupported", &[]),
             Refusal::Typing { keys } => say("keys.refused.typing", keys),
+            Refusal::Editing { keys } => say("keys.refused.editing", keys),
             Refusal::EnterOnly { keys } => say("keys.refused.enter", keys),
             Refusal::Used { keys, holder: has } => lang.say(
                 "keys.refused.used",
@@ -325,6 +319,7 @@ impl Hotkeys {
                     keymap::normalize(text).ok_or_else(|| Refusal::NotAKey { keys: keys() })?;
                 match keymap::bar(id, &chord) {
                     Some(Bar::Typing) => return Err(Refusal::Typing { keys: keys() }),
+                    Some(Bar::Editing) => return Err(Refusal::Editing { keys: keys() }),
                     Some(Bar::Enter) => return Err(Refusal::EnterOnly { keys: keys() }),
                     Some(Bar::Reserved) => return Err(Refusal::Reserved { keys: keys() }),
                     None => chord,
@@ -360,10 +355,12 @@ impl Hotkeys {
         if let Some(holder) = holder
             && !replace
         {
-            return Err(Refusal::Used {
-                keys: self.names.of(&chord),
-                holder,
-            });
+            let keys = match slot {
+                // They go by the sign and not by the place there.
+                Slot::Window(_) if cfg!(target_os = "macos") => name(&chord, |_| None),
+                _ => self.names.of(&chord),
+            };
+            return Err(Refusal::Used { keys, holder });
         }
         lost.extend(window.into_iter().map(Slot::Window));
 
@@ -607,7 +604,7 @@ fn refused_by_system(keys: String, error: &Error) -> Refusal {
         Error::Hotkey(_, HotkeyProblem::Taken) => Refusal::OtherProgram { keys },
         Error::Hotkey(_, HotkeyProblem::Reserved) => Refusal::Reserved { keys },
         Error::Hotkey(_, HotkeyProblem::NotAKey) => Refusal::NotAKey { keys },
-        Error::Busy | Error::Keys(_) | Error::Os(_) => Refusal::System { keys },
+        Error::Busy | Error::Keys(_) | Error::Blocked(_) | Error::Os(_) => Refusal::System { keys },
     }
 }
 
@@ -640,13 +637,9 @@ pub fn wanted(
     // Empty means that the window has no hotkey.
     let window = (!settings.hotkey.is_empty()).then(|| (Target::Window, settings.hotkey.clone()));
     let commands = settings.command_hotkeys.iter();
+    let commands = commands.filter(|h| !help::is_later(&h.command));
     let commands = commands.map(|h| (Target::Command(h.command.clone()), h.keys.clone()));
     window.into_iter().chain(commands).chain(stored).collect()
-}
-
-/// Whether the app in front has to be watched at all.
-pub fn watches(settings: &Settings) -> bool {
-    !settings.hotkeys_off_in.is_empty()
 }
 
 /// A key press in the recorder.
@@ -700,6 +693,7 @@ pub fn record_window(id: &str, press: Press) -> Option<Result<Recorded, Refusal>
         let name = name_of(&chord, press.typed);
         match keymap::bar(id, &chord) {
             Some(Bar::Typing) => Err(Refusal::Typing { keys: name }),
+            Some(Bar::Editing) => Err(Refusal::Editing { keys: name }),
             Some(Bar::Enter) => Err(Refusal::EnterOnly { keys: name }),
             Some(Bar::Reserved) => Err(Refusal::Reserved { keys: name }),
             None => Ok(Recorded {
@@ -716,8 +710,28 @@ fn window_chord_of(mut press: Press) -> Result<String, Refusal> {
     if press.code == "NumpadEnter" {
         press.code = "Enter";
     }
-    let chord = chord_of(press)?;
+    let chord = match printed_on(press) {
+        Some(sign) => with_held(press, &sign.to_string()),
+        None => chord_of(press)?,
+    };
     keymap::normalize(&chord).ok_or(Refusal::Unsupported)
+}
+
+/// What stands on a letter or punctuation key, where the system does not name the key by it. The place
+/// counts for a sign of another alphabet, since no command has one. Digits need Shift on some keyboards
+/// and go by their place too.
+fn printed_on(press: Press) -> Option<char> {
+    let writes =
+        press.code.starts_with("Key") || PUNCTUATION.iter().any(|(code, ..)| *code == press.code);
+    let sign = single(press.typed)?;
+    let is_latin = !sign.is_whitespace() && !sign.is_control() && sign < '\u{250}';
+    let names_it = writes && is_latin && !sign.is_ascii_digit() && press.virtual_key.is_none();
+    names_it.then_some(sign)
+}
+
+fn single(typed: &str) -> Option<char> {
+    let mut signs = typed.chars();
+    signs.next().filter(|_| signs.next().is_none())
 }
 
 /// The chord of a press, as a [`Keymap`] holds it. The window has to find its commands with this,
@@ -773,12 +787,7 @@ fn is_modifier(code: &str) -> bool {
 }
 
 fn name_of(chord: &str, typed: &str) -> String {
-    let mut typed = typed.chars();
-    let typed = match (typed.next(), typed.next()) {
-        (Some(c), None) => Some(c),
-        _ => None,
-    };
-    name(chord, |_| typed)
+    name(chord, |_| single(typed))
 }
 
 fn chord_of(press: Press) -> Result<String, Refusal> {
@@ -790,6 +799,10 @@ fn chord_of(press: Press) -> Result<String, Refusal> {
         return Err(Refusal::NumberPadEnter);
     }
     let key = key_name(press.code, press.virtual_key).ok_or(Refusal::Unsupported)?;
+    Ok(with_held(press, &key))
+}
+
+fn with_held(press: Press, key: &str) -> String {
     let held = [
         (press.ctrl, "Ctrl+"),
         (press.alt, "Alt+"),
@@ -797,12 +810,12 @@ fn chord_of(press: Press) -> Result<String, Refusal> {
         (press.meta, "Cmd+"),
     ];
     let mut chord: String = held.iter().filter(|(on, _)| *on).map(|(_, m)| *m).collect();
-    chord.push_str(&key);
-    Ok(chord)
+    chord.push_str(key);
+    chord
 }
 
 // The punctuation keys: W3C name, the name in the settings and the Windows virtual key.
-const PUNCTUATION: [(&str, &str, u16); 11] = [
+pub(crate) const PUNCTUATION: [(&str, &str, u16); 11] = [
     ("Semicolon", ";", 0xba),
     ("Equal", "=", 0xbb),
     ("Comma", ",", 0xbc),
@@ -896,6 +909,25 @@ pub fn name(chord: &str, printed: impl Fn(&str) -> Option<char>) -> String {
         name.push(shown);
     }
     name
+}
+
+/// The sign on the key of a hotkey, for [`name`]. Only on the thread of the window.
+pub fn printed(key: &str) -> Option<char> {
+    let sign = key.chars().next()?;
+    let mut punctuation = PUNCTUATION.iter();
+    let code = punctuation.find(|(_, name, _)| *name == key);
+    // The code of a letter is the letter.
+    let code = code.map_or(sign as u16, |(.., code)| *code);
+    keyboard::printed(sign.to_ascii_lowercase(), code)
+}
+
+/// The same for a key of the window, which has its sign as its name on macOS.
+pub fn printed_in_window(key: &str) -> Option<char> {
+    if cfg!(target_os = "macos") {
+        None
+    } else {
+        printed(key)
+    }
 }
 
 #[cfg(test)]
@@ -1193,6 +1225,30 @@ mod tests {
     }
 
     #[test]
+    fn in_the_window_a_key_goes_by_what_is_printed_on_it() {
+        let on = |code, typed| {
+            let press = Press {
+                typed,
+                ..press(code)
+            };
+            let recorded = record_window("copy-only", press).unwrap().unwrap();
+            assert_eq!(window_chord(press).as_ref(), Some(&recorded.chord));
+            recorded.chord
+        };
+        // German, French, Dvorak.
+        assert_eq!(on("KeyZ", "y"), "Ctrl+Y");
+        assert_eq!(on("Semicolon", "m"), "Ctrl+M");
+        assert_eq!(on("Comma", "w"), "Ctrl+W");
+        assert_eq!(on("Slash", "-"), "Ctrl+-");
+        assert_eq!(on("BracketRight", "+"), "Ctrl++");
+        // A French digit, the number pad, a Russian letter, and nothing known.
+        assert_eq!(on("Digit1", "&"), "Ctrl+1");
+        assert_eq!(on("Numpad5", "5"), "Ctrl+Num5");
+        assert_eq!(on("KeyB", "и"), "Ctrl+B");
+        assert_eq!(on("KeyB", ""), "Ctrl+B");
+    }
+
+    #[test]
     fn keys_have_german_names_in_german() {
         let german = Lang::new("de", &[]);
         for (name_of, said) in [
@@ -1204,7 +1260,12 @@ mod tests {
             assert_eq!(localized(name_of, &german), said);
             assert_eq!(localized(name_of, &Lang::new("en", &[])), name_of);
         }
-        assert_eq!(name("Ctrl+Numlock", |_| None), "Ctrl+Num Lock");
+        let ctrl = if cfg!(target_os = "macos") {
+            "Control"
+        } else {
+            "Ctrl"
+        };
+        assert_eq!(name("Ctrl+Numlock", |_| None), format!("{ctrl}+Num Lock"));
     }
 
     fn list(items: &[(Target, &str)]) -> Vec<(Target, String)> {
@@ -1215,10 +1276,17 @@ mod tests {
     #[test]
     fn the_table_is_filled_from_the_settings_and_what_is_stored() {
         let settings = Settings {
-            command_hotkeys: vec![CommandHotkey {
-                command: "buffer-copy:2".into(),
-                keys: "Ctrl+2".into(),
-            }],
+            command_hotkeys: vec![
+                CommandHotkey {
+                    command: "pause".into(),
+                    keys: "Ctrl+2".into(),
+                },
+                // Nothing of this version, so the key stays with the other apps.
+                CommandHotkey {
+                    command: "buffer-copy:2".into(),
+                    keys: "Ctrl+3".into(),
+                },
+            ],
             ..Settings::default()
         };
         let stored = list(&[
@@ -1514,11 +1582,6 @@ mod tests {
 
     #[test]
     fn hotkeys_stop_and_return_with_the_app_in_front() {
-        let mut settings = Settings::default();
-        assert!(!watches(&settings));
-        settings.hotkeys_off_in = vec!["mstsc.exe".into()];
-        assert!(watches(&settings));
-
         let (system, mut table) = (Fake::default(), Hotkeys::default());
         let all = list(&[(Target::Window, "Ctrl+F1"), (command("pause"), "Ctrl+F2")]);
         table.fill(&system, &all);
@@ -1714,6 +1777,7 @@ mod tests {
                 old: keys(),
             },
             Refusal::NotReleased { keys: keys() },
+            Refusal::Editing { keys: keys() },
         ];
         // A new reason does not compile here until it is in the list above.
         for why in &all {
@@ -1732,7 +1796,8 @@ mod tests {
                 | Refusal::System { .. }
                 | Refusal::StillHeld { .. }
                 | Refusal::Lost { .. }
-                | Refusal::NotReleased { .. } => {}
+                | Refusal::NotReleased { .. }
+                | Refusal::Editing { .. } => {}
             }
         }
         let german = Lang::new("de", &[]);

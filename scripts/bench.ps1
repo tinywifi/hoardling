@@ -1,45 +1,103 @@
-# Measures one clipboard history manager on Windows. The method is in docs/performance.md.
+# Measures the speed and the memory of Hoardling, Ditto and SparkClip on one Windows PC. The method
+# and results are in docs/performance.md. Works with the PowerShell that comes with Windows:
 #
-# It overwrites the clipboard, and after each run it deletes the program's data folder.
-# It refuses to start if that folder already exists or the program is already running,
-# so use it on a throwaway machine or account.
+#   powershell -ExecutionPolicy Bypass -File scripts\bench.ps1 -Hoardling C:\x\hoardling.exe -Out C:\x\bench
 #
-# Example:
-#   ./scripts/bench.ps1 -Program C:\x\tool\tool.exe `
-#       -Database '%APPDATA%\tool\history.db' -Table clips
+# It takes over the keyboard and the clipboard, and what is on the clipboard is lost. Close Hoardling,
+# Ditto and SparkClip first, and leave the PC alone until it is done: about 20 minutes with 2 rounds.
+#
+# It is safe on a PC in use. It measures copies of the programs in its own folder, with a user profile
+# of their own there. It installs nothing, changes no setting of Windows, needs no administrator, and
+# ends only what it has started. A program that would use the data of its owner is left out.
 param(
-    # The program, alone in its own folder. Each run starts a fresh copy of that folder.
-    [string]$Program,
-    # Defaults to the program's file name, as does -Label.
-    [string]$ProcessName,
-    # Where its history can be: SQLite files, %VARS% expanded, {app} is the program's folder.
-    [string[]]$Database,
-    # The table that gets one row per copy. The first name that exists is used.
-    [string[]]$Table,
-    [string]$Label,
-    [string[]]$Arguments = @(),
-    # The virtual key codes of the hotkey that shows the window. Without it, no window time.
-    [int[]]$Hotkey = @(),
-    # Called again with the same folder and label, it adds its runs to the earlier ones, so that
-    # several programs can take turns.
+    # A release build of hoardling.exe. Without it only the other two are measured.
+    [string]$Hoardling,
+    # Gets bench.json, the programs and, while it runs, their data.
     [string]$Out = 'bench-out',
-    [int]$Runs = 3,
-    [int]$Texts = 64,
-    [int]$Images = 16,
-    [int]$Seed = 20261225,
-    [int]$SettleSeconds = 5,
-    [int]$IdleSeconds = 60,
-    # How often the window is opened.
-    [int]$Openings = 6,
-    # Pause after each recorded copy.
-    [int]$GapMilliseconds = 1000,
-    # Sleep between two looks for a new row. The same for every program.
-    [int]$PollMilliseconds = 5,
+    # How often each program is measured. They take turns. With 0 it only looks whether each one keeps
+    # to its own folder.
+    [int]$Rounds = 2,
+    # Which ones, separated by commas.
+    [string]$Programs = 'Hoardling,Ditto,SparkClip',
+    # Goes on although Windows keeps a clipboard history, which then fills with the copies of this test.
+    [switch]$WithWindowsHistory,
+    # Saves a picture of each program's window.
+    [switch]$Pictures,
     [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version 3
+
+$settleSeconds = 5
+$idleSeconds = 20
+# Longer than a program may wait before it gives back what its window used.
+$restSeconds = 65
+$openings = 6
+# After each copy. Ditto leaves out copies that come much closer together.
+$gap = 700
+$textWays = 'net', 'plain', 'ole', 'promise', 'html-now', 'html-later', 'late'
+$pictureWays = 'net-picture', 'plain-picture'
+$twoSteps = 'html-now', 'html-later'
+$laterBy = 1, 2, 5, 10, 20
+$sizes = @(@(320, 200), @(640, 400), @(800, 450), @(1280, 720), @(1920, 1080))
+
+$wayNames = [ordered]@{
+    'net' = 'Text from a .NET program'
+    'plain' = 'Plain text'
+    'ole' = 'Text through OLE'
+    'promise' = 'Text through OLE that is only promised'
+    'html-now' = 'Text, then HTML at once'
+    'html-later' = 'Text, then HTML 1 to 20 ms later'
+    'late' = 'Text that comes 200 ms after it is asked for'
+    'net-picture' = 'Picture from a .NET program'
+    'plain-picture' = 'Plain picture'
+}
+$figures = [ordered]@{
+    privateStartMB = 'Private working set, idle after start (MB)'
+    commitStartMB = 'Commit, idle after start (MB)'
+    privateAfterMB = 'Private working set, idle after 80 copies (MB)'
+    commitAfterMB = 'Commit, idle after 80 copies (MB)'
+    privateOpenMB = 'Private working set, window open (MB)'
+    privateClosedMB = "Private working set, $settleSeconds s after closing the window (MB)"
+    privateRestedMB = "Private working set, $restSeconds s after closing the window (MB)"
+    commitRestedMB = "Commit, $restSeconds s after closing the window (MB)"
+    peakWorkingSetMB = 'Peak working set, start to last copy, shared pages included (MB)'
+    peakCommitMB = 'Peak commit, start to last copy (MB)'
+    windowFirstMs = 'Hotkey to window shown, first time (ms)'
+    windowLaterMs = "Hotkey to window shown, median of $($openings - 1) more times (ms)"
+    windowRestedMs = "Hotkey to window shown, $restSeconds s after closing it (ms)"
+    startMs = 'Restart with 80 clips until it takes copies (ms)'
+    idleCpuMs = "CPU time in $idleSeconds s idle (ms)"
+    textCpuMs = 'CPU time per text copy (ms)'
+    pictureCpuMs = 'CPU time per picture copy (ms)'
+    threads = 'Threads'
+    handles = 'Handles'
+    historyMB = 'History on disk after 80 copies (MB)'
+}
+
+# The others come from their release pages, pinned by version and hash.
+# Db: the file of its history. Rows: the tables that get a row with every clip. Alone: it keeps its data apart by itself, whatever
+# folders Windows names. Real: where the installed program keeps the data of its owner.
+$all = @(
+    @{
+        Label = 'Hoardling'; Exe = 'hoardling.exe'; Arguments = '--hidden'; Hotkey = 0x12, 0x10, 0x56 # Alt+Shift+V
+        Db = 'hoardling.db'; Rows = 'clips', 'formats'; Alone = $true
+    }
+    @{
+        Label = 'Ditto'; Exe = 'Ditto/Ditto.exe'; Arguments = ''; Hotkey = 0x11, 0xC0 # Ctrl+`
+        Db = 'Ditto.db'; Rows = 'Main', 'Data'; Alone = $true
+        Url = 'https://github.com/sabrogden/Ditto/releases/download/3.25.113.0/DittoPortable_3_25_113_0.zip'
+        Sha256 = 'c21dc05f27f744813e0f19d2d20842546baea160ab366382548aa283e2636216'
+    }
+    @{
+        Label = 'SparkClip'; Exe = 'sparkclip.exe'; Arguments = '--minimized'; Hotkey = 0x5B, 0x56 # Win+V
+        Db = 'history.db'; Rows = @('clips'); Alone = $false
+        Url = 'https://github.com/rostikowb/sparkclip/releases/download/v0.2.0/sparkclip.exe'
+        Sha256 = '99aefea82c021733942adcaa465f96ad42767007e003b06c4c50c997f3834e4c'
+    }
+)
 
 function Get-Spread([double[]]$Values) {
     $s = @($Values | Sort-Object)
@@ -48,316 +106,246 @@ function Get-Spread([double[]]$Values) {
     [ordered]@{ median = $median; min = $s[0]; max = $s[-1] }
 }
 
-# The same bytes for every program: only the seed decides them.
-function New-ClipSet([int]$Seed, [int]$Texts, [int]$Images) {
-    $random = [System.Random]::new($Seed)
+# Every clip has a mark that no other has, in its text and, unlike that one, in its HTML. The capital
+# letter keeps a copy of the text in small letters, made for a search, from counting as the text.
+function Get-Mark([string]$Kind, $Number) { "$Kind $Number " }
+
+# The same copies for every program and on every machine: only the seed decides them.
+function New-ClipSet([int]$Seed) {
+    $random = New-Object System.Random $Seed
     $words = 'the', 'build', 'river', 'note', 'table', 'green', 'copy', 'paste', 'window', 'value',
         'return', 'letter', 'monday', 'invoice', 'server', 'garden', 'quick', 'result', 'page', 'line'
-    $clips = [System.Collections.Generic.List[object]]::new()
-    for ($i = 0; $i -lt $Texts; $i++) {
-        # Mostly short, some a page long, a few large.
-        $length = if ($i % 40 -eq 39) { 100000 } elseif ($i % 10 -eq 9) { 4000 } else { $random.Next(20, 300) }
-        $text = [System.Text.StringBuilder]::new("clip $i ")
-        while ($text.Length -lt $length) { [void]$text.Append($words[$random.Next($words.Count)]).Append(' ') }
-        $clips.Add([pscustomobject]@{ Kind = 'text'; Data = [System.Text.Encoding]::Unicode.GetBytes($text.ToString() + "`0") })
-    }
-    $sizes = @(@(320, 200), @(640, 400), @(800, 450), @(1280, 720), @(1920, 1080))
-    for ($i = 0; $i -lt $Images; $i++) {
-        $width, $height = $sizes[$i % $sizes.Count]
-        $clips.Add([pscustomobject]@{ Kind = 'image'; Data = New-Dib $random $width $height })
-    }
-    , $clips
-}
-
-# A CF_DIB that looks roughly like a screenshot: flat blocks and a band of noise.
-function New-Dib([System.Random]$Random, [int]$Width, [int]$Height) {
-    $stride = [int]([math]::Floor(($Width * 3 + 3) / 4) * 4)
-    $dib = [byte[]]::new(40 + $stride * $Height)
-    $header = 40, $Width, $Height
-    for ($i = 0; $i -lt 3; $i++) { [BitConverter]::GetBytes([int]$header[$i]).CopyTo($dib, $i * 4) }
-    $dib[12] = 1
-    $dib[14] = 24
-    $row = [byte[]]::new($stride)
-    for ($top = 0; $top -lt $Height; $top += 20) {
-        for ($left = 0; $left -lt $Width; ) {
-            $run = $Random.Next(8, 200)
-            $b, $g, $r = $Random.Next(256), $Random.Next(256), $Random.Next(256)
-            for ($x = $left; $x -lt [math]::Min($left + $run, $Width); $x++) {
-                $row[$x * 3] = $b; $row[$x * 3 + 1] = $g; $row[$x * 3 + 2] = $r
+    $number = 0
+    # Each way gets eight short texts, a page and a long one, and each size of picture once.
+    for ($i = 0; $i -lt 10; $i++) {
+        foreach ($way in $textWays) {
+            $length = if ($i -eq 9) { 100000 } elseif ($i -eq 4) { 4000 } else { $random.Next(20, 300) }
+            $text = New-Object System.Text.StringBuilder
+            while ($text.Length -lt $length) { [void]$text.Append($words[$random.Next($words.Count)]).Append(' ') }
+            $number++
+            [pscustomobject]@{
+                Number = $number; Way = $way; Dib = $null
+                Text = (Get-Mark 'Clip' $number) + $text
+                Html = if ($twoSteps -contains $way) { (Get-Mark 'Html' $number) + $text } else { '' }
+                Gap = if ($way -eq 'html-later') { $laterBy[$i % $laterBy.Count] } else { 0 }
             }
-            $left += $run
         }
-        for ($y = $top; $y -lt [math]::Min($top + 20, $Height); $y++) { [Array]::Copy($row, 0, $dib, 40 + $y * $stride, $stride) }
     }
-    $noise = [byte[]]::new($stride * [int]($Height / 10))
-    $Random.NextBytes($noise)
-    [Array]::Copy($noise, 0, $dib, 40, $noise.Length)
-    , $dib
+    foreach ($size in $sizes) {
+        foreach ($way in $pictureWays) {
+            $number++
+            [pscustomobject]@{ Number = $number; Way = $way; Dib = [Bench]::Dib($random, $size[0], $size[1]); Text = ''; Html = ''; Gap = 0 }
+        }
+    }
 }
 
 function Get-SetHash($Clips) {
-    $hash = [System.Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
-    foreach ($clip in $Clips) { $hash.AppendData($clip.Data) }
-    [Convert]::ToHexString($hash.GetHashAndReset()).ToLower()
+    $hash = [System.Security.Cryptography.SHA256]::Create()
+    foreach ($clip in $Clips) {
+        $bytes = if ($clip.Dib) { $clip.Dib } else { [System.Text.Encoding]::UTF8.GetBytes($clip.Text + $clip.Html) }
+        [void]$hash.TransformBlock($bytes, 0, $bytes.Length, $null, 0)
+    }
+    [void]$hash.TransformFinalBlock((New-Object byte[] 0), 0, 0)
+    [BitConverter]::ToString($hash.Hash).Replace('-', '').ToLower()
 }
 
+# The cell of one way of copying for one program: a program that keeps less than the copy held shows
+# that in the place of a time.
+function Get-Cell($Way) {
+    $lost = @()
+    if ($Way.failed) { $lost += "$($Way.failed) of $($Way.copies) not copied" }
+    if ($Way.missed) { $lost += "$($Way.missed) of $($Way.copies) not recorded" }
+    if ($Way.withoutHtml) { $lost += "$($Way.withoutHtml) of $($Way.copies) without the HTML" }
+    $time = if ($null -ne $Way.median) { '{0:0.0} (slowest {1:0})' -f $Way.median, $Way.slowest }
+    (@($time) + $lost | Where-Object { $_ }) -join '; '
+}
+
+# All rounds of one way together. A time counts only if the history got all of the copy.
+function Get-Way($Runs, [string]$Way) {
+    $mine = @($Runs | ForEach-Object { $_.copies } | Where-Object { $_.way -eq $Way })
+    $whole = @($mine | Where-Object { $null -ne $_.ms } | ForEach-Object { $_.ms })
+    $medians = @($Runs | ForEach-Object {
+        $times = @($_.copies | Where-Object { $_.way -eq $Way -and $null -ne $_.ms } | ForEach-Object { $_.ms })
+        if ($times.Count) { (Get-Spread $times).median }
+    })
+    [ordered]@{
+        copies = $mine.Count
+        median = if ($whole.Count) { [math]::Round((Get-Spread $whole).median, 2) } else { $null }
+        slowest = if ($whole.Count) { (Get-Spread $whole).max } else { $null }
+        medianOfRounds = @($medians | ForEach-Object { [math]::Round($_, 2) })
+        withoutHtml = @($mine | Where-Object { $_.outcome -eq 'without html' }).Count
+        missed = @($mine | Where-Object { $_.outcome -eq 'not recorded' }).Count
+        failed = @($mine | Where-Object { $_.outcome -eq 'not copied' }).Count
+    }
+}
+
+if (-not ('Bench' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'bench.cs') }
+
 if ($SelfTest) {
+    function Assert([bool]$Good, [string]$What) { if (-not $Good) { throw "self test: $What" } }
     $spread = Get-Spread 5, 1, 9
-    if ($spread.median -ne 5 -or $spread.min -ne 1 -or $spread.max -ne 9) { throw 'median of 3 is wrong' }
-    if ((Get-Spread 4, 2).median -ne 3) { throw 'median of 2 is wrong' }
-    $a = New-ClipSet 1 40 5
-    if ($a.Count -ne 45) { throw 'wrong number of clips' }
-    if ((Get-SetHash $a) -ne (Get-SetHash (New-ClipSet 1 40 5))) { throw 'the same seed gave other bytes' }
-    if ((Get-SetHash $a) -eq (Get-SetHash (New-ClipSet 2 40 5))) { throw 'the seed changes nothing' }
-    if ($a[40].Data.Length -ne 40 + 960 * 200) { throw 'wrong image size' }
+    Assert ($spread.median -eq 5 -and $spread.min -eq 1 -and $spread.max -eq 9) 'median of 3'
+    Assert ((Get-Spread 4, 2).median -eq 3) 'median of 2'
+    $a = @(New-ClipSet 1)
+    Assert ($a.Count -eq 80 -and @($a | Where-Object { $_.Dib }).Count -eq 10) 'number of clips'
+    Assert ((Get-SetHash $a) -eq (Get-SetHash @(New-ClipSet 1))) 'the same seed gave other bytes'
+    Assert ((Get-SetHash $a) -ne (Get-SetHash @(New-ClipSet 2))) 'the seed changes nothing'
+    Assert ($a[70].Dib.Length -eq 40 + 960 * 200) 'size of a picture'
+    $html = [System.Text.Encoding]::UTF8.GetString([Bench]::Html("caf$([char]0xE9)"))
+    $bytes = [Bench]::Html("caf$([char]0xE9)")
+    $from, $to = [regex]::Matches($html, 'Fragment:(\d+)') | ForEach-Object { [int]$_.Groups[1].Value }
+    Assert ([System.Text.Encoding]::UTF8.GetString($bytes, $from, $to - $from) -eq "<b>caf$([char]0xE9)</b>") 'places in the HTML'
+    $runs = @(
+        @{ copies = @(@{ way = 'x'; ms = 2.0; outcome = 'whole' }, @{ way = 'x'; ms = $null; outcome = 'without html' }) }
+        @{ copies = @(@{ way = 'x'; ms = 4.0; outcome = 'whole' }, @{ way = 'y'; ms = $null; outcome = 'not recorded' }) }
+    )
+    Assert ((Get-Cell (Get-Way $runs 'x')) -eq ('{0:0.0} (slowest 4); 1 of 3 without the HTML' -f 3)) 'a clip without its HTML is not a fast time'
+    Assert ((Get-Cell (Get-Way $runs 'y')) -eq '1 of 1 not recorded') 'a clip that was not recorded'
     'self test passed'
     return
 }
 
-foreach ($name in 'Program', 'Database', 'Table') {
-    if (-not (Get-Variable $name -ValueOnly)) { throw "-$name is required" }
-}
-if (-not $ProcessName) { $ProcessName = [System.IO.Path]::GetFileNameWithoutExtension($Program) }
-if (-not $Label) { $Label = $ProcessName }
+# ---- What belongs to the owner of this PC
 
-Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Threading;
+$roaming, $local = $env:APPDATA, $env:LOCALAPPDATA
 
-public static class Bench {
-    [DllImport("user32.dll", SetLastError = true)] static extern bool OpenClipboard(IntPtr owner);
-    [DllImport("user32.dll")] static extern bool EmptyClipboard();
-    [DllImport("user32.dll")] static extern bool CloseClipboard();
-    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetClipboardData(uint format, IntPtr memory);
-    [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
-    [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr memory);
-    [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr memory);
-
-    public static void Put(IntPtr owner, uint format, byte[] data) {
-        for (int i = 0; !OpenClipboard(owner); i++) {
-            if (i == 500) throw new Exception("the clipboard stayed busy");
-            Thread.Sleep(5);
+# What must stay as it is: the names, sizes and times of the files of the installed programs, and the
+# places in the registry where such programs enter themselves. No file is opened.
+function Get-Traces {
+    'start' # An empty list could not be compared.
+    foreach ($folder in $all | ForEach-Object { "$roaming/$($_.Label)", "$local/$($_.Label)" }) {
+        if (-not (Test-Path $folder)) { continue }
+        Get-ChildItem $folder -Recurse -Force -File | ForEach-Object { "file $($_.FullName)|$($_.Length) $($_.LastWriteTimeUtc.Ticks)" }
+    }
+    $explorer = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+    $keys = @("$explorer\Run", "$explorer\Explorer\StartupApproved\Run") + @($all | ForEach-Object { "HKCU:\Software\$($_.Label)" })
+    foreach ($key in $keys) {
+        if (-not (Test-Path $key)) { continue }
+        foreach ($item in @(Get-Item $key) + @(Get-ChildItem $key -Recurse)) {
+            foreach ($name in $item.GetValueNames()) { "registry $($item.Name)\$name|$($item.GetValue($name) -join ' ')" }
         }
-        try {
-            EmptyClipboard();
-            if (data == null) return;
-            IntPtr memory = GlobalAlloc(2, (UIntPtr)data.Length);
-            Marshal.Copy(data, 0, GlobalLock(memory), data.Length);
-            GlobalUnlock(memory);
-            if (SetClipboardData(format, memory) == IntPtr.Zero) throw new Exception("SetClipboardData failed");
-        } finally { CloseClipboard(); }
     }
-
-    [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint milliseconds);
-
-    // A job object holds a program and everything it starts, and keeps the CPU time of
-    // processes that have already ended.
-    [DllImport("kernel32.dll")] static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
-    [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-    [DllImport("kernel32.dll")] static extern bool TerminateJobObject(IntPtr job, uint code);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-    [DllImport("kernel32.dll")] static extern bool QueryInformationJobObject(IntPtr job, int kind, byte[] into, int bytes, IntPtr used);
-
-    public static IntPtr NewJob(IntPtr process) {
-        IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
-        if (!AssignProcessToJobObject(job, process)) throw new Exception("cannot put the program in a job");
-        return job;
-    }
-
-    public static double JobCpuMilliseconds(IntPtr job) {
-        var data = new byte[48];
-        if (!QueryInformationJobObject(job, 1, data, data.Length, IntPtr.Zero)) throw new Exception("no job times");
-        return (BitConverter.ToInt64(data, 0) + BitConverter.ToInt64(data, 8)) / 10000.0;
-    }
-
-    public static int[] JobProcesses(IntPtr job) {
-        var data = new byte[8 + IntPtr.Size * 512];
-        if (!QueryInformationJobObject(job, 3, data, data.Length, IntPtr.Zero)) throw new Exception("no job processes");
-        var ids = new int[BitConverter.ToInt32(data, 4)];
-        for (int i = 0; i < ids.Length; i++) ids[i] = (int)BitConverter.ToInt64(data, 8 + 8 * i);
-        return ids;
-    }
-
-    public static void EndJob(IntPtr job) { TerminateJobObject(job, 0); CloseHandle(job); }
-
-    [StructLayout(LayoutKind.Explicit, Size = 40)] struct Input {
-        [FieldOffset(0)] public uint Type;
-        [FieldOffset(8)] public ushort Key;
-        [FieldOffset(12)] public uint Flags;
-    }
-    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
-
-    // Presses the keys in order and lets them go in reverse.
-    public static bool Press(int[] keys) {
-        var inputs = new Input[keys.Length * 2];
-        for (int i = 0; i < inputs.Length; i++) {
-            bool up = i >= keys.Length;
-            inputs[i].Type = 1;
-            inputs[i].Key = (ushort)keys[up ? inputs.Length - 1 - i : i];
-            inputs[i].Flags = up ? 2u : 0u;
-        }
-        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length;
-    }
-
-    delegate bool EachWindow(IntPtr window, IntPtr state);
-    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
-    [DllImport("user32.dll")] static extern bool EnumWindows(EachWindow each, IntPtr state);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int bytes);
-
-    // True if one of these processes has a window of some size that is shown and not cloaked.
-    public static bool HasWindow(int[] processes) {
-        bool found = false;
-        EnumWindows((window, state) => {
-            uint process;
-            Rect r;
-            int cloaked = 0;
-            GetWindowThreadProcessId(window, out process);
-            if (Array.IndexOf(processes, (int)process) >= 0 && IsWindowVisible(window) && GetWindowRect(window, out r)
-                && r.Right - r.Left >= 100 && r.Bottom - r.Top >= 100) {
-                DwmGetWindowAttribute(window, 14, out cloaked, 4);
-                if (cloaked == 0) found = true;
-            }
-            return !found;
-        }, IntPtr.Zero);
-        return found;
-    }
-
-    // The SQLite that ships with Windows, only ever opened read-only.
-    [DllImport("winsqlite3.dll")] static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, IntPtr vfs);
-    [DllImport("winsqlite3.dll")] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int bytes, out IntPtr statement, IntPtr tail);
-    [DllImport("winsqlite3.dll")] static extern int sqlite3_step(IntPtr statement);
-    [DllImport("winsqlite3.dll")] static extern IntPtr sqlite3_column_text(IntPtr statement, int column);
-    [DllImport("winsqlite3.dll")] static extern int sqlite3_finalize(IntPtr statement);
-    [DllImport("winsqlite3.dll")] static extern int sqlite3_close(IntPtr db);
-
-    static byte[] Utf8(string text) { return Encoding.UTF8.GetBytes(text + "\0"); }
-
-    // The first column of every row, or null if the database cannot be read right now.
-    public static string[] Query(string path, string sql) {
-        IntPtr db = IntPtr.Zero, statement = IntPtr.Zero;
-        var rows = new List<string>();
-        try {
-            if (sqlite3_open_v2(Utf8(path), out db, 1, IntPtr.Zero) != 0) return null;
-            if (sqlite3_prepare_v2(db, Utf8(sql), -1, out statement, IntPtr.Zero) != 0) return null;
-            int step;
-            while ((step = sqlite3_step(statement)) == 100) rows.Add(Marshal.PtrToStringUTF8(sqlite3_column_text(statement, 0)));
-            return step == 101 ? rows.ToArray() : null;
-        } finally {
-            sqlite3_finalize(statement);
-            sqlite3_close(db);
-        }
+    foreach ($one in @("$explorer\Explorer\Advanced", 'DisabledHotkeys'), @('HKCU:\Software\Microsoft\Clipboard', 'EnableClipboardHistory')) {
+        # Windows itself can make the key meanwhile, without the value.
+        "registry $($one[0])\$($one[1])|$(if (Test-Path $one[0]) { (Get-Item $one[0]).GetValue($one[1]) })"
     }
 }
-'@
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
-$history = Get-ItemProperty 'HKCU:\Software\Microsoft\Clipboard' -Name EnableClipboardHistory -ErrorAction Ignore
-if ($history -and $history.EnableClipboardHistory -eq 1) { throw 'turn Windows clipboard history off first' }
-if (Get-Process -Name $ProcessName -ErrorAction Ignore) { throw "$ProcessName is already running" }
+# Throws if anything of that changed. Names what, but not its content.
+function Assert-Untouched([string]$Who) {
+    $changed = @(Compare-Object $traces @(Get-Traces) | ForEach-Object { $_.InputObject.Split('|')[0] } | Sort-Object -Unique)
+    if ($changed) { throw "$Who changed something outside its own folder: $(($changed | Select-Object -First 10) -join ', ')" }
+}
 
-$Program = (Resolve-Path $Program).Path
-$source = Split-Path $Program
+foreach ($label in $all | ForEach-Object { $_.Label }) {
+    if (Get-Process -Name $label -ErrorAction SilentlyContinue) { throw "$label is running. Close it first; this script ends only what it has started." }
+}
+$windowsHistory = $false
+if (Test-Path 'HKCU:\Software\Microsoft\Clipboard') {
+    $windowsHistory = (Get-Item 'HKCU:\Software\Microsoft\Clipboard').GetValue('EnableClipboardHistory') -eq 1
+}
+if ($windowsHistory -and -not $WithWindowsHistory) {
+    throw 'The clipboard history of Windows is on. The copies of this test would push out what it holds. Turn it off in the settings of Windows, or add -WithWindowsHistory.'
+}
+$traces = @(Get-Traces)
+
+# ---- The programs
+
+$chosen = @($Programs -split ',' | ForEach-Object { $_.Trim() })
+$measured = @($all | Where-Object { $chosen -contains $_.Label -and ($_.Label -ne 'Hoardling' -or $Hoardling) })
+if (-not $measured) { throw "nothing to measure in '$Programs'" }
 $Out = (New-Item -ItemType Directory -Force $Out).FullName
-$app = Join-Path $Out "work-$Label"
-$exe = Join-Path $app (Split-Path $Program -Leaf)
-$databases = @($Database | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).Replace('{app}', $app) })
-$external = @($databases | Where-Object { -not $_.StartsWith($app) } | ForEach-Object { Split-Path $_ })
-foreach ($folder in $external) {
-    if (Test-Path $folder) { throw "$folder already exists; this script would delete it" }
+$work = Join-Path $Out "work-$PID"
+[void](New-Item -ItemType Directory $work)
+
+# The release files of the others, with a hash that is checked every time.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+foreach ($program in $measured) {
+    $program.Source = (New-Item -ItemType Directory -Force (Join-Path $work "programs/$($program.Label)")).FullName
+    $program.Reason = $null
+    # Where in its folder the history is. `Test-Program` finds it.
+    $program.DbPlace = ''
+    if ($program.Label -eq 'Hoardling') { Copy-Item $Hoardling (Join-Path $program.Source $program.Exe) } else {
+        $file = Join-Path $Out (Split-Path $program.Url -Leaf)
+        if (-not (Test-Path $file)) { Invoke-WebRequest $program.Url -OutFile $file -UseBasicParsing }
+        if ((Get-FileHash $file).Hash -ne $program.Sha256) { throw "$file has another hash than the release" }
+        if ($file.EndsWith('.zip')) { Expand-Archive $file $program.Source } else { Copy-Item $file (Join-Path $program.Source $program.Exe) }
+    }
 }
 
-$window = [System.Windows.Forms.Form]::new()
-$owner = $window.Handle
-$clips = New-ClipSet $Seed $Texts $Images
-$script:found = $null
-$script:names = @()
-$script:path = $null
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$clipboard = [System.Windows.Forms.Clipboard]
+[Bench]::Start($clipboard.GetMethod('SetText', [type[]]@([string])), $clipboard.GetMethod('SetImage'))
+$clips = @(New-ClipSet 20261226)
+
 $script:job = [IntPtr]::Zero
-$script:polls = 0
-# Looks at the history that found it busy, to tell a slow program from one that could not be read.
-$script:unread = 0
-[void][Bench]::timeBeginPeriod(1)
+$script:place = $null
 
-# One cheap look at whether this desktop takes synthetic input at all.
-function Test-Input {
-    $form = [System.Windows.Forms.Form]::new()
-    $box = [System.Windows.Forms.TextBox]::new()
-    $form.Controls.Add($box)
-    $form.TopMost = $true
-    $form.Show()
-    [void][Bench]::SetForegroundWindow($form.Handle)
-    [void]$box.Focus()
-    [System.Windows.Forms.Application]::DoEvents()
-    [void][Bench]::Press(@(0x41))
-    for ($i = 0; $i -lt 100 -and -not $box.Text; $i++) {
-        [System.Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 10
+function Wait-Seconds([double]$Seconds) { [Bench]::Pump($Seconds * 1000) }
+
+# Starts a program with a user profile of its own, in this process and nowhere else.
+function Start-Own([string]$Exe, [string]$Arguments, $Variables, [switch]$Read) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo $Exe, $Arguments
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = [bool]$Read
+    $info.WorkingDirectory = Split-Path $Exe
+    foreach ($name in $Variables.Keys) { $info.EnvironmentVariables[$name] = $Variables[$name] }
+    [System.Diagnostics.Process]::Start($info)
+}
+
+# A fresh copy of the program and an empty profile for it.
+function New-Place($Program, [string]$Name) {
+    $root = (New-Item -ItemType Directory (Join-Path $work $Name)).FullName
+    $app = Join-Path $root 'app'
+    $userProfile = Join-Path $root 'home'
+    Copy-Item $Program.Source $app -Recurse
+    # Windows names no folder that is not there.
+    foreach ($folder in 'AppData/Roaming', 'AppData/Local/Temp', 'AppData/LocalLow', 'Documents', 'Desktop', 'Downloads') {
+        [void](New-Item -ItemType Directory -Force (Join-Path $userProfile $folder))
     }
-    $typed = $box.Text -eq 'a'
-    $form.Close()
-    $typed
-}
-
-function Set-Clip($Clip) {
-    [Bench]::Put($owner, $(if ($Clip.Kind -eq 'text') { 13 } else { 8 }), $Clip.Data)
-}
-
-function Set-Text([string]$Text) {
-    [Bench]::Put($owner, 13, [System.Text.Encoding]::Unicode.GetBytes("$Text`0"))
-}
-
-# Rows in the history table: the outside sign that a copy was taken. -1: not readable now.
-function Get-RowsNow {
-    if (-not $script:path -or -not [System.IO.File]::Exists($script:path)) {
-        $script:path = $databases | Where-Object { [System.IO.File]::Exists($_) } | Select-Object -First 1
-        if (-not $script:path) { return 0 }
+    $userProfile = (Get-Item $userProfile).FullName
+    $place = @{
+        Root = $root; App = $app
+        Exe = [System.IO.Path]::GetFullPath((Join-Path $app $Program.Exe))
+        Db = $root + $Program.DbPlace
+        Variables = @{
+            USERPROFILE = $userProfile
+            HOMEDRIVE = [System.IO.Path]::GetPathRoot($userProfile).TrimEnd('\')
+            HOMEPATH = '\' + $userProfile.Substring([System.IO.Path]::GetPathRoot($userProfile).Length)
+            APPDATA = (Get-Item (Join-Path $userProfile 'AppData/Roaming')).FullName
+            LOCALAPPDATA = (Get-Item (Join-Path $userProfile 'AppData/Local')).FullName
+            TEMP = (Get-Item (Join-Path $userProfile 'AppData/Local/Temp')).FullName
+        }
     }
-    $path = $script:path
-    if (-not $script:found) {
-        $script:names = [Bench]::Query($path, "select name from sqlite_master where type='table'")
-        $script:found = $Table | Where-Object { $script:names -contains $_ } | Select-Object -First 1
-        if (-not $script:found) { return -1 }
+    $place.Variables.TMP = $place.Variables.TEMP
+    if ($Program.Label -eq 'Hoardling') {
+        $place.Variables.HOARDLING_DATA = Join-Path $place.Variables.APPDATA 'Hoardling'
+        # A file of settings, here with nothing in it, stands for a first start that is over.
+        [void](New-Item -ItemType File -Force (Join-Path $place.Variables.HOARDLING_DATA 'settings.toml'))
     }
-    $count = [Bench]::Query($path, "select count(*) from `"$($script:found)`"")
-    if ($null -eq $count) { -1 } else { [int]$count[0] }
+    $place
 }
 
-function Get-Rows {
-    for ($i = 0; $i -lt 500; $i++) {
-        $rows = Get-RowsNow
-        if ($rows -ge 0) { return $rows }
-        Start-Sleep -Milliseconds 10
+# Does Windows itself name the folders of this profile to a program that asks for them? Then it does
+# not matter how the program looks for its data. A small program asks, before the real one is started.
+function Test-Folders($Place) {
+    $shell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    $question = '[Environment]::GetFolderPath(''ApplicationData'') -eq $env:APPDATA -and [Environment]::GetFolderPath(''LocalApplicationData'') -eq $env:LOCALAPPDATA'
+    $asked = Start-Own $shell "-NoProfile -NonInteractive -Command `"$question`"" $Place.Variables -Read
+    $said = $asked.StandardOutput.ReadToEnd().Trim()
+    $asked.WaitForExit()
+    $said -eq 'True'
+}
+
+function Start-Program($Program) {
+    foreach ($label in $all | ForEach-Object { $_.Label }) {
+        if (Get-Process -Name $label -ErrorAction SilentlyContinue) { throw "$label was started by somebody else" }
     }
-    throw "cannot count rows of '$Table' in '$databases'; tables there: $script:names"
-}
-
-# Milliseconds until the table has more rows than $Above, or $null after $Milliseconds.
-function Wait-Rows([int]$Above, [int]$Milliseconds) {
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    do {
-        $rows = Get-RowsNow
-        $seen = $rows -gt $Above
-        $script:polls++
-        if ($rows -lt 0) { $script:unread++ }
-        if ($seen) { break }
-        [System.Windows.Forms.Application]::DoEvents()
-        [System.Threading.Thread]::Sleep($PollMilliseconds)
-    } while ($watch.ElapsedMilliseconds -lt $Milliseconds)
-    if ($seen) { $watch.Elapsed.TotalMilliseconds }
-}
-
-function Start-Program {
-    $options = @{ FilePath = $exe; WorkingDirectory = $app; PassThru = $true }
-    if ($Arguments) { $options.ArgumentList = $Arguments }
-    # A helper started in the microseconds before this would be missed.
-    $script:job = [Bench]::NewJob((Start-Process @options).Handle)
+    $began = [Bench]::Now()
+    $process = Start-Own $script:place.Exe $Program.Arguments $script:place.Variables
+    # A helper started in the microseconds before it goes into the job would be missed.
+    try { $script:job = [Bench]::NewJob($process.Handle) } catch { $process.Kill(); throw }
+    $began
 }
 
 # Ends the program and everything it started.
@@ -366,17 +354,24 @@ function Stop-Program {
     $processes = @(Get-TreeProcesses)
     [Bench]::EndJob($script:job)
     $script:job = [IntPtr]::Zero
-    $processes | ForEach-Object { $_.WaitForExit() }
+    foreach ($process in $processes) { [void]$process.WaitForExit(10000) }
+}
+
+function Remove-Folder([string]$Folder) {
+    for ($i = 0; (Test-Path $Folder) -and $i -lt 20; $i++) {
+        Remove-Item $Folder -Recurse -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 250
+    }
 }
 
 function Get-TreeProcesses {
-    [Bench]::JobProcesses($script:job) | ForEach-Object { Get-Process -Id $_ -ErrorAction Ignore }
+    [Bench]::JobProcesses($script:job) | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }
 }
 
-# Summed over the program's whole process tree.
+# Summed over the program and everything it started.
 function Get-Usage {
     $processes = @(Get-TreeProcesses)
-    if (-not $processes) { throw "$ProcessName is not running" }
+    if (-not $processes) { throw 'the program has ended' }
     $private = 0
     foreach ($process in $processes) {
         $private += (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($process.Id)").WorkingSetPrivate
@@ -388,297 +383,400 @@ function Get-Usage {
         PeakWorkingSet = ($processes | Measure-Object PeakWorkingSet64 -Sum).Sum / 1MB
         PeakCommit = ($processes | Measure-Object PeakPagedMemorySize64 -Sum).Sum / 1MB
         Cpu = [Bench]::JobCpuMilliseconds($script:job)
-        Processes = @($processes | ForEach-Object ProcessName)
+        Processes = $processes.Count
         Threads = ($processes | ForEach-Object { $_.Threads.Count } | Measure-Object -Sum).Sum
         Handles = ($processes | Measure-Object HandleCount -Sum).Sum
-        Window = [Bench]::HasWindow([Bench]::JobProcesses($script:job))
     }
 }
 
-function Test-Window { [Bench]::HasWindow([Bench]::JobProcesses($script:job)) }
+# Every file the program made.
+function Get-OwnFiles($Program) {
+    $shipped = @(Get-ChildItem $Program.Source -Recurse -File | ForEach-Object { $_.FullName.Substring($Program.Source.Length) })
+    Get-ChildItem $script:place.App -Recurse -File | Where-Object { $shipped -notcontains $_.FullName.Substring($script:place.App.Length) }
+    foreach ($folder in 'APPDATA', 'LOCALAPPDATA' | ForEach-Object { Join-Path $script:place.Variables[$_] $Program.Label }) {
+        if (Test-Path $folder) { Get-ChildItem $folder -Recurse -File | Where-Object { $_.Length } }
+    }
+}
+
+# ---- The history of a program
+
+function Get-Hex([byte[]]$Bytes) { "x'" + [BitConverter]::ToString($Bytes).Replace('-', '') + "'" }
+
+# Is the mark in the first part of this column, in one of the newest rows?
+function Get-Test($Place, [string]$Mark) {
+    $utf8 = Get-Hex ([System.Text.Encoding]::UTF8.GetBytes($Mark))
+    $utf16 = Get-Hex ([System.Text.Encoding]::Unicode.GetBytes($Mark))
+    "exists(select 1 from (select substr(cast(`"$($Place.Column)`" as blob), 1, 1500) as c from `"$($Place.Table)`" order by rowid desc limit 8) where instr(c, $utf8) or instr(c, $utf16))"
+}
+
+# Every column of the history that has the mark. An index for a search is no place for a clip.
+function Find-Places([string]$Mark) {
+    $db = $script:place.Db
+    $indexes = @([Bench]::Query($db, "select name from sqlite_master where sql like 'create virtual%'"))
+    foreach ($table in [Bench]::Query($db, "select name from sqlite_master where type = 'table' and sql not like 'create virtual%' and name not like 'sqlite%'")) {
+        if ($indexes | Where-Object { $table.StartsWith("$($_)_") }) { continue }
+        foreach ($column in [Bench]::Query($db, "select name from pragma_table_info('$table')")) {
+            $one = [pscustomobject]@{ Table = $table; Column = $column }
+            if (@([Bench]::Query($db, "select $(Get-Test $one $Mark)")) -contains '1') { $one }
+        }
+    }
+}
+
+# Gives one row for the history as it is: is a part of the copy there, and is all of it there.
+function Get-Sql($Program, $Clip) {
+    if ($Clip.Text) {
+        $part = @($Program.Texts | ForEach-Object { Get-Test $_ (Get-Mark 'Clip' $Clip.Number) }) -join ' and '
+        $rest = @(if ($Clip.Html) { $Program.Htmls | ForEach-Object { Get-Test $_ (Get-Mark 'Html' $Clip.Number) } })
+        # A history that never keeps HTML never has all of such a copy.
+        if ($Clip.Html -and -not $rest) { $rest = @('0') }
+        return "select $part, $((@($part) + $rest) -join ' and ')"
+    }
+    Get-NewRowSql $Program
+}
+
+# The same question about a clip that has no mark: did every table get a row since now?
+function Get-NewRowSql($Program) {
+    $more = @(foreach ($table in $Program.Rows) {
+        $count = @([Bench]::Query($script:place.Db, "select count(*) from `"$table`"")) + '0'
+        "(select count(*) from `"$table`") > $($count[0])"
+    }) -join ' and '
+    "select $more, $more"
+}
+
+function Copy-Clip($Program, $Clip) {
+    [System.Drawing.Image]$image = $null
+    if ($Clip.Way -eq 'net-picture') {
+        $stream = New-Object System.IO.MemoryStream (, [Bench]::Bmp($Clip.Dib))
+        $image = New-Object System.Drawing.Bitmap $stream
+    }
+    [Bench]::Copied($Clip.Way, $Clip.Text, $Clip.Html, $Clip.Dib, $image, $Clip.Gap, $script:place.Db, (Get-Sql $Program $Clip), 10000)
+}
+
+# Before anything is measured: is this program really apart from the data of its owner, and where in
+# its history do a text and an HTML go? Nothing is copied before the first question is answered.
+function Test-Program($Program) {
+    $script:place = New-Place $Program "$($Program.Label)-check"
+    $follows = Test-Folders $script:place
+    $owned = @("$roaming/$($Program.Label)", "$local/$($Program.Label)" | Where-Object { Test-Path $_ })
+    if (-not $follows -and -not $Program.Alone -and $owned) { throw 'Windows does not give it a profile of its own, and the data of its owner is on this PC. It was not started.' }
+    [void](Start-Program $Program)
+    for ($i = 0; $i -lt 30 -and -not @(Get-OwnFiles $Program).Count; $i++) { Wait-Seconds 0.5 }
+    $files = @(Get-OwnFiles $Program | ForEach-Object { $_.Name })
+    Assert-Untouched $Program.Label
+    if (-not $files) { throw 'it made no file in the folder that it was given. Nothing was copied.' }
+    Wait-Seconds $settleSeconds
+    $texts = @()
+    for ($i = 1; $i -le 8 -and -not $texts; $i++) {
+        [void][Bench]::Copied('html-now', (Get-Mark 'Clip' "check $i") + 'text', (Get-Mark 'Html' "check $i") + 'text', $null, $null, 0, $script:place.Db, 'select 0, 0', 2000)
+        # It may come only with the first clip.
+        $db = Get-OwnFiles $Program | Where-Object { $_.Name -eq $Program.Db } | Select-Object -First 1
+        if (-not $db) { continue }
+        $script:place.Db = $db.FullName
+        $Program.DbPlace = $db.FullName.Substring($script:place.Root.Length)
+        $texts = @(Find-Places (Get-Mark 'Clip' "check $i"))
+        $htmls = @(Find-Places (Get-Mark 'Html' "check $i"))
+    }
+    if (-not $texts) { throw "a text that was copied was not found in its history. Its files: $(@(Get-OwnFiles $Program | ForEach-Object { $_.FullName.Substring($script:place.Root.Length) }) -join ', ')" }
+    $Program.Texts, $Program.Htmls = $texts, $htmls
+    [void](Get-Usage)
+    Stop-Program
+    Assert-Untouched $Program.Label
+    $names = { param($places) @($places | ForEach-Object { "$($_.Table).$($_.Column)" }) }
+    $exe = Get-Item $script:place.Exe
+    $report.programs[$Program.Label] = [ordered]@{
+        version = "$($exe.VersionInfo.ProductVersion)".Trim()
+        exeBytes = $exe.Length
+        exeSha256 = (Get-FileHash $exe.FullName).Hash.ToLower()
+        programMB = (Get-ChildItem $Program.Source -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
+        windowsNamesItsFolders = $follows
+        textIn = @(& $names $texts)
+        htmlIn = @(& $names $htmls)
+        historyIn = $Program.DbPlace
+        firstFiles = $files
+        runs = @()
+    }
+    Write-Host "$($Program.Label) keeps to its own folder (named by Windows: $follows). Text in $((& $names $texts) -join ', '); HTML in $(if ($htmls) { (& $names $htmls) -join ', ' } else { 'no place' })"
+}
+
+# ---- The window
 
 # Waits until the window is shown, or until it is gone. False after $Milliseconds.
 function Wait-Window([bool]$Shown, [int]$Milliseconds) {
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ((Test-Window) -ne $Shown) {
-        if ($watch.ElapsedMilliseconds -ge $Milliseconds) { return $false }
-        [System.Windows.Forms.Application]::DoEvents()
-        [System.Threading.Thread]::Sleep(1)
+    $until = [Bench]::Now() + $Milliseconds
+    while (($null -ne [Bench]::Window($script:job)) -ne $Shown) {
+        if ([Bench]::Now() -ge $until) { return $false }
+        [Bench]::Pump(1)
     }
     $true
 }
 
-function Save-Screen([string]$Name) {
-    $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $picture = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
+# Milliseconds from the hotkey until the window is shown.
+function Open-Window($Program) {
+    $took = [Bench]::Open($script:job, $Program.Hotkey, 3000)
+    if ($took -lt 0) { throw 'its window did not come within 3 s' }
+    $took
+}
+
+# Some close with Esc, some with the hotkey.
+function Close-Window($Program) {
+    Wait-Seconds 0.5
+    [void][Bench]::Press(@(0x1B))
+    if (-not (Wait-Window $false 1000)) { [void][Bench]::Press($Program.Hotkey) }
+    if (-not (Wait-Window $false 1000)) { throw 'its window did not close' }
+}
+
+function Save-Window([string]$Name) {
+    $left, $top, $width, $height = [Bench]::Window($script:job)
+    $picture = New-Object System.Drawing.Bitmap $width, $height
     $graphics = [System.Drawing.Graphics]::FromImage($picture)
-    $graphics.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+    $graphics.CopyFromScreen($left, $top, 0, 0, $picture.Size)
     $picture.Save((Join-Path $Out "$Name.png"))
     $graphics.Dispose()
     $picture.Dispose()
 }
 
-# Opens and closes the window several times: milliseconds from the hotkey until it is shown, the
-# first time apart, and the memory with the window open and after it was closed.
-function Measure-Openings {
-    $result = @{ First = $null; Later = $null; Open = $null; Closed = $null; Rested = $null }
-    if (-not $Hotkey) { return $result }
-    $times = @()
-    $why = if (-not $inputWorks) { 'the desktop takes no keys' } elseif (Test-Window) { 'one was open already' }
-    for ($i = 0; $i -lt $Openings -and -not $why; $i++) {
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
-        if (-not [Bench]::Press($Hotkey)) { $why = 'the keys were not sent'; break }
-        if (-not (Wait-Window $true 3000)) { $why = 'none was shown within 3 s'; break }
-        $times += $watch.Elapsed.TotalMilliseconds
-        Start-Sleep -Seconds 1
-        if ($i -eq 0) {
-            Save-Screen "$Label-window"
-            $result.Open = Get-Usage
-        }
-        # Some close with Esc, some with the hotkey.
-        [void][Bench]::Press(@(0x1B))
-        if (-not (Wait-Window $false 1000)) { [void][Bench]::Press($Hotkey) }
-        if (-not (Wait-Window $false 1000)) { $why = 'it did not close'; break }
-        Start-Sleep -Seconds 1
+# ---- The start
+
+# Milliseconds from the start until a copy is recorded that is made then, found by halving. Each try is a
+# start of its own with one copy, because Ditto leaves out copies that follow each other closely.
+function Measure-Restart($Program) {
+    $tooEarly, $enough = 0, $null
+    while ($null -eq $enough -or $enough - $tooEarly -gt 10) {
+        $wait = if ($null -eq $enough) { 2000 } else { ($tooEarly + $enough) / 2 }
+        [Bench]::Clear()
+        $newRow = Get-NewRowSql $Program
+        $began = Start-Program $Program
+        [Bench]::Pump($began + $wait - [Bench]::Now())
+        $copy = [Bench]::Copied('plain', "after $wait ms", '', $null, $null, 0, $script:place.Db, $newRow, 1000)
+        Stop-Program
+        if ($copy.Whole -ge 0) { $enough, $taken = $wait, ($copy.Began - $began) } elseif ($wait -eq 2000) { throw 'it recorded nothing 2 s after a restart' } else { $tooEarly = $wait }
     }
-    if ($why) {
-        Write-Host "window of $Label, opening $($times.Count + 1): $why"
-        Save-Screen "$Label-problem"
-        Get-HistoryFiles | Where-Object { $_.Extension -in '.toml', '.ini', '.json' -and $_.Length -lt 4KB } |
-            ForEach-Object { Write-Host "$($_.Name):`n$(Get-Content $_ -Raw)" }
-    }
-    if ($times) { $result.First = $times[0] }
-    if ($times.Count -gt 1) { $result.Later = (Get-Spread $times[1..($times.Count - 1)]).median }
-    if (-not $why) {
-        Start-Sleep -Seconds $SettleSeconds
-        $result.Closed = Get-Usage
-        # Longer than a program may wait before it gives back what the window used.
-        Start-Sleep -Seconds ($IdleSeconds + 10)
-        $result.Rested = Get-Usage
-    }
-    $result
+    $taken
 }
 
-# Every file the program made: what is new beside it, and its data folders.
-function Get-HistoryFiles {
-    $shipped = @(Get-ChildItem $source -Recurse -File | ForEach-Object { [System.IO.Path]::GetRelativePath($source, $_.FullName) })
-    Get-ChildItem $app -Recurse -File | Where-Object { [System.IO.Path]::GetRelativePath($app, $_.FullName) -notin $shipped }
-    $external | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Recurse -File }
-}
+# ---- One run
 
-function Show-NewFiles([datetime]$Since) {
-    $app, $env:APPDATA, $env:LOCALAPPDATA | ForEach-Object {
-        Get-ChildItem $_ -Recurse -File -ErrorAction Ignore | Where-Object { $_.LastWriteTime -gt $Since }
-    } | Where-Object { $_.Name -match '\.(db|sqlite|ini|toml|json|dat|log)' } |
-        Select-Object -First 20 | ForEach-Object { Write-Host "new file: $($_.FullName) $($_.Length)" }
-}
-
-# Its folder and its data, none of which were there before this script started.
-function Remove-Traces {
-    foreach ($folder in @($app) + $external) {
-        for ($i = 0; (Test-Path $folder) -and $i -lt 20; $i++) {
-            Remove-Item $folder -Recurse -Force -ErrorAction Ignore
-            Start-Sleep -Milliseconds 250
-        }
-    }
-}
-
-function Invoke-Run {
-    Stop-Program
-    Remove-Traces
-    Copy-Item $source $app -Recurse
-    [Bench]::Put($owner, 0, $null)
-    $began = Get-Date
-    Start-Program
-    Start-Sleep -Seconds $SettleSeconds
+function Invoke-Run($Program, [int]$Round) {
+    $script:place = New-Place $Program "$($Program.Label)-$Round"
+    [Bench]::Clear()
+    [Bench]::Busy = 0
+    [void](Start-Program $Program)
+    Wait-Seconds $settleSeconds
     $start = Get-Usage
 
-    $missed = 0
-    $inARow = 0
+    $copies = @()
+    $steps = @()
     $cpu = @{}
-    $copies = @{}
-    $record = @{ text = @(); image = @() }
-    $slow = @()
-    foreach ($kind in 'text', 'image') {
+    $inARow = 0
+    foreach ($kind in 'text', 'picture') {
         $before = (Get-Usage).Cpu
-        $mine = @($clips | Where-Object Kind -eq $kind)
+        $mine = @($clips | Where-Object { [bool]$_.Dib -eq ($kind -eq 'picture') })
         foreach ($clip in $mine) {
-            $rows = Get-Rows
-            $script:unread = 0
-            Set-Clip $clip
-            $took = Wait-Rows $rows 5000
-            if ($null -ne $took) {
-                $inARow = 0
-                $record[$kind] += $took
-                if ($took -gt 200) {
-                    $slow += '{0} {1} of {2} bytes: {3:0} ms, not readable {4} times' -f $kind, $record[$kind].Count, $clip.Data.Length, $took, $script:unread
-                }
-            } else {
-                $missed++
-                if (++$inARow -eq 3) {
-                    Show-NewFiles $began
-                    throw "three copies in a row were not recorded ($kind, $(Get-Rows) rows)"
-                }
+            $record = Copy-Clip $Program $clip
+            $outcome = if ($record.Problem) { 'not copied' } elseif ($record.Whole -ge 0) { 'whole' } elseif ($record.Part -ge 0) { 'without html' } else { 'not recorded' }
+            $copies += [ordered]@{
+                way = $clip.Way; outcome = $outcome
+                ms = if ($outcome -eq 'whole') { [math]::Round($record.Whole, 2) } else { $null }
+                textMs = if ($record.Part -ge 0) { [math]::Round($record.Part, 2) } else { $null }
+                unread = $record.Unread
             }
-            if ($missed -gt 10) { throw "$missed copies were not recorded" }
-            Start-Sleep -Milliseconds $GapMilliseconds
+            $steps += $record.Step
+            if ($record.Problem) { Write-Host "  $($clip.Way): $($record.Problem)" }
+            $inARow = if ('not copied', 'not recorded' -contains $outcome) { $inARow + 1 } else { 0 }
+            if ($inARow -eq 5) { throw 'five copies in a row were not recorded' }
+            [Bench]::Pump($gap)
         }
-        # Work a program puts off, such as making a thumbnail, still counts.
-        Start-Sleep -Seconds 3
-        $copies[$kind] = $mine.Count
-        $cpu[$kind] = (Get-Usage).Cpu - $before
+        # Work that a program puts off, such as making a thumbnail, still counts.
+        Wait-Seconds 2
+        $cpu[$kind] = ((Get-Usage).Cpu - $before) / $mine.Count
     }
-
-    # Half a second of looking for a row that will not come, to see how far apart looks are.
-    $script:polls = 0
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    [void](Wait-Rows ([int]::MaxValue) 500)
-    $step = $watch.Elapsed.TotalMilliseconds / $script:polls
     $peak = Get-Usage
 
-    Start-Sleep -Seconds $SettleSeconds
+    Wait-Seconds $settleSeconds
     $quiet = (Get-Usage).Cpu
-    Start-Sleep -Seconds $IdleSeconds
+    Wait-Seconds $idleSeconds
     $after = Get-Usage
-    $files = @(Get-HistoryFiles)
-    $rows = Get-Rows
+    $files = @(Get-OwnFiles $Program)
 
     # Last, because opening the window changes the figures above.
-    $opened = Measure-Openings
+    if ($null -ne [Bench]::Window($script:job)) { throw 'a window of it was open already' }
+    $times = @()
+    for ($i = 0; $i -lt $openings; $i++) {
+        $times += Open-Window $Program
+        Wait-Seconds 0.5
+        if ($i -eq 0) {
+            $open = Get-Usage
+            if ($Pictures) { Save-Window $Program.Label }
+        }
+        Close-Window $Program
+        Wait-Seconds 0.5
+    }
+    Wait-Seconds $settleSeconds
+    $closed = Get-Usage
+    Wait-Seconds ($restSeconds - $settleSeconds)
+    $rested = Get-Usage
+    $reopened = Open-Window $Program
+    Close-Window $Program
 
     Stop-Program
-    [Bench]::Put($owner, 0, $null)
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    Start-Program
-    $try = 0
-    do {
-        Set-Text "start $((Get-Date).Ticks) $try"
-        $try++
-        if ($watch.Elapsed.TotalSeconds -gt 30) { throw 'nothing was recorded within 30 s of a restart' }
-    } until ($null -ne (Wait-Rows $rows 100))
-    $startTime = $watch.Elapsed.TotalMilliseconds
-    Stop-Program
+    $restart = Measure-Restart $Program
 
     [ordered]@{
+        round = $Round
         privateStartMB = $start.Private
         commitStartMB = $start.Commit
         privateAfterMB = $after.Private
         commitAfterMB = $after.Commit
+        privateOpenMB = $open.Private
+        privateClosedMB = $closed.Private
+        privateRestedMB = $rested.Private
+        commitRestedMB = $rested.Commit
         peakWorkingSetMB = $peak.PeakWorkingSet
         peakCommitMB = $peak.PeakCommit
-        textRecordMs = (Get-Spread $record.text).median
-        textRecordMaxMs = (Get-Spread $record.text).max
-        imageRecordMs = (Get-Spread $record.image).median
-        imageRecordMaxMs = (Get-Spread $record.image).max
-        pollStepMs = $step
-        windowFirstMs = $opened.First
-        windowLaterMs = $opened.Later
-        privateOpenMB = $opened.Open?.Private
-        commitOpenMB = $opened.Open?.Commit
-        privateClosedMB = $opened.Closed?.Private
-        privateRestedMB = $opened.Rested?.Private
-        commitRestedMB = $opened.Rested?.Commit
-        processes = $after.Processes
-        startAttempts = $try
+        windowFirstMs = $times[0]
+        windowLaterMs = (Get-Spread $times[1..($times.Count - 1)]).median
+        windowRestedMs = $reopened
+        startMs = $restart
         idleCpuMs = $after.Cpu - $quiet
-        textCpuMs = $cpu.text / [math]::Max(1, $copies.text)
-        imageCpuMs = $cpu.image / [math]::Max(1, $copies.image)
+        textCpuMs = $cpu.text
+        pictureCpuMs = $cpu.picture
         threads = $after.Threads
         handles = $after.Handles
-        startMs = $startTime
         historyMB = ($files | Measure-Object Length -Sum).Sum / 1MB
-        missed = $missed
-        rows = $rows
-        slow = $slow
-        # Every copy in its order, rounded.
-        textMs = @($record.text | ForEach-Object { [math]::Round($_, 1) })
-        imageMs = @($record.image | ForEach-Object { [math]::Round($_, 1) })
-        visibleWindow = $start.Window
-        files = @($files | ForEach-Object { "$($_.Name) $($_.Length)" })
+        processes = $after.Processes
+        lookEveryMs = (Get-Spread $steps).median
+        clipboardInUse = [Bench]::Busy
+        copies = $copies
     }
 }
 
-$os = Get-CimInstance Win32_OperatingSystem
-$cpuInfo = @(Get-CimInstance Win32_Processor)[0]
+# ---- All of it
+
+function Get-Machine {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $cpu = @(Get-CimInstance Win32_Processor)
+    $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $plan = "$(powercfg /getactivescheme)"
+    [ordered]@{
+        processor = $cpu[0].Name.Trim()
+        cores = [int]($cpu | Measure-Object NumberOfCores -Sum).Sum
+        logicalProcessors = [int]($cpu | Measure-Object NumberOfLogicalProcessors -Sum).Sum
+        memoryGB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+        windows = $os.Caption.Replace('Microsoft ', '').Trim()
+        release = "$($version.DisplayVersion)"
+        build = "$($os.Version).$($version.UBR)"
+        powerPlan = if ($plan -match '\(([^)]+)\)\s*$') { $Matches[1] } else { 'unknown' }
+        power = "$([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus)"
+        windowsClipboardHistory = $windowsHistory
+    }
+}
+
+function Save-Report {
+    foreach ($program in $report.programs.Values) {
+        $program.figures = [ordered]@{}
+        $program.recording = [ordered]@{}
+        if (-not $program.runs.Count) { continue }
+        foreach ($key in $figures.Keys) { $program.figures[$key] = Get-Spread @($program.runs | ForEach-Object { $_[$key] }) }
+        foreach ($way in $wayNames.Keys) { $program.recording[$way] = Get-Way $program.runs $way }
+    }
+    [System.IO.File]::WriteAllText((Join-Path $Out 'bench.json'), (ConvertTo-Json $report -Depth 8))
+}
+
+# The two tables of docs/performance.md.
+function Write-Tables {
+    $done = @($report.programs.Keys | Where-Object { $report.programs[$_].runs.Count })
+    if (-not $done) { return }
+    "| Figure | $($done -join ' | ') |"
+    "|---|$('---|' * $done.Count)"
+    foreach ($key in $figures.Keys) {
+        $cells = $done | ForEach-Object { $s = $report.programs[$_].figures[$key]; '{0:0.##} ({1:0.##} to {2:0.##})' -f $s.median, $s.min, $s.max }
+        "| $($figures[$key]) | $($cells -join ' | ') |"
+    }
+    "| Program on disk (MB) | $(($done | ForEach-Object { '{0:0.##}' -f $report.programs[$_].programMB }) -join ' | ') |"
+    ''
+    "| What is copied: time until recorded (ms) | $($done -join ' | ') |"
+    "|---|$('---|' * $done.Count)"
+    foreach ($way in $wayNames.Keys) {
+        "| $($wayNames[$way]) | $(($done | ForEach-Object { Get-Cell $report.programs[$_].recording[$way] }) -join ' | ') |"
+    }
+}
+
+# What goes wrong is told without the path to the folder, which can hold the name of a person.
+function Get-Said($Problem) { "$Problem".Replace($Out, '<out>').Replace($env:USERPROFILE, '<profile>') }
+
+$minutes = [math]::Ceiling($measured.Count * ($Rounds * 3.3 + 0.5))
 $report = [ordered]@{
-    label = $Label
-    version = (Get-Item $Program).VersionInfo.ProductVersion
-    machine = [ordered]@{
-        os = "$($os.Caption) $($os.Version)"
-        cpu = $cpuInfo.Name.Trim()
-        logicalProcessors = $cpuInfo.NumberOfLogicalProcessors
-        ramGB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
-    }
-    set = [ordered]@{ gapMs = $GapMilliseconds; seed = $Seed; texts = $Texts; images = $Images; sha256 = Get-SetHash $clips }
-    programMB = (Get-ChildItem $source -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
-    runs = @()
-    summary = [ordered]@{}
+    date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+    machine = Get-Machine
+    rounds = $Rounds
+    copies = [ordered]@{ texts = 70; pictures = 10; gapMs = $gap; sha256 = Get-SetHash $clips }
+    minutes = 0
+    programs = [ordered]@{}
+    problems = @()
 }
+Write-Host (ConvertTo-Json $report.machine)
+Write-Host "About $minutes minutes, until $((Get-Date).AddMinutes($minutes).ToString('HH:mm')). Leave keyboard, mouse and clipboard alone."
 
-$json = Join-Path $Out "$Label.json"
-if (Test-Path $json) {
-    $earlier = Get-Content $json -Raw | ConvertFrom-Json -AsHashtable
-    if ($earlier.set.sha256 -ne $report.set.sha256 -or $earlier.set.gapMs -ne $GapMilliseconds) {
-        throw "$json holds runs with other copies"
-    }
-    $report.runs = @($earlier.runs)
-}
+# A window of this script takes the keys that no program wants, so that they reach nothing of the owner.
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'Measuring. Please leave keyboard, mouse and clipboard alone.'
+$form.Width, $form.Height, $form.StartPosition, $form.Left, $form.Top = 520, 90, 'Manual', 0, 0
+$form.TopMost = $true
+$box = New-Object System.Windows.Forms.TextBox
+$form.Controls.Add($box)
 
-$inputWorks = Test-Input
-Write-Host "desktop accepts input: $inputWorks"
-$report.inputWorks = $inputWorks
-
-$rowsOf = [ordered]@{
-    privateStartMB = 'Private working set, idle after start (MB)'
-    commitStartMB = 'Commit, idle after start (MB)'
-    privateAfterMB = 'Private working set, idle after the copies (MB)'
-    commitAfterMB = 'Commit, idle after the copies (MB)'
-    peakWorkingSetMB = 'Peak working set up to the end of the copies, shared pages included (MB)'
-    peakCommitMB = 'Peak commit up to the end of the copies (MB)'
-    textRecordMs = 'Text copy to recorded, median (ms)'
-    textRecordMaxMs = 'Text copy to recorded, slowest (ms)'
-    imageRecordMs = 'Image copy to recorded, median (ms)'
-    imageRecordMaxMs = 'Image copy to recorded, slowest (ms)'
-    pollStepMs = 'Polling step while waiting for a record (ms)'
-    windowFirstMs = 'Hotkey to window shown, first time (ms)'
-    windowLaterMs = "Hotkey to window shown, median of $($Openings - 1) more times (ms)"
-    privateOpenMB = 'Private working set, window open (MB)'
-    commitOpenMB = 'Commit, window open (MB)'
-    privateClosedMB = "Private working set, $SettleSeconds s after the window was closed (MB)"
-    privateRestedMB = "Private working set, $($SettleSeconds + $IdleSeconds + 10) s after the window was closed (MB)"
-    commitRestedMB = "Commit, $($SettleSeconds + $IdleSeconds + 10) s after the window was closed (MB)"
-    idleCpuMs = "CPU time in $IdleSeconds s idle (ms)"
-    textCpuMs = 'CPU time per text copy (ms)'
-    imageCpuMs = 'CPU time per image copy (ms)'
-    threads = 'Threads'
-    handles = 'Handles'
-    startMs = "Restart with $($Texts + $Images) clips to first copy recorded (ms)"
-    historyMB = "History on disk after $($Texts + $Images) copies (MB)"
-    missed = 'Copies not recorded'
-}
-
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
 try {
-    for ($run = 1; $run -le $Runs; $run++) {
-        $report.runs += Invoke-Run
-        foreach ($key in $rowsOf.Keys) {
-            $values = @($report.runs | ForEach-Object { $_[$key] })
-            $report.summary[$key] = if ($values -contains $null) { $null } else { Get-Spread $values }
+    $form.Show()
+    $middle = $box.PointToScreen([System.Drawing.Point]::new(20, 8))
+    # Before the first key is pressed, so that none can go to a window of the owner.
+    if (-not [Bench]::ToFront($form.Handle, $box.Handle, $middle.X, $middle.Y)) { throw 'The window of this script does not come to the front. Is the PC locked?' }
+    [void]$box.Focus()
+    [void][Bench]::Press(@(0x41))
+    [Bench]::Pump(500)
+    if (-not $box.Text) { throw 'This desktop takes no keys from a program.' }
+    $form.TopMost = $false
+
+    foreach ($program in $measured) {
+        try { Test-Program $program } catch {
+            $program.Reason = "$($program.Label) is left out: $(Get-Said $_)"
+            $report.problems += $program.Reason
+            # So that the next one is not blamed for it.
+            $traces = @(Get-Traces)
+            Write-Host $program.Reason
+        } finally {
+            Stop-Program
+            if ($script:place) { Remove-Folder $script:place.Root }
         }
-        # Written after every run, so a job that is cut short still leaves figures.
-        $report | ConvertTo-Json -Depth 6 | Set-Content $json
-        $lines = @("| Figure | $Label, median (lowest to highest) of $($report.runs.Count) runs |", '|---|---|')
-        foreach ($key in $rowsOf.Keys) {
-            $s = $report.summary[$key]
-            if ($null -eq $s) { $lines += "| $($rowsOf[$key]) | not measured |"; continue }
-            $lines += '| {0} | {1:0.##} ({2:0.##} to {3:0.##}) |' -f $rowsOf[$key], $s.median, $s.min, $s.max
+    }
+    $measured = @($measured | Where-Object { -not $_.Reason })
+    for ($round = 1; $round -le $Rounds; $round++) {
+        # Another program goes first in every round.
+        for ($i = 0; $i -lt $measured.Count; $i++) {
+            $program = $measured[($round - 1 + $i) % $measured.Count]
+            Write-Host "$(Get-Date -Format HH:mm:ss) round $round of $Rounds, $($program.Label)"
+            try { $report.programs[$program.Label].runs += Invoke-Run $program $round } catch {
+                $report.problems += "$($program.Label), round ${round}: $(Get-Said $_)"
+                Write-Host "  $($report.problems[-1])"
+                Write-Host (Get-Said $_.ScriptStackTrace)
+            } finally {
+                Stop-Program
+                Remove-Folder $script:place.Root
+            }
+            # Ends everything at once if it should ever fail.
+            Assert-Untouched $program.Label
+            # Written after every run, so that one cut short still leaves figures.
+            $report.minutes = [math]::Round($clock.Elapsed.TotalMinutes, 1)
+            Save-Report
         }
-        $lines += '| Program on disk (MB) | {0:0.##} |' -f $report.programMB
-        $lines | Set-Content (Join-Path $Out "$Label.md")
-        Write-Host "run $run of $Runs done"
-        $lines | Write-Host
     }
 } finally {
     Stop-Program
-    Remove-Traces
+    [Bench]::Clear()
+    $form.Close()
+    Remove-Folder $work
 }
-Get-Content (Join-Path $Out "$Label.md")
+Save-Report
+Write-Tables
+Write-Host "$($report.minutes) minutes. All of it is in bench.json, in the folder that was given."
+if ($report.problems) { throw "not all was measured: $($report.problems -join '; ')" }

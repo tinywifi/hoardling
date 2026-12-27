@@ -1,0 +1,3319 @@
+//! Sync while the app runs: the port, what goes to which computer and when, and what becomes of the
+//! clips that arrive. `SyncRun` belongs to the thread of the window, which never waits in here. The
+//! ports and files have a thread of their own, the one of the history reads and saves the clips, and
+//! each clip on its way has one more.
+
+use crate::health::{Event, Problem};
+use crate::lang::Lang;
+use crate::notice_queue::Cause;
+use crate::peers::{Outgoing, PeerId, Peers, Switches, WhyNot, app_in_history};
+use crate::recording::Recording;
+use crate::screens::sync as screen;
+use crate::sync_net::{
+    self, Listener, PORT, PairError, Received, Refusal, SendError, What, lends_rights, to_path,
+};
+use crate::sync_view::{self, Fault, Reach};
+use crate::view::{Call, View};
+use crate::worker::{Job, now_ms};
+use hoardling_core::{
+    Added, App, AppList, Capture, ClipId, Error, Format, Kind, Origin, Source, Store, is_blank_text,
+};
+use hoardling_sync::new_code;
+use hoardling_sys::machine::computer_name;
+use hoardling_sys::network::{self, Address};
+use slint::Timer;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsStr;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+use std::{
+    fs, io,
+    thread::{self, JoinHandle},
+};
+
+/// A program can mark a copy as private a moment after it made it, and by then nothing of it may
+/// be on its way. The wait begins once the copy is saved: on macOS the last look for such a mark
+/// comes 1.4 s after the copy was read.
+const SEND_AFTER: Duration =
+    Duration::from_millis(if cfg!(target_os = "macos") { 1500 } else { 500 });
+/// The port can still belong to the listener from before, or to a Hoardling that is ending.
+const PORT_WAIT: Duration = Duration::from_secs(5);
+const TRY_AGAIN: Duration = Duration::from_millis(250);
+/// In the data folder, for the files that arrive.
+const RECEIVED: &str = "received";
+/// shortcut: what was sent and received is only known for so many clips and while Hoardling runs. Keep
+/// it in the history if marks can come later than a few seconds after the copy.
+const MOST_KNOWN: usize = 1000;
+/// A paired computer can delete what it sent for no longer than this.
+const TAKE_BACK_WITHIN: Duration = Duration::from_secs(10 * 60);
+/// How long the history has for that. The sender gives up after 30 seconds.
+const HISTORY_ANSWERS: Duration = Duration::from_secs(10);
+
+type Post = Arc<dyn Fn(Call) + Send + Sync>;
+type Errand = Box<dyn FnOnce(&mut Ports) + Send>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Off,
+    Starting,
+    Runs,
+    /// Hoardling runs as administrator, and there is no sync then.
+    Elevated,
+    /// The key or the list of computers cannot be used.
+    Broken,
+}
+
+/// What the list of computers says above its rows.
+#[derive(Clone, Default)]
+pub struct Notice {
+    pub text: String,
+    /// The folder for received files can help.
+    pub folder: bool,
+}
+
+pub struct SyncRun {
+    /// Where this computer listens. Only tests change it.
+    pub port: Cell<u16>,
+    state: Cell<State>,
+    door: Arc<Door>,
+    errands: RefCell<Option<Errands>>,
+    /// The thread for errands from before sync was turned off.
+    last_errands: RefCell<Option<JoinHandle<()>>>,
+    /// With our own key, so only while sync is on.
+    peers: RefCell<Option<Peers>>,
+    /// Of the computers in the list when sync was turned off.
+    names: RefCell<HashMap<PeerId, String>>,
+    listens: Cell<Option<u16>>,
+    /// Why it does not work, for as long as that is so.
+    trouble: RefCell<String>,
+    notice: RefCell<Notice>,
+    reach: RefCell<Reach>,
+    lines: RefCell<HashMap<PeerId, Line>>,
+    batches: RefCell<HashMap<u64, Batch>>,
+    /// The clips of copies that a mark can still come for, each with the number of its wait.
+    young: RefCell<HashMap<ClipId, u64>>,
+    numbers: Cell<u64>,
+    /// What was sent and can be there, the last one at the end. It stays when sync is turned off or the
+    /// history is closed, because a mark can still come.
+    there: RefCell<VecDeque<Sent>>,
+    /// The numbers of those on their way that are to be taken back once it is known if they arrived.
+    unwanted: RefCell<Vec<i64>>,
+    /// The number of the last clip that went out.
+    last_sent: Cell<i64>,
+    /// The computers that still have a private copy, because it could not be taken back.
+    still_there: RefCell<Vec<PeerId>>,
+}
+
+/// The clips for one computer. They go one after the other.
+#[derive(Default)]
+struct Line {
+    waiting: VecDeque<Parcel>,
+    going: Option<Going>,
+}
+
+#[derive(Clone)]
+struct Parcel {
+    clip: ClipId,
+    /// Everything that a new copy may come from. Without that it is the app in the history.
+    made_by: Option<Vec<Source>>,
+    /// The person chose it, together with the others of this number.
+    batch: Option<u64>,
+}
+
+struct Going {
+    number: u64,
+    parcel: Parcel,
+    cancel: Arc<AtomicBool>,
+    /// Under this number it has left the history. Before that nothing has to be stopped.
+    out: Option<i64>,
+}
+
+#[derive(Clone, Copy)]
+struct Sent {
+    clip: ClipId,
+    to: PeerId,
+    at: Instant,
+    /// For the other computer, which can take the clip out again by it.
+    number: i64,
+}
+
+/// What the person sent to one computer at once.
+struct Batch {
+    to: PeerId,
+    total: u64,
+    sent: u64,
+    left: u64,
+    /// Of the last one that arrived.
+    kind: Kind,
+    error: Option<(SendError, Kind)>,
+}
+
+struct Errands {
+    queue: Sender<Errand>,
+    thread: JoinHandle<()>,
+}
+
+/// What only the thread for the errands touches: to close a port and to change what may arrive both
+/// wait for a clip that is being handed over.
+#[derive(Default)]
+struct Ports {
+    clips: Option<Listener>,
+    offer: Option<Listener>,
+}
+
+enum Trouble {
+    Elevated,
+    Io(io::Error),
+}
+
+impl SyncRun {
+    pub(crate) fn new(recording: Arc<Recording>, skip_apps: &[String]) -> SyncRun {
+        SyncRun {
+            port: Cell::new(PORT),
+            state: Cell::new(State::Off),
+            door: Arc::new(Door::new(Rules::new(recording, skip_apps))),
+            errands: RefCell::default(),
+            last_errands: RefCell::default(),
+            peers: RefCell::default(),
+            names: RefCell::default(),
+            listens: Cell::default(),
+            trouble: RefCell::default(),
+            notice: RefCell::default(),
+            reach: RefCell::default(),
+            lines: RefCell::default(),
+            batches: RefCell::default(),
+            young: RefCell::default(),
+            numbers: Cell::default(),
+            there: RefCell::default(),
+            unwanted: RefCell::default(),
+            last_sent: Cell::default(),
+            still_there: RefCell::default(),
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.state.get()
+    }
+
+    /// The paired computers, while sync runs.
+    pub fn peers(&self) -> Option<Peers> {
+        self.peers
+            .borrow()
+            .clone()
+            .filter(|_| self.state.get() == State::Runs)
+    }
+
+    /// The port that is open for clips.
+    pub fn listens(&self) -> Option<u16> {
+        self.listens.get()
+    }
+
+    pub(crate) fn trouble(&self) -> String {
+        self.trouble.borrow().clone()
+    }
+
+    pub(crate) fn notice(&self) -> Notice {
+        self.notice.borrow().clone()
+    }
+
+    /// The person has seen it.
+    pub(crate) fn forget_notice(&self) {
+        self.notice.take();
+    }
+
+    pub(crate) fn with_reach<T>(&self, work: impl FnOnce(&Reach) -> T) -> T {
+        work(&self.reach.borrow())
+    }
+
+    /// What is recorded from now on is also what may arrive and leave.
+    pub(crate) fn set_rules(&self, recording: Arc<Recording>, skip_apps: &[String]) {
+        self.door.inside().rules = Arc::new(Rules::new(recording, skip_apps));
+    }
+
+    /// While the history is locked nothing is taken, so that the sender hears of it, and nobody pairs.
+    pub(crate) fn set_no_history(&self, on: bool) {
+        self.door.inside().is_locked = on;
+        if on {
+            self.later(|ports| drop(ports.offer.take()));
+        }
+    }
+
+    /// The history is closed while something else works on it, and it can stay closed after that.
+    pub(crate) fn set_history_open(&self, on: bool) {
+        self.door.inside().is_closed = !on;
+    }
+
+    /// A pause of the recording holds for clips from other computers too.
+    pub(crate) fn set_paused(&self, on: bool) {
+        self.door.inside().is_paused = on;
+    }
+
+    /// The person has read that a private copy can still be there.
+    pub(crate) fn forget_still_there(&self) {
+        self.still_there.take();
+    }
+
+    fn is_locked(&self) -> bool {
+        self.door.inside().is_locked
+    }
+
+    /// Hoardling is about to end. What has been taken is still saved.
+    pub(crate) fn end(&self) {
+        self.door.inside().is_open = false;
+    }
+
+    /// Never the same twice, since the other computer can still know those from before a restart.
+    fn number_to_send(&self) -> i64 {
+        let next = now_ms().max(self.last_sent.get() + 1);
+        self.last_sent.set(next);
+        next
+    }
+
+    fn next_number(&self) -> u64 {
+        self.numbers.set(self.numbers.get() + 1);
+        self.numbers.get()
+    }
+
+    /// In their order. The thread for them starts with the first one, so there is none while sync is
+    /// off.
+    fn errand(&self, work: impl FnOnce(&mut Ports) + Send + 'static) -> io::Result<()> {
+        let mut errands = self.errands.borrow_mut();
+        if errands.is_none() {
+            *errands = Some(run_errands(self.last_errands.take())?);
+        }
+        if let Some(errands) = &*errands {
+            let _ = errands.queue.send(Box::new(work));
+        }
+        Ok(())
+    }
+
+    /// For what only matters while the thread is there.
+    fn later(&self, work: impl FnOnce(&mut Ports) + Send + 'static) {
+        if let Some(errands) = &*self.errands.borrow() {
+            let _ = errands.queue.send(Box::new(work));
+        }
+    }
+
+    /// Those that are waiting are still done. Then the ports close and the thread is gone.
+    fn end_errands(&self) {
+        if let Some(errands) = self.errands.take() {
+            self.last_errands.replace(Some(errands.thread));
+        }
+    }
+}
+
+/// `before` can still have the port, and a list of computers to save.
+fn run_errands(before: Option<JoinHandle<()>>) -> io::Result<Errands> {
+    let (errands, queue) = mpsc::channel::<Errand>();
+    let thread = thread::Builder::new().name("sync".into());
+    let thread = thread.spawn(move || {
+        if let Some(before) = before {
+            let _ = before.join();
+        }
+        let mut ports = Ports::default();
+        for work in queue {
+            work(&mut ports);
+        }
+    })?;
+    Ok(Errands {
+        queue: errands,
+        thread,
+    })
+}
+
+fn now() -> SystemTime {
+    SystemTime::now()
+}
+
+/// After the start and after every change of the settings.
+pub(crate) fn follow_settings(view: &Rc<View>) {
+    let run = &view.sync;
+    if let Some(peers) = &*run.peers.borrow() {
+        peers.set_never_send(view.loaded.borrow().never_send());
+    }
+    let is_on = view.loaded.borrow().settings.sync;
+    match (is_on, run.state.get()) {
+        (true, State::Off) => start(view),
+        (false, State::Starting | State::Runs | State::Elevated | State::Broken) => stop(view),
+        _ => look_again(view),
+    }
+}
+
+/// Also when it is on and did not work.
+pub(crate) fn turn(view: &Rc<View>, on: bool) {
+    let mut settings = view.settings();
+    if settings.sync != on {
+        settings.sync = on;
+        view.change_settings(settings);
+    } else if on && matches!(view.sync.state.get(), State::Elevated | State::Broken) {
+        start(view);
+    }
+    screen::refresh(view);
+}
+
+fn start(view: &Rc<View>) {
+    let run = &view.sync;
+    run.state.set(State::Starting);
+    run.trouble.take();
+    let turn = run.door.turn(true);
+    let (door, jobs, post) = (run.door.clone(), view.jobs.clone(), view.post.clone());
+    let (dir, port) = (view.dir.clone(), run.port.get());
+    let never_send = view.loaded.borrow().never_send().map(<[String]>::to_vec);
+    let asked = run.errand(move |ports| {
+        let peers = match load(&dir, never_send.as_deref()) {
+            Ok(peers) => peers,
+            Err(why) => return post(Box::new(move |view| not_started(view, turn, why))),
+        };
+        let theirs = peers.clone();
+        post(Box::new(move |view| started(view, turn, theirs)));
+        let taker = Taker {
+            door,
+            turn,
+            peers,
+            jobs,
+            post: post.clone(),
+        };
+        ports.clips = taker.listen(port, &dir.join(RECEIVED));
+        let port = ports.clips.as_ref().map(Listener::port);
+        post(Box::new(move |view| listens(view, turn, port)));
+    });
+    if let Err(e) = asked {
+        not_started(view, turn, Trouble::Io(e));
+    }
+}
+
+fn load(dir: &Path, never_send: Option<&[String]>) -> Result<Peers, Trouble> {
+    if lends_rights() {
+        return Err(Trouble::Elevated);
+    }
+    Peers::load(dir, never_send).map_err(Trouble::Io)
+}
+
+fn started(view: &Rc<View>, turn: u64, peers: Peers) {
+    let run = &view.sync;
+    if !run.door.is_turn(turn) {
+        return;
+    }
+    // They can have changed since it was asked for.
+    peers.set_never_send(view.loaded.borrow().never_send());
+    run.peers.replace(Some(peers));
+    run.state.set(State::Runs);
+    screen::refresh(view);
+}
+
+fn not_started(view: &Rc<View>, turn: u64, why: Trouble) {
+    let run = &view.sync;
+    if !run.door.is_turn(turn) {
+        return;
+    }
+    let lang = view.lang();
+    let (state, text) = match why {
+        Trouble::Elevated => (State::Elevated, sync_view::why_not(&lang, WhyNot::Elevated)),
+        Trouble::Io(e) => {
+            let text = lang.say("sync.notice.not-started", &[("why", &e.to_string())]);
+            view.tell(Cause::Sync, &text);
+            (State::Broken, text)
+        }
+    };
+    run.state.set(state);
+    run.trouble.replace(text);
+    screen::refresh(view);
+}
+
+fn listens(view: &Rc<View>, turn: u64, port: Option<u16>) {
+    let run = &view.sync;
+    if !run.door.is_turn(turn) {
+        return;
+    }
+    run.listens.set(port);
+    view.heard(Event::SyncListens(port.is_some()));
+    if port.is_none() {
+        let (problem, lang) = (Problem::SyncPort, view.lang());
+        let text = format!("{} {}", problem.sentence(&lang), problem.todo(&lang));
+        view.tell(Cause::Sync, &text);
+        run.trouble.replace(text);
+    }
+    screen::refresh(view);
+}
+
+fn stop(view: &Rc<View>) {
+    let run = &view.sync;
+    run.door.turn(false);
+    run.state.set(State::Off);
+    run.listens.take();
+    run.trouble.take();
+    run.notice.take();
+    for line in run.lines.take().into_values() {
+        if let Some(going) = line.going {
+            going.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    let batches: Vec<u64> = run.batches.borrow().keys().copied().collect();
+    for number in batches {
+        step(view, number, Kind::Other, Err(SendError::Cancelled));
+    }
+    run.end_errands();
+    let (lang, peers) = (view.lang(), run.peers.take());
+    let named = peers.iter().flat_map(|peers| {
+        let name = |id| Some((id, sync_view::name_of(&lang, peers, &id)?));
+        sync_view::others(peers).filter_map(move |machine| name(machine.id))
+    });
+    run.names.borrow_mut().extend(named);
+    view.heard(Event::SyncOff);
+    screen::refresh(view);
+}
+
+/// The rules of the moment.
+struct Rules {
+    recording: Arc<Recording>,
+    skip_apps: AppList,
+}
+
+impl Rules {
+    fn new(recording: Arc<Recording>, skip_apps: &[String]) -> Rules {
+        Rules {
+            recording,
+            // An entry that cannot be used pauses the recording.
+            skip_apps: AppList::new(skip_apps).0,
+        }
+    }
+
+    /// Whether a clip of the history would not be recorded today, as far as the history still knows
+    /// what that goes by. It keeps no title of the window and no address.
+    fn hold(&self, clip: &Capture, apps: &[App]) -> bool {
+        let text = text_of(clip, |file| file.as_os_str());
+        let is_left_out = |app: &App| {
+            let is_refused = |text: &String| !self.recording.rules().allows_text(text, app);
+            self.skip_apps.has(app) || text.as_ref().is_some_and(is_refused)
+        };
+        self.recording.is_paused() || apps.iter().any(is_left_out)
+    }
+
+    /// For a clip from another computer. With what the person hears, if there is more to say than that
+    /// it was a rule.
+    fn judge(&self, clip: &Capture) -> Result<(), Option<String>> {
+        if self.recording.is_paused() {
+            return Err(self.recording.problem());
+        }
+        // The folder is ours, and says nothing about the files.
+        let text = text_of(clip, |file| file.file_name().unwrap_or_default());
+        text.map_or(Ok(()), |text| self.recording.judge_text(&text))
+    }
+}
+
+/// What the rules for text go by: the text, or what the files are called.
+fn text_of(clip: &Capture, called: impl Fn(&Path) -> &OsStr) -> Option<String> {
+    let text = if clip.kind() == Kind::Files {
+        let files = files_of(&clip.formats);
+        let names = files.iter().map(|file| called(file).to_string_lossy());
+        names.collect::<Vec<_>>().join("\n")
+    } else {
+        clip.text()?.to_string()
+    };
+    (!is_blank_text(text.as_bytes())).then_some(text)
+}
+
+fn files_of(formats: &[Format]) -> Vec<PathBuf> {
+    let lists = formats.iter().filter(|f| f.name == "text/uri-list");
+    lists
+        .flat_map(|f| {
+            let list = String::from_utf8_lossy(&f.data);
+            list.lines().filter_map(to_path).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Only for a clip that arrived, whose files are ours.
+fn delete_files(formats: &[Format]) {
+    for file in files_of(formats) {
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// What the threads of the connections and of the history ask before they take a clip.
+struct Door(Mutex<Inside>);
+
+struct Inside {
+    /// Goes up when sync is turned on or off. A clip of an earlier turn is not saved any more.
+    turn: u64,
+    is_open: bool,
+    is_locked: bool,
+    is_closed: bool,
+    is_paused: bool,
+    rules: Arc<Rules>,
+    /// The clips that arrived in this turn, the last one at the end.
+    arrived: VecDeque<Arrival>,
+}
+
+/// What a clip was like when it came, for the case that it is taken back.
+#[derive(Clone)]
+struct Arrival {
+    from: PeerId,
+    number: i64,
+    until: Instant,
+    /// What became of it in the history.
+    added: Added,
+    used_at: i64,
+    hash: [u8; 32],
+    files: Vec<ReceivedFile>,
+}
+
+/// A file with the hash of what was in it, if it could be read.
+#[derive(Clone)]
+struct ReceivedFile(PathBuf, Option<blake3::Hash>);
+
+impl ReceivedFile {
+    fn new(path: PathBuf) -> ReceivedFile {
+        let hash = hash_of(&path);
+        ReceivedFile(path, hash)
+    }
+
+    fn is_as_it_came(&self) -> bool {
+        self.1.is_some() && hash_of(&self.0) == self.1
+    }
+}
+
+fn hash_of(file: &Path) -> Option<blake3::Hash> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(fs::File::open(file).ok()?).ok()?;
+    Some(hasher.finalize())
+}
+
+impl Door {
+    fn new(rules: Rules) -> Door {
+        Door(Mutex::new(Inside {
+            turn: 0,
+            is_open: false,
+            is_locked: false,
+            is_closed: false,
+            is_paused: false,
+            rules: Arc::new(rules),
+            arrived: VecDeque::new(),
+        }))
+    }
+
+    fn inside(&self) -> MutexGuard<'_, Inside> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn turn(&self, on: bool) -> u64 {
+        let mut inside = self.inside();
+        inside.arrived.clear();
+        inside.turn += 1;
+        inside.is_open = on;
+        inside.turn
+    }
+
+    fn is_turn(&self, turn: u64) -> bool {
+        self.inside().turn == turn
+    }
+
+    fn rules(&self) -> Arc<Rules> {
+        self.inside().rules.clone()
+    }
+
+    /// The rules, if a clip is taken now. One that is taken back does not have to wait for the end of a
+    /// pause.
+    fn open(&self, turn: u64, takes_back: bool) -> Option<Arc<Rules>> {
+        let inside = self.inside();
+        let has_history = !inside.is_locked && !inside.is_closed;
+        let is_open = inside.is_open && has_history && (takes_back || !inside.is_paused);
+        (is_open && inside.turn == turn).then(|| inside.rules.clone())
+    }
+
+    fn remember(&self, arrival: Arrival) {
+        let mut inside = self.inside();
+        inside.arrived.push_back(arrival);
+        if inside.arrived.len() > MOST_KNOWN {
+            inside.arrived.pop_front();
+        }
+    }
+
+    /// In another history the same numbers stand for other clips.
+    fn forget_arrived(&self) {
+        self.inside().arrived.clear();
+    }
+
+    fn arrived(&self, from: PeerId, number: i64) -> Option<Arrival> {
+        let inside = self.inside();
+        let mut arrived = inside.arrived.iter().rev();
+        let it = arrived.find(|one| (one.from, one.number) == (from, number))?;
+        (Instant::now() < it.until).then(|| it.clone())
+    }
+}
+
+/// Takes what arrives, on the threads of the connections.
+#[derive(Clone)]
+struct Taker {
+    door: Arc<Door>,
+    turn: u64,
+    peers: Peers,
+    jobs: Sender<Job>,
+    post: Post,
+}
+
+impl Taker {
+    fn listen(&self, port: u16, folder: &Path) -> Option<Listener> {
+        let until = Instant::now() + PORT_WAIT;
+        loop {
+            let taker = self.clone();
+            let on = move |got| taker.take(got);
+            match sync_net::listen(port, self.peers.clone(), folder.to_path_buf(), on) {
+                Ok(listener) => return Some(listener),
+                Err(_) if self.door.is_turn(self.turn) && Instant::now() < until => {
+                    thread::sleep(TRY_AGAIN);
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// Whether it is taken. If not, the sender hears that it was refused.
+    fn take(&self, got: Received) -> bool {
+        let from = got.from;
+        let (clip, number) = match got.what {
+            What::Clip(clip, number) => (Some(clip), number),
+            What::TakenBack(number) => (None, Some(number)),
+            What::Refused(why) => {
+                (self.post)(Box::new(move |view| refused(view, from, why)));
+                return false;
+            }
+        };
+        let (answer, answered) = mpsc::channel();
+        let mut arrived = Arrived {
+            from,
+            turn: self.turn,
+            number,
+            clip,
+            files: Vec::new(),
+            peers: self.peers.clone(),
+            door: self.door.clone(),
+            answer,
+        };
+        let Some(rules) = self.door.open(self.turn, arrived.takes_back()) else {
+            arrived.delete_files();
+            return false;
+        };
+        let judged = arrived.clip.as_ref().map_or(Ok(()), |c| rules.judge(c));
+        if let Err(why) = judged {
+            arrived.delete_files();
+            (self.post)(Box::new(move |view| left_out(view, from, why)));
+            return false;
+        }
+        arrived.note_files();
+        let takes_back = arrived.takes_back();
+        match self.jobs.send(Job::Received(Box::new(arrived))) {
+            // The sender only believes that the clip is gone once it is.
+            Ok(()) if takes_back => answered.recv_timeout(HISTORY_ANSWERS).unwrap_or(false),
+            Ok(()) => true,
+            Err(mpsc::SendError(job)) => {
+                if let Job::Received(arrived) = job {
+                    arrived.delete_files();
+                }
+                false
+            }
+        }
+    }
+}
+
+/// A clip from another computer on its way into the history, or one that it takes back.
+pub struct Arrived {
+    from: PeerId,
+    turn: u64,
+    /// The one that the clip has there.
+    number: Option<i64>,
+    /// None if it is taken back.
+    clip: Option<Capture>,
+    files: Vec<ReceivedFile>,
+    peers: Peers,
+    door: Arc<Door>,
+    /// Hears if a clip that is taken back is gone by now.
+    answer: Sender<bool>,
+}
+
+impl Arrived {
+    pub(crate) fn size(&self) -> usize {
+        let formats = self.clip.iter().flat_map(|clip| &clip.formats);
+        formats.map(|f| f.data.len()).sum()
+    }
+
+    pub(crate) fn takes_back(&self) -> bool {
+        self.clip.is_none()
+    }
+
+    /// Reads each of them, so not on the thread of the history.
+    fn note_files(&mut self) {
+        let files = self.clip.iter().flat_map(|clip| files_of(&clip.formats));
+        self.files = files.map(ReceivedFile::new).collect();
+    }
+
+    pub(crate) fn delete_files(&self) {
+        if let Some(clip) = &self.clip {
+            delete_files(&clip.formats);
+        }
+    }
+
+    /// Waits up to two seconds if another program writes, and then it can be tried again.
+    pub(crate) fn settle(&self, store: &mut Store) -> Result<Call, Error> {
+        let Some(clip) = &self.clip else {
+            // Nobody may wait for it any more.
+            let _ = self.answer.send(self.delete(store)?);
+            return Ok(Box::new(|view| view.follow(crate::screens::News::Clips)));
+        };
+        // Both can have changed since it came.
+        let kinds = self.peers.switches(&self.from).receive;
+        if !self.door.is_turn(self.turn) || !kinds.holds(clip.kind()) {
+            self.delete_files();
+            return Ok(Box::new(|_| {}));
+        }
+        let from = self.from;
+        let added = store.add_received(clip, &from.to_string())?;
+        Ok(match added {
+            Added::New(_) | Added::Moved(_) | Added::Restored(_) => {
+                if let Some(number) = self.number {
+                    self.door.remember(Arrival {
+                        from,
+                        number,
+                        until: Instant::now() + TAKE_BACK_WITHIN,
+                        added,
+                        used_at: clip.at,
+                        hash: clip.hash(),
+                        files: self.files.clone(),
+                    });
+                }
+                let kind = clip.kind();
+                Box::new(move |view| kept(view, from, kind))
+            }
+            Added::TooLarge => {
+                self.delete_files();
+                Box::new(move |view| too_large(view, from))
+            }
+        })
+    }
+
+    /// Whether nothing is left here of what came with this number. What the person has made of it
+    /// since is theirs, and of a number that is not known nobody can say it.
+    fn delete(&self, store: &mut Store) -> Result<bool, Error> {
+        let it = self.number.and_then(|n| self.door.arrived(self.from, n));
+        let Some(it) = it else { return Ok(false) };
+        match it.added {
+            Added::New(id) => {
+                if !it.files.iter().all(ReceivedFile::is_as_it_came)
+                    || !store.take_back(id, &it.hash, &self.from.to_string())?
+                {
+                    return Ok(false);
+                }
+                let mut all_gone = true;
+                for ReceivedFile(path, _) in &it.files {
+                    all_gone &= fs::remove_file(path).is_ok();
+                }
+                Ok(all_gone)
+            }
+            // The person had deleted it before, and an undo still finds it.
+            Added::Restored(id) => {
+                let Some(row) = store.row(id)? else {
+                    return Ok(true);
+                };
+                let is_own = row.keep || row.pin.is_some() || row.group.is_some();
+                let now = Capture {
+                    formats: store.formats(id)?,
+                    source_app: None,
+                    at: 0,
+                    origin: Origin::default(),
+                };
+                let is_as_it_came = !is_own
+                    && row.hotkey.is_none()
+                    && row.used_at == it.used_at
+                    && now.hash() == it.hash;
+                if is_as_it_came {
+                    store.delete(&[id])?;
+                }
+                Ok(is_as_it_came)
+            }
+            // It was here before, so it has brought nothing.
+            Added::Moved(_) | Added::TooLarge => Ok(true),
+        }
+    }
+
+    /// It could not be saved, or not deleted.
+    pub(crate) fn lost(self, why: &str) -> Call {
+        self.delete_files();
+        let (from, why) = (self.from, why.to_string());
+        let (cause, key) = if self.takes_back() {
+            (Cause::NotTakenBack, "sync.notice.not-deleted")
+        } else {
+            (Cause::Sync, "sync.notice.not-kept")
+        };
+        Box::new(move |view| {
+            let name = name_of(view, &from);
+            let text = view.lang().say(key, &[("name", &name), ("why", &why)]);
+            view.tell(cause, &text);
+        })
+    }
+}
+
+/// What does not work now, for the status screen.
+pub(crate) fn faults(view: &View) -> Vec<Fault> {
+    let run = &view.sync;
+    if run.state.get() == State::Broken {
+        let (id, sentence) = ("not-started".into(), run.trouble());
+        return vec![Fault { id, sentence }];
+    }
+    let faults = |peers| run.with_reach(|reach| reach.faults(&view.lang(), &peers, now()));
+    run.peers().map(faults).unwrap_or_default()
+}
+
+fn name_of(view: &View, id: &PeerId) -> String {
+    let (lang, run) = (view.lang(), &view.sync);
+    let peers = run.peers.borrow();
+    let name = peers
+        .as_ref()
+        .and_then(|peers| sync_view::name_of(&lang, peers, id));
+    name.or_else(|| run.names.borrow().get(id).cloned())
+        .unwrap_or_else(|| lang.say("sync.nameless", &[]))
+}
+
+/// Runs `work` with what it needs to put the news of a computer into words.
+fn in_words<T>(
+    view: &View,
+    work: impl FnOnce(&mut Reach, &Lang, &Peers) -> Option<T>,
+) -> Option<T> {
+    let peers = view.sync.peers.borrow().clone()?;
+    work(&mut view.sync.reach.borrow_mut(), &view.lang(), &peers)
+}
+
+fn kept(view: &Rc<View>, from: PeerId, kind: Kind) {
+    in_words(view, |reach, lang, peers| {
+        reach.received(lang, peers, &from, Ok(kind), now())
+    });
+    view.follow(crate::screens::News::Clips);
+    screen::refresh(view);
+}
+
+fn too_large(view: &Rc<View>, from: PeerId) {
+    let said = in_words(view, |reach, lang, peers| {
+        reach.too_large(lang, peers, &from, now())
+    });
+    not_kept(view, said, false);
+}
+
+fn refused(view: &Rc<View>, from: PeerId, why: Refusal) {
+    let said = in_words(view, |reach, lang, peers| {
+        reach.received(lang, peers, &from, Err(why), now())
+    });
+    let folder = sync_view::open_folder_button(&view.lang(), why).is_some();
+    not_kept(view, said, folder);
+}
+
+/// The person hears it, since the other computer learns only that the clip was refused.
+fn not_kept(view: &Rc<View>, said: Option<String>, folder: bool) {
+    if let Some(text) = said {
+        view.tell(Cause::Sync, &text);
+        view.sync.notice.replace(Notice { text, folder });
+    }
+    screen::refresh(view);
+}
+
+/// Said each time, as for a copy that a rule leaves out.
+fn left_out(view: &Rc<View>, from: PeerId, why: Option<String>) {
+    let (lang, name) = (view.lang(), name_of(view, &from));
+    let text = match why {
+        Some(why) => lang.say("sync.notice.left-out-as", &[("name", &name), ("why", &why)]),
+        None => lang.say("sync.notice.left-out", &[("name", &name)]),
+    };
+    view.tell(Cause::Sync, &text);
+    let folder = false;
+    view.sync.notice.replace(Notice { text, folder });
+    screen::refresh(view);
+}
+
+/// All that can have made a copy.
+fn apps_of(sources: &[Source]) -> Vec<App> {
+    let mut apps = Vec::new();
+    for source in sources {
+        apps.push(App {
+            program: source.program.clone(),
+            path: source.path.clone(),
+        });
+        if source.front != App::default() {
+            apps.push(source.front.clone());
+        }
+    }
+    apps
+}
+
+/// For the history, once it has a copy and while sync is on.
+pub(crate) fn copied(clip: ClipId, made_by: &[Source]) -> Call {
+    let made_by = made_by.to_vec();
+    Box::new(move |view| {
+        wait_for_a_mark(view, clip);
+        let Some(peers) = view.sync.peers() else {
+            return;
+        };
+        for machine in sync_view::others(&peers) {
+            if machine.switches.every_copy {
+                view.sync.queue_copy(machine.id, clip, made_by.clone());
+                next(view, machine.id);
+            }
+        }
+    })
+}
+
+fn wait_for_a_mark(view: &Rc<View>, clip: ClipId) {
+    let number = view.sync.next_number();
+    view.sync.young.borrow_mut().insert(clip, number);
+    let view = Rc::downgrade(view);
+    Timer::single_shot(SEND_AFTER, move || {
+        let Some(view) = view.upgrade() else { return };
+        // Of several steps of one copy the last one counts.
+        let mut young = view.sync.young.borrow_mut();
+        if young.get(&clip) != Some(&number) {
+            return;
+        }
+        young.remove(&clip);
+        drop(young);
+        for (to, number) in view.sync.not_out(|one| one == clip) {
+            look(&view, to, number);
+        }
+    });
+}
+
+/// Sends these clips to one computer, because the person chose both. The number is for `cancel` and for
+/// `screens::sync::sent`.
+pub(crate) fn send_by_hand(view: &Rc<View>, to: PeerId, clips: &[ClipId]) -> u64 {
+    let run = &view.sync;
+    let number = run.next_number();
+    let total = clips.len() as u64;
+    run.batches.borrow_mut().insert(
+        number,
+        Batch {
+            to,
+            total,
+            sent: 0,
+            left: total,
+            kind: Kind::Other,
+            error: None,
+        },
+    );
+    for clip in clips {
+        let parcel = Parcel {
+            clip: *clip,
+            made_by: None,
+            batch: Some(number),
+        };
+        run.queue(to, parcel);
+    }
+    next(view, to);
+    number
+}
+
+impl SyncRun {
+    fn queue(&self, to: PeerId, parcel: Parcel) {
+        let mut lines = self.lines.borrow_mut();
+        lines.entry(to).or_default().waiting.push_back(parcel);
+    }
+
+    /// A program can take several steps for one copy. It goes once, but any of the apps can be the one
+    /// that is never sent, and any of the steps can say that the copy stays here.
+    fn queue_copy(&self, to: PeerId, clip: ClipId, mut made_by: Vec<Source>) {
+        let mut lines = self.lines.borrow_mut();
+        let line = lines.entry(to).or_default();
+        let is_same = |parcel: &Parcel| parcel.batch.is_none() && parcel.clip == clip;
+        let going = line
+            .going
+            .take_if(|g| g.out.is_none() && is_same(&g.parcel));
+        line.waiting.extend(going.map(|going| going.parcel));
+        line.waiting.retain(|parcel| {
+            let is_same = is_same(parcel);
+            if is_same {
+                made_by.extend(parcel.made_by.iter().flatten().cloned());
+            }
+            !is_same
+        });
+        line.waiting.push_back(Parcel {
+            clip,
+            made_by: Some(made_by),
+            batch: None,
+        });
+    }
+
+    /// Those that are next for their computer and have not left the history, with their numbers.
+    fn not_out(&self, is_meant: impl Fn(ClipId) -> bool) -> Vec<(PeerId, u64)> {
+        let lines = self.lines.borrow();
+        let next = lines.iter().filter_map(|(to, line)| {
+            let next = line.going.as_ref().filter(|next| next.out.is_none())?;
+            is_meant(next.parcel.clip).then_some((*to, next.number))
+        });
+        next.collect()
+    }
+
+    /// Does something with the clip that is on its way, if it is still the one of this number.
+    fn going<T>(&self, to: &PeerId, number: u64, work: impl FnOnce(&mut Going) -> T) -> Option<T> {
+        let mut lines = self.lines.borrow_mut();
+        let going = lines.get_mut(to)?.going.as_mut()?;
+        (going.number == number).then(|| work(going))
+    }
+
+    fn stop_going(&self, to: &PeerId, number: u64) {
+        self.going(to, number, |going| {
+            going.cancel.store(true, Ordering::Relaxed);
+        });
+    }
+
+    fn drop_waiting(&self, to: &PeerId, is_meant: impl Fn(&Parcel) -> bool) -> u64 {
+        let mut lines = self.lines.borrow_mut();
+        let Some(line) = lines.get_mut(to) else {
+            return 0;
+        };
+        let before = line.waiting.len();
+        line.waiting.retain(|parcel| !is_meant(parcel));
+        (before - line.waiting.len()) as u64
+    }
+}
+
+/// The next clip for this computer, if none is on its way.
+fn next(view: &Rc<View>, to: PeerId) {
+    let run = &view.sync;
+    let number = {
+        let mut lines = run.lines.borrow_mut();
+        let Some(line) = lines.get_mut(&to) else {
+            return;
+        };
+        if line.going.is_some() {
+            return;
+        }
+        let Some(parcel) = line.waiting.pop_front() else {
+            lines.remove(&to);
+            return;
+        };
+        let number = run.next_number();
+        line.going = Some(Going {
+            number,
+            parcel,
+            cancel: Arc::default(),
+            out: None,
+        });
+        number
+    };
+    look(view, to, number);
+}
+
+/// Reads the clip right before it goes, since by now it can be gone, or it can be left out. One that a
+/// mark can still come for is looked at again after its wait.
+fn look(view: &Rc<View>, to: PeerId, number: u64) {
+    let run = &view.sync;
+    let Some(parcel) = run.going(&to, number, |going| going.parcel.clone()) else {
+        return;
+    };
+    if run.young.borrow().contains_key(&parcel.clip) {
+        return;
+    }
+    let (clip, door) = (parcel.clip, run.door.clone());
+    let look = Box::new(move |store: Option<&Store>| -> Call {
+        let found = store.map(|store| read(store, &parcel, &door.rules()));
+        let found = match found {
+            Some(Ok(found)) => found,
+            _ => Found::No(WhyNot::NotRead),
+        };
+        Box::new(move |view| set_out(view, to, number, found))
+    });
+    view.send(Job::Leave(clip, look));
+}
+
+/// The history or the rules have changed. A clip can wait for the other computer to answer for a
+/// while, and it does not go if it would not be sent any more. `sync_net` looks at the switches and at
+/// the apps that are never sent.
+pub(crate) fn look_again(view: &View) {
+    for (to, line) in view.sync.lines.borrow().iter() {
+        let going = line.going.as_ref();
+        let Some(going) = going.filter(|going| going.out.is_some()) else {
+            continue;
+        };
+        let (to, number, parcel) = (*to, going.number, going.parcel.clone());
+        let (clip, door) = (parcel.clip, view.sync.door.clone());
+        let look = Box::new(move |store: Option<&Store>| -> Call {
+            let found = store.and_then(|store| read(store, &parcel, &door.rules()).ok());
+            let goes = matches!(found, Some(Found::Clip(_)));
+            Box::new(move |view| {
+                if !goes {
+                    view.sync.stop_going(&to, number);
+                }
+            })
+        });
+        view.send(Job::Leave(clip, look));
+    }
+}
+
+enum Found {
+    Clip(Box<Outgoing>),
+    No(WhyNot),
+}
+
+fn read(store: &Store, parcel: &Parcel, rules: &Rules) -> Result<Found, Error> {
+    let row = store.row(parcel.clip)?;
+    let details = store.details(parcel.clip)?;
+    let Some((row, details)) = row.zip(details) else {
+        return Ok(Found::No(WhyNot::NotRead));
+    };
+    let apps = match &parcel.made_by {
+        // The person can still send it.
+        Some(made_by) if made_by.iter().any(|source| source.stays_here) => {
+            return Ok(Found::No(WhyNot::OnlyByHand));
+        }
+        Some(made_by) => apps_of(made_by),
+        None => vec![app_in_history(row.source_app.as_deref())],
+    };
+    let clip = Capture {
+        formats: store.formats(parcel.clip)?,
+        source_app: row.source_app,
+        at: row.used_at,
+        origin: Origin::default(),
+    };
+    if rules.hold(&clip, &apps) {
+        return Ok(Found::No(WhyNot::Rule));
+    }
+    Ok(Found::Clip(Box::new(Outgoing {
+        clip,
+        apps,
+        // It gets one when it goes.
+        number: 0,
+        wipe: details.wipe_after_paste,
+        expires: details.expires_at.is_some(),
+        received: details.received_from.is_some(),
+        by_hand: parcel.batch.is_some(),
+    })))
+}
+
+fn set_out(view: &Rc<View>, to: PeerId, number: u64, found: Found) {
+    let run = &view.sync;
+    // It can have been copied again since it was read, and two looks can have been under way.
+    let waits = |going: &mut Going| {
+        let clip = going.parcel.clip;
+        (going.out.is_none() && !run.young.borrow().contains_key(&clip)).then_some(clip)
+    };
+    let Some(Some(clip)) = run.going(&to, number, waits) else {
+        return;
+    };
+    let mut outgoing = match found {
+        Found::Clip(outgoing) => *outgoing,
+        Found::No(why) => {
+            let result = Err(SendError::NotAllowed(why));
+            return ended(view, to, number, Kind::Other, result);
+        }
+    };
+    let Some(peers) = run.peers() else { return };
+    outgoing.number = run.number_to_send();
+    let sent_as = outgoing.number;
+    let Some(cancel) = run.going(&to, number, |going| {
+        going.out = Some(sent_as);
+        going.cancel.clone()
+    }) else {
+        return;
+    };
+    let kind = outgoing.clip.kind();
+    let post = view.post.clone();
+    sync_net::send(&peers, &to, outgoing, cancel, move |result| {
+        post(Box::new(move |view| {
+            let at = Instant::now();
+            let sent = Sent {
+                clip,
+                to,
+                at,
+                number: sent_as,
+            };
+            look_after(view, sent, &result);
+            ended(view, to, number, kind, result);
+        }));
+    });
+}
+
+/// Remembers where a clip can be by now. It may have arrived even if the answer was lost.
+fn look_after(view: &Rc<View>, sent: Sent, result: &Result<(), SendError>) {
+    let run = &view.sync;
+    let is_unwanted = {
+        let mut unwanted = run.unwanted.borrow_mut();
+        let at = unwanted.iter().position(|one| *one == sent.number);
+        at.map(|at| unwanted.swap_remove(at)).is_some()
+    };
+    let stayed_here = matches!(
+        result,
+        Err(SendError::NotAllowed(_)
+            | SendError::NotFound
+            | SendError::NoAnswer
+            | SendError::WrongKey)
+    );
+    if stayed_here {
+        return;
+    }
+    if is_unwanted {
+        return take_back(view, sent);
+    }
+    let mut there = run.there.borrow_mut();
+    there.push_back(sent);
+    if there.len() > MOST_KNOWN {
+        there.pop_front();
+    }
+}
+
+fn ended(view: &Rc<View>, to: PeerId, number: u64, kind: Kind, result: Result<(), SendError>) {
+    let run = &view.sync;
+    let Some(batch) = run.going(&to, number, |going| going.parcel.batch) else {
+        return;
+    };
+    if let Some(line) = run.lines.borrow_mut().get_mut(&to) {
+        line.going = None;
+    }
+    if let Some(batch) = batch {
+        step(view, batch, kind, result);
+    } else {
+        // Nobody chose these, so they only go into the status and onto the screen for sync.
+        if result.is_err_and(|e| e != SendError::Cancelled && sync_view::stops_the_rest(&e)) {
+            run.drop_waiting(&to, |parcel| parcel.batch.is_none());
+        }
+        if let Some(text) = reached(view, to, kind, &result) {
+            let folder = false;
+            run.notice.replace(Notice { text, folder });
+        }
+        screen::refresh(view);
+    }
+    next(view, to);
+}
+
+fn reached(view: &View, to: PeerId, kind: Kind, result: &Result<(), SendError>) -> Option<String> {
+    in_words(view, |reach, lang, peers| {
+        reach.sent(lang, peers, &to, kind, result, now())
+    })
+}
+
+/// One clip of those that the person sent has come to its end.
+fn step(view: &Rc<View>, number: u64, kind: Kind, result: Result<(), SendError>) {
+    let to = {
+        let mut batches = view.sync.batches.borrow_mut();
+        let Some(batch) = batches.get_mut(&number) else {
+            return;
+        };
+        batch.left = batch.left.saturating_sub(1);
+        match result {
+            Ok(()) => {
+                batch.sent += 1;
+                batch.kind = kind;
+            }
+            Err(e) => {
+                batch.error.get_or_insert((e, kind));
+                if sync_view::stops_the_rest(&e) {
+                    batch.left = 0;
+                }
+            }
+        }
+        batch.to
+    };
+    finish(view, to, number);
+}
+
+fn finish(view: &Rc<View>, to: PeerId, number: u64) {
+    let run = &view.sync;
+    let batch = {
+        let mut batches = run.batches.borrow_mut();
+        if batches.get(&number).is_none_or(|batch| batch.left > 0) {
+            return;
+        }
+        batches.remove(&number)
+    };
+    let Some(batch) = batch else { return };
+    run.drop_waiting(&to, |parcel| parcel.batch == Some(number));
+    let (result, kind) = match batch.error {
+        Some((e, kind)) => (Err(e), kind),
+        None => (Ok(()), batch.kind),
+    };
+    // The whole of it is said below.
+    reached(view, to, kind, &result);
+    let error = result.err();
+    let said = in_words(view, |_, lang, peers| {
+        sync_view::sent_by_hand(lang, peers, &to, batch.sent, batch.total, error.as_ref())
+    });
+    screen::sent(view, number, said);
+}
+
+/// Stops what the person sent. `screens::sync::sent` hears of the end.
+pub(crate) fn cancel(view: &Rc<View>, number: u64) {
+    let run = &view.sync;
+    let to = run.batches.borrow().get(&number).map(|batch| batch.to);
+    let Some(to) = to else { return };
+    let dropped = run.drop_waiting(&to, |parcel| parcel.batch == Some(number));
+    if let Some(batch) = run.batches.borrow_mut().get_mut(&number) {
+        batch.left -= dropped;
+        if dropped > 0 {
+            batch
+                .error
+                .get_or_insert((SendError::Cancelled, Kind::Other));
+        }
+    }
+    let going = run.lines.borrow().get(&to).and_then(|line| {
+        let going = line.going.as_ref()?;
+        let is_ours = going.parcel.batch == Some(number);
+        is_ours.then(|| (going.number, going.out.is_some(), going.cancel.clone()))
+    });
+    match going {
+        // `ended` follows once the connection is closed.
+        Some((_, true, cancel)) => cancel.store(true, Ordering::Relaxed),
+        Some((going, false, _)) => {
+            ended(view, to, going, Kind::Other, Err(SendError::Cancelled));
+        }
+        None => finish(view, to, number),
+    }
+}
+
+/// For the history: these copies turned out to be private after they had been saved, with when their
+/// first step was made. None of them goes anywhere now, and the computers that have got one delete it
+/// again. What was sent before that copy stays there. This comes also while sync is off, for what went
+/// out before.
+pub(crate) fn taken_back(clips: Vec<(ClipId, Instant)>) -> Call {
+    Box::new(move |view| {
+        let run = &view.sync;
+        let is_one = |clip: ClipId| clips.iter().any(|(one, _)| *one == clip);
+        for line in run.lines.borrow().values() {
+            let going = line.going.as_ref();
+            let Some(going) = going.filter(|going| is_one(going.parcel.clip)) else {
+                continue;
+            };
+            if let Some(sent_as) = going.out {
+                going.cancel.store(true, Ordering::Relaxed);
+                run.unwanted.borrow_mut().push(sent_as);
+            }
+        }
+        keep_here(view, is_one);
+        let there = run.there.take();
+        let is_marked = |sent: &Sent| {
+            let mut clips = clips.iter();
+            clips.any(|(clip, since)| *clip == sent.clip && sent.at >= *since)
+        };
+        let (back, rest) = there.into_iter().partition::<VecDeque<_>, _>(is_marked);
+        run.there.replace(rest);
+        for sent in back {
+            take_back(view, sent);
+        }
+    })
+}
+
+/// For the history, right before it closes: what comes after can be another one, where the same numbers
+/// stand for other clips.
+pub(crate) fn history_closed() -> Call {
+    Box::new(|view| {
+        let run = &view.sync;
+        run.young.take();
+        run.door.forget_arrived();
+        for going in run.lines.borrow().values().filter_map(|l| l.going.as_ref()) {
+            going.cancel.store(true, Ordering::Relaxed);
+        }
+        keep_here(view, |_| true);
+    })
+}
+
+/// Nothing of these clips has gone out yet, and nothing will.
+fn keep_here(view: &Rc<View>, is_meant: impl Fn(ClipId) -> bool) {
+    let going = view.sync.not_out(&is_meant);
+    let mut waiting = Vec::new();
+    for line in view.sync.lines.borrow_mut().values_mut() {
+        line.waiting.retain(|parcel| {
+            let stays = is_meant(parcel.clip);
+            if stays {
+                waiting.extend(parcel.batch);
+            }
+            !stays
+        });
+    }
+    let gone = Err(SendError::NotAllowed(WhyNot::NotRead));
+    for batch in waiting {
+        step(view, batch, Kind::Other, gone);
+    }
+    for (to, number) in going {
+        ended(view, to, number, Kind::Other, gone);
+    }
+}
+
+fn take_back(view: &Rc<View>, sent: Sent) {
+    let from = sent.to;
+    // Nothing is opened while sync is off.
+    let Some(peers) = view.sync.peers() else {
+        return not_taken_back(view, from);
+    };
+    let post = view.post.clone();
+    sync_net::take_back(&peers, &from, sent.number, move |result| {
+        if result.is_err() {
+            post(Box::new(move |view| not_taken_back(view, from)));
+        }
+    });
+}
+
+/// Names every computer that still has such a copy, since the notice takes the place of the last one.
+fn not_taken_back(view: &Rc<View>, from: PeerId) {
+    let lang = view.lang();
+    let mut still_there = view.sync.still_there.borrow_mut();
+    if !still_there.contains(&from) {
+        still_there.push(from);
+    }
+    let names = still_there.iter().map(|id| name_of(view, id));
+    let names = names
+        .reduce(|first, last| lang.say("status.and", &[("first", &first), ("last", &last)]))
+        .unwrap_or_default();
+    let text = lang.say("sync.notice.not-taken-back", &[("name", &names)]);
+    view.tell(Cause::NotTakenBack, &text);
+}
+
+pub(crate) fn rename(view: &Rc<View>, id: PeerId, name: &str) {
+    let Some(peers) = view.sync.peers() else {
+        return;
+    };
+    peers.rename(&id, name);
+    save(view, peers);
+    screen::refresh(view);
+}
+
+/// The list goes into its file on the thread for errands, and the person hears if it does not.
+fn save(view: &Rc<View>, peers: Peers) {
+    let (run, dir, post) = (&view.sync, view.dir.clone(), view.post.clone());
+    let _ = run.errand(move |_| tell_if_not_saved(&post, peers.save(&dir)));
+    if run.state.get() == State::Off {
+        run.end_errands();
+    }
+}
+
+fn tell_if_not_saved(post: &Post, saved: io::Result<()>) {
+    if saved.is_err() {
+        post(Box::new(|view| {
+            view.tell(Cause::Sync, &sync_view::save_failed(&view.lang()));
+        }));
+    }
+}
+
+/// `set` gets the switches as they are when its turn has come.
+pub(crate) fn switch(
+    view: &Rc<View>,
+    id: PeerId,
+    set: impl FnOnce(&mut Switches) + Send + 'static,
+) {
+    let Some(peers) = view.sync.peers() else {
+        return;
+    };
+    let (dir, post) = (view.dir.clone(), view.post.clone());
+    view.sync.later(move |_| {
+        let before = peers.switches(&id);
+        let mut after = before.clone();
+        set(&mut after);
+        peers.set_switches(&id, after.clone());
+        tell_if_not_saved(&post, peers.save(&dir));
+        post(Box::new(move |view| {
+            let run = &view.sync;
+            run.reach.borrow_mut().switched(&id, &before, &after);
+            screen::refresh(view);
+        }));
+    });
+}
+
+/// It leaves the list on the screen once nothing from it can arrive any more.
+pub(crate) fn forget(view: &Rc<View>, id: PeerId) {
+    let run = &view.sync;
+    let Some(peers) = run.peers() else { return };
+    // The thread of the clip sees by itself that the computer is gone, but only once it is.
+    if let Some(going) = run.lines.borrow_mut().remove(&id).and_then(|l| l.going) {
+        going.cancel.store(true, Ordering::Relaxed);
+    }
+    let batches: Vec<u64> = {
+        let mut batches = run.batches.borrow_mut();
+        let theirs = batches.extract_if(|_, batch| batch.to == id);
+        theirs.map(|(number, _)| number).collect()
+    };
+    for number in batches {
+        screen::sent(view, number, None);
+    }
+    let (dir, post) = (view.dir.clone(), view.post.clone());
+    run.later(move |_| {
+        peers.remove(&id);
+        tell_if_not_saved(&post, peers.save(&dir));
+        post(Box::new(move |view| {
+            view.sync.reach.borrow_mut().forget(&id);
+            view.sync.still_there.borrow_mut().retain(|one| *one != id);
+            screen::refresh(view);
+        }));
+    });
+}
+
+/// What the other computer needs.
+pub(crate) struct Shown {
+    pub addresses: Vec<Address>,
+    pub port: u16,
+    pub code: String,
+}
+
+/// Opens a port for one computer and makes a code for it. `screens::sync` hears of each step with this
+/// number, until it calls `end_offer`.
+pub(crate) fn offer(view: &Rc<View>) -> u64 {
+    let run = &view.sync;
+    let number = run.next_number();
+    let Some(peers) = run.peers() else {
+        return number;
+    };
+    if run.is_locked() {
+        not_while_locked(view, number);
+        return number;
+    }
+    let post = view.post.clone();
+    run.later(move |ports| {
+        let code = new_code();
+        let connected = {
+            let post = post.clone();
+            move || post(Box::new(move |view| screen::connected(view, number)))
+        };
+        let done = {
+            let (post, peers) = (post.clone(), peers.clone());
+            move |result| {
+                post(Box::new(move |view| {
+                    paired(view, &peers, number, false, result);
+                }));
+            }
+        };
+        // Only one at a time.
+        ports.offer.take();
+        let offered = sync_net::offer_pair(&peers, &computer_name(), &code, connected, done);
+        let shown = offered.map(|listener| {
+            let shown = Shown {
+                addresses: listener.addresses(),
+                port: listener.port(),
+                code,
+            };
+            ports.offer = Some(listener);
+            shown
+        });
+        post(Box::new(move |view| screen::offered(view, number, shown)));
+    });
+    number
+}
+
+pub(crate) fn end_offer(view: &View) {
+    view.sync.later(|ports| drop(ports.offer.take()));
+}
+
+/// The addresses of this computer, for `screens::sync::own`.
+pub(crate) fn ask_own_addresses(view: &View) {
+    let post = view.post.clone();
+    view.sync.later(move |_| {
+        let own = network::addresses().into_iter();
+        let own: Vec<IpAddr> = own.map(|one| one.ip.into()).collect();
+        post(Box::new(move |view| screen::own(view, own)));
+    });
+}
+
+/// Pairs with the computer that shows this code. The number is as for `offer`.
+pub(crate) fn join(view: &Rc<View>, to: SocketAddr, code: String, cancel: Arc<AtomicBool>) -> u64 {
+    let run = &view.sync;
+    let number = run.next_number();
+    if run.is_locked() {
+        not_while_locked(view, number);
+    } else if let Some(peers) = run.peers() {
+        let post = view.post.clone();
+        run.later(move |_| {
+            let theirs = peers.clone();
+            let done = move |result| {
+                post(Box::new(move |view| {
+                    paired(view, &theirs, number, true, result);
+                }));
+            };
+            sync_net::join_pair(&peers, &computer_name(), &code, to, cancel, done);
+        });
+    }
+    number
+}
+
+/// The page learns the number only after this.
+fn not_while_locked(view: &View, number: u64) {
+    (view.post)(Box::new(move |view| {
+        screen::paired(view, number, None, sync_view::locked_step(&view.lang()));
+    }));
+}
+
+/// Two that are paired stay so, also if the screen was left or sync was turned off just before.
+fn paired(
+    view: &Rc<View>,
+    peers: &Peers,
+    number: u64,
+    typed: bool,
+    result: Result<PeerId, PairError>,
+) {
+    let run = &view.sync;
+    if let Ok(id) = &result {
+        run.reach.borrow_mut().paired(id, now());
+        save(view, peers.clone());
+    }
+    let lang = view.lang();
+    let id = result.as_ref().ok().copied();
+    let step = if typed {
+        sync_view::ended_step(&lang, peers, &result)
+    } else {
+        sync_view::offer_ended_step(&lang, peers, &result)
+    };
+    screen::paired(view, number, id, step);
+    screen::refresh(view);
+}
+
+/// Not as administrator, since the Explorer would get those rights.
+pub(crate) fn open_folder(view: &View) {
+    if lends_rights() {
+        return;
+    }
+    let folder = std::path::absolute(view.dir.join(RECEIVED));
+    let opened = folder
+        .map_err(|e| e.to_string())
+        .and_then(|folder| hoardling_sys::open::mark(&folder).map_err(|e| e.to_string()));
+    if let Err(why) = opened {
+        let text = view.lang().say("sync.notice.not-opened", &[("why", &why)]);
+        view.tell(Cause::NotDone, &text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Command;
+    use crate::commands::{self, Here};
+    use crate::desk::{self, App as Hoardling, HOTKEY, PATIENCE};
+    use crate::palette::Applies;
+    use crate::peers::Kinds;
+    use crate::settings::{PatternRule, Settings};
+    use crate::sync_net::to_uri;
+    use crate::{Clips, Condition, MainWindow, Screen, SyncField, SyncPage, SyncSwitch, Syncing};
+    use hoardling_sync::Peer;
+    use i_slint_backend_testing::{ElementQuery, mock_elapsed_time};
+    use slint::platform::Key;
+    use slint::{ComponentHandle, Model};
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::mpsc::Receiver;
+    use tempfile::TempDir;
+
+    const ALL: Kinds = Kinds {
+        text: true,
+        images: true,
+        files: true,
+    };
+
+    /// Not by a try to connect, which would use the code up and close the port itself.
+    fn is_free(port: u16) -> bool {
+        TcpListener::bind(("0.0.0.0", port)).is_ok()
+    }
+
+    fn here(port: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    fn turn_on(app: &Hoardling) {
+        app.view.sync.port.set(0);
+        turn(&app.view, true);
+        app.until("the port", |app| app.view.sync.listens().is_some());
+    }
+
+    /// Hoardling with sync on and an open window with these clips.
+    fn on_with(texts: &[&str]) -> Hoardling {
+        let app = Hoardling::open_with(texts);
+        turn_on(&app);
+        app
+    }
+
+    /// Lets the time of the window pass too, which stands still in a test.
+    fn until(app: &Hoardling, what: &str, done: impl Fn() -> bool) {
+        app.until(what, |_| {
+            mock_elapsed_time(Duration::from_millis(20));
+            done()
+        });
+    }
+
+    /// For so long that everything that is on its way would have arrived.
+    fn long_after(app: &Hoardling) {
+        let end = Instant::now() + 2 * SEND_AFTER;
+        until(app, "a long time", || Instant::now() > end);
+    }
+
+    /// Copies something with this program. It is too young to be sent until the time of the window
+    /// goes on.
+    fn copy_from(app: &Hoardling, text: &str, program: &str) {
+        let reads = app.fake.reads();
+        app.fake
+            .copy(desk::capture(text), vec![desk::source(program)]);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        app.until("the copy", |app| {
+            let is_listed = app.lines().first().is_some_and(|line| line == text);
+            is_listed && app.fake.reads() > reads
+        });
+    }
+
+    fn copy(app: &Hoardling, text: &str) {
+        copy_from(app, text, "notepad.exe");
+    }
+
+    /// Until the page on the screen takes an answer.
+    fn rest(app: &Hoardling) {
+        for _ in 0..3 {
+            // Asking for the elements builds them, as drawing them does.
+            ElementQuery::from_root(&app.window()).find_all();
+            mock_elapsed_time(Duration::from_millis(5));
+        }
+        mock_elapsed_time(Duration::from_millis(600));
+    }
+
+    fn page(app: &Hoardling, at: SyncPage) -> MainWindow {
+        until(app, &format!("the page {at:?}"), || {
+            let window = app.window();
+            app.view.shown() == Screen::Sync && window.global::<Syncing>().get_page() == at
+        });
+        rest(app);
+        app.window()
+    }
+
+    fn message(app: &Hoardling) -> String {
+        let window = page(app, SyncPage::Message);
+        window.global::<Syncing>().get_message().into()
+    }
+
+    fn footer(app: &Hoardling) -> String {
+        app.window().get_notice().into()
+    }
+
+    /// Adds a computer that gets all kinds, and every copy if that is wanted.
+    fn add(app: &Hoardling, name: &str, public: [u8; 32], port: u16, every_copy: bool) -> PeerId {
+        let peers = app.view.sync.peers().unwrap();
+        let name = name.to_string();
+        let id = peers.add(Peer { name, public }, here(port));
+        let mut all = Switches::default();
+        (all.send, all.receive, all.every_copy) = (ALL, ALL, every_copy);
+        peers.set_switches(&id, all);
+        id
+    }
+
+    /// Another computer that is paired with this one.
+    struct Other {
+        _dir: TempDir,
+        peers: Peers,
+        _listener: Listener,
+        got: Receiver<Received>,
+        texts: RefCell<Vec<String>>,
+        /// The clips by the number that they have here, and those that were taken back.
+        numbers: RefCell<Vec<i64>>,
+        back: RefCell<Vec<i64>>,
+        id: PeerId,
+        us: PeerId,
+    }
+
+    impl Other {
+        fn of(app: &Hoardling, name: &str, every_copy: bool) -> Other {
+            let dir = tempfile::tempdir().unwrap();
+            let peers = Peers::load(dir.path(), Some(&[])).unwrap();
+            let (tell, got) = mpsc::channel();
+            let on = move |got| tell.send(got).is_ok();
+            let folder = dir.path().join("in");
+            let listener = sync_net::listen(0, peers.clone(), folder, on).unwrap();
+            let public = peers.identity().public();
+            let id = add(app, name, public, listener.port(), every_copy);
+            let ours = app.view.sync.peers().unwrap();
+            let public = ours.identity().public();
+            let name = "This one".to_string();
+            let us = peers.add(
+                Peer { name, public },
+                here(app.view.sync.listens().unwrap()),
+            );
+            let mut all = Switches::default();
+            (all.send, all.receive) = (ALL, ALL);
+            peers.set_switches(&us, all);
+            Other {
+                _dir: dir,
+                peers,
+                _listener: listener,
+                got,
+                texts: RefCell::default(),
+                numbers: RefCell::default(),
+                back: RefCell::default(),
+                id,
+                us,
+            }
+        }
+
+        /// What it has got so far.
+        fn texts(&self) -> Vec<String> {
+            for got in self.got.try_iter() {
+                match got.what {
+                    What::Clip(clip, number) => {
+                        self.texts.borrow_mut().push(clip.text().unwrap().into());
+                        self.numbers.borrow_mut().extend(number);
+                    }
+                    What::TakenBack(number) => self.back.borrow_mut().push(number),
+                    What::Refused(why) => panic!("{why}"),
+                }
+            }
+            self.texts.borrow().clone()
+        }
+
+        fn send(&self, text: &str, number: i64) -> Result<(), SendError> {
+            self.send_clip(desk::capture(text), number)
+        }
+
+        fn send_clip(&self, clip: Capture, number: i64) -> Result<(), SendError> {
+            let clip = Outgoing {
+                clip,
+                apps: vec![app_in_history(Some("notes.exe"))],
+                number,
+                wipe: false,
+                expires: false,
+                received: false,
+                by_hand: true,
+            };
+            let (tell, told) = mpsc::channel();
+            sync_net::send(&self.peers, &self.us, clip, Arc::default(), move |result| {
+                let _ = tell.send(result);
+            });
+            told.recv_timeout(PATIENCE).unwrap()
+        }
+
+        fn take_back(&self, number: i64) -> Result<(), SendError> {
+            let (tell, told) = mpsc::channel();
+            sync_net::take_back(&self.peers, &self.us, number, move |result| {
+                let _ = tell.send(result);
+            });
+            told.recv_timeout(PATIENCE).unwrap()
+        }
+
+        /// The numbers of the clips that it was asked to delete.
+        fn back(&self) -> Vec<i64> {
+            self.texts();
+            self.back.borrow().clone()
+        }
+    }
+
+    /// Uses the button of the message, which does not go by itself.
+    fn dismiss(app: &Hoardling) {
+        mock_elapsed_time(Duration::from_secs(60));
+        let window = app.window();
+        let clips = window.global::<Clips>();
+        let ids: Vec<_> = clips.get_answers().iter().map(|one| one.id).collect();
+        assert_eq!(ids, ["dismiss"]);
+        clips.invoke_answered(0);
+        assert_eq!(footer(app), "");
+    }
+
+    fn change_settings(app: &Hoardling, change: impl FnOnce(&mut Settings)) {
+        let mut settings = app.view.settings();
+        change(&mut settings);
+        app.view.change_settings(settings);
+    }
+
+    fn rule(pattern: &str) -> Vec<PatternRule> {
+        vec![PatternRule {
+            pattern: pattern.into(),
+            app: None,
+        }]
+    }
+
+    fn in_store(app: &Hoardling, work: impl FnOnce(&mut Store) + Send + 'static) {
+        app.view.send(Job::With(Box::new(move |store| {
+            work(store);
+            Box::new(|view| view.follow(crate::screens::News::Clips))
+        })));
+        app.catch_up();
+    }
+
+    /// Puts another history with these clips in the place of this one.
+    fn change_history(app: &Hoardling, texts: &'static [&'static str]) {
+        app.view.send(Job::Reopen(Box::new(move || {
+            let mut store = Store::in_memory().unwrap();
+            for text in texts {
+                store.add(&desk::capture(text)).unwrap();
+            }
+            let nothing: Call = Box::new(|_| {});
+            (Some(store), nothing)
+        })));
+        app.until("the other history", |app| {
+            app.lines().iter().rev().eq(texts.iter())
+        });
+    }
+
+    fn nothing() -> Vec<String> {
+        Vec::new()
+    }
+
+    #[test]
+    fn off_opens_no_socket() {
+        let app = Hoardling::new();
+        app.copy("one");
+        app.wait();
+        assert_eq!(app.view.sync.state(), State::Off);
+        // Not even the thread that would open it.
+        assert!(app.view.sync.errands.borrow().is_none());
+
+        turn_on(&app);
+        let port = app.view.sync.listens().unwrap();
+        assert!(TcpStream::connect(here(port)).is_ok());
+        turn(&app.view, false);
+        assert_eq!(app.view.sync.state(), State::Off);
+        app.until("the closed port", |_| {
+            TcpStream::connect(here(port)).is_err()
+        });
+        // As before it was turned on: no thread, and no key in memory.
+        let run = &app.view.sync;
+        assert!(run.errands.borrow().is_none() && run.peers.borrow().is_none());
+        app.until("the end of the thread", |_| {
+            let last = run.last_errands.borrow();
+            last.as_ref().is_some_and(JoinHandle::is_finished)
+        });
+    }
+
+    #[test]
+    fn a_copy_goes_to_the_computers_with_every_copy_once_it_is_old_enough() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", true);
+        let by_hand = Other::of(&app, "Study", false);
+        copy(&app, "one");
+        app.wait();
+        assert_eq!(other.texts(), nothing());
+        until(&app, "the copy there", || other.texts() == ["one"]);
+        long_after(&app);
+        assert_eq!(other.texts(), ["one"]);
+        assert_eq!(by_hand.texts(), nothing());
+    }
+
+    #[test]
+    fn a_copy_from_an_app_that_is_never_sent_stays() {
+        let app = on_with(&[]);
+        let settings = Settings {
+            never_send_apps: vec!["private.exe".into()],
+            ..app.view.settings()
+        };
+        app.view.change_settings(settings);
+        let other = Other::of(&app, "Laptop", true);
+        let copy = |text: &str, source: Source| {
+            app.fake.copy(desk::capture(text), vec![source]);
+            app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+            app.until("the copy", |app| {
+                app.lines().first().is_some_and(|line| line == text)
+            });
+        };
+        copy("a secret", desk::source("private.exe"));
+        // It was only in front.
+        let behind = Source {
+            front: App {
+                program: Some("private.exe".into()),
+                path: None,
+            },
+            ..desk::source("helper.exe")
+        };
+        copy("another one", behind);
+        copy("one", desk::source("notepad.exe"));
+        until(&app, "the copy there", || !other.texts().is_empty());
+        assert_eq!(other.texts(), ["one"]);
+        assert_eq!(footer(&app), "");
+    }
+
+    #[test]
+    fn a_rule_that_came_after_the_copy_still_keeps_it_here() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "my-secret");
+        change_settings(&app, |s| s.skip_patterns = rule("secret"));
+        app.copy("one");
+        until(&app, "the copy there", || !other.texts().is_empty());
+        assert_eq!(other.texts(), ["one"]);
+    }
+
+    fn send_to(app: &Hoardling) -> MainWindow {
+        assert!(app.view.run_on("send-to", &app.view.marked()));
+        let window = page(app, SyncPage::SendTo);
+        until(app, "the answer of the history", || {
+            let targets = window.global::<Syncing>().get_targets();
+            targets.iter().all(|row| !row.off)
+        });
+        rest(app);
+        window
+    }
+
+    #[test]
+    fn a_clip_goes_to_the_computer_that_was_picked() {
+        let app = on_with(&["one", "two"]);
+        let first = Other::of(&app, "Laptop", false);
+        let second = Other::of(&app, "Study", false);
+        app.select(1);
+        send_to(&app);
+        app.press(Key::DownArrow);
+        app.press(Key::Return);
+        assert_eq!(message(&app), "Study has received 1 clip.");
+        assert_eq!(second.texts(), ["one"]);
+        assert_eq!(first.texts(), nothing());
+        app.press(Key::Return);
+        until(&app, "the clips", || app.view.shown() == Screen::Clips);
+        assert_eq!(app.lines(), ["two", "one"]);
+    }
+
+    #[test]
+    fn a_key_for_one_computer_sends_without_a_list_unless_there_is_a_question() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        let second = Other::of(&app, "Study", false);
+        let command = format!("send-to:{}", second.id);
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        until(&app, "the end", || !footer(&app).is_empty());
+        assert_eq!(footer(&app), "Study has received 1 clip.");
+        assert_eq!(app.view.shown(), Screen::Clips);
+        assert_eq!(second.texts(), ["one"]);
+
+        // Only the file name of its app is known.
+        app.view.change_settings(Settings {
+            never_send_apps: vec![r"C:\Apps\*.exe".into()],
+            ..app.view.settings()
+        });
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        let window = page(&app, SyncPage::SendTo);
+        let data = window.global::<Syncing>();
+        until(&app, "the answer", || {
+            data.get_targets().iter().all(|row| !row.off)
+        });
+        rest(&app);
+        assert_eq!(data.get_marked_target(), second.id.to_string().as_str());
+        app.press(Key::Return);
+        page(&app, SyncPage::Warning);
+        assert_eq!(data.get_asked(), second.id.to_string().as_str());
+        assert!(data.get_warning().contains("Never send"));
+        app.press(Key::Escape);
+        page(&app, SyncPage::SendTo);
+        assert_eq!(second.texts(), ["one"]);
+        // The mark is still on the same computer.
+        app.press(Key::Return);
+        page(&app, SyncPage::Warning);
+        app.press(Key::Tab);
+        app.press(Key::Return);
+        assert_eq!(message(&app), "Study has received 1 clip.");
+        assert_eq!(second.texts(), ["one", "one"]);
+        assert_eq!(other.texts(), nothing());
+    }
+
+    /// Something that takes connections and never answers.
+    struct Silent(TcpListener);
+
+    impl Silent {
+        fn new() -> Silent {
+            let socket = TcpListener::bind(here(0)).unwrap();
+            socket.set_nonblocking(true).unwrap();
+            Silent(socket)
+        }
+
+        fn port(&self) -> u16 {
+            self.0.local_addr().unwrap().port()
+        }
+
+        fn connection(&self, app: &Hoardling) -> TcpStream {
+            let found = RefCell::new(None);
+            until(app, "a connection", || {
+                let stream = self.0.accept().ok();
+                found.replace(stream.map(|(stream, _)| stream));
+                found.borrow().is_some()
+            });
+            let stream = found.take().unwrap();
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(PATIENCE)).unwrap();
+            stream
+        }
+    }
+
+    fn is_closed(mut stream: TcpStream) -> bool {
+        let read = stream.read_to_end(&mut Vec::new());
+        let late = [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+        read.map_or_else(|e| !late.contains(&e.kind()), |_| true)
+    }
+
+    #[test]
+    fn esc_cancels_a_send() {
+        let app = on_with(&["one"]);
+        let silent = Silent::new();
+        add(&app, "Laptop", [7; 32], silent.port(), false);
+        send_to(&app);
+        app.press(Key::Return);
+        page(&app, SyncPage::Sending);
+        let stream = silent.connection(&app);
+        app.press(Key::Escape);
+        let said = message(&app);
+        assert!(said.contains("Sending was cancelled."), "{said}");
+        assert!(is_closed(stream));
+    }
+
+    #[test]
+    fn a_send_goes_on_after_the_window_was_closed_and_its_end_is_told() {
+        let app = on_with(&["one"]);
+        let silent = Silent::new();
+        add(&app, "Laptop", [7; 32], silent.port(), false);
+        send_to(&app);
+        app.press(Key::Return);
+        page(&app, SyncPage::Sending);
+        let stream = silent.connection(&app);
+        app.view.close();
+        app.wait();
+        app.view.on_event(HOTKEY);
+        app.until("the window", |app| app.view.is_open());
+        assert_eq!(footer(&app), "");
+        drop(stream);
+        until(&app, "the end", || !footer(&app).is_empty());
+        let said = footer(&app);
+        assert!(said.starts_with("0 of 1 clip reached Laptop."), "{said}");
+    }
+
+    #[test]
+    fn a_computer_that_is_off_is_told_on_its_screen_and_not_in_the_footer() {
+        let app = on_with(&[]);
+        let nobody = Silent::new().port();
+        add(&app, "Laptop", [7; 32], nobody, true);
+        for text in ["one", "two"] {
+            app.copy(text);
+            until(&app, "the end of the send", || {
+                !faults(&app.view).is_empty() && app.view.sync.lines.borrow().is_empty()
+            });
+        }
+        assert_eq!(footer(&app), "");
+        app.view.go(Screen::Sync, "");
+        let window = page(&app, SyncPage::List);
+        let notice = window.global::<Syncing>().get_notice();
+        assert!(notice.contains("Laptop"), "{notice}");
+        app.view.go(Screen::Status, "");
+        until(&app, "the status", || {
+            let points = app.window().global::<Condition>().get_points();
+            points.iter().any(|point| point.sentence.contains("Laptop"))
+        });
+        assert_eq!(faults(&app.view).len(), 1);
+    }
+
+    #[test]
+    fn a_clip_that_comes_in_is_listed_and_does_not_go_back() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        assert_eq!(other.send("hello", 1), Ok(()));
+        until(&app, "the clip", || app.lines() == ["hello", "one"]);
+        long_after(&app);
+        assert_eq!(other.texts(), nothing());
+        // Nor is it put on the clipboard.
+        assert_eq!(app.fake.written().len(), 0);
+    }
+
+    #[test]
+    fn the_rules_hold_for_a_clip_that_comes_in() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        change_settings(&app, |s| s.skip_patterns = rule("secret"));
+        assert_eq!(other.send("my-secret", 1), Err(SendError::Refused));
+        until(&app, "the notice", || !footer(&app).is_empty());
+        let said = footer(&app);
+        let why = "A copy was left out by the rule \"secret\".";
+        assert_eq!(said, format!("Laptop sent a clip. {why}"));
+        assert_eq!(other.send("hello", 2), Ok(()));
+        until(&app, "the clip", || app.lines() == ["hello", "one"]);
+    }
+
+    #[test]
+    fn nothing_is_taken_while_the_history_is_locked_or_when_hoardling_ends() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        app.view.set_no_history(true);
+        assert_eq!(other.send("two", 1), Err(SendError::Refused));
+        app.view.set_no_history(false);
+        assert_eq!(other.send("two", 2), Ok(()));
+        app.view.sync.end();
+        assert_eq!(other.send("three", 3), Err(SendError::Refused));
+        until(&app, "the clip", || app.lines() == ["two", "one"]);
+    }
+
+    #[test]
+    fn a_clip_that_is_taken_back_goes_and_one_that_was_here_before_stays() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("private", 5), Ok(()));
+        until(&app, "the clip", || app.lines() == ["private", "one"]);
+        assert_eq!(other.send("one", 6), Ok(()));
+        until(&app, "the same clip", || app.lines() == ["one", "private"]);
+        assert_eq!(other.take_back(5), Ok(()));
+        assert_eq!(other.take_back(6), Ok(()));
+        until(&app, "the clip to go", || app.lines() == ["one"]);
+        assert_eq!(other.send("last", 7), Ok(()));
+        until(&app, "one more", || app.lines() == ["last", "one"]);
+    }
+
+    /// Nobody can say of such a clip that it is gone, so the sender has to hear that.
+    #[test]
+    fn a_number_that_is_not_known_any_more_is_refused() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("theirs", 5), Ok(()));
+        until(&app, "the clip", || app.lines() == ["theirs", "one"]);
+        assert_eq!(other.take_back(4), Err(SendError::Refused));
+
+        app.view.sync.door.inside().arrived[0].until = Instant::now();
+        assert_eq!(other.take_back(5), Err(SendError::Refused), "too late");
+
+        assert_eq!(other.send("theirs", 6), Ok(()));
+        app.catch_up();
+        app.view.sync.peers().unwrap().save(app.dir.path()).unwrap();
+        turn(&app.view, false);
+        turn_on(&app);
+        let public = app.view.sync.peers().unwrap().identity().public();
+        let name = "This one".to_string();
+        let port = app.view.sync.listens().unwrap();
+        other.peers.add(Peer { name, public }, here(port));
+        assert_eq!(other.take_back(6), Err(SendError::Refused), "was off");
+        assert_eq!(app.lines(), ["theirs", "one"]);
+
+        assert_eq!(other.send("theirs", 7), Ok(()));
+        app.catch_up();
+        change_history(&app, &["next"]);
+        let answer = other.take_back(7);
+        assert_eq!(answer, Err(SendError::Refused), "another history");
+        assert_eq!(app.lines(), ["next"]);
+    }
+
+    #[test]
+    fn what_the_person_has_made_of_a_received_clip_stays() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", false);
+        for (number, text) in [(1, "to rewrite"), (2, "to keep"), (3, "to copy")] {
+            assert_eq!(other.send(text, number), Ok(()));
+        }
+        until(&app, "the clips", || app.lines().len() == 3);
+        in_store(&app, |store| {
+            store.set_text(ClipId(1), "my own words").unwrap();
+            store.set_keep(&[ClipId(2)], true).unwrap();
+        });
+        copy(&app, "to copy");
+        for number in 1..=3 {
+            assert_eq!(other.take_back(number), Err(SendError::Refused), "{number}");
+        }
+        app.catch_up();
+        assert_eq!(app.lines(), ["to copy", "to keep", "my own words"]);
+    }
+
+    #[test]
+    fn a_received_file_goes_with_its_clip_unless_it_was_changed_here() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", false);
+        let send = |name: &str, number| {
+            let file = other._dir.path().join(name);
+            fs::write(&file, "theirs").unwrap();
+            let clip = Capture {
+                formats: vec![desk::format("text/uri-list", &to_uri(&file))],
+                ..desk::capture("")
+            };
+            assert_eq!(other.send_clip(clip, number), Ok(()));
+            app.dir.path().join(RECEIVED).join(name)
+        };
+        let (changed, same) = (send("a.txt", 1), send("b.txt", 2));
+        until(&app, "the clips", || app.lines().len() == 2);
+        fs::write(&changed, "my work").unwrap();
+        assert_eq!(other.take_back(1), Err(SendError::Refused));
+        assert_eq!(other.take_back(2), Ok(()));
+        until(&app, "the clip to go", || app.lines().len() == 1);
+        assert_eq!(fs::read_to_string(changed).unwrap(), "my work");
+        assert!(!same.exists());
+    }
+
+    /// Hoardling with sync on and a history in a file, which something else can open too.
+    fn on_file() -> (TempDir, Hoardling, rusqlite::Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let store = Store::open(&path).unwrap().store;
+        let app = Hoardling::with(store, desk::sheet());
+        app.view.on_event(HOTKEY);
+        app.until("the window", |app| app.view.is_open());
+        turn_on(&app);
+        (dir, app, rusqlite::Connection::open(path).unwrap())
+    }
+
+    #[test]
+    fn the_text_of_a_clip_that_is_taken_back_leaves_the_file_at_once() {
+        let (_dir, app, file) = on_file();
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("private", 1), Ok(()));
+        until(&app, "the clip", || app.lines() == ["private"]);
+        assert_eq!(other.take_back(1), Ok(()));
+        let count = |what: &str| -> u32 {
+            let sql = format!("SELECT count(*) FROM {what}");
+            file.query_row(&sql, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(count("clips"), 0);
+        app.until("the clean file", |_| count("meta WHERE key = 'scrub'") == 0);
+    }
+
+    #[test]
+    fn a_received_clip_that_waits_goes_with_its_files_when_the_history_is_cleared() {
+        let (_dir, app, file) = on_file();
+        let other = Other::of(&app, "Laptop", false);
+        file.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let theirs = other._dir.path().join("a.txt");
+        fs::write(&theirs, "theirs").unwrap();
+        let clip = Capture {
+            formats: vec![desk::format("text/uri-list", &to_uri(&theirs))],
+            ..desk::capture("")
+        };
+        assert_eq!(other.send_clip(clip, 1), Ok(()));
+        let here = app.dir.path().join(RECEIVED).join("a.txt");
+        assert!(here.exists());
+        in_store(&app, move |store| {
+            file.execute_batch("COMMIT").unwrap();
+            store.clear_history().unwrap();
+        });
+        until(&app, "the file to go", || !here.exists());
+        app.wait();
+        assert_eq!(app.lines(), nothing());
+    }
+
+    /// The clean-up would come after a quiet time, and this computer does not give one.
+    #[test]
+    fn more_than_their_share_of_received_clips_go_at_once_and_no_own_one() {
+        let settings = Settings {
+            max_clips: Some(4),
+            ..desk::sheet()
+        };
+        let app = Hoardling::with(Store::in_memory().unwrap(), settings);
+        app.view.on_event(HOTKEY);
+        app.until("the window", |app| app.view.is_open());
+        turn_on(&app);
+        let other = Other::of(&app, "Laptop", false);
+        copy(&app, "mine");
+        for (number, text) in [(1, "one"), (2, "two"), (3, "three")] {
+            assert_eq!(other.send(text, number), Ok(()));
+        }
+        until(&app, "the clean-up", || {
+            app.lines() == ["three", "two", "mine"]
+        });
+    }
+
+    #[test]
+    fn a_clip_that_was_deleted_here_and_came_again_goes_again() {
+        let app = on_with(&["one", "private"]);
+        let other = Other::of(&app, "Laptop", false);
+        let id = app.view.marked().clips[0].id;
+        app.view.send(Job::Delete(vec![id]));
+        app.until("the clip to go", |app| app.lines() == ["one"]);
+        for number in [5, 6] {
+            assert_eq!(other.send("private", number), Ok(()));
+            until(&app, "the clip", || app.lines() == ["private", "one"]);
+            if number == 6 {
+                in_store(&app, move |store| {
+                    store.set_keep(&[id], true).unwrap();
+                });
+                assert_eq!(other.take_back(number), Err(SendError::Refused));
+                assert_eq!(app.lines(), ["private", "one"]);
+            } else {
+                assert_eq!(other.take_back(number), Ok(()));
+                until(&app, "the clip to go again", || app.lines() == ["one"]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_clip_that_could_not_be_deleted_is_told_until_the_person_dismisses_it() {
+        let app = on_with(&["one"]);
+        let from = Other::of(&app, "Laptop", false).id;
+        let arrived = Arrived {
+            from,
+            turn: 0,
+            number: Some(5),
+            clip: None,
+            files: Vec::new(),
+            peers: app.view.sync.peers().unwrap(),
+            door: app.view.sync.door.clone(),
+            answer: mpsc::channel().0,
+        };
+        arrived.lost("the drive is full")(&app.view);
+        assert!(footer(&app).contains("the drive is full"));
+        dismiss(&app);
+    }
+
+    #[test]
+    fn a_pause_keeps_out_what_other_computers_send() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("two", 1), Ok(()));
+        until(&app, "the clip", || app.lines() == ["two", "one"]);
+        app.view.pause(true);
+        assert_eq!(other.send("three", 2), Err(SendError::Refused));
+        // What is to go does not wait for the end of it.
+        assert_eq!(other.take_back(1), Ok(()));
+        until(&app, "the clip to go", || app.lines() == ["one"]);
+        app.resume();
+        assert_eq!(other.send("four", 3), Ok(()));
+        until(&app, "the next clip", || app.lines() == ["four", "one"]);
+    }
+
+    #[test]
+    fn a_clip_is_refused_while_no_history_is_open() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        app.view.send(Job::Reopen(Box::new(|| {
+            let nothing: Call = Box::new(|_| {});
+            (None, nothing)
+        })));
+        app.until("the closed history", |app| {
+            app.view.sync.door.inside().is_closed
+        });
+        app.wait();
+        assert_eq!(other.send("two", 1), Err(SendError::Refused));
+        change_history(&app, &["next"]);
+        assert_eq!(other.send("two", 2), Ok(()));
+        until(&app, "the clip", || app.lines() == ["two", "next"]);
+    }
+
+    #[test]
+    fn the_command_line_shows_a_received_clip_like_any_other() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("two", 1), Ok(()));
+        until(&app, "the clip", || app.lines() == ["two", "one"]);
+        let ask = |command| String::from_utf8(app.answer(command).unwrap()).unwrap();
+        let all = ask(Command::List);
+        let lines: Vec<&str> = all.lines().collect();
+        assert!(lines.iter().any(|line| line.ends_with("one")), "{all}");
+        let theirs = lines.into_iter().find(|line| line.ends_with("two"));
+        let found = ask(Command::Search("two".into()));
+        assert_eq!(found.lines().next(), theirs);
+        assert!(!all.contains("Laptop"), "{all}");
+    }
+
+    /// The mark that a program adds to its last copy, however long after it.
+    fn mark_the_last(app: &Hoardling) {
+        app.fake.add_mark(vec![desk::source("notepad.exe")]);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+    }
+
+    #[test]
+    fn a_copy_that_is_marked_as_private_in_time_goes_nowhere() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        mark_the_last(&app);
+        app.until("the clip to go", |app| app.lines() == ["one"]);
+        // This one was here before, so it stays in the list.
+        copy(&app, "two");
+        until(&app, "the copy there", || other.texts() == ["two"]);
+        // Not from the same program, for which it could be one more step of the first copy.
+        copy_from(&app, "one", "helper.exe");
+        let reads = app.fake.reads();
+        mark_the_last(&app);
+        app.until("the mark", |app| app.fake.reads() > reads);
+        app.wait();
+        long_after(&app);
+        assert_eq!(other.texts(), ["two"]);
+        assert_eq!(app.lines(), ["one", "two"]);
+        assert_eq!(footer(&app), "");
+    }
+
+    #[test]
+    fn a_copy_that_is_sent_by_hand_at_once_waits_for_the_mark_too() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        copy(&app, "secret");
+        app.select(0);
+        let newest = app.view.marked();
+        assert!(app.view.run_on(&format!("send-to:{}", other.id), &newest));
+        app.until("the clip to be next", |app| {
+            !app.view.sync.lines.borrow().is_empty()
+        });
+        app.wait();
+        mark_the_last(&app);
+        until(&app, "the end", || !footer(&app).is_empty());
+        let said = footer(&app);
+        assert!(said.starts_with("0 of 1 clip reached Laptop."), "{said}");
+        long_after(&app);
+        assert_eq!(other.texts(), nothing());
+    }
+
+    #[test]
+    fn a_copy_that_its_program_wants_to_keep_here_only_goes_by_hand() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", true);
+        let here_only = Source {
+            stays_here: true,
+            ..desk::source("notepad.exe")
+        };
+        app.fake.copy(desk::capture("only here"), vec![here_only]);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        app.until("the copy", |app| app.lines() == ["only here"]);
+        // A later step of the same copy does not say it again.
+        copy(&app, "only here");
+        copy(&app, "two");
+        until(&app, "the copy there", || other.texts() == ["two"]);
+        app.select(1);
+        let command = format!("send-to:{}", other.id);
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        until(&app, "the clip there", || {
+            other.texts() == ["two", "only here"]
+        });
+    }
+
+    #[test]
+    fn every_computer_that_still_has_a_private_copy_is_named() {
+        let app = on_with(&["one"]);
+        let ids = ["Laptop", "Study"].map(|name| {
+            let key = name.as_bytes()[0];
+            add(&app, name, [key; 32], 1, false)
+        });
+        for id in [ids[0], ids[1], ids[0]] {
+            not_taken_back(&app.view, id);
+        }
+        let said = footer(&app);
+        assert!(said.contains("Laptop") && said.contains("Study"), "{said}");
+        assert_eq!(said.matches("Laptop").count(), 1, "{said}");
+        // The person has seen it.
+        dismiss(&app);
+        not_taken_back(&app.view, ids[1]);
+        let said = footer(&app);
+        assert!(!said.contains("Laptop") && said.contains("Study"), "{said}");
+    }
+
+    #[test]
+    fn a_clip_that_turned_out_to_be_private_is_taken_back_there() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "one");
+        until(&app, "the first copy there", || other.texts() == ["one"]);
+        copy(&app, "two");
+        until(&app, "the second copy there", || {
+            other.texts() == ["one", "two"]
+        });
+        let number = other.numbers.borrow()[1];
+        mark_the_last(&app);
+        until(&app, "the news there", || {
+            other.texts();
+            *other.back.borrow() == [number]
+        });
+        assert_eq!(app.lines(), ["one"]);
+        assert_eq!(footer(&app), "");
+    }
+
+    #[test]
+    fn a_clip_that_was_there_before_the_private_copy_stays_there() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "one");
+        until(&app, "the copy there", || other.texts() == ["one"]);
+        copy(&app, "two");
+        until(&app, "the next copy there", || other.texts().len() == 2);
+        // Not from the same program, for which it could be one more step of the first copy.
+        copy_from(&app, "one", "helper.exe");
+        until(&app, "the same again", || other.texts().len() == 3);
+        let last = other.numbers.borrow()[2];
+        mark_the_last(&app);
+        long_after(&app);
+        // Not the first one. What the last one has brought there only the other computer knows.
+        assert_eq!(other.back(), [last]);
+        assert_eq!(app.lines(), ["one", "two"]);
+    }
+
+    #[test]
+    fn every_step_of_a_copy_that_went_out_is_taken_back() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        for count in 1..=2 {
+            copy(&app, "secret");
+            until(&app, "the copy there", || other.texts().len() == count);
+        }
+        let numbers = other.numbers.borrow().clone();
+        assert_ne!(numbers[0], numbers[1]);
+        mark_the_last(&app);
+        until(&app, "the news there", || other.back().len() == 2);
+        let mut back = other.back();
+        back.sort_unstable();
+        assert_eq!(back, numbers);
+    }
+
+    #[test]
+    fn a_mark_after_sync_was_turned_off_is_told() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        turn(&app.view, false);
+        mark_the_last(&app);
+        until(&app, "the notice", || !footer(&app).is_empty());
+        let said = footer(&app);
+        assert!(said.contains("Laptop"), "{said}");
+        assert!(said.contains("could not be taken back"), "{said}");
+        // Nothing is opened for it.
+        long_after(&app);
+        assert_eq!(other.back(), [0; 0]);
+        assert_eq!(app.lines(), ["one"]);
+    }
+
+    #[test]
+    fn a_mark_after_the_history_was_changed_still_reaches_the_other_computer() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        let number = other.numbers.borrow()[0];
+        change_history(&app, &["next"]);
+        mark_the_last(&app);
+        until(&app, "the news there", || other.back() == [number]);
+        assert_eq!(app.lines(), ["next"]);
+        assert_eq!(footer(&app), "");
+    }
+
+    /// Its clips have the same numbers here.
+    #[test]
+    fn a_mark_in_the_next_history_takes_back_nothing_of_the_last_one() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "two");
+        until(&app, "the copy there", || other.texts() == ["two"]);
+        app.select(0);
+        let id = app.view.marked().clips[0].id;
+        change_history(&app, &["next"]);
+        copy_from(&app, "secret", "helper.exe");
+        app.select(0);
+        assert_eq!(app.view.marked().clips[0].id, id);
+        app.fake.add_mark(vec![desk::source("helper.exe")]);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        app.until("the clip to go", |app| app.lines() == ["next"]);
+        long_after(&app);
+        assert_eq!(other.back(), [0; 0]);
+        assert_eq!(other.texts(), ["two"]);
+        assert_eq!(footer(&app), "");
+    }
+
+    /// Between the answer of the history and the sending it was copied again.
+    #[test]
+    fn a_clip_that_was_read_waits_if_it_can_still_be_marked() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "two");
+        app.select(0);
+        let clip = app.view.marked().clips[0].id;
+        app.catch_up();
+        // The history is asked now, and its answer is not looked at yet.
+        mock_elapsed_time(2 * SEND_AFTER);
+        assert!(app.view.sync.young.borrow().is_empty());
+        wait_for_a_mark(&app.view, clip);
+        app.catch_up();
+        let is_out = |app: &Hoardling| {
+            let lines = app.view.sync.lines.borrow();
+            lines[&other.id].going.as_ref().unwrap().out.is_some()
+        };
+        assert!(!is_out(&app));
+        until(&app, "the copy there", || other.texts() == ["two"]);
+    }
+
+    /// Stands between two computers and passes on what they write once it is told to.
+    struct Between {
+        socket: Silent,
+        to: u16,
+    }
+
+    impl Between {
+        /// From now on this computer reaches the other one only through it.
+        fn new(app: &Hoardling, other: &Other) -> Between {
+            let peers = app.view.sync.peers().unwrap();
+            let machine = peers.find(&other.id).unwrap();
+            let socket = Silent::new();
+            peers.add(machine.peer(), here(socket.port()));
+            let to = machine.address.port();
+            Between { socket, to }
+        }
+
+        /// `change` gets each message of the receiver with its number.
+        fn pass(&self, stream: TcpStream, change: impl Fn(usize, &mut [u8]) + Send + 'static) {
+            let there = TcpStream::connect(here(self.to)).unwrap();
+            stream.set_read_timeout(None).unwrap();
+            let (mut a, mut b) = (stream.try_clone().unwrap(), there.try_clone().unwrap());
+            thread::spawn(move || {
+                let _ = io::copy(&mut a, &mut b);
+                let _ = b.shutdown(Shutdown::Write);
+            });
+            let (mut from, mut back) = (there, stream);
+            thread::spawn(move || {
+                for number in 0.. {
+                    let mut length = [0; 2];
+                    if from.read_exact(&mut length).is_err() {
+                        break;
+                    }
+                    let mut message = vec![0; u16::from_be_bytes(length).into()];
+                    if from.read_exact(&mut message).is_err() {
+                        break;
+                    }
+                    change(number, &mut message);
+                    let sent = back.write_all(&length);
+                    if sent.and_then(|()| back.write_all(&message)).is_err() {
+                        break;
+                    }
+                }
+                let _ = back.shutdown(Shutdown::Both);
+            });
+        }
+    }
+
+    /// The other computer is slow to answer, and meanwhile something happens here.
+    fn goes_after(change: impl FnOnce(&Hoardling, &Other)) -> bool {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        let between = Between::new(&app, &other);
+        copy(&app, "secret");
+        let stream = between.socket.connection(&app);
+        change(&app, &other);
+        app.catch_up();
+        app.wait();
+        between.pass(stream, |_, _| {});
+        long_after(&app);
+        other.texts() == ["secret"]
+    }
+
+    #[test]
+    fn a_clip_that_waits_for_an_answer_goes_if_nothing_speaks_against_it() {
+        assert!(goes_after(|app, _| {
+            app.view.send(Job::Delete(vec![ClipId(1)]));
+            app.until("the other clip to go", |app| app.lines() == ["secret"]);
+            change_settings(app, |s| {
+                s.skip_patterns = rule("other");
+                s.never_send_apps = vec!["other.exe".into()];
+            });
+        }));
+    }
+
+    #[test]
+    fn a_clip_that_was_deleted_meanwhile_does_not_go() {
+        assert!(!goes_after(|app, _| {
+            app.select(0);
+            let id = app.view.marked().clips[0].id;
+            app.view.send(Job::Delete(vec![id]));
+            app.until("the clip to go", |app| app.lines() == ["one"]);
+        }));
+    }
+
+    #[test]
+    fn a_clip_of_a_history_that_was_closed_meanwhile_does_not_go() {
+        // There is a clip with the same number in the next one.
+        assert!(!goes_after(|app, _| change_history(app, &["next", "last"])));
+    }
+
+    #[test]
+    fn a_clip_that_a_new_rule_leaves_out_does_not_go() {
+        assert!(!goes_after(|app, _| {
+            change_settings(app, |s| s.skip_patterns = rule("secret"));
+        }));
+        assert!(!goes_after(|app, _| {
+            change_settings(app, |s| s.never_send_apps = vec!["notepad.exe".into()]);
+        }));
+    }
+
+    #[test]
+    fn a_clip_does_not_go_once_a_switch_for_it_is_off() {
+        assert!(!goes_after(|app, other| {
+            switch(&app.view, other.id, |all| all.every_copy = false);
+        }));
+        assert!(!goes_after(|app, other| {
+            switch(&app.view, other.id, |all| all.send.text = false);
+        }));
+        assert!(!goes_after(|app, _| turn(&app.view, false)));
+        assert!(!goes_after(|app, other| forget(&app.view, other.id)));
+    }
+
+    /// The last word of the receiver says that the clip has arrived.
+    #[test]
+    fn a_spoiled_answer_does_not_hide_that_a_clip_can_be_there() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        let between = Between::new(&app, &other);
+        copy(&app, "secret");
+        let stream = between.socket.connection(&app);
+        between.pass(stream, |number, message| {
+            if number == 2 {
+                message[0] ^= 1;
+            }
+        });
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        until(&app, "the end", || app.view.sync.lines.borrow().is_empty());
+        let number = other.numbers.borrow()[0];
+        mark_the_last(&app);
+        between.pass(between.socket.connection(&app), |_, _| {});
+        until(&app, "the news there", || other.back() == [number]);
+    }
+
+    #[test]
+    fn a_clip_that_is_wiped_after_a_paste_does_not_go() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        in_store(&app, |store| {
+            store.set_wipe_after_paste(&[ClipId(1)], true).unwrap();
+        });
+        copy(&app, "one");
+        long_after(&app);
+        copy(&app, "two");
+        until(&app, "the next copy there", || !other.texts().is_empty());
+        assert_eq!(other.texts(), ["two"]);
+    }
+
+    #[test]
+    fn a_copy_from_an_app_that_is_left_out_by_now_does_not_go() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy_from(&app, "two", "private.exe");
+        change_settings(&app, |s| s.skip_apps = vec!["private.exe".into()]);
+        copy(&app, "three");
+        until(&app, "the next copy there", || !other.texts().is_empty());
+        long_after(&app);
+        assert_eq!(other.texts(), ["three"]);
+    }
+
+    #[test]
+    fn nothing_goes_or_comes_while_a_rule_cannot_be_used() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "two");
+        change_settings(&app, |s| s.skip_patterns = rule("("));
+        long_after(&app);
+        long_after(&app);
+        assert_eq!(other.texts(), nothing());
+        // A picture has no text that a rule could look at.
+        let picture = Capture {
+            formats: vec![desk::format("image/png", "a picture")],
+            ..desk::capture("")
+        };
+        let sent = [other.send_clip(picture, 1), other.send("three", 2)];
+        assert_eq!(sent, [Err(SendError::Refused), Err(SendError::Refused)]);
+    }
+
+    #[test]
+    fn a_clip_with_its_own_expiry_time_goes_only_after_a_question() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        in_store(&app, |store| {
+            let later = now_ms() + 3_600_000;
+            store.set_expires_at(&[ClipId(1)], Some(later)).unwrap();
+        });
+        copy(&app, "one");
+        long_after(&app);
+        copy(&app, "two");
+        until(&app, "the next copy there", || !other.texts().is_empty());
+        assert_eq!(other.texts(), ["two"]);
+
+        app.select(1);
+        let command = format!("send-to:{}", other.id);
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        let window = page(&app, SyncPage::SendTo);
+        let data = window.global::<Syncing>();
+        until(&app, "the answer", || {
+            data.get_targets().iter().all(|row| !row.off)
+        });
+        rest(&app);
+        app.press(Key::Return);
+        page(&app, SyncPage::Warning);
+        let warning = data.get_warning();
+        assert!(warning.contains("will keep it"), "{warning}");
+        app.press(Key::Tab);
+        app.press(Key::Return);
+        assert_eq!(message(&app), "Laptop has received 1 clip.");
+        assert_eq!(other.texts(), ["two", "one"]);
+    }
+
+    #[test]
+    fn a_clip_on_its_way_is_stopped_when_it_turns_out_to_be_private() {
+        // The second one was there before, so it stays in the history. From the same program it could be
+        // one more step of the first copy.
+        for text in ["two", "one"] {
+            let app = on_with(&["one"]);
+            let silent = Silent::new();
+            add(&app, "Laptop", [7; 32], silent.port(), true);
+            copy_from(&app, text, "helper.exe");
+            let stream = silent.connection(&app);
+            mark_the_last(&app);
+            // It can have arrived all the same, so the other computer is told too.
+            let second = silent.connection(&app);
+            assert!(is_closed(stream));
+            drop(second);
+            until(&app, "the notice", || !footer(&app).is_empty());
+            assert!(footer(&app).contains("could not be taken back"));
+            assert_eq!(app.lines(), ["one"]);
+        }
+    }
+
+    #[test]
+    fn several_steps_of_one_copy_are_sent_once_and_for_all_their_apps() {
+        let app = on_with(&["one"]);
+        app.view.change_settings(Settings {
+            never_send_apps: vec!["private.exe".into()],
+            ..app.view.settings()
+        });
+        let other = Other::of(&app, "Laptop", true);
+        let steps = [
+            ("a secret", "private.exe"),
+            ("a secret", "helper.exe"),
+            ("two", "notepad.exe"),
+            ("two", "notepad.exe"),
+        ];
+        for (text, program) in steps {
+            copy_from(&app, text, program);
+            app.wait();
+        }
+        until(&app, "the copy there", || !other.texts().is_empty());
+        long_after(&app);
+        assert_eq!(other.texts(), ["two"]);
+    }
+
+    #[test]
+    fn no_clip_of_the_next_history_goes_in_the_place_of_one_from_the_last() {
+        let app = on_with(&["one"]);
+        let silent = Silent::new();
+        add(&app, "Laptop", [7; 32], silent.port(), true);
+        copy(&app, "two");
+        app.view.send(Job::Reopen(Box::new(|| {
+            let mut other = Store::in_memory().unwrap();
+            for text in ["not this", "nor this"] {
+                other.add(&desk::capture(text)).unwrap();
+            }
+            let nothing: Call = Box::new(|_| {});
+            (Some(other), nothing)
+        })));
+        app.until("the other history", |app| {
+            app.lines() == ["nor this", "not this"]
+        });
+        long_after(&app);
+        assert!(silent.0.accept().is_err());
+        assert!(app.view.sync.lines.borrow().is_empty());
+    }
+
+    /// What takes the clips, without the thread of the history behind it.
+    fn taker(dir: &TempDir) -> (Taker, PeerId, Receiver<Job>) {
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
+        let (name, public) = ("Laptop".to_string(), [7; 32]);
+        let from = peers.add(Peer { name, public }, here(1));
+        let mut all = Switches::default();
+        all.receive = ALL;
+        peers.set_switches(&from, all);
+        let loaded = Settings::load(Path::new("no such folder"));
+        let lang = Arc::new(Lang::new("en", &[]));
+        let recording = Arc::new(Recording::new(&loaded, lang));
+        let door = Arc::new(Door::new(Rules::new(recording, &[])));
+        let (jobs, queue) = mpsc::channel();
+        let taker = Taker {
+            turn: door.turn(true),
+            door,
+            peers,
+            jobs,
+            post: Arc::new(|_| {}),
+        };
+        (taker, from, queue)
+    }
+
+    fn a_file(dir: &TempDir, from: PeerId) -> (PathBuf, Received) {
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "a").unwrap();
+        let clip = Capture {
+            formats: vec![desk::format("text/uri-list", &to_uri(&file))],
+            ..desk::capture("")
+        };
+        let what = What::Clip(clip, Some(1));
+        (file, Received { from, what })
+    }
+
+    type Change = dyn Fn(&Taker, PeerId);
+
+    #[test]
+    fn what_came_before_sync_or_its_kind_was_turned_off_is_not_saved() {
+        let turn_off = |taker: &Taker, _: PeerId| {
+            taker.door.turn(false);
+        };
+        let no_files = |taker: &Taker, from: PeerId| {
+            let mut switches = taker.peers.switches(&from);
+            switches.receive.files = false;
+            taker.peers.set_switches(&from, switches);
+        };
+        let forget = |taker: &Taker, from: PeerId| taker.peers.remove(&from);
+        let changes: [&Change; 4] = [&|_, _| {}, &turn_off, &no_files, &forget];
+        for (at, change) in changes.into_iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            let (taker, from, queue) = taker(&dir);
+            let (file, received) = a_file(&dir, from);
+            assert!(taker.take(received));
+            let Ok(Job::Received(arrived)) = queue.try_recv() else {
+                panic!("nothing was handed over");
+            };
+            change(&taker, from);
+            let mut store = Store::in_memory().unwrap();
+            drop(arrived.settle(&mut store).unwrap());
+            let is_kept = at == 0;
+            assert_eq!(store.clips().unwrap() == 1, is_kept, "{at}");
+            assert_eq!(file.exists(), is_kept, "{at}");
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_clip_that_is_not_taken_are_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (taker, from, queue) = taker(&dir);
+        taker.door.inside().is_locked = true;
+        let (file, received) = a_file(&dir, from);
+        assert!(!taker.take(received));
+        assert!(!file.exists());
+        taker.door.inside().is_locked = false;
+        // The thread of the history has ended.
+        drop(queue);
+        let (file, received) = a_file(&dir, from);
+        assert!(!taker.take(received));
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_change_on_the_screen_is_kept_for_the_next_start() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        app.view.go(Screen::Sync, "");
+        let window = page(&app, SyncPage::List);
+        app.press(Key::Return);
+        page(&app, SyncPage::Computer);
+        let (data, id) = (window.global::<Syncing>(), other.id);
+        assert!(data.get_computer().send_text);
+        data.invoke_switched(id.to_string().into(), SyncSwitch::SendText, false);
+        data.invoke_rename(id.to_string().into(), "Mira".into());
+        let saved = || Peers::load(app.dir.path(), Some(&[])).unwrap().find(&id);
+        until(&app, "the file", || {
+            saved().is_some_and(|saved| saved.name == "Mira" && !saved.switches.send.text)
+        });
+        until(&app, "the change on the screen", || {
+            let computer = data.get_computer();
+            !computer.send_text && computer.name == "Mira"
+        });
+
+        data.invoke_ask_forget(id.to_string().into());
+        page(&app, SyncPage::Forget);
+        assert!(data.get_forget_question().contains("Mira"));
+        app.press(Key::Tab);
+        app.press(Key::Return);
+        page(&app, SyncPage::List);
+        until(&app, "the empty list", || {
+            data.get_computers().row_count() == 0
+        });
+        assert!(saved().is_none());
+        assert!(other.send("two", 1).is_err());
+    }
+
+    #[test]
+    fn the_mark_is_still_on_a_computer_after_its_page() {
+        let app = on_with(&["one"]);
+        add(&app, "Laptop", [7; 32], 1, false);
+        let second = add(&app, "Study", [8; 32], 1, false).to_string();
+        app.view.go(Screen::Sync, "");
+        let window = page(&app, SyncPage::List);
+        let data = window.global::<Syncing>();
+        app.press(Key::DownArrow);
+        for _ in 0..2 {
+            app.press(Key::Return);
+            page(&app, SyncPage::Computer);
+            assert_eq!(data.get_computer().id, second.as_str());
+            app.press(Key::Escape);
+            page(&app, SyncPage::List);
+            assert_eq!(data.get_marked(), second.as_str());
+        }
+    }
+
+    fn show_a_code(app: &Hoardling) -> (MainWindow, u16, String) {
+        assert!(app.view.run_on("pair", &Here::default()));
+        page(app, SyncPage::Role);
+        app.press(Key::Return);
+        let window = page(app, SyncPage::Offering);
+        let data = window.global::<Syncing>();
+        let port = data.get_port_shown().parse().unwrap();
+        let code = data.get_code_shown().replace(' ', "");
+        (window, port, code)
+    }
+
+    #[test]
+    fn a_code_pairs_another_computer_and_its_page_follows() {
+        let app = on_with(&["one"]);
+        let (window, port, code) = show_a_code(&app);
+        let dir = tempfile::tempdir().unwrap();
+        let theirs = Peers::load(dir.path(), Some(&[])).unwrap();
+        let (tell, told) = mpsc::channel();
+        sync_net::join_pair(
+            &theirs,
+            "Laptop",
+            &code,
+            here(port),
+            Arc::default(),
+            move |result| {
+                let _ = tell.send(result.is_ok());
+            },
+        );
+        until(&app, "the end of pairing", || {
+            let data = window.global::<Syncing>();
+            data.get_page() == SyncPage::Message && !data.get_busy()
+        });
+        assert_eq!(told.recv_timeout(PATIENCE), Ok(true));
+        let data = window.global::<Syncing>();
+        assert!(message(&app).starts_with("Laptop is paired."));
+        assert_eq!(data.get_code_shown(), "");
+        until(&app, "the file", || {
+            Peers::load(app.dir.path(), Some(&[])).unwrap().list().len() == 1
+        });
+        app.press(Key::Return);
+        page(&app, SyncPage::Computer);
+        assert_eq!(data.get_computer().name, "Laptop");
+        // Nothing goes there before the person wants it.
+        assert!(!data.get_computer().every_copy_on);
+    }
+
+    #[test]
+    fn a_code_ends_with_esc_and_after_some_minutes() {
+        let app = on_with(&["one"]);
+        let (window, port, _) = show_a_code(&app);
+        let data = window.global::<Syncing>();
+        app.press(Key::Escape);
+        page(&app, SyncPage::Role);
+        assert_eq!(data.get_code_shown(), "");
+        until(&app, "the closed port", || is_free(port));
+
+        app.press(Key::Return);
+        page(&app, SyncPage::Offering);
+        let port: u16 = data.get_port_shown().parse().unwrap();
+        mock_elapsed_time(Duration::from_secs(5 * 60));
+        assert!(message(&app).starts_with("Nobody used the code in time."));
+        assert_ne!(data.get_again_help().label, "");
+        until(&app, "the closed port", || is_free(port));
+    }
+
+    #[test]
+    fn nobody_pairs_while_the_history_is_locked() {
+        let app = on_with(&["one"]);
+        let (window, port, _) = show_a_code(&app);
+        app.view.set_no_history(true);
+        until(&app, "the closed port", || is_free(port));
+        app.press(Key::Escape);
+        page(&app, SyncPage::Role);
+        app.press(Key::Return);
+        let locked = "Nobody can pair while the history is locked.";
+        assert!(message(&app).starts_with(locked), "{}", message(&app));
+        let data = window.global::<Syncing>();
+        assert_eq!(data.get_code_shown(), "");
+
+        let to = Silent::new();
+        join(
+            &app.view,
+            here(to.port()),
+            "12345678".into(),
+            Arc::default(),
+        );
+        app.catch_up();
+        app.wait();
+        assert!(to.0.accept().is_err());
+    }
+
+    /// The other one has the same key, so it could send here and nobody would see it in the list.
+    #[test]
+    fn a_copy_of_this_data_folder_is_not_paired() {
+        let app = on_with(&["one"]);
+        let us = app.view.sync.peers().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::copy(app.dir.path().join("sync.key"), dir.path().join("sync.key")).unwrap();
+        let theirs = Peers::load(dir.path(), Some(&[])).unwrap();
+        let me = Peer {
+            name: "Copy".into(),
+            public: us.identity().public(),
+        };
+        let id = us.add(me, here(1));
+        paired(&app.view, &us, 0, true, Ok(id));
+        app.wait();
+        let saved = Peers::load(app.dir.path(), Some(&[])).unwrap();
+        assert!(us.list().is_empty() && saved.list().is_empty());
+        let port = app.view.sync.listens().unwrap();
+        let sent = hoardling_sync::send(
+            TcpStream::connect(here(port)).unwrap(),
+            theirs.identity(),
+            &Peer {
+                name: "Copy".into(),
+                public: us.identity().public(),
+            },
+            &[desk::format("text/plain", "from the copy")],
+        );
+        assert!(sent.is_err());
+    }
+
+    #[test]
+    fn a_code_ends_when_the_screen_is_left() {
+        let app = on_with(&["one"]);
+        let (window, port, _) = show_a_code(&app);
+        app.view.close();
+        until(&app, "the closed port", || is_free(port));
+        assert_eq!(window.global::<Syncing>().get_code_shown(), "");
+    }
+
+    #[test]
+    fn what_is_typed_is_looked_at_and_esc_ends_the_wait() {
+        let app = on_with(&["one"]);
+        assert!(app.view.run_on("pair", &Here::default()));
+        let window = page(&app, SyncPage::Role);
+        let data = window.global::<Syncing>();
+        data.invoke_enter_code();
+        page(&app, SyncPage::Typing);
+        let write = |field, text: &str| {
+            match field {
+                SyncField::Address => data.set_address(text.into()),
+                SyncField::Port => data.set_port(text.into()),
+                SyncField::Code => data.set_code(text.into()),
+            }
+            data.invoke_typed(field, text.into());
+        };
+        write(SyncField::Address, "127.0.0.1");
+        assert_ne!(data.get_address_wrong(), "");
+        write(SyncField::Address, "10.255.255.1");
+        assert_eq!(data.get_address_wrong(), "");
+        write(SyncField::Port, "50000");
+        assert!(data.get_join_locked());
+        write(SyncField::Code, "1234 5678");
+        assert!(!data.get_join_locked());
+        data.invoke_join();
+        assert_eq!(data.get_page(), SyncPage::Message);
+        assert!(data.get_busy());
+        assert!(window.global::<Syncing>().invoke_escape());
+        assert_eq!(data.get_page(), SyncPage::Typing);
+        assert_eq!(data.get_address(), "10.255.255.1");
+        assert_eq!(data.get_code(), "");
+        // What comes of it now is not for this page.
+        long_after(&app);
+        assert_eq!(data.get_page(), SyncPage::Typing);
+    }
+
+    #[test]
+    fn an_administrator_hears_why_there_is_no_sync() {
+        let app = Hoardling::open_with(&["one"]);
+        let run = &app.view.sync;
+        run.state.set(State::Starting);
+        not_started(&app.view, run.door.turn(true), Trouble::Elevated);
+        assert_eq!(run.state(), State::Elevated);
+        let find = |id| commands::find(id).unwrap();
+        for id in ["unpair", "send-to"] {
+            let applies = (find(id).applies)(&app.view, &app.view.marked());
+            assert_eq!(applies, Applies::Because("note.admin-sync"), "{id}");
+        }
+        app.view.go(Screen::Sync, "");
+        let window = page(&app, SyncPage::Off);
+        let words = window.global::<Syncing>().get_off_words();
+        assert!(words.contains("administrator"), "{words}");
+    }
+
+    #[test]
+    fn a_port_that_is_taken_is_told_and_sending_still_works() {
+        let taken = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let app = Hoardling::open_with(&["one"]);
+        app.view.sync.port.set(taken.local_addr().unwrap().port());
+        turn(&app.view, true);
+        app.until("the notice", |app| !footer(app).is_empty());
+        assert_eq!(app.view.sync.listens(), None);
+        assert_eq!(app.view.sync.state(), State::Runs);
+        let health = app.view.health.borrow().status().clone();
+        assert_eq!(health.sync, Some(Problem::SyncPort));
+        app.view.go(Screen::Sync, "");
+        let window = page(&app, SyncPage::List);
+        let notice = window.global::<Syncing>().get_notice();
+        assert_eq!(notice, app.view.sync.trouble().as_str());
+    }
+}

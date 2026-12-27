@@ -103,6 +103,34 @@ The sender reports success only after message 6.
 ends the connection. There is no way for it to ask for a clip, a file or a path. A
 machine gets only the clips that someone chose to send to it.
 
+**Taken back.** A program can mark a copy as private a moment after it made it. Hoardling waits
+for that before it sends a new copy, also one that the user sends by hand: 1.5 seconds on macOS,
+half a second on Windows, both from the moment the copy is in the history. If a
+mark still comes later, the clip leaves the history, and every machine that it went to is asked to
+delete it too, also if it was still on its way. For that, each clip has a format `hoardling:number`
+with it: eight bytes, little end first. The sender takes a higher number each time it sends
+something, and begins with the time in milliseconds, so none of them stands for two clips. To
+take a clip back, the sender opens a new connection and sends a clip that holds only
+`hoardling:take-back` with the same number. A clip with 1,000 files has no room for the number and
+cannot be taken back.
+
+The receiver deletes what came from that machine under that number, but only if all of this holds:
+
+- It came within the last 10 minutes. Since then sync was not turned off there, and the history was
+  not closed.
+- The clip is as it came, and so are its files.
+- The user there has not copied the same thing since, and has not kept or pinned the clip, put it
+  in a group or given it a hotkey.
+
+Otherwise it refuses. A clip that was there before the sender sent the same one stays, because
+nothing has come with that number.
+
+A machine is asked once. If it refuses or does not answer, or if sync has been turned off by then,
+the user is told which machines may still have the clip, and the message stays until it is dismissed.
+The sender remembers what it has sent until Hoardling ends, up to 1,000 clips, also if sync is turned
+off or the history is closed. Nobody learns if the clip was pasted on the other machine before it was
+deleted there.
+
 ## What stays here
 
 Clips from the apps on a list are never sent, whoever asks. A new copy is compared by both
@@ -113,7 +141,22 @@ used, nobody can tell if the clip comes from such an app. It is then not sent by
 the user hears of the doubt before sending it by hand. The same holds for every clip if the
 list could not be read whole from the settings.
 
-A clip that came from another machine does not go on to the next one by itself.
+A clip that came from another machine does not go on to the next one by itself. Nor does a copy whose
+program asked Windows to keep it out of its shared clipboard (`CanUploadToCloudClipboard` is 0).
+macOS has no such mark. A clip with an expiry time of its own does not go by itself either, because
+the other machine does not learn of that time and would keep the clip. All three can be sent by hand,
+and for the last one the user is asked first.
+
+These are not sent by hand either:
+
+- A clip that a rule for recording would leave out by now, and every clip while the rules cannot be
+  used. The history keeps no titles of windows and no addresses of pages, so the rules for those
+  cannot be looked at again.
+- A clip that is wiped after one paste.
+- A clip that was marked private and is still in the history because it could not be deleted yet.
+
+The other machine can take a while before it gives the go ahead. If the clip is deleted by then, or
+a rule, a switch or a change of the history keeps it here now, sending stops.
 
 ## Time limits
 
@@ -146,6 +189,16 @@ these functions away from the thread that draws the window.
   the user changes that. Hoardling looks at the drive first and does not start sync on such
   a one. For a folder on a network share it believes what the server says about access lists,
   and whoever runs that server can read the key in any case.
+- Look at the rules for text before it keeps a received clip, and refuse the clip if one of
+  them leaves such text out. The names of received files count as text here. Rules for apps, windows
+  and pages do not apply, because a clip does not say where it was copied.
+- Refuse clips while recording is paused, and while the history is locked or closed. Nobody can pair
+  while it is locked.
+- Give received clips a share of the limits of their own: half of the number and of the size. Above
+  that the oldest received ones go, and a clip that was copied here never goes because of them. A
+  received clip counts as an own one once the user has kept or pinned it, put it in a group, given it
+  a hotkey or copied the same thing.
+- Let a machine take back only what came from it, and only as said above.
 - Limit how many connections it handles at once, and let one that has not shown whose it
   is never keep a paired machine out.
 - Treat a received clip as untrusted. Nothing here is written to disk, and names of
@@ -195,8 +248,8 @@ is still a risk.
   enough to use it up.
 - Someone who watches the traffic. They see which machines talk, when, and roughly
   how large a clip is.
-- A machine that has been taken over. Its key lets the thief act as that machine
-  until the others unpair it, and learn who sent it earlier recorded transfers. The
+- A machine that has been taken over, or a copy of its data folder. The key lets the
+  thief act as that machine until the others unpair it, and learn who sent it earlier recorded transfers. The
   clips in those recordings stay unreadable.
 - Someone who replays message 1. The answer, or the lack of one, tells them whether
   the two machines are still paired.

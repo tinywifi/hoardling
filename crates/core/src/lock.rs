@@ -57,8 +57,8 @@ pub enum LockError {
     /// The new file is not a full copy of the history, or there is none. The history was left as it
     /// is.
     CopyFailed,
-    /// Another Hoardling is changing the encryption or the key file, or cleans up. Nothing was
-    /// done here.
+    /// Another Hoardling, or another thread, is changing the encryption or the key file, restores a
+    /// backup or cleans up. Nothing was done here. It is worth another try after a moment.
     InUse,
     /// A program has the history open.
     Busy,
@@ -338,24 +338,67 @@ fn first_page_in(log: &[u8]) -> Option<[u8; 16]> {
     committed
 }
 
-fn start_of_file(conn: &Connection) -> io::Result<Vec<u8>> {
-    let mut start = [0u8; 16];
-    let mut size = 0;
-    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+/// Whether anybody has the history open, in this program or in another. It needs no key, because it
+/// only asks for the lock without which SQLite never deletes a log: whoever uses the log shares it
+/// for as long as the history is open. Reads nothing, so it is no harm to a log beside an empty file.
+pub(crate) fn is_open(db: &Path) -> bool {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(db, flags) else {
+        return false;
+    };
     // The file belongs to the connection, which is open longer than this function runs.
-    let code = unsafe {
+    let locked = unsafe {
+        match file_of(&conn) {
+            Some((
+                file,
+                ffi::sqlite3_io_methods {
+                    xLock: Some(lock),
+                    xUnlock: Some(unlock),
+                    ..
+                },
+            )) => {
+                let locked = match lock(file, ffi::SQLITE_LOCK_SHARED) {
+                    ffi::SQLITE_OK => lock(file, ffi::SQLITE_LOCK_EXCLUSIVE),
+                    failed => failed,
+                };
+                unlock(file, ffi::SQLITE_LOCK_NONE);
+                locked
+            }
+            _ => ffi::SQLITE_MISUSE,
+        }
+    };
+    locked & 0xff == ffi::SQLITE_BUSY
+}
+
+// The file of a connection, which must not be used longer than that, and what can be done with it.
+unsafe fn file_of(conn: &Connection) -> Option<(*mut ffi::sqlite3_file, &ffi::sqlite3_io_methods)> {
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    unsafe {
         let asked = ffi::sqlite3_file_control(
             conn.handle(),
             c"main".as_ptr(),
             ffi::SQLITE_FCNTL_FILE_POINTER,
             (&raw mut file).cast(),
         );
-        match file.as_ref().and_then(|f| f.pMethods.as_ref()) {
-            Some(ffi::sqlite3_io_methods {
-                xFileSize: Some(size_of),
-                xRead: Some(read),
-                ..
-            }) if asked == ffi::SQLITE_OK => match size_of(file, &mut size) {
+        let methods = file.as_ref()?.pMethods.as_ref()?;
+        (asked == ffi::SQLITE_OK).then_some((file, methods))
+    }
+}
+
+fn start_of_file(conn: &Connection) -> io::Result<Vec<u8>> {
+    let mut start = [0u8; 16];
+    let mut size = 0;
+    // The file belongs to the connection, which is open longer than this function runs.
+    let code = unsafe {
+        match file_of(conn) {
+            Some((
+                file,
+                ffi::sqlite3_io_methods {
+                    xFileSize: Some(size_of),
+                    xRead: Some(read),
+                    ..
+                },
+            )) => match size_of(file, &mut size) {
                 ffi::SQLITE_OK => read(file, start.as_mut_ptr().cast(), start.len() as i32, 0),
                 failed => failed,
             },
@@ -632,22 +675,31 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
     done
 }
 
-/// Finishes or undoes what an interrupted change left, and tells what there is to open. Has to
-/// run before every opening, or a history that lost its name on a drive without hard links would
-/// be taken for a new one. After an error, the history must not be opened. If there is something to
-/// finish or undo, this program must not have it open.
+/// Finishes or undoes what an interrupted change or an interrupted [`restore`](crate::restore)
+/// left, and tells what there is to open. Has to run before every opening, or a history that lost
+/// its name on a drive without hard links would be taken for a new one. After an error, the history
+/// must not be opened. If there is something to finish or undo, this program must not have it open.
 ///
 /// With [`Found::KeyOnly`] the place of the history is free: what is left of it, and its log, have
 /// another name by then, together with a copy of the key file. SQLite would otherwise write that log
 /// into a backup that somebody puts there.
 pub fn clean_up(db: &Path) -> Result<Found, LockError> {
-    Ok(clean_up_alone(db)?.0)
+    Ok(clean_up_and_hold(db)?.0)
 }
 
 /// `clean_up`, and other Hoardlings are kept away until the second value is dropped. So nothing
 /// changes between this and the opening.
-pub(crate) fn clean_up_alone(db: &Path) -> Result<(Found, impl Sized), LockError> {
+pub(crate) fn clean_up_and_hold(db: &Path) -> Result<(Found, impl Sized), LockError> {
     let alone = alone(db)?;
+    Ok((clean_up_alone(db)?, alone))
+}
+
+// Only while `alone` holds.
+pub(crate) fn clean_up_alone(db: &Path) -> Result<Found, LockError> {
+    // With an `.old` the change came last, and that file can be the history.
+    if !beside(db, ".old").try_exists()? {
+        crate::transfer::finish(db)?;
+    }
     finish_or_undo(db)?;
     let found = if is_encrypted(db)? {
         Found::Encrypted
@@ -657,7 +709,7 @@ pub(crate) fn clean_up_alone(db: &Path) -> Result<(Found, impl Sized), LockError
     } else {
         Found::Plain
     };
-    Ok((found, alone))
+    Ok(found)
 }
 
 // Keeps other Hoardlings away until the returned value is dropped. The file itself stays for
@@ -665,7 +717,7 @@ pub(crate) fn clean_up_alone(db: &Path) -> Result<(Found, impl Sized), LockError
 //
 // Some network drives offer no locks, and the file can belong to another user. There it goes on
 // without a lock, and two Hoardlings at the same moment can undo each other's work.
-fn alone(db: &Path) -> Result<Option<impl Sized>, LockError> {
+pub(crate) fn alone(db: &Path) -> Result<Option<impl Sized>, LockError> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     let file = match private(&mut options).open(beside(db, ".lock")) {
@@ -1288,7 +1340,7 @@ fn overwrite(path: &Path) -> io::Result<()> {
 
 // Also makes the name of the file last: overwriting the old history before the swap is safely on
 // disk could lose both in a power cut.
-fn settle(path: &Path) -> io::Result<()> {
+pub(crate) fn settle(path: &Path) -> io::Result<()> {
     OpenOptions::new().write(true).open(path)?.sync_all()?;
     settle_folder(path);
     Ok(())
@@ -1331,7 +1383,7 @@ fn beside(db: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
