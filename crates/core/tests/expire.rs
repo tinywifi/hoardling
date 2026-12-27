@@ -219,6 +219,52 @@ fn a_clip_that_can_never_fit_does_not_empty_the_history() {
     assert_eq!(previews(&store), ["new", "old"]);
 }
 
+fn receive(store: &mut Store, s: &str, at: i64) -> ClipId {
+    match store.add_received(&text(s, at), "desk").unwrap() {
+        hoardling_core::Added::New(id) => id,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn received_clips_may_fill_half_of_each_limit_and_push_out_no_own_one() {
+    let four = rule(Some(4), None);
+    for limits in [four.clone(), bytes(4 * 2)] {
+        let mut store = Store::in_memory().unwrap();
+        for i in 0..3 {
+            add(&mut store, &format!("o{i}"), i);
+        }
+        for i in 0..5 {
+            receive(&mut store, &format!("r{i}"), 10 + i);
+        }
+        assert_eq!(expire_all(&mut store, &limits, 0), 3);
+        assert_eq!(previews(&store), ["r4", "r3", "o2", "o1", "o0"]);
+        // Nor do own ones push out what may stay of the others.
+        add(&mut store, "o3", 20);
+        add(&mut store, "o4", 21);
+        assert_eq!(expire_all(&mut store, &limits, 0), 1);
+        assert_eq!(previews(&store), ["o4", "o3", "r4", "r3", "o2", "o1"]);
+    }
+    assert!(!four.is_too_much_received(2, u64::MAX / 2));
+    assert!(four.is_too_much_received(3, 0));
+    assert!(!bytes(8).is_too_much_received(u32::MAX / 2, 4));
+    assert!(bytes(8).is_too_much_received(1, 5));
+}
+
+#[test]
+fn a_received_clip_that_is_kept_or_copied_here_is_an_own_one() {
+    let mut store = Store::in_memory().unwrap();
+    let kept = receive(&mut store, "kept", 1);
+    store.set_keep(&[kept], true).unwrap();
+    receive(&mut store, "copied", 2);
+    store.add(&text("copied", 3)).unwrap();
+    for i in 0..3 {
+        receive(&mut store, &format!("r{i}"), 10 + i);
+    }
+    expire_all(&mut store, &rule(Some(2), None), 0);
+    assert_eq!(previews(&store), ["r2", "copied", "kept"]);
+}
+
 #[test]
 fn image_age_leaves_text_alone() {
     let filled = || {

@@ -11,6 +11,10 @@ pub(crate) const UNPROTECTED: &str =
     "deleted_at IS NULL AND keep = 0 AND pin IS NULL AND group_id IS NULL AND hotkey IS NULL";
 
 /// What may stay in the history. None stands for no limit.
+///
+/// Clips that other computers sent count apart from those that were copied here. They may
+/// take up half as much, by number and by size, so none of them ever pushes out one of the
+/// person's own.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Limits {
     pub max_clips: Option<u32>,
@@ -23,7 +27,49 @@ pub struct Limits {
     pub kind_age_days: Vec<(Kind, u32)>,
 }
 
+// What the limits leave for the next older clip.
+struct Room {
+    clips: u32,
+    bytes: u64,
+}
+
+impl Room {
+    fn takes(&mut self, size: u64) -> bool {
+        let fits = self.clips > 0 && size <= self.bytes;
+        if fits {
+            self.clips -= 1;
+            self.bytes -= size;
+        } else {
+            // Nor does an older clip that is smaller take the place of this one.
+            self.clips = 0;
+        }
+        fits
+    }
+}
+
 impl Limits {
+    fn room(&self) -> Room {
+        Room {
+            clips: self.max_clips.unwrap_or(u32::MAX),
+            bytes: self.max_total_bytes.unwrap_or(u64::MAX),
+        }
+    }
+
+    // For the clips that other computers sent.
+    fn room_for_received(&self) -> Room {
+        let all = self.room();
+        Room {
+            clips: all.clips.div_ceil(2),
+            bytes: all.bytes.div_ceil(2),
+        }
+    }
+
+    /// Whether so many clips from other computers, with so many bytes, are more than may stay.
+    pub fn is_too_much_received(&self, clips: u32, bytes: u64) -> bool {
+        let room = self.room_for_received();
+        clips > room.clips || bytes > room.bytes
+    }
+
     // A clip of this kind that was last used before this time is too old.
     fn oldest(&self, kind: Kind, now: i64) -> i64 {
         let own = self.kind_age_days.iter().find(|(of, _)| *of == kind);
@@ -81,40 +127,36 @@ impl Store {
         if *limits == Limits::default() {
             return Ok(Vec::new());
         }
-        let max_bytes = limits.max_total_bytes.unwrap_or(u64::MAX);
+        let (mut own, mut received) = (limits.room(), limits.room_for_received());
+        let (most_own, most_received) = (own.bytes, received.bytes);
         // Not along the index on `seq`: clips that were used again lie all over the
         // table, and each would mean another page to read.
         let mut clips = self
             .conn
             .prepare_cached(&format!(
-                "SELECT id, seq, kind, used_at, size FROM clips NOT INDEXED
+                "SELECT id, seq, kind, used_at, size, received_from IS NOT NULL
+                 FROM clips NOT INDEXED
                  WHERE {UNPROTECTED} AND (expires_at IS NULL OR expires_at > ?1)"
             ))?
             .query_map([now], |r| {
                 let size = r.get::<_, i64>(4)?.max(0) as u64;
+                let is_received: bool = r.get(5)?;
+                let most = if is_received { most_received } else { most_own };
                 // These go whatever else there is, so they take no room from
                 // others. Without that, one clip that can never fit would empty
                 // the history.
-                let alone = r.get::<_, i64>(3)? < limits.oldest(kind_from(r.get(2)?), now)
-                    || size > max_bytes;
-                Ok(((r.get(0)?, r.get(1)?), (!alone).then_some(size)))
+                let alone =
+                    r.get::<_, i64>(3)? < limits.oldest(kind_from(r.get(2)?), now) || size > most;
+                let counts = (!alone).then_some((size, is_received));
+                Ok(((r.get(0)?, r.get(1)?), counts))
             })?
-            .collect::<Result<Vec<(Doomed, Option<u64>)>, _>>()?;
+            .collect::<Result<Vec<(Doomed, Option<(u64, bool)>)>, _>>()?;
         clips.sort_unstable_by_key(|((_, seq), _)| Reverse(*seq));
 
-        let mut clips_left = limits.max_clips.unwrap_or(u32::MAX);
-        let mut bytes_left = max_bytes;
-        clips.retain(|(_, size)| {
-            let Some(size) = size else { return true };
-            let stays = clips_left > 0 && *size <= bytes_left;
-            if stays {
-                clips_left -= 1;
-                bytes_left -= size;
-            } else {
-                // Nor does an older clip that is smaller take the place of this one.
-                clips_left = 0;
-            }
-            !stays
+        clips.retain(|(_, counts)| match counts {
+            Some((size, true)) => !received.takes(*size),
+            Some((size, false)) => !own.takes(*size),
+            None => true,
         });
         Ok(clips.into_iter().map(|(clip, _)| clip).collect())
     }
