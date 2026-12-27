@@ -862,6 +862,8 @@ fn describe(
             ("pattern has too many groups", Why::TooManyGroups),
             ("replacement is too long", Why::ReplacementTooLong),
             ("result is too long", Why::ResultTooLong),
+            ("Length of string too large", Why::ResultTooLong),
+            ("Size of array/BLOB too large", Why::ResultTooLong),
             ("the program's answer is too long", Why::AnswerTooLong),
             ("bad pattern", Why::BadPattern),
             ("programs took more than", Why::ProgramsSlow),
@@ -1428,6 +1430,11 @@ pub(crate) mod tests {
                 "let w = \"w\"; for i in 0..10 { w += w; } replace(clip.text, \"\", w);".to_owned(),
                 "result is too long",
             ),
+            (
+                "let w = \"w\"; loop { w += w; }".to_owned(),
+                "result is too long",
+            ),
+            ("clip.text.to_chars();".to_owned(), "result is too long"),
             (
                 "run(\"long\", \"\");".to_owned(),
                 "the program's answer is too long",
