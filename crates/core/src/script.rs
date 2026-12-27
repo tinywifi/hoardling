@@ -25,7 +25,11 @@ const MAX_STRING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CALL_DEPTH: usize = 32;
 const MAX_ITEMS: usize = 10_000;
 // The largest texts take longer than that in a debug build on a busy machine.
-const TIME_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 250 });
+const TIME_LIMIT: Duration = Duration::from_millis(if cfg!(all(test, debug_assertions)) {
+    1000
+} else {
+    250
+});
 // Waiting for programs is not script time, so it needs an end of its own.
 const PROGRAMS_LIMIT: Duration = Duration::from_secs(5);
 // What a script gives is cut there. A file for clips leaves out a clip with much longer names.
@@ -561,6 +565,9 @@ fn without_position(message: &str) -> String {
         None => message.to_owned(),
     }
 }
+
+#[cfg(test)]
+mod every_function;
 
 #[cfg(test)]
 mod tests {
