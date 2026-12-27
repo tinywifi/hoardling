@@ -114,7 +114,7 @@ export component InsetEntry inherits Rectangle {
             if root.data.kind != PreviewKind.image && root.data.kind != PreviewKind.colour: Symbol {
                 stroke: root.detail;
                 kind: root.data.kind == PreviewKind.files ? "files" : root.data.kind == PreviewKind.code ? "code"
-                    : root.data.line.starts-with("https://") || root.data.line.starts-with("http://") ? "link" : "text";
+                    : !root.data.host.is-empty ? "link" : "text";
             }
         }
 

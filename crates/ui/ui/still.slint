@@ -99,7 +99,7 @@ component Symbol inherits Rectangle {
         stroke-line-cap: round;
         commands: root.data.kind == PreviewKind.code ? "M6 6L2 10L6 14M14 6L18 10L14 14M12 3L8 17"
             : root.data.kind == PreviewKind.files ? "M7 2.5H13L17 6.5V14H7ZM13 3V7H16M4 6V17H13"
-            : root.data.line.starts-with("https://") || root.data.line.starts-with("http://") ? "M8 6H5.5A4 4 0 0 0 5.5 14H8M12 6H14.5A4 4 0 0 1 14.5 14H12M6 10H14"
+            : !root.data.host.is-empty ? "M8 6H5.5A4 4 0 0 0 5.5 14H8M12 6H14.5A4 4 0 0 1 14.5 14H12M6 10H14"
             : "M3 5H17M3 10H14M3 15H10";
     }
 }
