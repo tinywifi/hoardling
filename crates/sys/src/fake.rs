@@ -625,6 +625,17 @@ impl Clipboard for Fake {
         Ok(is_same)
     }
 
+    fn write_over(&self, number: i64, formats: &[Format]) -> Result<bool, Error> {
+        let state = self.state();
+        let same = state.same_since()..=state.number;
+        let may = number != 0 && same.contains(&number) && state.private.is_empty();
+        drop(state);
+        if may {
+            self.write(formats)?;
+        }
+        Ok(may)
+    }
+
     fn holds_own_copy(&self) -> bool {
         let state = self.state();
         state.own == Some(state.number)
@@ -755,6 +766,23 @@ mod tests {
             at: 1,
             origin: Origin::default(),
         }
+    }
+
+    #[test]
+    fn only_the_copy_with_that_number_is_written_over() {
+        let fake = Fake::default();
+        assert!(!fake.write_over(fake.number(), &[text()]).unwrap());
+        fake.copy(capture(), vec![source("Mail")]);
+        let first = fake.number();
+        fake.deliver();
+        assert!(fake.write_over(first, &[text()]).unwrap());
+        assert_eq!(fake.written(), [text()]);
+        assert!(fake.holds_own_copy());
+        assert!(!fake.write_over(first, &[]).unwrap());
+
+        fake.copy(capture(), vec![source("Mail")]);
+        fake.add_mark(vec![source("Mail")]);
+        assert!(!fake.write_over(fake.number(), &[text()]).unwrap());
     }
 
     #[test]

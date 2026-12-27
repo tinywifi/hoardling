@@ -1380,6 +1380,10 @@ mod tests {
             self.0.clear(number)
         }
 
+        fn write_over(&self, number: i64, formats: &[Format]) -> Result<bool, Error> {
+            self.0.write_over(number, formats)
+        }
+
         fn holds_own_copy(&self) -> bool {
             self.0.holds_own_copy()
         }
