@@ -429,7 +429,7 @@ pub fn machines(lang: &Lang, peers: &Peers, reach: &Reach, now: SystemTime) -> V
         .collect()
 }
 
-fn others(peers: &Peers) -> impl Iterator<Item = Machine> {
+pub(crate) fn others(peers: &Peers) -> impl Iterator<Item = Machine> {
     let me = peers.identity().public();
     let machines = peers.list().into_iter();
     machines.filter(move |machine| machine.peer().public != me)
@@ -2001,6 +2001,7 @@ mod tests {
                 "en",
                 [
                     "excluded or unknown",
+                    "asks for it",
                     "wiped",
                     "64 MB",
                     "folder",
@@ -2011,6 +2012,7 @@ mod tests {
                 "de",
                 [
                     "ausgeschlossen oder unbekannt",
+                    "verlangt",
                     "gelöscht",
                     "64 MB",
                     "Ordner",

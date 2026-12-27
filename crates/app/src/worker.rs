@@ -7,6 +7,7 @@ use crate::notice_queue::Cause;
 use crate::preview::{Picture, Preview, hidden_line};
 use crate::recording::{Judged, Recording};
 use crate::settings::{Settings, replace_private};
+use crate::sync_run::{self, Arrived};
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
 use hoardling_core::{
@@ -39,6 +40,7 @@ const STEP_PAUSE: Duration = Duration::from_millis(5);
 const NOT_OPEN: &str = "the history is not open";
 const LOCKED: &str = "This was not done, because another program locks the history. Try it again.";
 pub(crate) const GONE: &str = "That clip is no longer there.";
+const TOO_MUCH: &str = "another program locks the history, and too much is waiting for it";
 /// For the log, since nobody can be told any more.
 pub const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
 
@@ -71,6 +73,8 @@ pub enum Job {
     /// saw it. New clips from right before that can be the same copy, so they are removed. With a
     /// number it is only the clip of the copy with that number, however old it is.
     MarkedPrivate(Box<Source>, Instant, Option<i64>),
+    /// From another computer.
+    Received(Box<Arrived>),
     /// Only the newest list that is waiting is made. The answer carries its ticket.
     List {
         wanted: Wanted,
@@ -123,6 +127,9 @@ pub enum Job {
     /// Work that only looks, for a page that wants to know something. Unlike `With` it does not count as a
     /// change: a page that asks again after each `Changed` would never come to rest.
     Read(Look),
+    /// `Read` for a clip that is about to leave this computer. It gets `None` too if the clip was
+    /// marked as private and is only still stored.
+    Leave(ClipId, Look),
     /// The job in it, for a page that waits until it is done. If the job was refused, mostly because the
     /// history is not open, the reason is told and then this is called on the UI thread.
     OrElse(Box<Job>, Call),
@@ -230,6 +237,7 @@ fn spawn_with(
         unsaved: VecDeque::new(),
         not_kept: 0,
         fresh: Vec::new(),
+        moved: Vec::new(),
         unwanted: Vec::new(),
         returned: Vec::new(),
         stuck: Vec::new(),
@@ -290,6 +298,8 @@ struct Worker<F> {
     not_kept: usize,
     /// The new clips that can still be marked as private.
     fresh: Vec<Fresh>,
+    /// Those that were here before such a copy. They stay, and only sync has to hear of a mark.
+    moved: Vec<(ClipId, Made)>,
     /// Those that were, until they are removed.
     unwanted: Vec<ClipId>,
     /// Those that were, but that the person had deleted before the copy brought them back. They are
@@ -348,11 +358,47 @@ impl Made {
 }
 
 struct Unsaved {
-    clip: Capture,
-    made: Made,
+    what: Waiting,
     /// What to say once it is saved.
     remarks: Vec<String>,
     try_until: Instant,
+}
+
+enum Waiting {
+    Copy(Capture, Made),
+    Arrived(Box<Arrived>),
+}
+
+impl Waiting {
+    fn made(&self) -> Option<&Made> {
+        match self {
+            Waiting::Copy(_, made) => Some(made),
+            Waiting::Arrived(_) => None,
+        }
+    }
+
+    fn made_mut(&mut self) -> Option<&mut Made> {
+        match self {
+            Waiting::Copy(_, made) => Some(made),
+            Waiting::Arrived(_) => None,
+        }
+    }
+
+    fn size(&self) -> usize {
+        match self {
+            Waiting::Copy(clip, _) => clip.formats.iter().map(|f| f.data.len()).sum(),
+            Waiting::Arrived(arrived) => arrived.size(),
+        }
+    }
+
+    fn lost(self, kind: NotSaved, why: &str) -> Reply {
+        match self {
+            Waiting::Copy(..) => {
+                Reply::NotSaved(kind, format!("The last copy was not saved: {why}"))
+            }
+            Waiting::Arrived(arrived) => Reply::Then(arrived.lost(why)),
+        }
+    }
 }
 
 impl<F: Fn(Reply)> Worker<F> {
@@ -570,6 +616,11 @@ impl<F: Fn(Reply)> Worker<F> {
             let used_at = |id| Some((id, store.row(id).ok()??.used_at));
             self.at_closing = new.chain(marked).filter_map(used_at).collect();
         }
+        // The numbers mean nothing to sync after this.
+        self.moved.clear();
+        if self.settings.sync {
+            (self.reply)(Reply::Then(sync_run::history_closed()));
+        }
         let store = self.store.take();
         // The numbers in it may belong to other clips afterwards.
         self.rest = None;
@@ -644,7 +695,7 @@ impl<F: Fn(Reply)> Worker<F> {
                             number,
                             hash: clip.hash(),
                         };
-                        self.capture(clip, remarks, made);
+                        self.capture(Waiting::Copy(clip, made), remarks);
                         self.name(app, name);
                     }
                     Judged::LeftOut(why) => self.say(why),
@@ -656,15 +707,28 @@ impl<F: Fn(Reply)> Worker<F> {
                     Some(number) => made.number == number,
                     None => made.is_right_before(&source, at),
                 };
-                self.unsaved.retain(|one| !is_it(&one.made));
+                self.unsaved
+                    .retain(|one| !one.what.made().is_some_and(is_it));
+                let mut marked = Vec::new();
                 for one in self.fresh.extract_if(.., |one| is_it(&one.made)) {
+                    marked.push((one.id, one.made.at));
                     if one.was_deleted {
                         self.returned.push(one.id);
                     } else {
                         self.unwanted.push(one.id);
                     }
                 }
+                let moved = self.moved.extract_if(.., |(_, made)| is_it(made));
+                marked.extend(moved.map(|(id, made)| (id, made.at)));
+                if self.settings.sync && !marked.is_empty() {
+                    // Before they are removed, which another program can hold up.
+                    (self.reply)(Reply::Then(sync_run::taken_back(marked)));
+                }
                 self.save();
+                Ok(())
+            }
+            Job::Received(arrived) => {
+                self.capture(Waiting::Arrived(arrived), Vec::new());
                 Ok(())
             }
             Job::List { wanted, ticket } => {
@@ -719,7 +783,11 @@ impl<F: Fn(Reply)> Worker<F> {
                 let store = self.store.as_mut().ok_or_else(not_done)?;
                 let call = work(store);
                 if store.take_cleared() {
-                    self.unsaved.clear();
+                    for one in self.unsaved.drain(..) {
+                        if let Waiting::Arrived(arrived) = one.what {
+                            arrived.delete_files();
+                        }
+                    }
                 }
                 // It does not say what it did.
                 self.look_for_deleted();
@@ -746,6 +814,19 @@ impl<F: Fn(Reply)> Worker<F> {
                     (self.reply)(Reply::Problem(Cause::HistoryTrouble, not_done()));
                 }
                 (self.reply)(Reply::Then(work(self.store.as_ref())));
+                Ok(())
+            }
+            Job::Leave(id, look) => {
+                let mut marked = self
+                    .unwanted
+                    .iter()
+                    .chain(&self.returned)
+                    .chain(&self.stuck);
+                let store = self
+                    .store
+                    .as_ref()
+                    .filter(|_| !marked.any(|one| *one == id));
+                (self.reply)(Reply::Then(look(store)));
                 Ok(())
             }
             Job::Compact(then) => {
@@ -872,34 +953,41 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    fn capture(&mut self, clip: Capture, remarks: Vec<String>, made: Made) {
-        // A program can take several steps for one copy, and it marks what the last one left.
-        let saved = self.fresh.iter_mut().map(|one| &mut one.made);
-        let waiting = self.unsaved.iter_mut().map(|one| &mut one.made);
-        for earlier in saved.chain(waiting).filter(|one| one.hash == made.hash) {
-            let is_step = |source| earlier.is_right_before(source, made.at);
-            if made.by.iter().any(is_step) {
-                earlier.at = made.at;
-                earlier.number = made.number;
+    fn capture(&mut self, what: Waiting, remarks: Vec<String>) {
+        if let Waiting::Copy(_, made) = &what {
+            // A program can take several steps for one copy, and it marks what the last one left.
+            let saved = self.fresh.iter_mut().map(|one| &mut one.made);
+            let moved = self.moved.iter_mut().map(|(_, made)| made);
+            let waiting = self.unsaved.iter_mut();
+            let waiting = waiting.filter_map(|one| one.what.made_mut());
+            let earlier = saved.chain(moved).chain(waiting);
+            for earlier in earlier.filter(|one| one.hash == made.hash) {
+                let is_step = |source| earlier.is_right_before(source, made.at);
+                if made.by.iter().any(is_step) {
+                    earlier.at = made.at;
+                    earlier.number = made.number;
+                }
             }
         }
+        let is_copy = matches!(what, Waiting::Copy(..));
         let keeps = self.at_work.as_ref().is_some_and(|w| w.keeps_copies);
         if self.store.is_none() && !keeps {
-            return (self.reply)(Reply::NoHistory);
+            return (self.reply)(if is_copy {
+                Reply::NoHistory
+            } else {
+                what.lost(NotSaved::Other, NOT_OPEN)
+            });
         }
-        let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
-        let unsaved: usize = self.unsaved.iter().map(|one| size(&one.clip)).sum();
-        if unsaved > 0 && unsaved + size(&clip) > MOST_UNSAVED {
-            if keeps {
+        let unsaved: usize = self.unsaved.iter().map(|one| one.what.size()).sum();
+        if unsaved > 0 && unsaved + what.size() > MOST_UNSAVED {
+            if keeps && is_copy {
                 self.not_kept += 1;
                 return;
             }
-            let problem = "The last copy was not saved: another program locks the history, and too much is waiting for it";
-            return (self.reply)(Reply::NotSaved(NotSaved::Locked, problem.into()));
+            return (self.reply)(what.lost(NotSaved::Locked, TOO_MUCH));
         }
         self.unsaved.push_back(Unsaved {
-            clip,
-            made,
+            what,
             remarks,
             try_until: Instant::now() + self.pace.keep_trying,
         });
@@ -990,50 +1078,74 @@ impl<F: Fn(Reply)> Worker<F> {
         };
         let mut failed = false;
         while let Some(next) = self.unsaved.pop_front() {
-            let added = add(store, &next.clip, &next.made.hash);
-            if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
+            let saved = match &next.what {
+                Waiting::Copy(clip, made) => {
+                    add(store, clip, &made.hash).map(|added| match added {
+                        Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
+                            if !matches!(added, Added::New(_)) {
+                                // This copy has not been pasted yet, and the clip still has its mark.
+                                self.pasted.retain(|wipe| wipe.id != id);
+                            }
+                            let can_be_marked = |other: &Made| {
+                                made.at.saturating_duration_since(other.at) <= MARK_WAIT
+                            };
+                            if matches!(added, Added::Moved(_)) {
+                                self.moved.retain(|(_, other)| can_be_marked(other));
+                                self.moved.push((id, made.clone()));
+                            } else {
+                                self.fresh.retain(|one| can_be_marked(&one.made));
+                                self.fresh.push(Fresh {
+                                    id,
+                                    was_deleted: matches!(added, Added::Restored(_)),
+                                    made: made.clone(),
+                                });
+                            }
+                            if let Err(e) = collect(store, id, &mut self.collects) {
+                                let why = format!(
+                                    "The last copy was saved, but not put into its group: {e}"
+                                );
+                                (self.reply)(Reply::Problem(Cause::HistoryTrouble, why));
+                            }
+                            for remark in &next.remarks {
+                                let remark = remark.clone();
+                                (self.reply)(Reply::Problem(Cause::CopyLeftOut, remark));
+                            }
+                            if self.settings.sync {
+                                (self.reply)(Reply::Then(sync_run::copied(id, &made.by)));
+                            }
+                            Reply::Saved
+                        }
+                        Added::TooLarge => Reply::Problem(
+                            Cause::CopyNotSaved,
+                            format!(
+                                "The last copy was larger than {} MB, so it was not saved.",
+                                max_clip_mb(&self.settings)
+                            ),
+                        ),
+                    })
+                }
+                // shortcut: unlike `try_add` this waits two seconds each time while another program
+                // writes, and other work waits with it. Give the store a form that does not wait if
+                // that is ever felt.
+                Waiting::Arrived(arrived) => arrived.settle(store).map(Reply::Then),
+            };
+            if saved.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
                 self.unsaved.push_front(next);
                 break;
             }
-            self.tidy.clip_added(Instant::now());
-            if let Ok(Added::Moved(id) | Added::Restored(id)) = added {
-                // This copy has not been pasted yet, and the clip still has its mark.
-                self.pasted.retain(|wipe| wipe.id != id);
-            }
-            if let Ok(Added::New(id) | Added::Restored(id)) = added {
-                let now = next.made.at;
-                self.fresh
-                    .retain(|one| now.saturating_duration_since(one.made.at) <= MARK_WAIT);
-                self.fresh.push(Fresh {
-                    id,
-                    was_deleted: matches!(added, Ok(Added::Restored(_))),
-                    made: next.made,
-                });
-            }
-            (self.reply)(match added {
-                Ok(Added::New(id) | Added::Moved(id) | Added::Restored(id)) => {
-                    if let Err(e) = collect(store, id, &mut self.collects) {
-                        let why =
-                            format!("The last copy was saved, but not put into its group: {e}");
-                        (self.reply)(Reply::Problem(Cause::HistoryTrouble, why));
-                    }
-                    for remark in next.remarks {
-                        (self.reply)(Reply::Problem(Cause::CopyLeftOut, remark));
-                    }
-                    Reply::Saved
+            match &next.what {
+                // What was taken back is not to stay in the file either.
+                Waiting::Arrived(arrived) if arrived.takes_back() => {
+                    self.tidy.purge_now(Instant::now());
                 }
-                Ok(Added::TooLarge) => Reply::Problem(
-                    Cause::CopyNotSaved,
-                    format!(
-                        "The last copy was larger than {} MB, so it was not saved.",
-                        max_clip_mb(&self.settings)
-                    ),
-                ),
+                _ => self.tidy.clip_added(Instant::now()),
+            }
+            (self.reply)(match saved {
+                Ok(reply) => reply,
                 Err(e) => {
                     failed = true;
-                    let why = format!("The last copy was not saved: {e}");
-                    Reply::NotSaved(NotSaved::from(&e), why)
+                    next.what.lost(NotSaved::from(&e), &e.to_string())
                 }
             });
         }
@@ -1128,15 +1240,18 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         for next in &self.unsaved {
             let saved = match &mut self.store {
-                Some(store) => store
-                    .add(&next.clip)
-                    .and_then(|added| match added {
-                        Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
-                            collect(store, id, &mut self.collects)
-                        }
-                        Added::TooLarge => Ok(()),
-                    })
-                    .map_err(text),
+                Some(store) => match &next.what {
+                    Waiting::Copy(clip, _) => store
+                        .add(clip)
+                        .and_then(|added| match added {
+                            Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
+                                collect(store, id, &mut self.collects)
+                            }
+                            Added::TooLarge => Ok(()),
+                        })
+                        .map_err(text),
+                    Waiting::Arrived(arrived) => arrived.settle(store).map(drop).map_err(text),
+                },
                 None => Err(NOT_OPEN.into()),
             };
             if let Err(e) = saved {
@@ -1415,6 +1530,7 @@ fn is_missed(job: &Job) -> bool {
         job => matches!(
             job,
             Job::Capture(..)
+                | Job::Received(_)
                 | Job::Used(_)
                 | Job::Pasted(_)
                 | Job::Delete(_)

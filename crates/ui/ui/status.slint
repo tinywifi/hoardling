@@ -443,7 +443,7 @@ export component StatusScreen inherits Rectangle {
 
                             for fact in Condition.facts: Fact {
                                 fact: fact;
-                                column: min(names.preferred-width, rows.width / 3);
+                                column: min(names.preferred-width, rows.width * 0.4);
                                 reveal(y, height) => { root.reveal(y, height); }
                             }
                         }

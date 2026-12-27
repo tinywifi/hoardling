@@ -6,7 +6,7 @@ use hoardling_sync::{Announced, MAX_FORMATS, Peer, SyncError, accept_pairing, of
 use hoardling_sys::network::{self, Address};
 use hoardling_sys::volume::NotPrivate;
 #[cfg(not(test))]
-use hoardling_sys::volume::lends_rights;
+pub(crate) use hoardling_sys::volume::lends_rights;
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 #[cfg(test)]
-use tests::lends_rights;
+pub(crate) use tests::lends_rights;
 
 /// Where a machine listens for clips. Nothing is registered for this port, and it is below the
 /// range that Windows and macOS give out by themselves.
@@ -407,9 +407,9 @@ fn read_file(path: &Path, most: u64, stopped: &dyn Fn() -> bool) -> io::Result<V
     Err(io::Error::other("stopped"))
 }
 
-/// Listens for clips from paired machines until the listener is stopped or dropped. Received
-/// files are saved in `folder`, which is made when the first one comes. If it is there already, it
-/// is made private before the first connection is taken.
+/// Listens for clips from paired machines until the listener is stopped or dropped, on this port
+/// or, for 0, on any that is free. Received files are saved in `folder`, which is made when the
+/// first one comes. If it is there already, it is made private before the first connection is taken.
 ///
 /// `on` is called on other threads, for one clip at a time. It has to return soon, because the
 /// sender waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`.
@@ -418,15 +418,6 @@ fn read_file(path: &Path, most: u64, stopped: &dyn Fn() -> bool) -> io::Result<V
 ///
 /// While Hoardling runs as administrator this fails with `PermissionDenied`, and so does
 /// `offer_pair`. `send` and `join_pair` hand `WhyNot::Elevated` to `done` then.
-pub fn start(
-    peers: Peers,
-    folder: PathBuf,
-    on: impl Fn(Received) -> bool + Send + 'static,
-) -> io::Result<Listener> {
-    listen(PORT, peers, folder, on)
-}
-
-/// `start` on another port, where 0 means any that is free.
 pub fn listen(
     port: u16,
     peers: Peers,
@@ -861,7 +852,7 @@ fn is_device(name: &str) -> bool {
     number.is_some_and(|n| n.chars().count() == 1 && n.contains(|c| "0123456789¹²³".contains(c)))
 }
 
-fn to_uri(path: &Path) -> String {
+pub(crate) fn to_uri(path: &Path) -> String {
     #[cfg(unix)]
     let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
     #[cfg(not(unix))]
@@ -1233,9 +1224,9 @@ impl Listener {
     /// through, it takes a second, and the port stays open until the next one from outside. So
     /// this and dropping do not belong on the thread that draws the window.
     ///
-    /// Right after `start`, the folder for received files may still be made private, which can take
+    /// Right after `listen`, the folder for received files may still be made private, which can take
     /// a while on Windows if it holds much. The port is only free once that is done, even if this
-    /// has returned. A `start` that finds the port taken should therefore be tried again for a few
+    /// has returned. A `listen` that finds the port taken should therefore be tried again for a few
     /// seconds.
     pub fn stop(self) {}
 }
@@ -1423,7 +1414,7 @@ mod tests {
     }
 
     /// Whatever rights the tests have, so that all others can run.
-    pub(super) fn lends_rights() -> bool {
+    pub(crate) fn lends_rights() -> bool {
         ELEVATED.get()
     }
 

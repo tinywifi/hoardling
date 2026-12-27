@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-const SCREENS: [Screen; 11] = [
+const SCREENS: [Screen; 12] = [
     Screen::Commands,
     Screen::Groups,
     Screen::Text,
@@ -43,6 +43,7 @@ const SCREENS: [Screen; 11] = [
     Screen::Compare,
     Screen::Qr,
     Screen::Status,
+    Screen::Sync,
     Screen::Transfer,
 ];
 
@@ -1220,7 +1221,7 @@ fn without_a_history_escape_closes_the_window() {
 fn a_page_of_a_later_version_does_not_open() {
     let app = App::open_with(&["one"]);
     app.go(Screen::Settings);
-    for screen in [Screen::Scripts, Screen::Sync, Screen::Unlock] {
+    for screen in [Screen::Scripts, Screen::Unlock] {
         app.view.go(screen, "");
         app.view.go_and_back(screen, "", "");
         settle();

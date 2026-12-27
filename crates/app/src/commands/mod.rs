@@ -10,6 +10,7 @@ pub(crate) mod paste;
 mod privacy;
 mod settings;
 mod status;
+mod sync;
 pub(crate) mod text;
 mod transfer;
 mod window;
@@ -63,6 +64,7 @@ pub const LISTS: &[&[Command]] = &[
     groups::COMMANDS,
     privacy::COMMANDS,
     transfer::COMMANDS,
+    sync::COMMANDS,
 ];
 
 pub fn find(id: &str) -> Option<&'static Command> {

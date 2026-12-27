@@ -14,6 +14,7 @@ use crate::notice_queue::Cause;
 use crate::notices::Notices;
 use crate::startup::{LoginCheck, LoginEntry, check_writable, is_portable, start_problems};
 use crate::status_view::{self, Act, Fact, Known, Point, Step, Words, copied, old_settings, steps};
+use crate::sync_run;
 use crate::view::View;
 use crate::worker::ENDED_EARLY;
 use crate::{Condition, Describe, Help, KeyHint, MainWindow, Screen, StatusFact, StatusPoint};
@@ -229,9 +230,10 @@ impl Status {
             removable: found.removable,
             portable: found.portable,
             history: found.history,
-            sync: false,
+            sync: settings.sync,
+            lends_rights: volume::lends_rights(),
             never_send_is_cut: loaded.never_send().is_none(),
-            sync_faults: Vec::new(),
+            sync_faults: sync_run::faults(view),
             looks_for_updates: settings.update_check,
             newer: view.newer().map(|newer| newer.version),
             checked: view.checked(),

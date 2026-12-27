@@ -1,16 +1,16 @@
-// As in parts.rs: the app is built without an edition of the Slint language.
-#![allow(deprecated)]
-
 use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use hoardling::help::{self, Cost};
 use hoardling::lang::Lang;
 use hoardling::peers::{Kinds, PeerId, Peers, Switches};
+use hoardling::screens::sync::{computer, place, rows, targets, texts, words};
 use hoardling::sync_net::{PairError, SendError};
 use hoardling::sync_view::{self, PairStep, Reach, Selected, Typed};
+use hoardling::{
+    Describe, Frame, MainWindow, Screen, SyncAddress, SyncPage, SyncRow, Syncing, Theme,
+};
 use hoardling_core::{App, Kind};
 use hoardling_sync::{Peer, SyncError};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
@@ -22,182 +22,12 @@ use slint::{
     SharedString, VecModel,
 };
 
-slint::slint! {
-    import { Theme } from "../../ui/ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
-    import { SyncAddress, SyncComputer, SyncField, SyncPage, SyncRow, SyncScreen, SyncSwitch, Syncing } from "../../ui/ui/sync.slint";
-
-    export { Describe, Help, SyncAddress, SyncComputer, SyncField, SyncPage, SyncRow, SyncSwitch, Syncing, Theme }
-
-    // The frame as far as this screen needs it.
-    export component Sheet inherits Window {
-        callback closed();
-
-        public function open() {
-            screen.open();
-        }
-
-        preferred-width: 720px;
-        preferred-height: 360px;
-        default-font-size: Theme.body;
-        forward-focus: frame;
-        background: Theme.surface;
-
-        Descriptions {
-            frame := FocusScope {
-                focus-on-click: false;
-                focus-on-tab-navigation: false;
-                key-pressed(event) => {
-                    if event.text == Key.Escape {
-                        if !Syncing.escape() {
-                            root.closed();
-                        }
-                        return accept;
-                    }
-                    return reject;
-                }
-
-                screen := SyncScreen { }
-            }
-        }
-    }
-}
-
-// What the feature task can copy, one function for each struct.
-
-fn help_of(lang: &Lang, id: &str) -> Help {
-    let entry = help::entry(id).unwrap();
-    // A cost that nobody measured is not shown.
-    let cost = match entry.cost {
-        Cost::Measured(text) => text.to_string(),
-        _ => String::new(),
-    };
-    Help {
-        label: lang.label(entry).into(),
-        description: lang.text(entry).into(),
-        cost: cost.into(),
-    }
-}
-
-/// `label` and `about` are keys under `sync.screen`, `about` may be empty.
-fn words(lang: &Lang, label: &str, about: &str) -> Help {
-    let say = |key: &str| lang.say(&format!("sync.screen.{key}"), &[]);
-    Help {
-        label: say(label).into(),
-        description: if about.is_empty() {
-            SharedString::new()
-        } else {
-            say(about).into()
-        },
-        cost: SharedString::new(),
-    }
-}
-
-fn rows(lang: &Lang, peers: &Peers, reach: &Reach, now: SystemTime) -> Vec<SyncRow> {
-    sync_view::machines(lang, peers, reach, now)
-        .into_iter()
-        .map(|row| SyncRow {
-            id: row.id.to_string().into(),
-            title: row.name.into(),
-            note: row.reached.into(),
-            off: false,
-            below: format!("{} {}", row.sends, row.accepts).into(),
-        })
-        .collect()
-}
-
-fn computer(
-    lang: &Lang,
-    peers: &Peers,
-    reach: &Reach,
-    now: SystemTime,
-    id: &PeerId,
-) -> SyncComputer {
-    let row = sync_view::machines(lang, peers, reach, now)
-        .into_iter()
-        .find(|row| row.id == *id)
-        .unwrap();
-    let switches = peers.switches(id);
-    SyncComputer {
-        id: id.to_string().into(),
-        name: row.name.into(),
-        reached: row.reached.into(),
-        every_copy: row.every_copy.unwrap_or_default().into(),
-        send_text: switches.send.text,
-        send_images: switches.send.images,
-        send_files: switches.send.files,
-        every_copy_on: switches.every_copy,
-        receive_text: switches.receive.text,
-        receive_images: switches.receive.images,
-        receive_files: switches.receive.files,
-    }
-}
-
-fn targets(lang: &Lang, peers: &Peers, clips: &[Selected]) -> Vec<SyncRow> {
-    sync_view::send_to(lang, peers, clips)
-        .into_iter()
-        .map(|target| SyncRow {
-            id: target.id.to_string().into(),
-            title: target.name.into(),
-            note: SharedString::new(),
-            off: target.blocked.is_some(),
-            below: target
-                .blocked
-                .or(target.left_out)
-                .unwrap_or_default()
-                .into(),
-        })
-        .collect()
-}
-
-/// What the app answers to `computer-place` and `target-place`.
-fn place(rows: &Rc<VecModel<SyncRow>>) -> impl Fn(SharedString) -> i32 + 'static {
-    let rows = rows.clone();
-    move |id| {
-        let at = rows.iter().position(|row| row.id == id);
-        at.map_or(-1, |at| at as i32)
-    }
-}
+/// The title above the screen, and the footer below it.
+const TOP: f32 = 48.0;
+const FOOTER: f32 = 33.0;
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
-}
-
-fn texts(sheet: &Sheet, lang: &Lang) {
-    let data = sheet.global::<Syncing>();
-    let say = |key: &str| SharedString::from(lang.say(key, &[]));
-    data.set_off_words(say("sync.screen.off-words"));
-    data.set_sync_help(help_of(lang, "sync"));
-    data.set_list_help(words(lang, "list", "list-about"));
-    data.set_empty(sync_view::no_machines(lang).into());
-    data.set_pair_help(help_of(lang, "pair"));
-    data.set_name_help(words(lang, "name", ""));
-    data.set_send_help(help_of(lang, "peer-send"));
-    data.set_receive_help(help_of(lang, "peer-receive"));
-    // The table has the description, which would stand there twice on its lines.
-    let kinds = |about: &str| {
-        model(
-            ["text", "images", "files"]
-                .map(|kind| words(lang, kind, about))
-                .to_vec(),
-        )
-    };
-    data.set_send_kinds(kinds(""));
-    data.set_receive_kinds(kinds(""));
-    data.set_every_copy_help(help_of(lang, "sync-every-copy"));
-    data.set_forget_help(help_of(lang, "unpair"));
-    data.set_forget_yes_help(words(lang, "forget-yes", ""));
-    data.set_cancel_help(words(lang, "cancel", ""));
-    data.set_back_help(words(lang, "back", ""));
-    data.set_role_words(say("sync.screen.role"));
-    data.set_show_help(words(lang, "show", ""));
-    data.set_enter_help(words(lang, "enter", ""));
-    data.set_address_help(words(lang, "address", "address-about"));
-    data.set_port_help(words(lang, "port", "port-about"));
-    data.set_code_help(words(lang, "code", "code-about"));
-    data.set_join_help(words(lang, "join", ""));
-    data.set_target_help(words(lang, "targets", ""));
-    data.set_anyway_help(words(lang, "anyway", ""));
 }
 
 struct Home {
@@ -264,7 +94,7 @@ fn home(code: &str) -> Home {
 }
 
 struct Fixture {
-    sheet: Sheet,
+    sheet: MainWindow,
     rows: Rc<VecModel<SyncRow>>,
     calls: Rc<RefCell<Vec<String>>>,
     home: Home,
@@ -278,7 +108,9 @@ impl Fixture {
 
     fn on_this_platform(code: &str) -> Self {
         let home = home(code);
-        let sheet = Sheet::new().unwrap();
+        let sheet = MainWindow::new().unwrap();
+        let title = home.lang.say("screens.sync", &[]);
+        sheet.global::<Frame>().set_title(title.into());
         texts(&sheet, &home.lang);
         let data = sheet.global::<Syncing>();
         let rows = Rc::new(VecModel::from(rows(
@@ -290,13 +122,8 @@ impl Fixture {
         data.set_computers(rows.clone().into());
         data.on_computer_place(place(&rows));
         data.set_asked(home.ids[0].to_string().into());
-        data.set_computer(computer(
-            &home.lang,
-            &home.peers,
-            &home.reach,
-            home.now,
-            &home.ids[0],
-        ));
+        let first = computer(&home.lang, &home.peers, &home.reach, home.now, &home.ids[0]);
+        data.set_computer(first.unwrap());
         data.set_forget_question(
             sync_view::remove_question(&home.lang, &home.peers, &home.ids[0])
                 .unwrap()
@@ -332,25 +159,48 @@ impl Fixture {
         log!(on_pick, |id| format!("pick {id}"));
         log!(on_send_anyway, |id| format!("anyway {id}"));
         log!(on_cancel_send, || "cancel-send");
-        let log = calls.clone();
-        sheet.on_closed(move || log.borrow_mut().push("closed".into()));
+        let (log, weak) = (calls.clone(), sheet.as_weak());
+        sheet.on_key(move |text, _, _| {
+            let is_escape = text == SharedString::from(Key::Escape);
+            if is_escape && !weak.unwrap().global::<Syncing>().invoke_escape() {
+                log.borrow_mut().push("closed".into());
+            }
+            is_escape
+        });
 
         sheet.show().unwrap();
         send(&sheet, WindowEvent::WindowActiveChanged(true));
-        Self {
+        sheet.global::<Frame>().set_shown(Screen::Sync);
+        let fixture = Self {
             sheet,
             rows,
             calls,
             home,
+        };
+        fixture.turn();
+        fixture
+    }
+
+    fn open(&self) {
+        let frame = self.sheet.global::<Frame>();
+        frame.set_asks(frame.get_asks() + 1);
+    }
+
+    /// A change of page or of text without the wait that `show` adds. Asking for the elements builds
+    /// them, as drawing them does, and that comes after what follows the change by itself.
+    fn turn(&self) {
+        wait(1);
+        for _ in 0..3 {
+            ElementQuery::from_root(&self.sheet).find_all();
+            wait(5);
         }
     }
 
     fn show(&self, page: SyncPage) {
         self.sheet.global::<Syncing>().set_page(page);
-        wait(1);
-        self.sheet.invoke_open();
-        wait(5);
-        wait(5);
+        self.turn();
+        self.open();
+        self.turn();
         // Until the page can be answered.
         wait(600);
     }
@@ -472,7 +322,9 @@ fn the_list_works_with_the_keyboard_and_is_read_out() {
     fixture.press(Key::Tab);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["pair"]);
-    fixture.press(Key::Tab);
+    // Past the list to what stands above it.
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Backtab);
     fixture.press(" ");
     assert_eq!(fixture.calls(), ["turn false"]);
 
@@ -570,14 +422,12 @@ fn offer(fixture: &Fixture) {
         panic!("no offer");
     };
     let data = fixture.sheet.global::<Syncing>();
-    data.set_addresses_label(fixture.home.lang.say("sync.screen.addresses", &[]).into());
     // The names come from a function of the system that is not there yet, so they are empty.
     let addresses = offer.addresses.into_iter().map(|address| SyncAddress {
         address: address.into(),
         connection: SharedString::new(),
     });
     data.set_addresses(model(addresses.collect()));
-    data.set_offer_waiting(fixture.home.lang.say("sync.screen.waiting", &[]).into());
     data.set_port_shown(offer.port.into());
     data.set_code_shown(offer.code.into());
     data.set_offer_hint(hint.into());
@@ -791,7 +641,7 @@ fn the_page_follows_the_mark() {
         let row = fixture.part(AccessibleRole::ListItem, name);
         let top = row.absolute_position().y;
         let height = fixture.sheet.window().size().height as f32;
-        top >= 0.0 && top + row.size().height <= height
+        top >= TOP && top + row.size().height <= height - FOOTER
     };
     // The page holds its top for a moment after it appeared.
     wait(600);
@@ -807,33 +657,24 @@ fn the_page_follows_the_mark() {
 fn a_low_window_shows_the_offer_and_a_notice_from_the_top() {
     let fixture = Fixture::new();
     offer(&fixture);
-    // Slint scrolls smoothly, so the time has to pass as it does for a person.
-    let show_slowly = |page| {
-        fixture.sheet.global::<Syncing>().set_page(page);
-        wait(1);
-        fixture.sheet.invoke_open();
-        for _ in 0..80 {
-            wait(10);
-        }
-    };
     fixture
         .sheet
         .window()
-        .set_size(slint::LogicalSize::new(480.0, 178.0));
-    show_slowly(SyncPage::Offering);
+        .set_size(slint::LogicalSize::new(480.0, 260.0));
+    show_slowly(&fixture, SyncPage::Offering);
     let code = fixture.part(AccessibleRole::Text, "Code 4827 1930");
     assert!(
-        code.absolute_position().y >= 0.0,
+        code.absolute_position().y >= TOP,
         "{:?}",
         code.absolute_position()
     );
 
     let notice = "STUDY-PC did not answer.";
     fixture.sheet.global::<Syncing>().set_notice(notice.into());
-    show_slowly(SyncPage::List);
+    show_slowly(&fixture, SyncPage::List);
     let top = fixture.part(AccessibleRole::Switch, "Sync with your other computers");
     assert!(
-        top.absolute_position().y >= 0.0,
+        top.absolute_position().y >= TOP,
         "{:?}",
         top.absolute_position()
     );
@@ -870,6 +711,8 @@ fn a_second_enter_answers_nothing_that_was_not_read() {
 #[test]
 fn the_page_follows_the_focus_down_and_up() {
     let fixture = Fixture::new();
+    let size = slint::LogicalSize::new(720.0, 440.0);
+    fixture.sheet.window().set_size(size);
     fixture.show(SyncPage::Computer);
     let top = |role, name: &str| fixture.part(role, name).absolute_position().y;
     for _ in 0..9 {
@@ -878,19 +721,13 @@ fn the_page_follows_the_focus_down_and_up() {
     }
     assert_eq!(fixture.focused(), "Forget a computer");
     let forget = top(AccessibleRole::Button, "Forget a computer");
-    assert!(forget < 360.0, "{forget}");
+    assert!(forget < 440.0 - FOOTER, "{forget}");
     for _ in 0..9 {
         fixture.press(Key::Backtab);
         wait(600);
     }
     let name = top(AccessibleRole::TextInput, "Name");
-    assert!(name >= 0.0, "{name}");
-}
-
-/// A change of page or of text without the wait that `show` adds.
-fn turn() {
-    wait(5);
-    wait(5);
+    assert!(name >= TOP, "{name}");
 }
 
 #[test]
@@ -900,7 +737,7 @@ fn a_new_page_cannot_be_answered_at_once() {
     let data = fixture.sheet.global::<Syncing>();
     // As after the first click of a double click on a computer.
     data.set_page(SyncPage::Computer);
-    turn();
+    fixture.turn();
     fixture.press(Key::Tab);
     fixture.press(" ");
     assert_eq!(fixture.calls(), Vec::<String>::new());
@@ -916,7 +753,7 @@ fn a_new_question_cannot_be_answered_at_once() {
     let data = fixture.sheet.global::<Syncing>();
     data.set_asked(fixture.id(0).into());
     data.set_warning_to("Send to Kitchen laptop".into());
-    turn();
+    fixture.turn();
     fixture.press(Key::Tab);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), Vec::<String>::new());
@@ -966,8 +803,9 @@ fn send_to_twelve(fixture: &Fixture) -> Rc<VecModel<SyncRow>> {
 
 fn show_slowly(fixture: &Fixture, page: SyncPage) {
     fixture.sheet.global::<Syncing>().set_page(page);
-    wait(1);
-    fixture.sheet.invoke_open();
+    fixture.turn();
+    fixture.open();
+    // Slint scrolls smoothly, so the time has to pass as it does for a person.
     for _ in 0..80 {
         wait(10);
     }
@@ -980,14 +818,14 @@ fn row_in_view(fixture: &Fixture, name: &str) -> bool {
         .filter(|row| row.accessible_label().is_some_and(|label| label == name))
         .any(|row| {
             let top = row.absolute_position().y;
-            top >= 0.0 && top + row.size().height <= 358.0
+            top >= TOP && top + row.size().height <= 440.0 - FOOTER
         })
 }
 
 #[test]
 fn the_marked_computer_is_in_view_when_the_list_comes_back() {
     let fixture = Fixture::new();
-    let size = slint::LogicalSize::new(720.0, 358.0);
+    let size = slint::LogicalSize::new(720.0, 440.0);
     fixture.sheet.window().set_size(size);
     send_to_twelve(&fixture);
     show_slowly(&fixture, SyncPage::SendTo);
@@ -1008,7 +846,7 @@ fn a_list_that_comes_under_the_hand_cannot_be_picked_at_once() {
     fixture.show(SyncPage::SendTo);
     let rows = targets(&fixture.home.lang, &fixture.home.peers, &selection());
     data.set_targets(model(rows));
-    turn();
+    fixture.turn();
     wait(100);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), Vec::<String>::new());
@@ -1053,10 +891,10 @@ fn a_second_gone_computer_starts_the_pause_again() {
     let fixture = Fixture::new();
     fixture.show(SyncPage::List);
     fixture.rows.remove(0);
-    turn();
+    fixture.turn();
     wait(450);
     fixture.rows.remove(0);
-    turn();
+    fixture.turn();
     wait(80);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), Vec::<String>::new());
@@ -1072,9 +910,9 @@ fn a_typed_code_is_not_kept() {
     assert_eq!(data.get_code(), "");
 }
 
-struct Screen(Rc<MinimalSoftwareWindow>);
+struct Drawn(Rc<MinimalSoftwareWindow>);
 
-impl Platform for Screen {
+impl Platform for Drawn {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
     }
@@ -1107,7 +945,7 @@ fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
 fn narrow_picture() {
     let folder = std::path::PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(Drawn(screen.clone()))).unwrap();
     let fixture = Fixture::on_this_platform("de");
     screen.set_size(PhysicalSize::new(480, 260));
     let mut row = fixture.rows.row_data(0).unwrap();
@@ -1129,7 +967,7 @@ fn settle(screen: &MinimalSoftwareWindow) {
 #[test]
 fn a_long_name_and_long_words_stay_inside_the_window() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(Drawn(screen.clone()))).unwrap();
     let fixture = Fixture::on_this_platform("de");
     screen.set_size(PhysicalSize::new(480, 260));
     let mut row = fixture.rows.row_data(0).unwrap();
@@ -1147,7 +985,13 @@ fn a_long_name_and_long_words_stay_inside_the_window() {
     let is_paper = |p: Rgb8Pixel| {
         p.r.abs_diff(paper.r) < 8 && p.g.abs_diff(paper.g) < 8 && p.b.abs_diff(paper.b) < 8
     };
-    for line in pixels.chunks(480) {
+    // The lines of the frame go from one side to the other.
+    let of_the_screen = TOP as usize + 2..260 - FOOTER as usize - 2;
+    for line in pixels
+        .chunks(480)
+        .take(of_the_screen.end)
+        .skip(of_the_screen.start)
+    {
         assert!(is_paper(line[0]) && is_paper(line[479]));
     }
     for row in fixture.all(AccessibleRole::ListItem) {
@@ -1173,19 +1017,19 @@ type Variant = (ColorScheme, &'static str, f32, (f32, f32), bool);
 
 /// Theme, the end of the file name, the scale, the logical size and whether names are right to left.
 const VARIANTS: [Variant; 7] = [
-    (ColorScheme::Light, "light-100", 1.0, (720.0, 358.0), false),
-    (ColorScheme::Light, "light-200", 2.0, (720.0, 358.0), false),
-    (ColorScheme::Dark, "dark-100", 1.0, (720.0, 358.0), false),
-    (ColorScheme::Dark, "dark-200", 2.0, (720.0, 358.0), false),
-    (ColorScheme::Light, "light-150", 1.5, (720.0, 358.0), false),
+    (ColorScheme::Light, "light-100", 1.0, (720.0, 440.0), false),
+    (ColorScheme::Light, "light-200", 2.0, (720.0, 440.0), false),
+    (ColorScheme::Dark, "dark-100", 1.0, (720.0, 440.0), false),
+    (ColorScheme::Dark, "dark-200", 2.0, (720.0, 440.0), false),
+    (ColorScheme::Light, "light-150", 1.5, (720.0, 440.0), false),
     (
         ColorScheme::Light,
         "smallest-100",
         1.0,
-        (480.0, 178.0),
+        (480.0, 260.0),
         false,
     ),
-    (ColorScheme::Light, "rtl-100", 1.0, (720.0, 358.0), true),
+    (ColorScheme::Light, "rtl-100", 1.0, (720.0, 440.0), true),
 ];
 
 /// PICTURES=<folder> cargo test -p hoardling --test sync_screen -- --ignored
@@ -1194,7 +1038,7 @@ const VARIANTS: [Variant; 7] = [
 fn pictures() {
     let folder = std::path::PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(Drawn(screen.clone()))).unwrap();
 
     for (scheme, name, scale, (width, height), rtl) in VARIANTS {
         for (state, page) in [

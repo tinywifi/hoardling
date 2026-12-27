@@ -59,6 +59,8 @@ pub struct Known {
     /// The number of clips and the bytes of the file. `None` until they were counted.
     pub history: Option<Result<(u64, u64), ()>>,
     pub sync: bool,
+    /// What `volume::lends_rights()` says. There is no sync then.
+    pub lends_rights: bool,
     /// `Loaded::never_send` is `None`.
     pub never_send_is_cut: bool,
     /// What `Reach::faults` says now.
@@ -416,7 +418,7 @@ pub fn points(lang: &Lang, known: &Known) -> Vec<Point> {
         let point = in_data("settings-partly", settings::FILE);
         points.push(point.reason(lang, "settings-reason", &cause.reason));
     }
-    if known.sync && !known.elevated {
+    if known.sync && !known.lends_rights {
         points.extend(health.sync.iter().map(of_health));
         let faults = known.sync_faults.iter();
         points.extend(faults.map(|fault| {
@@ -566,7 +568,7 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
         }
     };
     facts.push(fact("backup", backup));
-    let sync = match (known.sync, known.elevated) {
+    let sync = match (known.sync, known.lends_rights) {
         (false, _) => "sync-off",
         (true, true) => "sync-administrator",
         (true, false) if known.never_send_is_cut => "sync-cut",
@@ -752,6 +754,7 @@ mod tests {
             backups: Every::Day,
             last_backup: Some(Ok(Some(now - 181 * MINUTE))),
             elevated: false,
+            lends_rights: false,
             elevation: None,
             prompt: None,
             ended_early: false,
@@ -958,7 +961,7 @@ mod tests {
         order.retain(|(id, ..)| !id.starts_with("sync"));
         assert_eq!(rows(&known), order);
         known.sync = true;
-        known.elevated = true;
+        (known.elevated, known.lends_rights) = (true, true);
         let ids = ids(&known);
         assert_eq!(ids[ids.len() - 2..], ["administrator", "removable"]);
         assert!(!ids.iter().any(|id| id.starts_with("sync")));
@@ -1348,15 +1351,23 @@ mod tests {
 
     #[test]
     fn an_administrator_copy_does_not_say_that_it_syncs() {
-        for (sync, elevated, said) in [
-            (false, false, "off"),
-            (false, true, "off"),
-            (true, false, "on"),
-            (true, true, "off while Hoardling runs as administrator"),
+        // Where Windows never asks, an administrator lends no rights to anybody, and sync goes on.
+        for (sync, elevated, lends_rights, said) in [
+            (false, false, false, "off"),
+            (false, true, true, "off"),
+            (true, false, false, "on"),
+            (true, true, false, "on"),
+            (
+                true,
+                true,
+                true,
+                "off while Hoardling runs as administrator",
+            ),
         ] {
             let known = Known {
                 sync,
                 elevated,
+                lends_rights,
                 ..well()
             };
             assert_eq!(value("sync", &known), said);
@@ -1367,21 +1378,21 @@ mod tests {
             ..well()
         };
         let point = points(&english(), &administrator).remove(0);
-        assert!(point.todo.contains("no scheduled backups"));
+        assert!(point.todo.contains("does not sync"));
     }
 
     #[test]
     fn it_does_not_say_that_all_is_sent_while_the_apps_to_leave_out_are_not_known() {
         let cut = "on, but nothing is sent automatically, because “Never send from these apps” \
                    could not be read whole";
-        for (sync, elevated, said) in [
+        for (sync, lends_rights, said) in [
             (false, false, "off"),
             (true, true, "off while Hoardling runs as administrator"),
             (true, false, cut),
         ] {
             let known = Known {
                 sync,
-                elevated,
+                lends_rights,
                 never_send_is_cut: true,
                 ..well()
             };

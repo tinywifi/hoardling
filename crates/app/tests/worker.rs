@@ -55,6 +55,20 @@ impl Worker {
         answer.recv_timeout(PATIENCE).expect("an answer")
     }
 
+    /// Whether the clip may be sent to another computer, for which the person has just picked it.
+    fn may_leave(&self, id: ClipId) -> bool {
+        let (tell, told) = mpsc::channel();
+        self.send(Job::Leave(
+            id,
+            Box::new(move |store| {
+                tell.send(store.is_some()).unwrap();
+                nothing()
+            }),
+        ));
+        assert!(matches!(self.next(), Reply::Then(_)));
+        told.recv().unwrap()
+    }
+
     fn store(&self, formats: &[(&str, &[u8])]) {
         self.send(copy(formats));
         assert!(matches!(self.next(), Reply::Saved));
@@ -1053,6 +1067,7 @@ fn a_deleted_clip_that_came_back_goes_again_once_the_history_is_no_longer_locked
     worker.send(marked_by("Vault", start));
     let asked = Instant::now();
     assert_eq!(worker.lines(""), ["iban"]);
+    assert!(!worker.may_leave(iban));
     assert!(asked.elapsed() < Duration::from_secs(1));
     other.execute_batch("COMMIT").unwrap();
     assert!(matches!(worker.next(), Reply::Changed));
@@ -1069,6 +1084,8 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
     let start = Instant::now();
     worker.send(copy_by(&["Vault"], &[("text/plain", b"secret")], start));
     assert!(matches!(worker.next(), Reply::Saved));
+    let secret = worker.list("")[0].id;
+    assert!(worker.may_leave(secret));
     // Stands in for an error that does not pass, like a full disk.
     let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON clips
         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END";
@@ -1086,6 +1103,7 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
         "{why}"
     );
     assert_eq!(worker.lines(""), ["secret"]);
+    assert!(!worker.may_leave(secret));
 
     other
         .execute_batch("DROP TRIGGER refuse; DELETE FROM clips")
