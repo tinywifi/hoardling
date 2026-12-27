@@ -105,6 +105,7 @@ impl Running {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // Not the folder that Hoardling was started from, which can be any and hold anything.
         system::prepare(&mut command);
         let mut running = Running {
             child: command.spawn()?,
@@ -172,7 +173,7 @@ mod system {
     use std::process::{Child, Command};
 
     pub fn prepare(command: &mut Command) {
-        command.process_group(0);
+        command.process_group(0).current_dir("/");
     }
 
     /// The process group, which has the id of the program that leads it.
@@ -213,6 +214,7 @@ mod system {
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
+    use std::path::Path;
     use std::process::{Child, Command};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -230,7 +232,10 @@ mod system {
 
     // Suspended, so that it can't start anything before it is in the job.
     pub fn prepare(command: &mut Command) {
-        command.creation_flags((CREATE_NO_WINDOW | CREATE_SUSPENDED).0);
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        command
+            .creation_flags((CREATE_NO_WINDOW | CREATE_SUSPENDED).0)
+            .current_dir(Path::new(&root).join("System32"));
     }
 
     /// A job object. Windows ends everything in it when its only handle closes.
@@ -359,6 +364,10 @@ mod tests {
                 io::stdin().read_to_end(&mut input).unwrap();
                 out.write_all(&input).unwrap();
             }
+            "folder" => {
+                let folder = std::env::current_dir().unwrap();
+                write!(out, "{}", folder.display()).unwrap();
+            }
             "arguments" => {
                 for arg in args {
                     writeln!(out, "{arg}").unwrap();
@@ -396,6 +405,15 @@ mod tests {
         }
         out.flush().unwrap();
         std::process::exit(0);
+    }
+
+    #[test]
+    fn a_program_starts_in_the_folder_of_the_system() {
+        let programs = Programs::new(&[program("folder", &[])]);
+        let folder = output(programs.run("folder", "")).to_lowercase();
+        let end = if cfg!(windows) { "\\system32" } else { "/" };
+        assert!(folder.ends_with(end), "{folder}");
+        assert!(cfg!(windows) || folder == end, "{folder}");
     }
 
     #[test]
