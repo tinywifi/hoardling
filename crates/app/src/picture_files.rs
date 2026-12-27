@@ -130,6 +130,15 @@ impl PictureFiles {
         now: SystemTime,
         holds: impl Fn(&[u8]) -> Option<bool>,
     ) -> Option<Duration> {
+        let is_replaced = self.is_replaced();
+        for file in self.files.iter_mut().filter(|file| file.pasted > now) {
+            // The clock was ahead at the paste. The next start goes by the time of the file.
+            file.pasted = now;
+            let path = self.folder.join(&file.name);
+            if !is_replaced && is_unchanged(&path, &file.mark).unwrap_or(false) {
+                let _ = set_time(&path, now);
+            }
+        }
         let left = |file: &File| {
             let stays = match (holds(&file.mark), file.wiped) {
                 (Some(true), _) | (None, false) => STAYS,
@@ -222,7 +231,7 @@ fn find(folder: &Path, now: SystemTime) -> Vec<File> {
         Some(File {
             name,
             mark,
-            pasted: meta.modified().map_or(now, |at| at.min(now)),
+            pasted: meta.modified().unwrap_or(now),
             wiped: false,
         })
     };
@@ -388,6 +397,44 @@ mod tests {
             files.remove_all();
             assert_eq!(there(), 0);
         }
+    }
+
+    // The clock was 30 days ahead at the paste, and then it was put right.
+    #[test]
+    fn a_wrong_clock_keeps_no_file_for_longer_than_seven_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pasted");
+        // All of these times have passed.
+        let now = SystemTime::now() - 60 * DAY;
+        let pasted = || {
+            let mut files = PictureFiles::new(folder.clone());
+            let file = files.write(b"one".to_vec(), now + 30 * DAY).unwrap();
+            set_time(&file, now + 30 * DAY).unwrap();
+            (files, file)
+        };
+        let held = |_: &[u8]| Some(true);
+
+        let (mut files, file) = pasted();
+        assert_eq!(files.tidy(now, held), Some(7 * DAY));
+        assert_eq!(files.tidy(now + 6 * DAY, held), Some(DAY));
+        assert_eq!(files.tidy(now + 7 * DAY, held), None);
+        assert!(!file.exists(), "in one run");
+
+        let (_, file) = pasted();
+        for day in 0..7 {
+            PictureFiles::new(folder.clone()).tidy(now + day * DAY, held);
+            assert!(file.exists(), "day {day}");
+        }
+        PictureFiles::new(folder.clone()).tidy(now + 7 * DAY, held);
+        assert!(!file.exists(), "with a start every day");
+
+        // The time of a file that somebody has changed is theirs too.
+        let (mut files, file) = pasted();
+        fs::write(&file, "an hour of drawing").unwrap();
+        set_time(&file, now + 30 * DAY).unwrap();
+        files.tidy(now, held);
+        let time = file.metadata().unwrap().modified().unwrap();
+        assert_eq!(time, now + 30 * DAY);
     }
 
     #[test]
