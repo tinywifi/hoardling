@@ -4,6 +4,8 @@ const PREVIEW_CHARS: usize = 200;
 // Kind and preview only need the start of a clip; a 100 MB paste must not be
 // scanned in full just to pick an icon.
 const SCAN_BYTES: usize = 8 * 1024;
+/// With zeros in it, this format of Windows keeps a copy off the person's other devices.
+const CLOUD: &str = "win:CanUploadToCloudClipboard";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ClipId(pub i64);
@@ -47,6 +49,13 @@ pub struct Capture {
     pub origin: Origin,
 }
 
+pub(crate) fn plain_text(text: &str) -> Format {
+    Format {
+        name: "text/plain".into(),
+        data: text.into(),
+    }
+}
+
 impl Capture {
     pub fn kind(&self) -> Kind {
         if self.has_uris() {
@@ -67,6 +76,21 @@ impl Capture {
 
     pub fn text(&self) -> Option<&str> {
         std::str::from_utf8(self.format("text/plain")?).ok()
+    }
+
+    /// This copy with the cleaned text in place of all that it holds, as HTML or RTF
+    /// would bring back what was cleaned away. Only whether it may go to other
+    /// devices stays with it.
+    pub fn cleaned(&self, text: &str) -> Capture {
+        let mut formats = vec![plain_text(text)];
+        let is_cloud = |f: &&Format| f.name.eq_ignore_ascii_case(CLOUD);
+        formats.extend(self.formats.iter().filter(is_cloud).cloned());
+        Capture {
+            formats,
+            source_app: self.source_app.clone(),
+            at: self.at,
+            origin: self.origin.clone(),
+        }
     }
 
     pub fn preview(&self) -> String {

@@ -673,9 +673,8 @@ impl Store {
         self.put(c, &hash, &[], known.then_some(""))
     }
 
-    /// Stores the cleaned text as the content of the clip and keeps the formats
-    /// as copied beside it. Those are neither shown, searched nor pasted, as
-    /// HTML or RTF would bring back what was cleaned away.
+    /// Stores [`Capture::cleaned`] as the content of the clip and keeps the formats
+    /// as copied beside it. Those are neither shown, searched nor pasted.
     ///
     /// Does the same as `add` if the capture is not text, or if the text did not
     /// change or nothing is left of it.
@@ -685,13 +684,39 @@ impl Store {
         if !is_text || !changed || cleaned.trim().is_empty() {
             return self.add(copied);
         }
-        let shown = Capture {
-            formats: vec![plain_text(cleaned)],
-            source_app: copied.source_app.clone(),
-            at: copied.at,
-            origin: copied.origin.clone(),
-        };
+        let shown = copied.cleaned(cleaned);
         self.put(&shown, &shown.hash(), &copied.formats, None)
+    }
+
+    /// `add_cleaned` that fails at once, like `try_add`.
+    pub fn try_add_cleaned(&mut self, copied: &Capture, cleaned: &str) -> Result<Added, Error> {
+        self.at_once(|store| store.add_cleaned(copied, cleaned))
+    }
+
+    /// For clips that were there before a copy with the same text, when that copy turns
+    /// out to be private. The clips stay, also deleted ones, but without what only that
+    /// copy brought: the formats as copied beside a cleaned text, the window title and
+    /// the page address.
+    pub fn forget_copy(&mut self, ids: &[ClipId]) -> Result<(), Error> {
+        self.write(|tx| {
+            for id in ids {
+                delete_content(tx, "formats WHERE original = 1 AND clip_id", id.0)?;
+                tx.prepare_cached(
+                    "UPDATE clips SET window_title = NULL, page_address = NULL,
+                        size = (SELECT COALESCE(SUM(length(data)), 0) FROM formats
+                                WHERE clip_id = ?1)
+                     WHERE id = ?1",
+                )?
+                .execute([id.0])?;
+                count_replaced(tx)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// `forget_copy` that fails at once, like `try_add`.
+    pub fn try_forget_copy(&mut self, ids: &[ClipId]) -> Result<(), Error> {
+        self.at_once(|store| store.forget_copy(ids))
     }
 
     fn put(
@@ -1606,13 +1631,6 @@ pub(crate) fn path_of(conn: &Connection) -> Option<&Path> {
     conn.path().filter(|path| !path.is_empty()).map(Path::new)
 }
 
-pub(crate) fn plain_text(text: &str) -> Format {
-    Format {
-        name: "text/plain".into(),
-        data: text.into(),
-    }
-}
-
 pub(crate) fn total_size(formats: &[Format]) -> u64 {
     formats.iter().map(|f| f.data.len() as u64).sum()
 }
@@ -2190,6 +2208,7 @@ pub(crate) fn with_ending(path: &Path, ending: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clip::plain_text;
     use rusqlite::functions::FunctionFlags;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::thread;
