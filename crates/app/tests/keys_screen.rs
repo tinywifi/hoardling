@@ -1545,7 +1545,7 @@ fn another_language_changes_the_words_of_the_open_screen() {
     let window = fixture.row("global/window");
     assert_eq!(window.help.label, "Fenster öffnen");
     assert!(
-        window.note.contains("starten Sie es erneut"),
+        window.note.contains("Öffnen Sie Hoardling über das Symbol"),
         "{}",
         window.note
     );
