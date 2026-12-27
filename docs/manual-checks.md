@@ -253,6 +253,9 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   **Expected:** the preview names the right program, or says that it is a guess.
 - [ ] Copy a file in Explorer and use paste path, paste name and open folder.
   **Expected:** right results.
+- [ ] Copy a picture and press Shift+Enter with a terminal and with Notepad in
+  front, then hold Ctrl and double-click it. **Expected:** the path of a file each
+  time, and the file opens.
 - [ ] Copy a file in Explorer, paste its clip from Hoardling into another folder.
   **Expected:** the file arrives there. Also run `cargo test -p
   hoardling-sys --test windows_clipboard -- --ignored --nocapture file_manager`
@@ -371,6 +374,9 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Copy a file in Finder, then paste its path, paste its name, open its folder.
   **Expected:** a real path and the real file,
   never a number in place of a name.
+- [ ] Copy a picture and press Shift+Return with Terminal in front, then hold Cmd
+  and double-click it. **Expected:** the path of a file in the caches folder each
+  time, without a space in it, and the file opens.
 - [ ] Edit a clip in another program and save twice. Choose a kind of clip that no
   program opens. **Expected:** saves come back; the second case gives a message.
 - [ ] If you have an Intel Mac or macOS 11, start the app, paste and read text in

@@ -18,7 +18,10 @@ Copy as you always do. When you need something again, press Alt+Shift+V in any a
 opens with the newest clip first. Choose one with the arrow keys and press Enter, and it is pasted
 into the app you came from. Escape closes the window without pasting.
 
-- Shift+Enter pastes only the text, without fonts, colours and links.
+- Shift+Enter pastes only the text, without fonts, colours and links. If the clip is a picture, it
+  pastes the path of a file with it, for apps that do not take pictures, such as a terminal.
+- Ctrl+Enter pastes the paths of copied files and of pictures, one per line.
+- Shift or Ctrl held during a double-click pastes that clip as with Shift+Enter.
 - Ctrl+1 to Ctrl+9 paste one of the first nine clips at once.
 - Ctrl+P shows the selected clip large.
 - Delete removes a clip, and Ctrl+Z brings it back. That works for 10 minutes or until you quit

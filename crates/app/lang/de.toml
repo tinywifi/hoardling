@@ -481,7 +481,7 @@ label = "Einfügen"
 text = "Fügt die ausgewählten Clips mit ihrer Formatierung in die App ein, in der Sie zuletzt gearbeitet haben."
 [help.paste-plain]
 label = "Als reinen Text einfügen"
-text = "Fügt nur den Text ein, ohne Schriften, Farben und Links. Bei kopierten Dateien werden die Dateipfade eingefügt."
+text = "Fügt nur den Text ein, ohne Schriften, Farben und Links. Bei kopierten Dateien und bei Bildern wird der Pfad der Datei eingefügt."
 [help.paste-row]
 label = "Mit Nummer einfügen"
 text = "Fügt einen der ersten neun Clips ein, die zu sehen sind. Ihre Nummern erscheinen, solange Sie Strg halten (Cmd auf macOS)."
@@ -661,7 +661,7 @@ label = "Pause zwischen den Tasten"
 text = "Eine längere Pause hilft bei langsamen Fernverbindungen, bei denen sonst Buchstaben fehlen."
 [help.paste-paths]
 label = "Dateipfade einfügen"
-text = "Fügt die vollständigen Pfade kopierter Dateien als Text ein, einen pro Zeile."
+text = "Fügt die vollständigen Pfade kopierter Dateien als Text ein, einen pro Zeile. Ein Bild wird zuerst als Datei gespeichert, und deren Pfad wird eingefügt."
 [help.paste-names]
 label = "Dateinamen einfügen"
 text = "Fügt nur die Namen kopierter Dateien als Text ein, einen pro Zeile."
