@@ -80,6 +80,10 @@ another computer can read your clips from an NTFS drive too.
 Two accounts cannot share one data folder. To have the same clips on two accounts or
 computers, use [sync](sync.md), or "Export clips" to take some along as a file.
 
+Sync keeps the key of this computer in `sync.key`, the paired computers in `peers.toml` and the files
+it has received in `received`. Whoever has a copy of the folder, as in a backup of the drive or on a
+lost stick, can pose as this computer to the paired ones until you use "Forget a computer" there.
+
 The empty file `hoardling.db.lock` beside the history keeps a second Hoardling away while a backup is
 restored. It stays there.
 

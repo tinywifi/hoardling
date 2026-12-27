@@ -425,6 +425,8 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] With "Send every copy" on, copy a password from each password manager you have,
   on both systems. Look at the other machine for ten seconds. **Expected:** it never
   shows up, or it goes away again by itself.
+- [ ] Pause recording on one machine and send it a text. **Expected:** it does not arrive, and the
+  message on the other one names the pause as a possible cause.
 - [ ] Turn images and files off and copy a picture with text. **Expected:** no
   picture arrives.
 - [ ] Send a picture and several files. Open a received program or script.
