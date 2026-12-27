@@ -7,6 +7,7 @@ use slint::{ComponentHandle, TimerMode};
 
 use super::View;
 use crate::notice_queue::Cause;
+use crate::screens::settings;
 use crate::themes;
 
 /// How soon a saved colour file is seen.
@@ -26,6 +27,8 @@ impl View {
         if let Some(window) = window {
             let fault = themes::apply(&window, &self.settings(), &self.lang());
             self.theme_fault(fault);
+            // Two rows there say what the file and high contrast take away from them.
+            settings::refresh(self);
         }
     }
 

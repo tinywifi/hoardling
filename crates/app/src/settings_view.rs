@@ -157,6 +157,9 @@ pub struct State<'a> {
     /// elevated and lends nothing, so what is only held back for this works there.
     pub lends_rights: bool,
     pub macos: bool,
+    /// The colours come from a file, which counts more than "theme" and "accent".
+    pub file_colours: bool,
+    pub high_contrast: bool,
     /// Where the history is, and how large, as a person reads it: "14.2 MB".
     pub history: Option<(&'a Path, &'a str)>,
     /// What `rules_view::compile` found wrong with the rules.
@@ -1058,6 +1061,8 @@ fn note(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
     match id {
         "win-v" | "elevated-mode" if state.macos => Some("note.windows-only"),
         "tray-icon" if icon_is_only_way_in(settings, state) => Some("note.icon-only-way"),
+        "theme" | "accent" if state.file_colours => Some("note.file-colours"),
+        "accent" if state.high_contrast => Some("note.high-contrast"),
         "command-line" if state.elevated => Some("note.admin-command-line"),
         "outside-programs" | "programs" | "outside-editor" if state.elevated => {
             Some("note.admin-programs")
@@ -3090,6 +3095,31 @@ mod tests {
             ..without
         };
         assert!(!icon(&hidden, mac));
+    }
+
+    #[test]
+    fn what_a_colour_file_and_high_contrast_take_away_is_said() {
+        let held = |state, id| {
+            let list = sections(&Settings::default(), state, &english());
+            item(&list, id).unwrap().held.clone().unwrap_or_default()
+        };
+        let file = State {
+            file_colours: true,
+            ..State::default()
+        };
+        let contrast = State {
+            high_contrast: true,
+            ..State::default()
+        };
+        let label = english()
+            .label(help::entry("theme-file").unwrap())
+            .to_string();
+        for id in ["theme", "accent"] {
+            assert!(held(file, id).contains(&label), "{id}");
+            assert_eq!(held(State::default(), id), "");
+        }
+        assert!(held(contrast, "accent").contains("high contrast"));
+        assert_eq!(held(contrast, "theme"), "");
     }
 
     #[test]
