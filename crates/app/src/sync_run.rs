@@ -637,6 +637,16 @@ impl Door {
         }
     }
 
+    /// This clip came from that computer too, so none of the others can take it back any more.
+    fn forget_others(&self, id: ClipId, from: PeerId) {
+        self.inside().arrived.retain(|one| {
+            let (Added::New(clip) | Added::Moved(clip) | Added::Restored(clip)) = one.added else {
+                return true;
+            };
+            clip != id || one.from == from
+        });
+    }
+
     /// In another history the same numbers stand for other clips.
     fn forget_arrived(&self) {
         self.inside().arrived.clear();
@@ -777,7 +787,8 @@ impl Arrived {
         let from = self.from;
         let added = store.add_received(clip, &from.to_string())?;
         Ok(match added {
-            Added::New(_) | Added::Moved(_) | Added::Restored(_) => {
+            Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
+                self.door.forget_others(id, from);
                 if let Some(number) = self.number {
                     self.door.remember(Arrival {
                         from,
@@ -2262,6 +2273,19 @@ mod tests {
         until(&app, "the clip to go", || app.lines() == ["one"]);
         assert_eq!(other.send("last", 7), Ok(()));
         until(&app, "one more", || app.lines() == ["last", "one"]);
+    }
+
+    #[test]
+    fn a_clip_that_a_second_computer_sent_too_is_not_taken_back_by_the_first() {
+        let app = on_with(&["one"]);
+        let [laptop, study] = ["Laptop", "Study"].map(|name| Other::of(&app, name, false));
+        for other in [&laptop, &study] {
+            assert_eq!(other.send("both", 1), Ok(()));
+            app.catch_up();
+        }
+        assert_eq!(laptop.take_back(1), Err(SendError::Refused));
+        app.catch_up();
+        assert_eq!(app.lines(), ["both", "one"]);
     }
 
     /// Nobody can say of such a clip that it is gone, so the sender has to hear that.
