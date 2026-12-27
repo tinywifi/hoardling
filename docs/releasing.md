@@ -106,7 +106,7 @@ winget install wingetcreate
 wingetcreate submit --prtitle "New package: tinywifi.Hoardling version 0.1.0" packaging\winget
 ```
 
-The first line needs winget 1.28 or later, which `winget --version` shows. An older
+The first line needs winget 1.10 or later, which `winget --version` shows. An older
 one warns that the schema header does not match, because it does not know this version
 of the manifest. The second line needs a terminal that runs as administrator. The third
 takes the manifest from this computer and not from Microsoft's list, so Windows can show
