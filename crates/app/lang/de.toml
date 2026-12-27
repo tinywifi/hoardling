@@ -905,7 +905,7 @@ label = "Clip-Text verbergen"
 text = "Zeigt in Liste und Vorschau nur Titel oder die ersten paar Zeichen. Nützlich, wenn Sie Ihren Bildschirm teilen."
 [help.clear-clipboard-after]
 label = "Zwischenablage des Systems leeren"
-text = "Leert die Zwischenablage des Systems einige Sekunden nach dem Kopieren oder Einfügen, außer es wurde inzwischen etwas anderes kopiert. Bei angehaltener Aufzeichnung geschieht nichts, und der Verlauf bleibt unberührt."
+text = "Leert die Zwischenablage des Systems einige Sekunden nach dem Kopieren oder Einfügen, auch nach einer Kopie, die nicht aufgezeichnet wird, außer es wurde inzwischen etwas anderes kopiert. Bei angehaltener Aufzeichnung geschieht nichts, und der Verlauf bleibt unberührt."
 [help.encrypted-database]
 label = "Verlauf verschlüsseln"
 text = "Schützt die Verlaufsdatei mit einem Passwort, das beim Start abgefragt wird, sofern Ihre Anmeldung sie nicht entsperrt; bis dahin wird nichts aufgezeichnet. Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, ist er endgültig verloren; Exporte, frühere Sicherungen und beiseitegelegte Verläufe bleiben ohne Passwort lesbar."
