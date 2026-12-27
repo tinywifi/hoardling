@@ -87,7 +87,7 @@ pub struct SyncRun {
     last_errands: RefCell<Option<JoinHandle<()>>>,
     /// With our own key, so only while sync is on.
     peers: RefCell<Option<Peers>>,
-    /// Of the computers in the list when sync was turned off.
+    /// Of the computers in the list when sync was turned off, and of those that left it.
     names: RefCell<HashMap<PeerId, String>>,
     listens: Cell<Option<u16>>,
     /// Why it does not work, for as long as that is so.
@@ -1515,6 +1515,9 @@ pub(crate) fn switch(
 pub(crate) fn forget(view: &Rc<View>, id: PeerId) {
     let run = &view.sync;
     let Some(peers) = run.peers() else { return };
+    // A mark can still come for what went there.
+    let name = name_of(view, &id);
+    run.names.borrow_mut().insert(id, name);
     // The thread of the clip sees by itself that the computer is gone, but only once it is.
     if let Some(going) = run.lines.borrow_mut().remove(&id).and_then(|l| l.going) {
         going.cancel.store(true, Ordering::Relaxed);
@@ -2988,6 +2991,19 @@ mod tests {
             }
             drop(answers);
         }
+    }
+
+    #[test]
+    fn the_notice_names_a_computer_that_was_forgotten() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        forget(&app.view, other.id);
+        long_after(&app);
+        mark_the_last(&app);
+        until(&app, "the notice", || !footer(&app).is_empty());
+        assert!(footer(&app).contains("Laptop"), "{}", footer(&app));
     }
 
     #[test]
