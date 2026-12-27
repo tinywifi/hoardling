@@ -812,8 +812,8 @@ fn a_history_with_a_damaged_beginning_keeps_its_copy() {
     let mut bytes = fs::read(&db).unwrap();
     bytes[0] ^= 1;
     fs::write(&db, bytes).unwrap();
-    // It looks like an encrypted one, only without a key file.
-    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    // It begins like an encrypted one, and only the rest of it tells that it is none.
+    assert_eq!(clean_up(&db).unwrap(), Found::Plain);
     assert!(copy.exists());
     assert_eq!(plain_copy(&db).as_ref(), Some(&copy));
 

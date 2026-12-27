@@ -87,6 +87,9 @@ lost stick, can pose as this computer to the paired ones until you use "Forget a
 The empty file `hoardling.db.lock` beside the history keeps a second Hoardling away while a backup is
 restored. It stays there.
 
+If you have encrypted the history, turn the encryption off before you go back to an older Hoardling:
+0.1 cannot open an encrypted history.
+
 ## Backups
 
 Scheduled backups go into a folder you choose. Hoardling does not change who can open that

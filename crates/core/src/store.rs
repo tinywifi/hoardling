@@ -5,6 +5,7 @@ use crate::limit::retry;
 use crate::lock::{self, DbKey, Found, LockError};
 use crate::search::{HEAD_BYTES, one_i, read_head, searched_texts};
 use crate::seen::one_space;
+use crate::transfer;
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
 use rusqlite::{
@@ -546,11 +547,11 @@ impl Store {
     ///
     /// A damaged history is set aside and a new one is started. If the file is
     /// missing or empty and a log is still there, that is renamed to
-    /// `<name>.left-<ms>` with its ending and never used. A file that starts
-    /// neither like a plain SQLite file nor like an encrypted one is not touched,
-    /// and neither is anything beside it: that is [`Error::NotPlain`], and
-    /// [`Store::set_aside`] is there for a person who wants to start with an empty
-    /// history.
+    /// `<name>.left-<ms>` with its ending and never used. A file that does not
+    /// start like a plain SQLite file is not touched, and neither is anything beside
+    /// it. Without a key file, and if it does not look encrypted either, that is
+    /// [`Error::NotPlain`], and [`Store::set_aside`] is there for a person who wants
+    /// to start with an empty history.
     ///
     /// `recovered_from` is a history that was set aside and may still hold clips
     /// that are not in this one: a damaged one, or any that a
@@ -770,7 +771,9 @@ impl Store {
         // Another Hoardling can have changed the encryption since. That is no damage.
         match (found, self.conn.key()) {
             (Found::Encrypted, None) => return Err(needs_password()),
-            (Found::Plain, Some(_)) if has_content(path) => {
+            (Found::Plain, Some(_))
+                if has_content(path) && is_plain(path).map_err(LockError::from)? =>
+            {
                 return Err(Error::NotEncrypted {
                     recovered_from: last_damaged(path).map_err(LockError::from)?,
                 });
@@ -863,8 +866,9 @@ impl Store {
     /// such a one. If there are two, the older one has a name like that of its own.
     pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
         let is_left = |ending| with_ending(path, ending).exists();
-        // After a crash the history can have only its other name.
-        let _alone = if is_left(".old") || is_left(".new") {
+        // After a crash the history can have only its other name, and the backup of a restore
+        // that was cut short would take the place that this makes free.
+        let _alone = if [".old", ".new", transfer::READY].into_iter().any(is_left) {
             Some(clean_up(path)?)
         } else {
             None
@@ -3395,6 +3399,44 @@ mod tests {
         }
     }
 
+    // The key file is lost and the history gone, and nobody but this copy has the clips.
+    #[test]
+    fn a_crash_in_a_restore_does_not_cost_an_unfinished_copy() {
+        let mut readable = a_finished_copy();
+        // The version comes last.
+        readable[60..64].fill(0);
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup.db");
+        let mut store = Store::open(&backup).unwrap().store;
+        store.add(&clip("in the backup")).unwrap();
+        assert!(store.encrypt(PASSWORD).refused.is_none());
+        let key = store.key().unwrap().copy();
+        drop(store);
+        let path = dir.path().join("clips.db");
+        fs::write(with_ending(&path, ".new"), &readable).unwrap();
+        let steps = at_each_step(&path, || {
+            crate::restore(&backup, Some(crate::Unlock::Key(&key)), &path).unwrap();
+        });
+        assert!(steps.iter().any(|(step, _)| *step == 18));
+        for (step, files) in steps {
+            let dir = tempfile::tempdir().unwrap();
+            let path = lay_out(&files, dir.path());
+            // Twice, because the copy goes once the key has opened the history.
+            for _ in 0..2 {
+                let said = Store::open(&path).err();
+                if matches!(said, Some(Error::NeedsPassword { .. })) {
+                    drop(Store::open_with(&path, &key).unwrap());
+                }
+            }
+            let left = files_in(dir.path());
+            assert!(
+                left.values().any(|file| *file == readable),
+                "step {step}: {:?}",
+                left.keys()
+            );
+        }
+    }
+
     // As `decrypt` leaves it.
     fn a_finished_copy() -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
@@ -3615,6 +3657,23 @@ mod tests {
         store
     }
 
+    // The store still has the key, and must not be told that anybody can read this.
+    #[test]
+    fn a_history_whose_key_file_is_lost_while_it_is_closed_is_never_called_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = with_a_damaged_page(dir.path());
+        let path = dir.path().join("clips.db");
+        store.conn.close();
+        fs::remove_file(with_ending(&path, ".key")).unwrap();
+        // Without its second page nothing but the key tells that it is encrypted.
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(4096)).unwrap();
+        file.write_all(&[0; 4096]).unwrap();
+        drop(file);
+        store.open_again().unwrap();
+        assert_eq!(previews(&store).len(), CLIPS - 1);
+    }
+
     // Within a step nobody waits for a lock, and the log is copied sooner.
     #[test]
     fn a_connection_that_is_replaced_in_a_step_goes_on_like_the_first() {
@@ -3646,7 +3705,7 @@ mod tests {
     // damaged page the two numbers can be the same by chance.
     #[test]
     fn a_text_that_changes_while_the_index_is_filled_is_not_put_back() {
-        // A step ends after 5 ms, so on a busy machine the damage can have a step of its own.
+        // A step ends after 5 ms, so on a busy machine the first clip can have one of its own.
         for changes_before in 0..4 {
             let mut tries = (0..20).map(|_| change_while_filled(changes_before));
             assert!(tries.any(|in_one_step| in_one_step), "{changes_before}");
@@ -3654,11 +3713,15 @@ mod tests {
 
         fn change_while_filled(changes_before: i64) -> bool {
             let dir = tempfile::tempdir().unwrap();
-            let store = with_a_damaged_page(dir.path());
+            let mut store = with_a_damaged_page(dir.path());
             let path = dir.path().join("clips.db");
             let mut other = Store::open_with(&path, store.conn.key().unwrap())
                 .unwrap()
                 .store;
+            // The first step reads clip 6 and then meets the damage.
+            let order = "UPDATE clips SET seq = 100 WHERE id = 1;
+                         UPDATE clips SET seq = 101 WHERE id = 6";
+            store.conn.raw().execute_batch(order).unwrap();
             store.reset_index().unwrap();
             for i in 0..changes_before {
                 other.touch(ClipId(6), 100 + i).unwrap();
@@ -3676,14 +3739,14 @@ mod tests {
                     }
                 }
             }));
-            let mut in_one_step = false;
+            let mut in_one_step = None;
             while let Some(from) = store.meta(REINDEX_KEY).unwrap() {
                 if from == INDEX_FILLED {
                     break;
                 }
                 let opened = store.conn.times_opened();
                 store.refill_index(from).unwrap();
-                in_one_step |= from > 5 && store.conn.times_opened() > opened;
+                in_one_step.get_or_insert(store.conn.times_opened() > opened);
             }
             lock::MEANWHILE.set(Box::new(|_| {}));
             let found = |text: &str| {
@@ -3693,7 +3756,7 @@ mod tests {
             };
             let hits: [i64; 2] = [found("xxx"), found("another")];
             assert_eq!(hits, [3, CLIPS as i64 - 5], "{changes_before}");
-            in_one_step
+            in_one_step.unwrap()
         }
     }
 

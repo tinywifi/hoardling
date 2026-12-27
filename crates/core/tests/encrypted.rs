@@ -1504,12 +1504,17 @@ fn a_new_history_is_empty_and_the_last_readable_copy_goes_only_with_the_old_one(
             assert_eq!(lock::plain_copy(&path), None, "nothing is encrypted here");
         }
 
+        // Only its name, because SQLite tells the folder without the links that lead there.
+        let is_listed = |store: &Store| {
+            let copies = listed(store);
+            copies.len() == 1 && copies[0].file_name() == copy.file_name()
+        };
         let mut store = Store::open(&path).unwrap().store;
-        assert_eq!(listed(&store), [&*copy]);
+        assert!(is_listed(&store));
         let done = store.encrypt(PASSWORD);
         assert!(done.refused.is_none() && done.closed.is_none());
         assert_eq!(done.plain_copy.as_ref(), Some(&copy));
-        assert_eq!(listed(&store), [&*copy]);
+        assert!(is_listed(&store));
         let clips = Store::open(&copy).unwrap().store.recent(1000, None);
         assert_eq!(clips.unwrap().len() as i64, CLIPS);
         // Its key file is lost.
@@ -2743,6 +2748,28 @@ fn an_encrypted_backup_is_taken_if_no_more_than_its_search_index_is_damaged() {
         } else {
             assert!(names(dir.path()).is_empty(), "{table}");
         }
+    }
+}
+
+// After the first page that cannot be read SQLite counts all the pages behind it as damaged too.
+#[test]
+fn a_long_encrypted_backup_is_taken_if_no_more_than_its_search_index_is_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let mut store = open(&path);
+    for i in 1000..1060 {
+        let long: String = (0..60).map(|part| filler(i * 1000 + part)).collect();
+        store.add(&text(&long, i)).unwrap();
+    }
+    drop(store);
+    let whole = fs::read(&path).unwrap();
+    let leaves = &pages(&path, "leaf")["clip_text_data"];
+    assert!(leaves.len() > 100, "{}", leaves.len());
+    for page in [leaves[0], leaves[leaves.len() / 2], *leaves.last().unwrap()] {
+        fs::write(&path, &whole).unwrap();
+        damage(&path, page);
+        let checked = check_backup(&path, Some(&key(&path)));
+        assert_eq!(checked.unwrap() as i64, CLIPS + 60, "page {page}");
     }
 }
 

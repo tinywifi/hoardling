@@ -551,7 +551,10 @@ pub(crate) fn vet(open: impl Fn() -> Result<Connection, Error>) -> Result<(), Er
         let found = check.query_map([], |r| r.get(0))?;
         Ok(found.collect::<Result<_, _>>()?)
     };
-    let only_in_index = match past(is_damage, check(""))? {
+    // It gives up after a hundred faults if it is not told otherwise. In an encrypted history
+    // all pages behind one that cannot be read count as faults, and it has to get past them
+    // for the error below.
+    let only_in_index = match past(is_damage, check("(1000000)"))? {
         Some(found) if found == ["ok"] => true,
         Some(found) => {
             let in_index = check("(clip_text)")?;
@@ -607,7 +610,7 @@ fn read_texts(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-const READY: &str = ".restore";
+pub(crate) const READY: &str = ".restore";
 const READY_KEY: &str = ".restore.key";
 const UNFINISHED: &str = ".restore-new";
 const UNFINISHED_KEY: &str = ".restore-new.key";
@@ -700,11 +703,7 @@ fn swap_in(history: &Path) -> Result<Option<PathBuf>, Error> {
         return Err(Error::StillOpen);
     }
     let kept = match Store::set_aside_alone(history) {
-        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => {
-            // An unfinished one of a history that is gone. The key of the backup would delete it.
-            lock::keep_copies(history, None)?;
-            None
-        }
+        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => None,
         kept => Some(kept?),
     };
     if history.try_exists()? {
@@ -835,11 +834,13 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 // Finishes a restore that has already moved the history out of the way, and
-// forgets one that has not. Has to come before anything else opens the history, and
-// only while `lock::alone` holds.
-pub(crate) fn finish(history: &Path) -> io::Result<()> {
+// forgets one that has not. Has to come before anything makes a new history, and only
+// while `lock::alone` holds.
+pub(crate) fn finish(history: &Path) -> Result<(), LockError> {
     let [ready, key] = [READY, READY_KEY].map(|ending| with_ending(history, ending));
     if ready.try_exists()? && !history.try_exists()? {
+        // An unfinished one of a history that is gone. The key of the backup would delete it.
+        lock::keep_copies(history, None)?;
         keep_leftovers(history)?;
         // A copy, because this can end before the history itself is in its place.
         if key.try_exists()? {
@@ -1137,7 +1138,7 @@ mod tests {
         for half_done in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let path = ready(dir.path());
-            let kept = Store::set_aside(&path).unwrap();
+            let kept = Store::set_aside_alone(&path).unwrap();
             if half_done {
                 fs::write(with_ending(&path, ".key"), "past k").unwrap();
             }
@@ -1169,7 +1170,7 @@ mod tests {
         let restoring = lock::alone(&path).unwrap();
         for step in ["ready", "set aside"] {
             if step == "set aside" {
-                Store::set_aside(&path).unwrap();
+                Store::set_aside_alone(&path).unwrap();
             }
             let before = files(dir.path());
             for refused in [
