@@ -130,6 +130,8 @@ struct Going {
     cancel: Arc<AtomicBool>,
     /// Under this number it has left the history. Before that nothing has to be stopped.
     out: Option<i64>,
+    /// Why only this clip was stopped. The others of its batch still go.
+    why: Option<WhyNot>,
 }
 
 #[derive(Clone, Copy)]
@@ -1013,6 +1015,13 @@ pub(crate) fn send_by_hand(view: &Rc<View>, to: PeerId, clips: &[ClipId]) -> u64
     number
 }
 
+impl Going {
+    fn stop(&mut self, why: WhyNot) {
+        self.why = Some(why);
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 impl SyncRun {
     fn queue(&self, to: PeerId, parcel: Parcel) {
         let mut lines = self.lines.borrow_mut();
@@ -1060,10 +1069,8 @@ impl SyncRun {
         (going.number == number).then(|| work(going))
     }
 
-    fn stop_going(&self, to: &PeerId, number: u64) {
-        self.going(to, number, |going| {
-            going.cancel.store(true, Ordering::Relaxed);
-        });
+    fn stop_going(&self, to: &PeerId, number: u64, why: WhyNot) {
+        self.going(to, number, |going| going.stop(why));
     }
 
     fn drop_waiting(&self, to: &PeerId, is_meant: impl Fn(&Parcel) -> bool) -> u64 {
@@ -1098,6 +1105,7 @@ fn next(view: &Rc<View>, to: PeerId) {
             parcel,
             cancel: Arc::default(),
             out: None,
+            why: None,
         });
         number
     };
@@ -1142,11 +1150,14 @@ pub(crate) fn look_again(view: &View) {
         let (clip, door, peers) = (parcel.clip, view.sync.door.clone(), peers.clone());
         let look = Box::new(move |store: Option<&Store>| -> Call {
             let found = store.and_then(|store| read(store, &parcel, &door.rules()).ok());
-            let goes =
-                matches!(found, Some(Found::Clip(c)) if allowed(&peers.switches(&to), &c).is_ok());
+            let why = match found {
+                Some(Found::Clip(clip)) => allowed(&peers.switches(&to), &clip).err(),
+                Some(Found::No(why)) => Some(why),
+                None => Some(WhyNot::NotRead),
+            };
             Box::new(move |view| {
-                if !goes {
-                    view.sync.stop_going(&to, number);
+                if let Some(why) = why {
+                    view.sync.stop_going(&to, number, why);
                 }
             })
         });
@@ -1261,8 +1272,11 @@ fn look_after(view: &Rc<View>, number: i64, began: bool) {
 
 fn ended(view: &Rc<View>, to: PeerId, number: u64, kind: Kind, result: Result<(), SendError>) {
     let run = &view.sync;
-    let Some(batch) = run.going(&to, number, |going| going.parcel.batch) else {
-        return;
+    let going = run.going(&to, number, |going| (going.parcel.batch, going.why));
+    let Some((batch, why)) = going else { return };
+    let result = match (result, why) {
+        (Err(SendError::Cancelled), Some(why)) => Err(SendError::NotAllowed(why)),
+        (result, _) => result,
     };
     if let Some(line) = run.lines.borrow_mut().get_mut(&to) {
         line.going = None;
@@ -1375,12 +1389,11 @@ pub(crate) fn taken_back(clips: Vec<(ClipId, Instant)>) -> Call {
     Box::new(move |view| {
         let run = &view.sync;
         let is_one = |clip: ClipId| clips.iter().any(|(one, _)| *one == clip);
-        for line in run.lines.borrow().values() {
-            let going = line.going.as_ref();
-            let Some(going) = going.filter(|going| is_one(going.parcel.clip)) else {
-                continue;
-            };
-            going.cancel.store(true, Ordering::Relaxed);
+        for line in run.lines.borrow_mut().values_mut() {
+            let going = line.going.as_mut();
+            if let Some(going) = going.filter(|going| is_one(going.parcel.clip)) {
+                going.stop(WhyNot::NotRead);
+            }
         }
         keep_here(view, is_one);
         let mut back = Vec::new();
@@ -2796,6 +2809,27 @@ mod tests {
             app.view.send(Job::Delete(vec![id]));
             app.until("the clip to go", |app| app.lines() == ["one"]);
         }));
+    }
+
+    /// The other computer is slow to answer to the first of them.
+    #[test]
+    fn the_others_go_if_one_of_the_clips_was_deleted_meanwhile() {
+        let app = on_with(&["one", "two", "three"]);
+        let other = Other::of(&app, "Laptop", false);
+        let between = Between::new(&app, &other);
+        let ids = [1, 2, 3].map(ClipId);
+        send_by_hand(&app.view, other.id, &ids);
+        let first = between.socket.connection(&app);
+        app.view.send(Job::Delete(vec![ids[0]]));
+        for _ in 0..2 {
+            between.pass(between.socket.connection(&app), |_, _| {});
+        }
+        assert!(is_closed(first));
+        until(&app, "the end", || !footer(&app).is_empty());
+        assert_eq!(other.texts(), ["two", "three"]);
+        let said = footer(&app);
+        assert!(said.starts_with("2 of 3 clips reached Laptop."), "{said}");
+        assert!(said.contains("not in the history any more"), "{said}");
     }
 
     #[test]
