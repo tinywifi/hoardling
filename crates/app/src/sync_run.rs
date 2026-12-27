@@ -47,6 +47,10 @@ const RECEIVED: &str = "received";
 /// shortcut: what was sent and received is only known for so many clips and until sync is turned off.
 /// Keep it in the history if marks can come later than a few seconds after the copy.
 const MOST_KNOWN: usize = 1000;
+/// A paired computer can delete what it sent for no longer than this.
+const TAKE_BACK_WITHIN: Duration = Duration::from_secs(10 * 60);
+/// How long the history has for that. The sender gives up after 30 seconds.
+const HISTORY_ANSWERS: Duration = Duration::from_secs(10);
 
 type Post = Arc<dyn Fn(Call) + Send + Sync>;
 type Errand = Box<dyn FnOnce(&mut Ports) + Send>;
@@ -476,8 +480,42 @@ struct Inside {
     is_open: bool,
     no_history: bool,
     rules: Arc<Rules>,
-    /// The clips that arrived in this turn, by the computer and the number that they have there.
-    arrived: VecDeque<(PeerId, i64, ClipId)>,
+    /// The clips that arrived in this turn, the last one at the end.
+    arrived: VecDeque<Arrival>,
+}
+
+/// What a clip was like when it came, for the case that it is taken back.
+#[derive(Clone)]
+struct Arrival {
+    from: PeerId,
+    number: i64,
+    until: Instant,
+    /// What became of it in the history.
+    added: Added,
+    used_at: i64,
+    hash: [u8; 32],
+    files: Vec<ReceivedFile>,
+}
+
+/// A file with the hash of what was in it, if it could be read.
+#[derive(Clone)]
+struct ReceivedFile(PathBuf, Option<blake3::Hash>);
+
+impl ReceivedFile {
+    fn new(path: PathBuf) -> ReceivedFile {
+        let hash = hash_of(&path);
+        ReceivedFile(path, hash)
+    }
+
+    fn is_as_it_came(&self) -> bool {
+        self.1.is_some() && hash_of(&self.0) == self.1
+    }
+}
+
+fn hash_of(file: &Path) -> Option<blake3::Hash> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(fs::File::open(file).ok()?).ok()?;
+    Some(hasher.finalize())
 }
 
 impl Door {
@@ -518,9 +556,9 @@ impl Door {
         is_open.then(|| inside.rules.clone())
     }
 
-    fn remember(&self, from: PeerId, number: i64, clip: ClipId) {
+    fn remember(&self, arrival: Arrival) {
         let mut inside = self.inside();
-        inside.arrived.push_back((from, number, clip));
+        inside.arrived.push_back(arrival);
         if inside.arrived.len() > MOST_KNOWN {
             inside.arrived.pop_front();
         }
@@ -531,11 +569,11 @@ impl Door {
         self.inside().arrived.clear();
     }
 
-    fn arrived(&self, from: PeerId, number: i64) -> Option<ClipId> {
+    fn arrived(&self, from: PeerId, number: i64) -> Option<Arrival> {
         let inside = self.inside();
         let mut arrived = inside.arrived.iter().rev();
-        let it = arrived.find(|(peer, there, _)| (*peer, *there) == (from, number))?;
-        Some(it.2)
+        let it = arrived.find(|one| (one.from, one.number) == (from, number))?;
+        (Instant::now() < it.until).then(|| it.clone())
     }
 }
 
@@ -576,13 +614,16 @@ impl Taker {
                 return false;
             }
         };
-        let arrived = Arrived {
+        let (answer, answered) = mpsc::channel();
+        let mut arrived = Arrived {
             from,
             turn: self.turn,
             number,
             clip,
+            files: Vec::new(),
             peers: self.peers.clone(),
             door: self.door.clone(),
+            answer,
         };
         let Some(rules) = self.door.open(self.turn) else {
             arrived.delete_files();
@@ -594,7 +635,11 @@ impl Taker {
             (self.post)(Box::new(move |view| left_out(view, from, why)));
             return false;
         }
+        arrived.note_files();
+        let takes_back = arrived.takes_back();
         match self.jobs.send(Job::Received(Box::new(arrived))) {
+            // The sender only believes that the clip is gone once it is.
+            Ok(()) if takes_back => answered.recv_timeout(HISTORY_ANSWERS).unwrap_or(false),
             Ok(()) => true,
             Err(mpsc::SendError(job)) => {
                 if let Job::Received(arrived) = job {
@@ -614,8 +659,11 @@ pub struct Arrived {
     number: Option<i64>,
     /// None if it is taken back.
     clip: Option<Capture>,
+    files: Vec<ReceivedFile>,
     peers: Peers,
     door: Arc<Door>,
+    /// Hears if a clip that is taken back is gone by now.
+    answer: Sender<bool>,
 }
 
 impl Arrived {
@@ -628,6 +676,12 @@ impl Arrived {
         self.clip.is_none()
     }
 
+    /// Reads each of them, so not on the thread of the history.
+    fn note_files(&mut self) {
+        let files = self.clip.iter().flat_map(|clip| files_of(&clip.formats));
+        self.files = files.map(ReceivedFile::new).collect();
+    }
+
     pub(crate) fn delete_files(&self) {
         if let Some(clip) = &self.clip {
             delete_files(&clip.formats);
@@ -637,7 +691,8 @@ impl Arrived {
     /// Waits up to two seconds if another program writes, and then it can be tried again.
     pub(crate) fn settle(&self, store: &mut Store) -> Result<Call, Error> {
         let Some(clip) = &self.clip else {
-            self.delete(store)?;
+            // Nobody may wait for it any more.
+            let _ = self.answer.send(self.delete(store)?);
             return Ok(Box::new(|view| view.follow(crate::screens::News::Clips)));
         };
         // Both can have changed since it came.
@@ -647,10 +702,19 @@ impl Arrived {
             return Ok(Box::new(|_| {}));
         }
         let from = self.from;
-        Ok(match store.add_received(clip, &from.to_string())? {
-            Added::New(id) | Added::Moved(id) | Added::Restored(id) => {
+        let added = store.add_received(clip, &from.to_string())?;
+        Ok(match added {
+            Added::New(_) | Added::Moved(_) | Added::Restored(_) => {
                 if let Some(number) = self.number {
-                    self.door.remember(from, number, id);
+                    self.door.remember(Arrival {
+                        from,
+                        number,
+                        until: Instant::now() + TAKE_BACK_WITHIN,
+                        added,
+                        used_at: clip.at,
+                        hash: clip.hash(),
+                        files: self.files.clone(),
+                    });
                 }
                 let kind = clip.kind();
                 Box::new(move |view| kept(view, from, kind))
@@ -662,18 +726,48 @@ impl Arrived {
         })
     }
 
-    /// A clip that was here before stays, and so does one that has been copied here since.
-    fn delete(&self, store: &mut Store) -> Result<(), Error> {
-        let id = self.number.and_then(|n| self.door.arrived(self.from, n));
-        let Some(id) = id else { return Ok(()) };
-        let details = store.details(id)?;
-        let from = details.and_then(|details| details.received_from);
-        if from.is_some_and(|from| from == self.from.to_string()) {
-            let formats = store.formats(id)?;
-            store.delete_now(&[id])?;
-            delete_files(&formats);
+    /// Whether nothing is left here of what came with this number. What the person has made of it
+    /// since is theirs, and of a number that is not known nobody can say it.
+    fn delete(&self, store: &mut Store) -> Result<bool, Error> {
+        let it = self.number.and_then(|n| self.door.arrived(self.from, n));
+        let Some(it) = it else { return Ok(false) };
+        match it.added {
+            Added::New(id) => {
+                if !it.files.iter().all(ReceivedFile::is_as_it_came)
+                    || !store.take_back(id, &it.hash, &self.from.to_string())?
+                {
+                    return Ok(false);
+                }
+                let mut all_gone = true;
+                for ReceivedFile(path, _) in &it.files {
+                    all_gone &= fs::remove_file(path).is_ok();
+                }
+                Ok(all_gone)
+            }
+            // The person had deleted it before, and an undo still finds it.
+            Added::Restored(id) => {
+                let Some(row) = store.row(id)? else {
+                    return Ok(true);
+                };
+                let is_own = row.keep || row.pin.is_some() || row.group.is_some();
+                let now = Capture {
+                    formats: store.formats(id)?,
+                    source_app: None,
+                    at: 0,
+                    origin: Origin::default(),
+                };
+                let is_as_it_came = !is_own
+                    && row.hotkey.is_none()
+                    && row.used_at == it.used_at
+                    && now.hash() == it.hash;
+                if is_as_it_came {
+                    store.delete(&[id])?;
+                }
+                Ok(is_as_it_came)
+            }
+            // It was here before, so it has brought nothing.
+            Added::Moved(_) | Added::TooLarge => Ok(true),
         }
-        Ok(())
     }
 
     /// It could not be saved, or not deleted.
@@ -1611,8 +1705,12 @@ mod tests {
         }
 
         fn send(&self, text: &str, number: i64) -> Result<(), SendError> {
+            self.send_clip(desk::capture(text), number)
+        }
+
+        fn send_clip(&self, clip: Capture, number: i64) -> Result<(), SendError> {
             let clip = Outgoing {
-                clip: desk::capture(text),
+                clip,
                 apps: vec![app_in_history(Some("notes.exe"))],
                 number,
                 wipe: false,
@@ -1626,13 +1724,36 @@ mod tests {
             told.recv_timeout(PATIENCE).unwrap()
         }
 
-        fn take_back(&self, number: i64) {
+        fn take_back(&self, number: i64) -> Result<(), SendError> {
             let (tell, told) = mpsc::channel();
             sync_net::take_back(&self.peers, &self.us, number, move |result| {
                 let _ = tell.send(result);
             });
-            assert_eq!(told.recv_timeout(PATIENCE).unwrap(), Ok(()));
+            told.recv_timeout(PATIENCE).unwrap()
         }
+    }
+
+    fn in_store(app: &Hoardling, work: impl FnOnce(&mut Store) + Send + 'static) {
+        app.view.send(Job::With(Box::new(move |store| {
+            work(store);
+            Box::new(|view| view.follow(crate::screens::News::Clips))
+        })));
+        app.catch_up();
+    }
+
+    /// Puts another history with these clips in the place of this one.
+    fn change_history(app: &Hoardling, texts: &'static [&'static str]) {
+        app.view.send(Job::Reopen(Box::new(move || {
+            let mut store = Store::in_memory().unwrap();
+            for text in texts {
+                store.add(&desk::capture(text)).unwrap();
+            }
+            let nothing: Call = Box::new(|_| {});
+            (Some(store), nothing)
+        })));
+        app.until("the other history", |app| {
+            app.lines().iter().rev().eq(texts.iter())
+        });
     }
 
     fn nothing() -> Vec<String> {
@@ -1937,11 +2058,137 @@ mod tests {
         until(&app, "the clip", || app.lines() == ["private", "one"]);
         assert_eq!(other.send("one", 6), Ok(()));
         until(&app, "the same clip", || app.lines() == ["one", "private"]);
-        other.take_back(5);
-        other.take_back(6);
+        assert_eq!(other.take_back(5), Ok(()));
+        assert_eq!(other.take_back(6), Ok(()));
         until(&app, "the clip to go", || app.lines() == ["one"]);
         assert_eq!(other.send("last", 7), Ok(()));
         until(&app, "one more", || app.lines() == ["last", "one"]);
+    }
+
+    /// Nobody can say of such a clip that it is gone, so the sender has to hear that.
+    #[test]
+    fn a_number_that_is_not_known_any_more_is_refused() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("theirs", 5), Ok(()));
+        until(&app, "the clip", || app.lines() == ["theirs", "one"]);
+        assert_eq!(other.take_back(4), Err(SendError::Refused));
+
+        app.view.sync.door.inside().arrived[0].until = Instant::now();
+        assert_eq!(other.take_back(5), Err(SendError::Refused), "too late");
+
+        assert_eq!(other.send("theirs", 6), Ok(()));
+        app.catch_up();
+        app.view.sync.peers().unwrap().save(app.dir.path()).unwrap();
+        turn(&app.view, false);
+        turn_on(&app);
+        let public = app.view.sync.peers().unwrap().identity().public();
+        let name = "This one".to_string();
+        let port = app.view.sync.listens().unwrap();
+        other.peers.add(Peer { name, public }, here(port));
+        assert_eq!(other.take_back(6), Err(SendError::Refused), "was off");
+        assert_eq!(app.lines(), ["theirs", "one"]);
+
+        assert_eq!(other.send("theirs", 7), Ok(()));
+        app.catch_up();
+        change_history(&app, &["next"]);
+        let answer = other.take_back(7);
+        assert_eq!(answer, Err(SendError::Refused), "another history");
+        assert_eq!(app.lines(), ["next"]);
+    }
+
+    #[test]
+    fn what_the_person_has_made_of_a_received_clip_stays() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", false);
+        for (number, text) in [(1, "to rewrite"), (2, "to keep"), (3, "to copy")] {
+            assert_eq!(other.send(text, number), Ok(()));
+        }
+        until(&app, "the clips", || app.lines().len() == 3);
+        in_store(&app, |store| {
+            store.set_text(ClipId(1), "my own words").unwrap();
+            store.set_keep(&[ClipId(2)], true).unwrap();
+        });
+        copy(&app, "to copy");
+        for number in 1..=3 {
+            assert_eq!(other.take_back(number), Err(SendError::Refused), "{number}");
+        }
+        app.catch_up();
+        assert_eq!(app.lines(), ["to copy", "to keep", "my own words"]);
+    }
+
+    #[test]
+    fn a_received_file_goes_with_its_clip_unless_it_was_changed_here() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", false);
+        let send = |name: &str, number| {
+            let file = other._dir.path().join(name);
+            fs::write(&file, "theirs").unwrap();
+            let clip = Capture {
+                formats: vec![desk::format("text/uri-list", &to_uri(&file))],
+                ..desk::capture("")
+            };
+            assert_eq!(other.send_clip(clip, number), Ok(()));
+            app.dir.path().join(RECEIVED).join(name)
+        };
+        let (changed, same) = (send("a.txt", 1), send("b.txt", 2));
+        until(&app, "the clips", || app.lines().len() == 2);
+        fs::write(&changed, "my work").unwrap();
+        assert_eq!(other.take_back(1), Err(SendError::Refused));
+        assert_eq!(other.take_back(2), Ok(()));
+        until(&app, "the clip to go", || app.lines().len() == 1);
+        assert_eq!(fs::read_to_string(changed).unwrap(), "my work");
+        assert!(!same.exists());
+    }
+
+    /// Hoardling with sync on and a history in a file, which something else can open too.
+    fn on_file() -> (TempDir, Hoardling, rusqlite::Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let store = Store::open(&path).unwrap().store;
+        let app = Hoardling::with(store, desk::sheet());
+        app.view.on_event(HOTKEY);
+        app.until("the window", |app| app.view.is_open());
+        turn_on(&app);
+        (dir, app, rusqlite::Connection::open(path).unwrap())
+    }
+
+    #[test]
+    fn the_text_of_a_clip_that_is_taken_back_leaves_the_file_at_once() {
+        let (_dir, app, file) = on_file();
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("private", 1), Ok(()));
+        until(&app, "the clip", || app.lines() == ["private"]);
+        assert_eq!(other.take_back(1), Ok(()));
+        let count = |what: &str| -> u32 {
+            let sql = format!("SELECT count(*) FROM {what}");
+            file.query_row(&sql, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(count("clips"), 0);
+        app.until("the clean file", |_| count("meta WHERE key = 'scrub'") == 0);
+    }
+
+    #[test]
+    fn a_clip_that_was_deleted_here_and_came_again_goes_again() {
+        let app = on_with(&["one", "private"]);
+        let other = Other::of(&app, "Laptop", false);
+        let id = app.view.marked().clips[0].id;
+        app.view.send(Job::Delete(vec![id]));
+        app.until("the clip to go", |app| app.lines() == ["one"]);
+        for number in [5, 6] {
+            assert_eq!(other.send("private", number), Ok(()));
+            until(&app, "the clip", || app.lines() == ["private", "one"]);
+            if number == 6 {
+                in_store(&app, move |store| {
+                    store.set_keep(&[id], true).unwrap();
+                });
+                assert_eq!(other.take_back(number), Err(SendError::Refused));
+                assert_eq!(app.lines(), ["private", "one"]);
+            } else {
+                assert_eq!(other.take_back(number), Ok(()));
+                until(&app, "the clip to go again", || app.lines() == ["one"]);
+            }
+        }
     }
 
     /// The mark that a program adds to its last copy, however long after it.

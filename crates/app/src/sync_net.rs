@@ -223,8 +223,7 @@ pub fn send(
 }
 
 /// Has a machine delete the clip that went there under this number. No switch of ours stops that.
-/// `Ok` means that it was heard, also if the clip is not there any more. The threads are those of
-/// `send`.
+/// `Ok` means that nothing of it is there any more. The threads are those of `send`.
 pub fn take_back(
     peers: &Peers,
     to: &PeerId,
@@ -412,7 +411,8 @@ fn read_file(path: &Path, most: u64, stopped: &dyn Fn() -> bool) -> io::Result<V
 /// first one comes. If it is there already, it is made private before the first connection is taken.
 ///
 /// `on` is called on other threads, for one clip at a time. It has to return soon, because the
-/// sender waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`.
+/// sender waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`. Only for
+/// a clip that is taken back it may take some seconds.
 /// It may call these itself, but it must never wait for another thread that does. It says whether
 /// the app takes what came, and the sender hears of a clip that is not taken that it was refused.
 ///
