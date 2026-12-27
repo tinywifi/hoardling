@@ -407,16 +407,23 @@ fn a_new_or_changed_script_waits_for_the_answer_on_the_page() {
 #[test]
 fn a_script_whose_page_was_left_starts_no_program_any_more() {
     use hoardling::settings::Program;
-    let script = "// use: demand\nlet n = 0; while n < 20000 { n += 1; }\nrun(\"touch\", \"\");\n";
-    let started = tempfile::tempdir().unwrap();
-    let file = started.path().join("started");
+    let script = "// use: demand\nrun(\"hold\", \"\");\nrun(\"touch\", \"\");\n";
+    let folder = tempfile::tempdir().unwrap();
+    let [holds, go, file] = ["holds", "go", "started"].map(|name| folder.path().join(name));
+    let program = |name: &str, path: &str, args: &[&str]| Program {
+        name: name.into(),
+        path: path.into(),
+        args: args.iter().map(|arg| arg.to_string()).collect(),
+    };
+    // It says that it has begun, and ends once it may.
+    let hold = "touch \"$0\"; until [ -e \"$1\" ]; do sleep 0.02; done";
+    let [holds_at, go_at, file_at] = [&holds, &go, &file].map(|path| path.to_str().unwrap());
     let settings = Settings {
         outside_programs: true,
-        programs: vec![Program {
-            name: "touch".into(),
-            path: "/usr/bin/touch".into(),
-            args: vec![file.to_str().unwrap().into()],
-        }],
+        programs: vec![
+            program("hold", "/bin/sh", &["-c", hold, holds_at, go_at]),
+            program("touch", "/usr/bin/touch", &[file_at]),
+        ],
         ..on()
     };
     let app = open(&[("touch", script)], settings);
@@ -426,13 +433,18 @@ fn a_script_whose_page_was_left_starts_no_program_any_more() {
         let window = app.window();
         let list = window.global::<ScriptList>();
         list.invoke_run("touch".into());
+        app.until("the first program", |_| holds.exists());
         if stays {
+            std::fs::write(&go, "").unwrap();
             app.ends("no change");
         } else {
             app.view.go(Screen::Clips, "");
             app.until("the clips", |app| app.view.shown() == Screen::Clips);
+            std::fs::write(&go, "").unwrap();
             // The files are read on the same thread, after the run.
             app.open_scripts(1);
+            std::fs::remove_file(&holds).unwrap();
+            std::fs::remove_file(&go).unwrap();
         }
         assert_eq!(file.exists(), stays);
         app.view.go(Screen::Clips, "");
