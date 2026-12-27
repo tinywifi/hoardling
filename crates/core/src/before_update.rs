@@ -375,12 +375,16 @@ mod tests {
     // An encryption was cut short right after the key file, and later the history was
     // lost.
     #[test]
-    fn a_new_history_with_the_key_of_a_lost_one_leaves_the_readable_copy() {
+    fn a_new_history_with_the_key_of_a_lost_one_leaves_the_readable_copies() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clips.db");
         drop(Store::open(&path).unwrap());
-        let readable = free_name(&path, WHY);
-        std::fs::copy(&path, &readable).unwrap();
+        // Only the last one is named as what is left of the history.
+        let readable = [WHY_WAITING, WHY].map(|why| {
+            let readable = free_name(&path, why);
+            std::fs::copy(&path, &readable).unwrap();
+            readable
+        });
         let other = tempfile::tempdir().unwrap();
         let other = other.path().join("clips.db");
         drop(Store::open(&other).unwrap());
@@ -391,7 +395,7 @@ mod tests {
         assert_eq!(lock::clean_up(&path).unwrap(), lock::Found::KeyOnly);
         let key = lock::unlock(&path, "a password").unwrap();
         assert!(Store::open_with(&path, &key).unwrap().created);
-        assert!(readable.exists());
+        assert_eq!(readable.map(|copy| copy.exists()), [true, true]);
     }
 
     #[test]

@@ -1944,6 +1944,17 @@ mod tests {
         assert_whole(&db, Some(&key));
     }
 
+    // The history has just been opened with this key, and the key file is there.
+    #[test]
+    fn a_change_that_fails_at_its_end_leaves_no_readable_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, key) = encrypted(dir.path());
+        fs::create_dir_all(beside(&db, ".old").join("x")).unwrap();
+        assert!(decrypt(&db, &key).is_err());
+        assert!(is_encrypted(&db).unwrap());
+        assert!(!beside(&db, ".new").exists());
+    }
+
     #[test]
     fn full_disk_leaves_the_old_history() {
         let full = |e: LockError| assert!(matches!(e, LockError::DriveFull), "{e:?}");

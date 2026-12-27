@@ -2689,6 +2689,7 @@ pub(crate) fn with_ending(path: &Path, ending: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Checked;
     use rusqlite::functions::FunctionFlags;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::cell::RefCell;
@@ -2696,6 +2697,7 @@ mod tests {
     use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
     use std::process::{Command, Stdio};
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::{env, fs, thread};
 
     #[test]
@@ -3271,6 +3273,36 @@ mod tests {
                 "step {at}"
             );
         }
+    }
+
+    // Whoever reads a damaged page has to open the history again. SQLite begins at the end of a table.
+    #[test]
+    fn a_check_that_is_to_stop_does_not_go_to_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&after_a_crash(true), dir.path());
+        let mut store = open_any(&path);
+        // SQLite looks after every 1000 pages.
+        let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+            INSERT INTO formats (clip_id, name, data) SELECT 1, i, zeroblob(3000) FROM n";
+        store.conn.raw().execute_batch(many).unwrap();
+        let first = "SELECT pageno FROM dbstat WHERE name = 'formats' AND pagetype = 'leaf'
+            ORDER BY path LIMIT 1";
+        let first: i64 = store.conn.raw().query_row(first, [], |r| r.get(0)).unwrap();
+        drop(store);
+        let mut file = fs::File::options().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start((first as u64 - 1) * 4096))
+            .unwrap();
+        file.write_all(&[0xa5; 4096]).unwrap();
+        drop(file);
+        let store = open_any(&path);
+        let opened = store.conn.times_opened();
+        assert_eq!(
+            store.check(&Arc::new(true.into())).unwrap(),
+            Checked::Interrupted
+        );
+        assert_eq!(store.conn.times_opened(), opened);
+        store.check(&Arc::default()).unwrap();
+        assert!(store.conn.times_opened() > opened);
     }
 
     // The history that goes has a clip that is only in its log.

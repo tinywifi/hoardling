@@ -703,6 +703,25 @@ fn clips_that_are_stuck_do_not_keep_the_others_in_an_encrypted_history() {
     assert!(more < 20, "{left_encrypted:?} {left_plain:?}");
 }
 
+// More than a step takes at a time. Whoever looks again finds the same ones for ever.
+#[test]
+fn a_hundred_clips_that_are_stuck_end_a_clean_up_of_an_encrypted_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let leaves = &pages(&path, "leaf")["formats"];
+    leaves[..leaves.len() / 2]
+        .iter()
+        .for_each(|page| damage(&path, *page));
+    let mut store = open(&path);
+    let stuck = (1..=CLIPS).filter(|id| store.formats(ClipId(*id)).is_err());
+    assert!(stuck.count() > 150);
+    let mut steps = 0;
+    while store.expire(&at_most(10), 0).unwrap() {
+        steps += 1;
+        assert!(steps < 20, "it never ends");
+    }
+}
+
 #[test]
 fn damage_that_nothing_has_met_is_found_in_an_encrypted_history() {
     let dir = tempfile::tempdir().unwrap();
