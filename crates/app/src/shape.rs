@@ -116,8 +116,9 @@ pub fn change_look(window: &MainWindow, old: LookName) -> Size<Logical> {
 }
 
 /// The menu of an empty history is one sentence high, unless the person chose its size. Gives the size
-/// if it is another one now.
-pub fn follow_history(window: &MainWindow) -> Option<Size<Logical>> {
+/// if it is another one now. `now` is the size that the window has or has just been asked to take, which
+/// it tells only later.
+pub fn follow_history(window: &MainWindow, now: Size<Logical>) -> Option<Size<Logical>> {
     let theme = window.global::<Theme>();
     let clips = window.global::<Clips>();
     let searches = !window.get_query().is_empty() || clips.get_place() != "all";
@@ -131,13 +132,13 @@ pub fn follow_history(window: &MainWindow) -> Option<Size<Logical>> {
         0 => (normal, low),
         _ => (low, normal),
     };
-    crate::opening::alike(now(window), from).then(|| {
+    crate::opening::alike(now, from).then(|| {
         set(window, to);
         to
     })
 }
 
-fn now(window: &MainWindow) -> Size<Logical> {
+pub fn now(window: &MainWindow) -> Size<Logical> {
     let factor = window.window().scale_factor();
     let size = window.window().size().to_logical(factor);
     Size::new(size.width.into(), size.height.into())

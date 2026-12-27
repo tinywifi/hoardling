@@ -291,8 +291,7 @@ fn reset_leaves_the_menu_of_an_empty_history_as_low_as_it_was() {
     app.until("the low menu", |app| size_of(&app.window()).1 < 460);
     let low = size_of(&app.window());
     assert!(app.view.run("reset-place", false));
-    assert_eq!(size_of(&app.window()).1, 460);
-    app.until("it to be low again", |app| size_of(&app.window()) == low);
+    assert_eq!(size_of(&app.window()), low);
     drag(&app, 50.0, 60.0, low.0.into(), low.1.into());
     app.view.close();
     app.view.on_event(HOTKEY);
