@@ -313,6 +313,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
             }
             self.until.set(None);
             self.scripts_took.set(Duration::ZERO);
+            self.is_told.set(false);
             target.is_in_front_now();
         }
         if cursor_stays {
@@ -2078,9 +2079,9 @@ mod tests {
     const LATE: &str = "Not pasted: your scripts take too long. Try again.";
 
     #[test]
-    fn the_time_for_the_scripts_begins_again_only_once_a_clip_has_arrived() {
+    fn the_time_for_the_scripts_and_the_notice_begin_again_only_once_a_clip_has_arrived() {
         let slow = |_: &mut crate::scripts::Scripts| thread::sleep(SCRIPTS_WITHIN * 3 / 5);
-        for (what, said) in [(PASTE, "pasted"), (What::Joined, LATE)] {
+        for (what, said, notices) in [(PASTE, "pasted", 2), (What::Joined, LATE, 1)] {
             let (_dir, scripts) = scripts(&[MARKS]);
             let thread = Thread::new(vec![text("one"), text("two")]);
             let then = scripts.clone();
@@ -2090,7 +2091,17 @@ mod tests {
                 then.give(slow).unwrap();
             };
             scripts.give(twice).unwrap();
-            assert_eq!(thread.carry_out(scripted(what, &[1, 2], &scripts)), [said]);
+            thread.begin(scripted(what, &[1, 2], &scripts));
+            let mut told = 0;
+            let end = loop {
+                match thread.done.recv_timeout(PATIENCE).expect("an answer") {
+                    Done::Then(_) => told += 1,
+                    Done::Failed(text, _) => break text,
+                    Done::Pasted(..) => break "pasted".to_owned(),
+                    _ => {}
+                }
+            };
+            assert_eq!((&*end, told), (said, notices));
         }
     }
 }
