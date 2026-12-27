@@ -824,7 +824,7 @@ label = "Text in diesem Bild lesen"
 text = "Findet die Wörter in einem Bild und macht daraus einen neuen Clip. Alles geschieht auf diesem Computer."
 [help.pause]
 label = "Aufzeichnung anhalten"
-text = "Speichert nichts mehr, was Sie kopieren, bis Sie die Aufzeichnung fortsetzen. Kopieren und Einfügen in anderen Apps geht weiterhin."
+text = "Speichert nichts mehr, was Sie kopieren oder was Ihre anderen Computer senden, bis Sie die Aufzeichnung fortsetzen. Kopieren und Einfügen in anderen Apps geht weiterhin."
 [help.skip-next]
 label = "Nächste Kopie auslassen"
 text = "Was Sie als Nächstes kopieren, wird nicht gespeichert, wenn Sie es innerhalb einer Minute kopieren. Danach wird wieder aufgezeichnet."
@@ -1114,7 +1114,7 @@ text = "Beendet Hoardling."
 
 [say.sync.send]
 not-found = "Der andere Computer ist unter seiner Adresse nicht erreichbar. Prüfen Sie, ob er eingeschaltet und im selben Netzwerk ist. Hat er eine neue Adresse, koppeln Sie ihn neu."
-refused = "Der andere Computer hat den Clip nicht angenommen. Vielleicht ist die Synchronisierung dort ausgeschaltet oder beschäftigt, oder diese Art von Clips wird dort nicht angenommen; das ist anfangs auch bei Dateien so. Ließen sich Dateien nicht speichern, nennt Hoardling dort den Grund."
+refused = "Der andere Computer hat den Clip nicht angenommen. Vielleicht ist dort die Aufzeichnung angehalten, die Synchronisierung ausgeschaltet oder beschäftigt, oder diese Art von Clips wird nicht angenommen; das ist anfangs auch bei Dateien so. Ließen sich Dateien nicht speichern, nennt Hoardling dort den Grund."
 no-answer = "Der andere Computer hat nicht geantwortet. Vielleicht ist er im Ruhezustand, oder seine Firewall sperrt Port {port}: Wecken Sie ihn und erlauben Sie Hoardling in der Firewall. Hat er eine neue Adresse, koppeln Sie ihn neu."
 wrong-key = "Die beiden Computer sind vielleicht nicht mehr gekoppelt. Versuchen Sie es noch einmal. Bleibt der Fehler, koppeln Sie sie neu."
 cancelled = "Das Senden wurde abgebrochen. Senden Sie den Clip erneut, wenn er doch dorthin soll."

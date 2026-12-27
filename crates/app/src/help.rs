@@ -270,7 +270,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Editing, "qr-code", "Show as a QR code", "Draws the text as a code that a phone can scan, if it is not too long. Nothing is sent anywhere."),
     command(Area::Editing, "counts", "Counts", "Shows the number of characters, words, lines and bytes."),
     command(Area::Editing, "read-image", "Read text in this image", "Finds the words in a picture and makes them a new clip. Everything happens on this computer."),
-    command(Area::Recording, "pause", "Pause recording", "Stops saving what you copy until you turn it back on. Copying and pasting in other apps still works."),
+    command(Area::Recording, "pause", "Pause recording", "Stops saving what you copy and what your other computers send, until you turn it back on. Copying and pasting in other apps still works."),
     command(Area::Recording, "skip-next", "Skip the next copy", "Leaves out the next thing you copy, if you copy it within a minute, and then records again."),
     setting(Area::Recording, "skip-apps", "Apps to leave out", "Nothing copied from these apps is saved. Give a name or a full path, with * for any letters.", Control::List),
     setting(Area::Recording, "only-apps", "Only these apps", "Saves copies from these apps and no others. Leave it empty to record all apps.", Control::List),

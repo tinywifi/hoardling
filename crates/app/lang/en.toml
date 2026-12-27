@@ -459,7 +459,7 @@ other = "lines"
 
 [say.sync.send]
 not-found = "The other computer cannot be reached at its address. Check that it is on and on the same network. If it has a new address, pair it again."
-refused = "The other computer did not take the clip. Sync may be off or busy there, or this kind of clip may be turned off there, as files are at first. If files could not be saved, Hoardling on that computer says why."
+refused = "The other computer did not take the clip. Recording may be paused there, sync may be off or busy, or this kind of clip may be turned off, as files are at first. If files could not be saved, Hoardling on that computer says why."
 no-answer = "The other computer did not answer. It may be asleep, or its firewall may block port {port}: wake it and allow Hoardling in the firewall. If it has a new address, pair it again."
 wrong-key = "The two computers may not be paired any more. Try again, and pair them again if this stays."
 cancelled = "Sending was cancelled. Send the clip again if you still want it there."

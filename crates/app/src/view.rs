@@ -1932,6 +1932,7 @@ impl View {
             return;
         }
         self.held.borrow_mut().paused_since = Some(now_ms());
+        self.sync.set_paused(true);
         self.clipboard.pause();
         self.keep_clipboard(true);
         if self.clipboard.is_skipping() {
@@ -2002,6 +2003,7 @@ impl View {
         }
         self.clipboard.resume(number, self.shared(recording));
         self.paused.set(false);
+        self.sync.set_paused(false);
         self.keep_clipboard(false);
         self.heard(health::Event::ListenerStarted);
         Ok(number)
@@ -2246,6 +2248,7 @@ impl View {
                 self.show_status();
             }
             Reply::Then(call) => call(self),
+            Reply::Open(open) => self.sync.set_history_open(open),
             Reply::Problem(cause, text) => {
                 if cause == Cause::PrivateNotRemoved {
                     self.held.borrow_mut().private_stuck = true;

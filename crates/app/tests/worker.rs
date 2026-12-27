@@ -34,7 +34,10 @@ impl Worker {
     fn with(store: Store, settings: &Settings) -> Worker {
         let (send, replies) = mpsc::channel();
         let reply = move |reply| {
-            let _ = send.send(reply);
+            // Only sync needs the news that the history closes and opens.
+            if !matches!(reply, Reply::Open(_)) {
+                let _ = send.send(reply);
+            }
         };
         let jobs = worker::spawn(store, settings, reply).unwrap();
         Worker { jobs, replies }

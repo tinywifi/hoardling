@@ -177,6 +177,8 @@ pub enum Reply {
     Saved,
     /// What `Store::is_damaged` says of the history now. Only news: it is not damaged until then.
     Damaged(bool),
+    /// The history is closed for work on it, or open again.
+    Open(bool),
     /// What `With` and `Reopen` came to.
     Then(Call),
     /// Something else to say, mostly that it went wrong. One plain sentence without anything out of
@@ -627,6 +629,7 @@ impl<F: Fn(Reply)> Worker<F> {
         if self.settings.sync {
             (self.reply)(Reply::Then(sync_run::history_closed()));
         }
+        (self.reply)(Reply::Open(false));
         let store = self.store.take();
         // The numbers in it may belong to other clips afterwards.
         self.rest = None;
@@ -653,6 +656,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 if let Some(store) = store {
                     self.go_on_with(store);
                     self.look_for_deleted();
+                    (self.reply)(Reply::Open(true));
                 }
                 (self.reply)(Reply::Then(call));
             }
@@ -1939,10 +1943,13 @@ mod tests {
         assert_eq!(left, 0);
     }
 
+    /// Without the news that the history closes and opens, which only sync needs.
     fn receiving() -> (impl Fn(Reply) + Send + 'static, impl Fn() -> Reply) {
         let (send, replies) = mpsc::channel();
         let reply = move |reply| {
-            let _ = send.send(reply);
+            if !matches!(reply, Reply::Open(_)) {
+                let _ = send.send(reply);
+            }
         };
         let next = move || {
             let reply = replies.recv_timeout(Duration::from_secs(20));

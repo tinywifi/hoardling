@@ -238,7 +238,17 @@ impl SyncRun {
 
     /// While the history is locked nothing is taken, so that the sender hears of it.
     pub(crate) fn set_no_history(&self, on: bool) {
-        self.door.inside().no_history = on;
+        self.door.inside().is_locked = on;
+    }
+
+    /// The history is closed while something else works on it, and it can stay closed after that.
+    pub(crate) fn set_history_open(&self, on: bool) {
+        self.door.inside().is_closed = !on;
+    }
+
+    /// A pause of the recording holds for clips from other computers too.
+    pub(crate) fn set_paused(&self, on: bool) {
+        self.door.inside().is_paused = on;
     }
 
     /// Hoardling is about to end. What has been taken is still saved.
@@ -521,7 +531,9 @@ struct Inside {
     /// Goes up when sync is turned on or off. A clip of an earlier turn is not saved any more.
     turn: u64,
     is_open: bool,
-    no_history: bool,
+    is_locked: bool,
+    is_closed: bool,
+    is_paused: bool,
     rules: Arc<Rules>,
     /// The clips that arrived in this turn, the last one at the end.
     arrived: VecDeque<Arrival>,
@@ -566,7 +578,9 @@ impl Door {
         Door(Mutex::new(Inside {
             turn: 0,
             is_open: false,
-            no_history: false,
+            is_locked: false,
+            is_closed: false,
+            is_paused: false,
             rules: Arc::new(rules),
             arrived: VecDeque::new(),
         }))
@@ -592,11 +606,13 @@ impl Door {
         self.inside().rules.clone()
     }
 
-    /// The rules, if anything is taken now.
-    fn open(&self, turn: u64) -> Option<Arc<Rules>> {
+    /// The rules, if a clip is taken now. One that is taken back does not have to wait for the end of a
+    /// pause.
+    fn open(&self, turn: u64, takes_back: bool) -> Option<Arc<Rules>> {
         let inside = self.inside();
-        let is_open = inside.is_open && !inside.no_history && inside.turn == turn;
-        is_open.then(|| inside.rules.clone())
+        let has_history = !inside.is_locked && !inside.is_closed;
+        let is_open = inside.is_open && has_history && (takes_back || !inside.is_paused);
+        (is_open && inside.turn == turn).then(|| inside.rules.clone())
     }
 
     fn remember(&self, arrival: Arrival) {
@@ -668,7 +684,7 @@ impl Taker {
             door: self.door.clone(),
             answer,
         };
-        let Some(rules) = self.door.open(self.turn) else {
+        let Some(rules) = self.door.open(self.turn, arrived.takes_back()) else {
             arrived.delete_files();
             return false;
         };
@@ -2279,6 +2295,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_pause_keeps_out_what_other_computers_send() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("two", 1), Ok(()));
+        until(&app, "the clip", || app.lines() == ["two", "one"]);
+        app.view.pause(true);
+        assert_eq!(other.send("three", 2), Err(SendError::Refused));
+        // What is to go does not wait for the end of it.
+        assert_eq!(other.take_back(1), Ok(()));
+        until(&app, "the clip to go", || app.lines() == ["one"]);
+        app.resume();
+        assert_eq!(other.send("four", 3), Ok(()));
+        until(&app, "the next clip", || app.lines() == ["four", "one"]);
+    }
+
+    #[test]
+    fn a_clip_is_refused_while_no_history_is_open() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        app.view.send(Job::Reopen(Box::new(|| {
+            let nothing: Call = Box::new(|_| {});
+            (None, nothing)
+        })));
+        app.until("the closed history", |app| {
+            app.view.sync.door.inside().is_closed
+        });
+        app.wait();
+        assert_eq!(other.send("two", 1), Err(SendError::Refused));
+        change_history(&app, &["next"]);
+        assert_eq!(other.send("two", 2), Ok(()));
+        until(&app, "the clip", || app.lines() == ["two", "next"]);
+    }
+
     /// The mark that a program adds to its last copy, however long after it.
     fn mark_the_last(app: &Hoardling) {
         app.fake.add_mark(vec![desk::source("notepad.exe")]);
@@ -2605,11 +2655,11 @@ mod tests {
     fn the_files_of_a_clip_that_is_not_taken_are_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let (taker, from, queue) = taker(&dir);
-        taker.door.inside().no_history = true;
+        taker.door.inside().is_locked = true;
         let (file, received) = a_file(&dir, from);
         assert!(!taker.take(received));
         assert!(!file.exists());
-        taker.door.inside().no_history = false;
+        taker.door.inside().is_locked = false;
         // The thread of the history has ended.
         drop(queue);
         let (file, received) = a_file(&dir, from);

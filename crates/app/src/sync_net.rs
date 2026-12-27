@@ -102,7 +102,7 @@ impl fmt::Display for SendError {
                 "the other machine cannot be reached at its address. It may be off, or it may have a new address. Pairing again takes that over"
             }
             SendError::Refused => {
-                "the other machine did not take the clip. Sync may be off or busy there, it may accept nothing from this machine, or it may run another version of Hoardling. If it does not accept this kind of clip, or could not save the files, Hoardling on that machine says why"
+                "the other machine did not take the clip. Recording may be paused there, sync may be off or busy, it may accept nothing from this machine, or it may run another version of Hoardling. If it does not accept this kind of clip, or could not save the files, Hoardling on that machine says why"
             }
             SendError::NoAnswer => {
                 "the other machine did not answer. It may be asleep, a firewall may be in the way, or it may have a new address. Pairing again takes that over"
