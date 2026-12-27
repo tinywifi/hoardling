@@ -4,6 +4,7 @@ use crate::data_folder::resolve;
 use crate::external;
 use crate::images::suggested_name;
 use crate::peers::private_folder;
+use crate::settings::os_data_dir;
 use hoardling_core::{Capture, Format, Origin};
 use hoardling_sys::utc_offset_minutes;
 use hoardling_sys::volume::{NotPrivate, create_private_file};
@@ -41,20 +42,20 @@ struct File {
 /// space in it, since it often goes into a terminal.
 pub fn folder(data: &Path) -> PathBuf {
     let home = std::env::var_os("HOME").filter(|_| cfg!(target_os = "macos"));
-    let folder = folder_with(data, home.map(PathBuf::from));
-    std::path::absolute(&folder).unwrap_or(folder)
-}
-
-/// `home` is only for macOS, where the usual data folder has a space in its path.
-fn folder_with(data: &Path, home: Option<PathBuf>) -> PathBuf {
-    let is_usual = |home: &PathBuf| {
-        let usual = home.join("Library/Application Support/Hoardling");
-        resolve(&usual).is_ok_and(|usual| usual == data)
-    };
-    let place = match home.filter(is_usual) {
+    let place = match home.map(PathBuf::from) {
+        // The usual data folder has a space in its path there.
         Some(home) => home.join("Library/Caches/cc.tinywifi.hoardling"),
         None => external::folder(data),
     };
+    let folder = folder_with(data, &os_data_dir(), place);
+    std::path::absolute(&folder).unwrap_or(folder)
+}
+
+/// `place` is only for the history in the `usual` folder. A second one would remove the files there,
+/// because it does not know their clips.
+fn folder_with(data: &Path, usual: &Path, place: PathBuf) -> PathBuf {
+    let is_usual = resolve(usual).is_ok_and(|usual| usual == data);
+    let place = if is_usual { place } else { data.into() };
     place.join("pasted")
 }
 
@@ -616,15 +617,17 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_is_in_the_caches_of_a_mac_and_in_the_data_folder_of_a_portable_copy() {
+    fn only_the_usual_history_has_its_files_outside_of_its_data_folder() {
         let dir = tempfile::tempdir().unwrap();
         let home = resolve(dir.path()).unwrap();
-        let usual = home.join("Library/Application Support/Hoardling");
+        let usual = home.join("AppData/Roaming/Hoardling");
         fs::create_dir_all(&usual).unwrap();
-        let caches = home.join("Library/Caches/cc.tinywifi.hoardling/pasted");
-        assert_eq!(folder_with(&usual, Some(home.clone())), caches);
-        let portable = home.join("stick/data");
-        assert_eq!(folder_with(&portable, Some(home)), portable.join("pasted"));
-        assert_eq!(folder_with(&portable, None), portable.join("pasted"));
+        let place = home.join(".hoardling");
+        let folder = |data: &Path| folder_with(data, &usual, place.clone());
+        assert_eq!(folder(&usual), place.join("pasted"));
+        for other in ["AppData/Roaming/Work", "stick/data"] {
+            let other = home.join(other);
+            assert_eq!(folder(&other), other.join("pasted"));
+        }
     }
 }

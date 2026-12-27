@@ -1211,7 +1211,7 @@ fn resolve_data_dir(env: Option<OsString>, exe_dir: Option<&Path>, os_dir: PathB
     }
 }
 
-fn os_data_dir() -> PathBuf {
+pub(crate) fn os_data_dir() -> PathBuf {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     let base = if cfg!(windows) {
         var("APPDATA").map(|d| PathBuf::from(d).join("Hoardling"))
