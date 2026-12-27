@@ -61,6 +61,7 @@ fn well() -> Known {
         never_send_is_cut: false,
         sync_faults: Vec::new(),
         looks_for_updates: true,
+        can_look: true,
         newer: None,
         checked: Some(Checked::UpToDate),
         has_log: true,

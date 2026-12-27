@@ -16,6 +16,7 @@ use crate::startup::{
     LoginCheck, LoginEntry, check_writable, is_from_scoop, is_portable, start_problems,
 };
 use crate::status_view::{self, Act, Fact, Known, Point, Step, Words, copied, old_settings, steps};
+use crate::update;
 use crate::view::View;
 use crate::worker::ENDED_EARLY;
 use crate::{Condition, Describe, Help, KeyHint, MainWindow, Screen, StatusFact, StatusPoint};
@@ -237,6 +238,7 @@ impl Status {
             never_send_is_cut: loaded.never_send().is_none(),
             sync_faults: Vec::new(),
             looks_for_updates: settings.update_check,
+            can_look: update::build_key().is_some(),
             newer: view.newer().map(|newer| newer.version),
             checked: view.checked(),
             has_log: found.has_log,

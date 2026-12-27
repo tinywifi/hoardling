@@ -2,6 +2,7 @@ use crate::keymap::split;
 use crate::settings::{
     ClickDoes, DoubleClickDoes, EnterDoes, HotkeyAgain, Look, OpenAt, OpenOn, Theme,
 };
+use crate::update;
 
 /// Where the settings screen and the command list show an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,9 +160,9 @@ const LATER: &[&str] = &[
     "cli-compact",
 ];
 
-/// Also for an id with something behind a colon.
+/// Also for an id with something behind a colon, and for the switch of a build that cannot look for updates.
 pub fn is_later(id: &str) -> bool {
-    LATER.contains(&split(id).0)
+    LATER.contains(&split(id).0) || id == "update-check" && update::build_key().is_none()
 }
 
 /// Everything that this version has.
@@ -452,6 +453,12 @@ mod tests {
         });
         let idle: Vec<_> = idle.map(|entry| entry.id).collect();
         assert_eq!(idle, [""; 0]);
+    }
+
+    #[test]
+    fn only_a_build_that_can_look_for_updates_has_the_switch() {
+        let has_switch = offered().any(|entry| entry.id == "update-check");
+        assert_eq!(has_switch, update::build_key().is_some());
     }
 
     #[test]

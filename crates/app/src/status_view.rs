@@ -66,6 +66,8 @@ pub struct Known {
     /// What `Reach::faults` says now.
     pub sync_faults: Vec<sync_view::Fault>,
     pub looks_for_updates: bool,
+    /// Whether this build has a key for updates. Without one nothing is said about them.
+    pub can_look: bool,
     /// The version in `Checked::Newer`.
     pub newer: Option<String>,
     pub checked: Option<Checked>,
@@ -599,9 +601,13 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
         ("newer", newer),
         ("setting", setting(lang, "update-check")),
     ];
+    let version = match known.can_look {
+        true => value(compared, &values),
+        false => env!("CARGO_PKG_VERSION").into(),
+    };
     facts.push(Fact {
         act: (compared == "version-newer").then_some(Act::Download),
-        ..fact("version", value(compared, &values))
+        ..fact("version", version)
     });
     facts
 }
@@ -766,6 +772,7 @@ mod tests {
             never_send_is_cut: false,
             sync_faults: Vec::new(),
             looks_for_updates: true,
+            can_look: true,
             newer: None,
             checked: Some(Checked::UpToDate),
             has_log: true,
@@ -1356,6 +1363,19 @@ mod tests {
             );
             let last = facts(&english(), &known).pop().unwrap();
             assert_eq!(last.act, (!portable).then_some(Act::Download));
+        }
+    }
+
+    #[test]
+    fn a_build_that_cannot_look_for_a_newer_version_says_only_its_own() {
+        for looks_for_updates in [false, true] {
+            let known = Known {
+                looks_for_updates,
+                can_look: false,
+                checked: None,
+                ..well()
+            };
+            assert_eq!(value("version", &known), env!("CARGO_PKG_VERSION"));
         }
     }
 
