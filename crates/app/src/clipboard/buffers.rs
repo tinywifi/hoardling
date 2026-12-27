@@ -237,8 +237,6 @@ impl<F: Fn(Done)> System for Glue<'_, F> {
         let taken = self.turn.clipboard.take(target, &want, with)?;
         self.taken.set(Some(taken.number));
         let content = match taken.content {
-            // The rules cannot be used, and nobody knows what they would leave out.
-            keep::Content::Copied(_) if self.recording.is_paused() => Content::LeftOut,
             keep::Content::Copied(copied) => match self.recording.judge(*copied) {
                 Judged::Save(clip, remarks) => {
                     self.remarks.replace(remarks);
