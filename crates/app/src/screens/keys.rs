@@ -3,7 +3,7 @@
 use super::{Head, News, Page};
 use crate::help::{self, Area, Control};
 use crate::hotkeys::{self, Hotkeys, Press, Problem, Refusal, Slot, Target};
-use crate::keymap::{self, Keymap, readable};
+use crate::keymap::{self, Keymap, readable, split};
 use crate::keys::Stroke;
 use crate::lang::Lang;
 use crate::settings::Settings;
@@ -158,15 +158,22 @@ impl Listing<'_> {
         let listed = help::offered().filter(|entry| {
             entry.control == Control::None
                 && entry.area != Area::CommandLine
-                && !entry.id.starts_with("buffer-")
                 // It stands for nine keys, one for each number.
                 && entry.id != "paste-row"
         });
-        let window = listed.clone().map(|entry| self.window_row(entry.id));
+        let is_buffer = |id: &str| id.starts_with("buffer-");
+        let window = listed.clone().flat_map(|entry| match is_buffer(entry.id) {
+            // One row for each buffer.
+            true => {
+                let each = COMMANDS.iter().filter(|id| split(id).0 == entry.id);
+                each.map(|id| self.window_row(id)).collect()
+            }
+            false => vec![self.window_row(entry.id)],
+        });
         let more = listed
             // These move about in the list of clips, or in what is typed there.
             .filter(|entry| !matches!(entry.area, Area::Moving | Area::Finding))
-            .filter(|entry| !commands.iter().any(|id| id == entry.id))
+            .filter(|entry| !is_buffer(entry.id) && !commands.iter().any(|id| id == entry.id))
             .map(|entry| {
                 let target = Target::Command(entry.id.into());
                 self.global_row(&target, self.command_help(entry.id))

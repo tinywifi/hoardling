@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use super::owner::{executable, file_name, process_of, sequence};
+use super::paste::Target;
 use crate::origin::{Front, clean_title, settle};
 
 // Browsers cut titles long before this, and the end of one matters.
@@ -99,6 +100,17 @@ impl Look {
         };
         let owner = self.owner.map(|(_, app)| (app, titles.owner));
         settle(owner, front, title)
+    }
+
+    /// Whether a program has copied that the one in this window has started. Apps that show pages with
+    /// WebView2 do so in processes of Edge, and these copy for them.
+    pub(super) fn is_by_helper_of(&self, target: &Target) -> bool {
+        let Some((owner, _)) = self.owner else {
+            return false;
+        };
+        // A program with a window of its own in front copies for itself, whoever has started it.
+        let is_in_front = self.front.as_ref().is_some_and(|front| front.pid == owner);
+        !is_in_front && target.has_started(owner)
     }
 
     fn read_titles(&self) -> Titles {

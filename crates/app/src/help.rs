@@ -127,8 +127,6 @@ pub fn entry(id: &str) -> Option<&'static Entry> {
 /// settings among them do nothing, also when the settings file has them on. To offer one, take its
 /// id out of this list.
 const LATER: &[&str] = &[
-    "buffer-copy",
-    "buffer-paste",
     "encrypted-database",
     "change-password",
     "history-size",
@@ -219,7 +217,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Pasting, "paste-moves-up", "Move a pasted clip to the top", "When this is off, pasting leaves the order of the list alone.", Control::Switch),
     setting(Area::Pasting, "paste-delay", "Wait before pasting", "Extra time before pasting or typing, and again before Enter or a second paste, for an app that is slow to come back to the front. Raise it if pastes go missing.", Control::Number { min: 0, max: 5000, zero_means_none: false }),
     setting(Area::Pasting, "app-keystrokes", "Copy and paste keys per app", "Uses other keys in the apps you list, for example Shift+Insert in a terminal. A few terminals get the right keys without being listed.", Control::List),
-    command(Area::Pasting, "buffer-copy", "Copy to buffer 1, 2 or 3", "Puts what you selected into one of three spare clipboards, where it stays until you copy to that buffer again, also after a restart or clearing the history. The system clipboard keeps what it had, but on a Mac your other devices can no longer paste it."),
+    command(Area::Pasting, "buffer-copy", "Copy to buffer 1, 2 or 3", "Saves what you selected in one of three spare clipboards, also while recording is paused, and keeps it there through a restart or clearing the history until you copy to that buffer again. The system clipboard keeps what it had, but on a Mac your other devices can no longer paste it."),
     command(Area::Pasting, "buffer-paste", "Paste from buffer 1, 2 or 3", "Pastes what that buffer holds. Afterwards the system clipboard holds it too."),
     command(Area::TextTools, "text-upper", "UPPER CASE", "Makes every letter a capital."),
     command(Area::TextTools, "text-lower", "lower case", "Makes every letter small."),
@@ -267,7 +265,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Editing, "qr-code", "Show as a QR code", "Draws the text as a code that a phone can scan, if it is not too long. Nothing is sent anywhere."),
     command(Area::Editing, "counts", "Counts", "Shows the number of characters, words, lines and bytes."),
     command(Area::Editing, "read-image", "Read text in this image", "Finds the words in a picture and makes them a new clip. Everything happens on this computer."),
-    command(Area::Recording, "pause", "Pause recording", "Stops saving what you copy and what your other computers send, until you turn it back on. Copying and pasting in other apps still works."),
+    command(Area::Recording, "pause", "Pause recording", "Stops saving what you copy and what your other computers send, until you turn it back on. Copying and pasting in other apps still works, and what you copy to a buffer is still saved."),
     command(Area::Recording, "skip-next", "Skip the next copy", "Leaves out the next thing you copy, if you copy it within a minute, and then records again."),
     setting(Area::Recording, "skip-apps", "Apps to leave out", "Nothing copied from these apps is saved. Give a name or a full path, with * for any letters.", Control::List),
     setting(Area::Recording, "only-apps", "Only these apps", "Saves copies from these apps and no others. Leave it empty to record all apps.", Control::List),
@@ -414,7 +412,7 @@ mod tests {
         assert!(LATER.iter().all(|id| commands::find(id).is_none()));
         assert!(offered().all(|entry| !LATER.contains(&entry.id)));
         assert!(screens::is_later(Screen::Unlock));
-        assert!(is_later("buffer-copy:2") && !is_later("run-script"));
+        assert!(is_later("change-password:2") && !is_later("buffer-copy:2"));
     }
 
     /// Those that move about in the list belong to the list. "Paste by number" is nine commands, and the
@@ -439,14 +437,11 @@ mod tests {
 
     #[test]
     fn no_description_names_what_a_later_version_brings() {
-        let english = ["buffer", ".key"];
-        let german = ["puffer", ".key"];
-        for (code, words) in [("en", english), ("de", german)] {
+        for code in ["en", "de"] {
             let lang = Lang::new(code, &[]);
             for entry in offered() {
                 let said = format!("{} {}", lang.label(entry), lang.text(entry)).to_lowercase();
-                let named = words.iter().find(|word| said.contains(**word));
-                assert_eq!(named, None, "{code} {}", entry.id);
+                assert!(!said.contains(".key"), "{code} {}", entry.id);
             }
         }
     }
