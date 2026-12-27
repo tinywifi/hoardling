@@ -57,6 +57,9 @@ stands at the top level, and is made if it is not there. If the history already 
 script made, that clip moves to the top and keeps its own title and group. The system clipboard keeps
 what was copied.
 
+A copy that gets its group from a script is saved 1.5 seconds after it was made, and the copies after
+it wait too. If its program marks it as private in that time, neither the clip nor the group is kept.
+
 A script for pastes changes only what is pasted, or typed with "Type the clip". The clip in the
 history stays as it is, and of several clips each is given to the script on its own. "Copy without
 pasting" does not run it. Neither does a template that was filled in with the clipboard, nor a paste
@@ -81,8 +84,10 @@ starts with a dot are ignored. A name that ends in `.rhai.txt`, which some edito
 run; rename the file.
 
 A paste waits only for scripts for pastes. After one second a message says that a script is still at
-work, and after 5 seconds the paste is given up. A key that uses the last clip waits up to 2 seconds
-for a copy that a script still has. After that it does nothing and says so.
+work, and after 5 seconds the paste is given up. When several clips are pasted one after another, this
+time and the message begin again for each clip, so all of them together can take much longer. Clips
+that are pasted as one text have the 5 seconds together. A key that uses the last clip waits up to 2
+seconds for a copy that a script still has. After that it does nothing and says so.
 
 A copy waits longer with many slow scripts: after 10 seconds no script may start a
 program, and a script that has started is stopped only by its own limits. If a script is still
@@ -149,6 +154,18 @@ limit those end with the time limit error.
 The Rhai functions for strings, arrays, maps and numbers are available. Not available: `eval`, modules
 and `import`, files, network, time and waiting, and any program that is not on the list. `print` and `debug`
 do nothing.
+
+Some of Rhai's functions could end Hoardling, hold it up or fill the memory, so they are left out or
+work differently:
+
+- `list.sort()` sorts numbers, texts or letters, all of one type, with NaN at the end.
+  `list.sort(|a, b| ...)` asks your function about two entries at a time. It answers with a number below,
+  at or above 0, or with `true` if `a` stands right before `b`. An error in it is an error of the script,
+  and the list stays as it was. The name of a function as text does not work. Not available: `sort_by`,
+  `sort_desc`, `order`, `order_by` and `order_desc`. For the other direction call `reverse()` afterwards.
+- `split` and `to_chars` fail if the list would get more than 10,000 entries. Not available: `split_rev`.
+- `replace` takes texts, not letters in single quotes.
+- `dedup()` compares with `==` and takes no function. `pad` is only for texts. Not available: `curry`.
 
 ## Programs
 
