@@ -6,7 +6,7 @@ use desk::*;
 use hoardling::health::{NotSaved, OpenFolder, Problem};
 use hoardling::keymap::readable;
 use hoardling::notice_queue::Cause;
-use hoardling::settings::{Loaded, PatternRule, Settings};
+use hoardling::settings::{Every, Loaded, PatternRule, ScheduledBackup, Settings};
 use hoardling::startup::LoginEntry;
 use hoardling::worker::{ENDED_EARLY, Job};
 use hoardling::{Commands, Condition, Frame, Screen};
@@ -385,6 +385,26 @@ const MISSED: &[&str] = if cfg!(target_os = "macos") {
 } else {
     &["missed-copy"]
 };
+
+#[test]
+fn a_backup_that_is_made_meanwhile_is_shown() {
+    let old = Old::new();
+    old.add(&["one"]);
+    let app = old.start();
+    app.see();
+    let folder = tempfile::tempdir().unwrap();
+    app.view.change_settings(Settings {
+        scheduled_backup: ScheduledBackup {
+            every: Every::Day,
+            folder: folder.path().to_str().unwrap().into(),
+            ..ScheduledBackup::default()
+        },
+        ..Settings::default()
+    });
+    app.until("the backup", |app| {
+        app.fact("backup") == "less than a minute ago"
+    });
+}
 
 #[test]
 fn a_copy_that_nobody_told_of_is_read_when_the_window_opens() {

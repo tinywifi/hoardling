@@ -263,15 +263,7 @@ impl Status {
             page.found.borrow_mut().login = Some(login.map_err(drop));
             page.fill(view);
         });
-        let (data, folder) = (view.dir.clone(), view.settings().scheduled_backup.folder);
-        view.ask_outside(
-            self,
-            move || backup_plan::last(&data, Path::new(&folder)),
-            |view, page, made| {
-                page.found.borrow_mut().last_backup = Some(made.map_err(drop));
-                page.fill(view);
-            },
-        );
+        self.look_at_backup(view);
         let (data, old) = (view.dir.clone(), view.held.borrow().old_history.clone());
         view.ask_outside(
             self,
@@ -303,6 +295,18 @@ impl Status {
                     // Another one can wait there by now.
                     held.old_history.take_if(|old| gone.as_ref() == Some(&*old));
                 }
+                page.fill(view);
+            },
+        );
+    }
+
+    pub(crate) fn look_at_backup(&self, view: &View) {
+        let (data, folder) = (view.dir.clone(), view.settings().scheduled_backup.folder);
+        view.ask_outside(
+            self,
+            move || backup_plan::last(&data, Path::new(&folder)),
+            |view, page, made| {
+                page.found.borrow_mut().last_backup = Some(made.map_err(drop));
                 page.fill(view);
             },
         );
