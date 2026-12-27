@@ -1,9 +1,5 @@
 //! What the table for connecting the screen says, done with the store and real files.
 
-// Off until `work/encrypted-store` is merged, because without it this does not compile. It also needs
-// the three arms and two methods for `unlock_view.rs` in section 4 of the report. Then this line goes.
-#![cfg(false)]
-
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -560,9 +556,9 @@ fn a_stopped_change_leaves_a_copy_that_a_person_can_go_on_with() {
 }
 
 /// As after a power cut while the encryption was being turned off. It can have readable clips, so the
-/// notice names it, but nobody can go on with it and it does not go along.
+/// notice names it and it goes along, but nobody can go on with it.
 #[test]
-fn an_unfinished_copy_is_named_but_neither_offered_nor_promised() {
+fn an_unfinished_copy_is_named_and_goes_along_but_is_not_offered() {
     let mut app = App::new(true);
     let path = app.path();
     let unfinished = app.folder.path().join("history.db.new");
@@ -576,7 +572,7 @@ fn an_unfinished_copy_is_named_but_neither_offered_nor_promised() {
     assert_eq!(app.start_new(Old::Unknown, None), None);
     let files = app.files();
     let has_copy = files.iter().any(|name| name.ends_with(".readable"));
-    assert!(!has_copy, "{files:?}");
+    assert!(has_copy, "{files:?}");
 }
 
 /// "What is there now is not deleted", also the last copy that opens.
