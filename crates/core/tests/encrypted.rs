@@ -1504,12 +1504,17 @@ fn a_new_history_is_empty_and_the_last_readable_copy_goes_only_with_the_old_one(
             assert_eq!(lock::plain_copy(&path), None, "nothing is encrypted here");
         }
 
+        // Only its name, because SQLite tells the folder without the links that lead there.
+        let is_listed = |store: &Store| {
+            let copies = listed(store);
+            copies.len() == 1 && copies[0].file_name() == copy.file_name()
+        };
         let mut store = Store::open(&path).unwrap().store;
-        assert_eq!(listed(&store), [&*copy]);
+        assert!(is_listed(&store));
         let done = store.encrypt(PASSWORD);
         assert!(done.refused.is_none() && done.closed.is_none());
         assert_eq!(done.plain_copy.as_ref(), Some(&copy));
-        assert_eq!(listed(&store), [&*copy]);
+        assert!(is_listed(&store));
         let clips = Store::open(&copy).unwrap().store.recent(1000, None);
         assert_eq!(clips.unwrap().len() as i64, CLIPS);
         // Its key file is lost.
