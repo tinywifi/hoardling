@@ -23,8 +23,8 @@ use windows::Win32::Security::{
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetDriveTypeW, GetFileInformationByHandle, GetVolumeInformationByHandleW,
-    GetVolumePathNameW, READ_CONTROL,
+    FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle,
+    GetVolumeInformationByHandleW, GetVolumePathNameW, READ_CONTROL,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::Win32::System::SystemServices::{
@@ -75,6 +75,14 @@ fn open(path: &Path) -> io::Result<File> {
         // Without the flag a folder cannot be opened.
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
         .open(path)
+}
+
+/// For this person, whose share of the drive can be limited.
+pub(crate) fn free(folder: &Path) -> io::Result<u64> {
+    let mut free = 0;
+    // SAFETY: the name ends in a zero, and `free` outlives the call.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(folder), Some(&mut free), None, None)? };
+    Ok(free)
 }
 
 pub(crate) fn on_removable(path: &Path) -> io::Result<bool> {

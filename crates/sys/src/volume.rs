@@ -6,8 +6,8 @@ use std::{fmt, io};
 use crate::macos::volume::{keeps_owners, on_network, on_removable};
 #[cfg(windows)]
 use crate::windows::volume::{
-    close, create_closed_dir, create_closed_file, keeps_owners, number_at, number_of, on_network,
-    on_removable, who_can_open, who_can_open_file,
+    close, create_closed_dir, create_closed_file, free, keeps_owners, number_at, number_of,
+    on_network, on_removable, who_can_open, who_can_open_file,
 };
 
 // Development builds have no drives to tell apart.
@@ -39,6 +39,29 @@ pub fn is_remote(path: &Path) -> io::Result<bool> {
 /// the system calls fixed, such as many on USB, is not seen as removable.
 pub fn is_removable(path: &Path) -> io::Result<bool> {
     nearest(path, on_removable)
+}
+
+/// How many bytes this person can still write to the drive that holds the folder. It can block like
+/// `is_remote`, and another program can take the room a moment later.
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    free(folder)
+}
+
+#[cfg(unix)]
+fn free(folder: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes())?;
+    let mut volume = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: the path ends in a zero, and `volume` is read only once the call has filled it.
+    let volume = unsafe {
+        if libc::statvfs(folder.as_ptr(), volume.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        volume.assume_init()
+    };
+    // The numbers are of different types on each system.
+    #[allow(clippy::unnecessary_cast)]
+    Ok((volume.f_bavail as u64).saturating_mul(volume.f_frsize as u64))
 }
 
 fn nearest(path: &Path, ask: fn(&Path) -> io::Result<bool>) -> io::Result<bool> {
@@ -330,6 +353,13 @@ mod tests {
         assert!(!is_remote(dir.path()).unwrap());
         assert!(!is_remote(&file).unwrap());
         assert!(!is_remote(Path::new(".")).unwrap());
+    }
+
+    #[test]
+    fn the_free_space_of_a_drive_is_told_and_that_of_no_folder_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_space(dir.path()).unwrap() > 0);
+        assert!(free_space(&dir.path().join("nothing")).is_err());
     }
 
     #[test]
