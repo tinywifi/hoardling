@@ -151,10 +151,13 @@ fn a_clip_is_known_by_the_start_of_its_hash_until_it_is_gone_for_good() {
     bench.purge();
     assert!(holds(&bench, &first[..6]), "an undo can bring it back");
     bench.shift_last_delete(-UNDO_MS - 1000);
+    assert!(!holds(&bench, &first[..6]), "it only waits for the purge");
     bench.purge();
     assert!(!holds(&bench, &first[..6]));
 
-    bench.store.delete_now(&[b]).unwrap();
+    bench.store.delete(&[b]).unwrap();
+    assert!(holds(&bench, &second[..6]));
+    bench.store.end_undo().unwrap();
     assert!(!holds(&bench, &second[..6]) && !holds(&bench, &[]));
 }
 

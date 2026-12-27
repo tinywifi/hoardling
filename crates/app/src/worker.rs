@@ -503,6 +503,10 @@ impl<F: Fn(Reply)> Worker<F> {
             self.clear_the_history();
         }
         if let Some(files) = &mut self.picture_files {
+            // No undo brings anything back after this run.
+            if let Some(store) = &mut self.store {
+                let _ = store.end_undo();
+            }
             files.end(|mark| self.store.as_ref()?.holds_hash(mark).ok());
         }
         drop(self.store);
@@ -2779,6 +2783,19 @@ mod tests {
             assert!(!one.exists() && !two.exists());
             assert!(three.exists(), "somebody has changed it");
         }
+    }
+
+    #[test]
+    fn a_picture_that_was_deleted_leaves_no_file_after_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let (jobs, end) = painted(dir.path(), &["one", "two"], &Settings::default());
+        let [one, two] = ["one", "two"].map(|png| file_of(&jobs, png));
+        jobs.send(Job::Delete(vec![ClipId(1)])).unwrap();
+        jobs.send(Job::Quitting).unwrap();
+        jobs.send(Job::Stop).unwrap();
+        end.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!one.exists(), "nobody can bring its clip back any more");
+        assert!(two.exists());
     }
 
     #[test]

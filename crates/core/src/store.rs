@@ -4,6 +4,7 @@ use crate::limit::retry;
 use crate::lock::{LockError, delete_readable_copies};
 use crate::search::{HEAD_BYTES, StopAt, one_i, read_head, searched_texts};
 use crate::seen::one_space;
+use crate::undo::undo_span;
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
 use rusqlite::{
@@ -855,15 +856,17 @@ impl Store {
         Ok(find.exists([id.0])?)
     }
 
-    /// If a clip has a hash that begins with these bytes. Also while the clip is deleted
-    /// and an undo could bring it back.
+    /// If a clip has a hash that begins with these bytes. Also while the clip is deleted, but only as
+    /// long as an undo can bring it back.
     pub fn holds_hash(&self, start: &[u8]) -> Result<bool, Error> {
         let mut last = start.to_vec();
         last.resize(32.max(start.len()), 0xff);
-        let mut find = self
-            .conn
-            .prepare_cached("SELECT 1 FROM clips WHERE hash BETWEEN ?1 AND ?2")?;
-        Ok(find.exists(params![start, last])?)
+        let undo = undo_span(now_ms(), self.undo_ended);
+        let mut find = self.conn.prepare_cached(
+            "SELECT 1 FROM clips WHERE hash BETWEEN ?1 AND ?2
+             AND (deleted_at IS NULL OR deleted_at BETWEEN ?3 AND ?4)",
+        )?;
+        Ok(find.exists(params![start, last, undo.start(), undo.end()])?)
     }
 
     pub fn details(&self, id: ClipId) -> Result<Option<Details>, Error> {
