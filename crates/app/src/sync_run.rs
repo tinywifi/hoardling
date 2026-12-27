@@ -32,7 +32,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
-use std::{fs, io, thread};
+use std::{
+    fs, io,
+    thread::{self, JoinHandle},
+};
 
 /// A program can mark a copy as private a moment after it made it, and by then nothing of it may
 /// be on its way. The wait begins once the copy is saved: on macOS the last look for such a mark
@@ -79,9 +82,13 @@ pub struct SyncRun {
     pub port: Cell<u16>,
     state: Cell<State>,
     door: Arc<Door>,
-    errands: RefCell<Option<Sender<Errand>>>,
-    /// Stays after sync was turned off, for the names of the computers.
+    errands: RefCell<Option<Errands>>,
+    /// The thread for errands from before sync was turned off.
+    last_errands: RefCell<Option<JoinHandle<()>>>,
+    /// With our own key, so only while sync is on.
     peers: RefCell<Option<Peers>>,
+    /// Of the computers in the list when sync was turned off.
+    names: RefCell<HashMap<PeerId, String>>,
     listens: Cell<Option<u16>>,
     /// Why it does not work, for as long as that is so.
     trouble: RefCell<String>,
@@ -147,11 +154,15 @@ struct Batch {
     error: Option<(SendError, Kind)>,
 }
 
+struct Errands {
+    queue: Sender<Errand>,
+    thread: JoinHandle<()>,
+}
+
 /// What only the thread for the errands touches: to close a port and to change what may arrive both
 /// wait for a clip that is being handed over.
 #[derive(Default)]
 struct Ports {
-    peers: Option<Peers>,
     clips: Option<Listener>,
     offer: Option<Listener>,
 }
@@ -168,7 +179,9 @@ impl SyncRun {
             state: Cell::new(State::Off),
             door: Arc::new(Door::new(Rules::new(recording, skip_apps))),
             errands: RefCell::default(),
+            last_errands: RefCell::default(),
             peers: RefCell::default(),
+            names: RefCell::default(),
             listens: Cell::default(),
             trouble: RefCell::default(),
             notice: RefCell::default(),
@@ -245,34 +258,51 @@ impl SyncRun {
         self.numbers.get()
     }
 
-    /// In their order. The thread for them starts with the first one, so there is none while sync has
-    /// never been on.
+    /// In their order. The thread for them starts with the first one, so there is none while sync is
+    /// off.
     fn errand(&self, work: impl FnOnce(&mut Ports) + Send + 'static) -> io::Result<()> {
         let mut errands = self.errands.borrow_mut();
         if errands.is_none() {
-            *errands = Some(run_errands()?);
+            *errands = Some(run_errands(self.last_errands.take())?);
         }
         if let Some(errands) = &*errands {
-            let _ = errands.send(Box::new(work));
+            let _ = errands.queue.send(Box::new(work));
         }
         Ok(())
     }
 
-    /// For what can only be asked for while the thread is there.
+    /// For what only matters while the thread is there.
     fn later(&self, work: impl FnOnce(&mut Ports) + Send + 'static) {
-        let _ = self.errand(work);
+        if let Some(errands) = &*self.errands.borrow() {
+            let _ = errands.queue.send(Box::new(work));
+        }
+    }
+
+    /// Those that are waiting are still done. Then the ports close and the thread is gone.
+    fn end_errands(&self) {
+        if let Some(errands) = self.errands.take() {
+            self.last_errands.replace(Some(errands.thread));
+        }
     }
 }
 
-fn run_errands() -> io::Result<Sender<Errand>> {
+/// `before` can still have the port, and a list of computers to save.
+fn run_errands(before: Option<JoinHandle<()>>) -> io::Result<Errands> {
     let (errands, queue) = mpsc::channel::<Errand>();
-    thread::Builder::new().name("sync".into()).spawn(move || {
+    let thread = thread::Builder::new().name("sync".into());
+    let thread = thread.spawn(move || {
+        if let Some(before) = before {
+            let _ = before.join();
+        }
         let mut ports = Ports::default();
         for work in queue {
             work(&mut ports);
         }
     })?;
-    Ok(errands)
+    Ok(Errands {
+        queue: errands,
+        thread,
+    })
 }
 
 fn now() -> SystemTime {
@@ -314,7 +344,7 @@ fn start(view: &Rc<View>) {
     let (dir, port) = (view.dir.clone(), run.port.get());
     let never_send = view.loaded.borrow().never_send().map(<[String]>::to_vec);
     let asked = run.errand(move |ports| {
-        let peers = match ports.load(&dir, never_send.as_deref()) {
+        let peers = match load(&dir, never_send.as_deref()) {
             Ok(peers) => peers,
             Err(why) => return post(Box::new(move |view| not_started(view, turn, why))),
         };
@@ -336,20 +366,11 @@ fn start(view: &Rc<View>) {
     }
 }
 
-impl Ports {
-    fn load(&mut self, dir: &Path, never_send: Option<&[String]>) -> Result<Peers, Trouble> {
-        if lends_rights() {
-            return Err(Trouble::Elevated);
-        }
-        // The list in memory is never older than the one in the file.
-        if let Some(peers) = &self.peers {
-            peers.set_never_send(never_send);
-            return Ok(peers.clone());
-        }
-        let peers = Peers::load(dir, never_send).map_err(Trouble::Io)?;
-        self.peers = Some(peers.clone());
-        Ok(peers)
+fn load(dir: &Path, never_send: Option<&[String]>) -> Result<Peers, Trouble> {
+    if lends_rights() {
+        return Err(Trouble::Elevated);
     }
+    Peers::load(dir, never_send).map_err(Trouble::Io)
 }
 
 fn started(view: &Rc<View>, turn: u64, peers: Peers) {
@@ -415,10 +436,13 @@ fn stop(view: &Rc<View>) {
     for number in batches {
         step(view, number, Kind::Other, Err(SendError::Cancelled));
     }
-    run.later(|ports| {
-        ports.offer.take();
-        ports.clips.take();
+    run.end_errands();
+    let (lang, peers) = (view.lang(), run.peers.take());
+    let named = peers.iter().flat_map(|peers| {
+        let name = |id| Some((id, sync_view::name_of(&lang, peers, &id)?));
+        sync_view::others(peers).filter_map(move |machine| name(machine.id))
     });
+    run.names.borrow_mut().extend(named);
     view.heard(Event::SyncOff);
     screen::refresh(view);
 }
@@ -818,12 +842,13 @@ pub(crate) fn faults(view: &View) -> Vec<Fault> {
 }
 
 fn name_of(view: &View, id: &PeerId) -> String {
-    let lang = view.lang();
-    let peers = view.sync.peers.borrow();
+    let (lang, run) = (view.lang(), &view.sync);
+    let peers = run.peers.borrow();
     let name = peers
         .as_ref()
         .and_then(|peers| sync_view::name_of(&lang, peers, id));
-    name.unwrap_or_else(|| lang.say("sync.nameless", &[]))
+    name.or_else(|| run.names.borrow().get(id).cloned())
+        .unwrap_or_else(|| lang.say("sync.nameless", &[]))
 }
 
 /// Runs `work` with what it needs to put the news of a computer into words.
@@ -1390,9 +1415,11 @@ pub(crate) fn rename(view: &Rc<View>, id: PeerId, name: &str) {
 
 /// The list goes into its file on the thread for errands, and the person hears if it does not.
 fn save(view: &Rc<View>, peers: Peers) {
-    let (dir, post) = (view.dir.clone(), view.post.clone());
-    view.sync
-        .later(move |_| tell_if_not_saved(&post, peers.save(&dir)));
+    let (run, dir, post) = (&view.sync, view.dir.clone(), view.post.clone());
+    let _ = run.errand(move |_| tell_if_not_saved(&post, peers.save(&dir)));
+    if run.state.get() == State::Off {
+        run.end_errands();
+    }
 }
 
 fn tell_if_not_saved(post: &Post, saved: io::Result<()>) {
@@ -1477,8 +1504,12 @@ pub(crate) fn offer(view: &Rc<View>) -> u64 {
             move || post(Box::new(move |view| screen::connected(view, number)))
         };
         let done = {
-            let post = post.clone();
-            move |result| post(Box::new(move |view| paired(view, number, false, result)))
+            let (post, peers) = (post.clone(), peers.clone());
+            move |result| {
+                post(Box::new(move |view| {
+                    paired(view, &peers, number, false, result);
+                }));
+            }
         };
         // Only one at a time.
         ports.offer.take();
@@ -1518,19 +1549,27 @@ pub(crate) fn join(view: &Rc<View>, to: SocketAddr, code: String, cancel: Arc<At
     if let Some(peers) = run.peers() {
         let post = view.post.clone();
         run.later(move |_| {
-            let done = move |result| post(Box::new(move |view| paired(view, number, true, result)));
+            let theirs = peers.clone();
+            let done = move |result| {
+                post(Box::new(move |view| {
+                    paired(view, &theirs, number, true, result);
+                }));
+            };
             sync_net::join_pair(&peers, &computer_name(), &code, to, cancel, done);
         });
     }
     number
 }
 
-/// Two that are paired stay so, also if the screen was left just before.
-fn paired(view: &Rc<View>, number: u64, typed: bool, result: Result<PeerId, PairError>) {
+/// Two that are paired stay so, also if the screen was left or sync was turned off just before.
+fn paired(
+    view: &Rc<View>,
+    peers: &Peers,
+    number: u64,
+    typed: bool,
+    result: Result<PeerId, PairError>,
+) {
     let run = &view.sync;
-    let Some(peers) = run.peers.borrow().clone() else {
-        return;
-    };
     if let Ok(id) = &result {
         run.reach.borrow_mut().paired(id, now());
         save(view, peers.clone());
@@ -1538,9 +1577,9 @@ fn paired(view: &Rc<View>, number: u64, typed: bool, result: Result<PeerId, Pair
     let lang = view.lang();
     let id = result.as_ref().ok().copied();
     let step = if typed {
-        sync_view::ended_step(&lang, &peers, &result)
+        sync_view::ended_step(&lang, peers, &result)
     } else {
-        sync_view::offer_ended_step(&lang, &peers, &result)
+        sync_view::offer_ended_step(&lang, peers, &result)
     };
     screen::paired(view, number, id, step);
     screen::refresh(view);
@@ -1818,6 +1857,13 @@ mod tests {
         assert_eq!(app.view.sync.state(), State::Off);
         app.until("the closed port", |_| {
             TcpStream::connect(here(port)).is_err()
+        });
+        // As before it was turned on: no thread, and no key in memory.
+        let run = &app.view.sync;
+        assert!(run.errands.borrow().is_none() && run.peers.borrow().is_none());
+        app.until("the end of the thread", |_| {
+            let last = run.last_errands.borrow();
+            last.as_ref().is_some_and(JoinHandle::is_finished)
         });
     }
 
