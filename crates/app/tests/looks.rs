@@ -1267,3 +1267,23 @@ fn esc_and_enter_are_named_for_what_they_do() {
         assert_eq!(esc().action, "Close", "{look:?}");
     }
 }
+
+#[test]
+fn still_gives_a_long_question_room_above_cancel() {
+    let app = open(Look::Still, &["one"]);
+    for width in [380., 900.] {
+        app.resize_to([width, 560.]);
+        app.ask("Delete the clips? ".repeat(16).as_str());
+        let window = app.window();
+        let words = ElementHandle::find_by_element_id(&window, "Message::words")
+            .next()
+            .unwrap();
+        let cancel = ElementHandle::find_by_accessible_label(&window, "Cancel")
+            .next()
+            .unwrap();
+        assert!(words.size().height > 40.);
+        assert!(
+            words.absolute_position().y + words.size().height <= cancel.absolute_position().y + 0.5
+        );
+    }
+}
