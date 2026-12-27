@@ -11,7 +11,7 @@ use crate::health::{self, Action, Health, ListenerFault, NotSaved, OpenFolder, P
 use crate::help;
 use crate::hotkeys::{Press, window_chord};
 use crate::instance::{Answer, wait_for_the_end};
-use crate::keymap::{global_hotkey, readable};
+use crate::keymap::{global_hotkey, readable, window_warning};
 use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
 use crate::limits;
@@ -2495,9 +2495,18 @@ impl View {
         if covered && id.starts_with("paste-row:") {
             return true;
         }
-        repeated && !MOVES.contains(&id.as_str())
+        let taken = repeated && !MOVES.contains(&id.as_str())
             || self.run(&id, repeated)
-            || self.type_in_search(text, held)
+            || self.type_in_search(text, held);
+        // The field has a use for some keys, and a screen has keys of its own.
+        let is_for_field = || {
+            let keys = &self.loaded.borrow().settings.keys;
+            window_warning(&id, keys.chord(&id)).is_some()
+        };
+        if !taken && self.rests_on(Screen::Clips) && !is_for_field() {
+            self.tell_nothing_to_do(&id);
+        }
+        taken
     }
 
     /// The same as Esc, for a person who clicks on it in the footer of a screen: whatever has the focus gets
@@ -2660,7 +2669,9 @@ impl View {
     fn run_late(self: &Rc<Self>, window: &MainWindow, id: &str, at: Instant) {
         if !self.run_in_window(window, id, at) {
             self.in_window.replace(Some((id.into(), at)));
-            self.run_on(id, &self.marked());
+            if !self.run_on(id, &self.marked()) {
+                self.tell_nothing_to_do(id);
+            }
             self.in_window.take();
         }
     }
