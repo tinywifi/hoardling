@@ -10,6 +10,7 @@ use hoardling::cli_output::{self, LOCKED};
 use hoardling::commands::Here;
 use hoardling::data_folder::HISTORY;
 use hoardling::lock_run;
+use hoardling::picture_files::PictureFiles;
 use hoardling::settings::{Every, ScheduledBackup, Settings};
 use hoardling::startup::open_history;
 use hoardling::worker::Job;
@@ -25,11 +26,11 @@ use i_slint_backend_testing::mock_elapsed_time;
 use rusqlite::Connection;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
+use std::{fs, io};
 use tempfile::TempDir;
 
 const PASSWORD: &str = "correct horse battery";
@@ -970,6 +971,69 @@ fn the_keys_of_the_buffers_do_nothing_while_the_history_is_locked() {
         let locked = app.say("screens.locked");
         assert!(last_notice().is_none_or(|said| said == locked), "{id}");
     }
+}
+
+// The files of pictures that were pasted as a path. Any program can read them.
+
+/// A data folder with an encrypted history that holds these pictures.
+fn painted(pictures: &[&str]) -> TempDir {
+    let dir = readable(&[]);
+    let history = dir.path().join(HISTORY);
+    let mut store = Store::open(&history).unwrap().store;
+    for png in pictures {
+        let picture = Capture {
+            formats: vec![format("image/png", png)],
+            ..capture("")
+        };
+        store.add(&picture).unwrap();
+    }
+    drop(store);
+    lock::encrypt(&history, PASSWORD).unwrap();
+    dir
+}
+
+impl App {
+    /// The file whose path is pasted in place of this picture.
+    fn picture_file(&self, png: &str) -> io::Result<PathBuf> {
+        let (to, made) = mpsc::channel();
+        self.view.send(Job::PictureFile {
+            png: png.into(),
+            to,
+        });
+        made.recv_timeout(PATIENCE).unwrap()
+    }
+}
+
+#[test]
+fn the_files_of_pictures_go_when_the_history_locks_and_when_hoardling_ends() {
+    let app = start(painted(&["ours", "theirs", "late"]));
+    app.unlock();
+    let [ours, theirs] = ["ours", "theirs"].map(|png| app.picture_file(png).unwrap());
+    fs::write(&theirs, "an hour of drawing").unwrap();
+    let files = || fs::read_dir(theirs.parent().unwrap()).unwrap().count();
+    app.lock();
+    assert!(!ours.exists());
+    assert!(theirs.exists(), "somebody has changed it");
+    // As from a paste that had its picture before the lock.
+    assert!(app.picture_file("late").is_err());
+    assert_eq!(files(), 1);
+
+    app.unlock();
+    app.picture_file("ours").unwrap();
+    assert_eq!(files(), 2);
+    app.view.finish();
+    assert_eq!(files(), 1);
+    assert!(theirs.exists());
+}
+
+#[test]
+fn a_start_with_a_locked_history_removes_the_files_of_pictures_that_a_crash_has_left() {
+    let dir = painted(&["one"]);
+    let mut files = PictureFiles::new(dir.path().join("pasted"));
+    let left = files.write("one".into(), SystemTime::now()).unwrap();
+    let app = start(dir);
+    app.until("the file is gone", |_| !left.exists());
+    assert!(app.view.is_paused());
 }
 
 // Files with another password.

@@ -306,6 +306,10 @@ pub fn key_file(history: &Path) -> PathBuf {
 pub struct WasEncrypted(bool);
 
 impl WasEncrypted {
+    pub fn is_so(&self) -> bool {
+        self.0
+    }
+
     /// What there is to open now, and the error for the log if there was one. `None`: nothing has to
     /// be asked, open the history. For the start, for "Try again", and before anything that a click on
     /// the page of a locked or lost history does, because a backup can be back by then. This program

@@ -177,10 +177,13 @@ after you last pasted it. If the clip is one that goes after one paste, the file
 so that the other app can read it, unless you clear the history or quit Hoardling before that. Files
 are only removed while Hoardling runs.
 
-A file that you change, for example in a picture editor, is yours: Hoardling leaves it there, and
-pasting the same picture again makes a new file. Only uninstalling Hoardling together with your clips
-removes the whole folder. On a drive that cannot keep files private no such file is written, and
-Hoardling tells you.
+These files are never encrypted. If your history is, they all go when it is locked and when you quit
+Hoardling. If Hoardling was ended before that, they go at the next start.
+
+A file that you change, for example in a picture editor, is yours: Hoardling leaves it there, also
+when an encrypted history is locked, and pasting the same picture again makes a new file. Only
+uninstalling Hoardling together with your clips removes the whole folder. On a drive that cannot keep
+files private no such file is written, and Hoardling tells you.
 
 ## Files you export
 

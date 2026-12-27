@@ -591,6 +591,7 @@ impl<F: Fn(Reply)> Worker<F> {
             }
             files.end(|mark| self.store.as_ref()?.holds_hash(mark).ok());
         }
+        self.remove_open_pictures();
         drop(self.store);
         // Such as the next step of longer work, which did not know of the end.
         waiting.extend(queue.try_iter());
@@ -652,6 +653,15 @@ impl<F: Fn(Reply)> Worker<F> {
         let holds = |mark: &[u8]| self.store.as_ref()?.holds_hash(mark).ok();
         let files = self.picture_files.as_mut()?;
         Some(Instant::now() + files.tidy(SystemTime::now(), holds)?)
+    }
+
+    /// The files of pictures from an encrypted history, which any program can read.
+    fn remove_open_pictures(&mut self) {
+        if self.vault.was_encrypted.is_so()
+            && let Some(files) = &mut self.picture_files
+        {
+            files.remove_all();
+        }
     }
 
     fn go_on_with(&mut self, mut store: Store) {
@@ -798,8 +808,11 @@ impl<F: Fn(Reply)> Worker<F> {
                     self.go_on_with(store);
                     self.look_for_deleted();
                     (self.reply)(Reply::Open(true));
-                } else if work.locks && self.vault.shut.is_none() {
-                    self.lose_the_rest();
+                } else {
+                    self.remove_open_pictures();
+                    if work.locks && self.vault.shut.is_none() {
+                        self.lose_the_rest();
+                    }
                 }
                 (self.reply)(Reply::Then(call));
             }
@@ -924,13 +937,17 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(())
             }
             Job::PictureFile { png, to } => {
-                let files = self.picture_files.as_mut();
+                // A paste can have fetched its picture just before the history was locked.
+                let is_locked = self.store.is_none() && self.vault.was_encrypted.is_so();
+                let files = self.picture_files.as_mut().filter(|_| !is_locked);
                 let written = files.map(|files| files.write(png, SystemTime::now()));
                 let _ = to.send(written.unwrap_or_else(|| Err(io::ErrorKind::NotFound.into())));
                 Ok(())
             }
             Job::PictureFolder(folder) => {
                 self.picture_files = Some(PictureFiles::new(folder));
+                // Those of a run that was cut off.
+                self.remove_open_pictures();
                 Ok(())
             }
             Job::Buffer(slot, to) => {

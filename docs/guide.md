@@ -135,9 +135,9 @@ each start. "Lock the history now" locks it in between. You find that in the com
 of the tray icon, and "Hotkeys for commands" gives it a key. Sleep does not lock the history.
 
 While the history is locked, nothing is recorded. What you copy during that time does not come into the
-history later either. Scripts do not run, your other computers can send nothing, and regular backups
-wait. Commands such as `hoardling list` say that it is locked and end with the exit code 3. A clip that
-does not exist gives the exit code 1.
+history later either. The keys of the copy buffers do nothing. Scripts do not run, your other computers
+can send nothing, and regular backups wait. Commands such as `hoardling list` say that it is locked and
+end with the exit code 3. A clip that does not exist gives the exit code 1.
 
 **Nobody can open the history without its password, and that includes us.** Write the password down and
 keep it in a safe place. The small file `hoardling.db.key` beside the history is just as important.
@@ -155,9 +155,11 @@ password then, and turn it on again.
 
 Encryption covers the history and the backups that are made after you have turned it on. These stay
 readable: older backups, exports, your settings, files that another computer has sent you, and histories
-that were set aside before. When you turn it on, Hoardling offers to delete the readable backups in the
-folder of the regular ones. A readable backup cannot be restored in place of an encrypted history. Turn the
-encryption off first, or add the clips of the backup with "Import a Hoardling file".
+that were set aside before. The file of a picture that you pasted as a path is readable too. It goes when
+the history is locked and when you quit Hoardling, but a picture that you have changed there stays. When
+you turn it on, Hoardling offers to delete the readable backups in the folder of the regular ones. A
+readable backup cannot be restored in place of an encrypted history. Turn the encryption off first, or
+add the clips of the backup with "Import a Hoardling file".
 
 ## Sync
 
