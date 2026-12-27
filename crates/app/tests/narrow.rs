@@ -309,6 +309,7 @@ const SCRIPTS: [(&str, &str); 4] = [
 const NEW: (&str, &str) = (
     "mail to the accounts department.rhai",
     "// use: paste\n// Puts the name of the customer in front of an invoice.\n\
+     /*\u{5d0}*/ skip(); // \u{5d1}\nlet n = \"\u{5d0}\" + 12 - 3 + \"\u{5d1}\";\n\
      if clip.text != () && matches(clip.text, \"^Invoice [0-9]+\") {\n\
      \x20   let name = run(\"customer\", clip.text);\n\
      \x20   clip.text = `${name}: ${clip.text}`;\n}\n\n\

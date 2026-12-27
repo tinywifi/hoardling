@@ -1,4 +1,4 @@
-use super::compare::{ChangeRows, styled};
+use super::compare::{ChangeRows, styled_as};
 use super::{Head, News, Page};
 use crate::edit_view::{Comparison, NoRows, Row, Rows, comparison};
 use crate::external;

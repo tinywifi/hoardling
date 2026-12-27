@@ -319,7 +319,18 @@ fn is_hidden(letter: char, before: char) -> bool {
 }
 
 /// The changed pieces are underlined. Slint takes such a text only as Markdown.
-pub fn styled(pieces: &[(&str, bool)], (cut_start, cut_end): (bool, bool)) -> StyledText {
+pub fn styled(pieces: &[(&str, bool)], cuts: (bool, bool)) -> StyledText {
+    styled_as(pieces, cuts, false)
+}
+
+/// With `is_code` only the words themselves go from right to left. Otherwise a Hebrew or Arabic comment
+/// could take what runs to its other side, behind the sign of a comment.
+pub fn styled_as(
+    pieces: &[(&str, bool)],
+    (cut_start, cut_end): (bool, bool),
+    is_code: bool,
+) -> StyledText {
+    const FROM_LEFT: char = '\u{200e}';
     let mark = |cut: bool| if cut { "\u{2026}" } else { "" };
     let mut pieces = pieces.to_vec();
     pieces.insert(0, (mark(cut_start), false));
@@ -331,6 +342,7 @@ pub fn styled(pieces: &[(&str, bool)], (cut_start, cut_end): (bool, bool)) -> St
 
     let mut text = String::new();
     let (mut after_space, mut open, mut before) = (true, false, ' ');
+    let mut turns = false;
     while let Some((letter, changed)) = letters.next() {
         if changed != open {
             text += if changed { "<u>" } else { "</u>" };
@@ -339,6 +351,11 @@ pub fn styled(pieces: &[(&str, bool)], (cut_start, cut_end): (bool, bool)) -> St
         let hidden = is_hidden(letter, before);
         before = if hidden { before } else { letter };
         let space = letter == ' ';
+        if turns && letter.is_ascii_punctuation() {
+            text.push(FROM_LEFT);
+            turns = false;
+        }
+        turns |= is_code && !letter.is_ascii();
         let alone = !after_space && letters.peek().is_some_and(|(next, _)| *next != ' ');
         match letter {
             // Markdown leaves out spaces at both ends, and a line can only break at a real one.
@@ -355,6 +372,9 @@ pub fn styled(pieces: &[(&str, bool)], (cut_start, cut_end): (bool, bool)) -> St
     if text.is_empty() {
         // As high as a line with letters.
         return StyledText::from_plain_text("\u{a0}");
+    }
+    if is_code {
+        text.insert(0, FROM_LEFT);
     }
     StyledText::from_markdown(&text).unwrap_or_else(|_| {
         let plain: String = pieces.iter().map(|(piece, _)| *piece).collect();

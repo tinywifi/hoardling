@@ -103,7 +103,7 @@ fn script_row(number: usize, text: &str) -> ChangeRow {
                 0 => SharedString::new(),
                 number => number.to_string().into(),
             },
-            text: styled(&[(text, false)], (false, false)),
+            text: styled_as(&[(text, false)], (false, false), true),
             rtl: false,
         },
         change: -1,

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use changes::{ChangeRows, styled};
+use changes::{ChangeRows, styled_as};
 use hoardling::edit_view::{Comparison, NoRows, Row, Rows, comparison};
 use hoardling::help::entry;
 use hoardling::lang::Lang;
@@ -25,7 +25,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
     ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
-    SharedString, VecModel,
+    SharedString, StyledText, VecModel,
 };
 
 slint::slint! {
@@ -770,7 +770,7 @@ fn the_question_about_a_script_shows_all_of_it() {
     assert_eq!(whole, long);
     assert_eq!(
         rows[4].right.text,
-        styled(&[("// a\u{fffd}b", false)], (false, false))
+        styled_as(&[("// a\u{fffd}b", false)], (false, false), true)
     );
     assert_eq!(rows[5].spoken, "skip();");
     let off =
@@ -792,6 +792,35 @@ fn the_question_about_a_script_shows_all_of_it() {
     let may =
         "It calls run, so it can start the programs on your list and give them the text of clips.";
     assert_eq!(says(&fixture), [may]);
+}
+
+/// Each U+200E starts again from the left. Without them the `skip` here is drawn behind the `//`.
+#[test]
+fn a_word_from_right_to_left_does_not_turn_the_code_around() {
+    for (line, shown) in [
+        (
+            "/*\u{5d0}*/ skip(); // \u{5d1}",
+            "\u{200e}/*\u{5d0}\u{200e}*/ skip(); // \u{5d1}",
+        ),
+        (
+            "\u{5d0} \u{5d1} */ skip(); // \u{5d2}",
+            "\u{200e}\u{5d0} \u{5d1} \u{200e}*/ skip(); // \u{5d2}",
+        ),
+        (
+            "\"\u{627}\" + 12 - 3 + \"\u{628}\"",
+            "\u{200e}\"\u{627}\u{200e}\" + 12 - 3 + \"\u{628}\u{200e}\"",
+        ),
+        ("skip();", "\u{200e}skip();"),
+        ("", "\u{a0}"),
+    ] {
+        let escape = |c: char| match c {
+            c if c.is_ascii_punctuation() => format!("\\{c}"),
+            c => c.to_string(),
+        };
+        let shown: String = shown.chars().map(escape).collect();
+        let expected = StyledText::from_markdown(&shown).unwrap();
+        assert_eq!(script_rows(line)[0].right.text, expected, "{line}");
+    }
 }
 
 #[test]
