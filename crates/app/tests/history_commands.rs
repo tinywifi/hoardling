@@ -449,3 +449,28 @@ fn a_key_that_does_not_fit_the_clip_says_so() {
     app.press(Key::F6);
     assert_eq!(app.window().get_notice(), "");
 }
+
+#[test]
+fn the_preview_says_when_a_clip_goes_by_itself() {
+    let app = open(desk::sheet(), &["one", "two"]);
+    let ends = |app: &App| app.window().get_preview().ends;
+    app.until("the preview", |app| {
+        app.window().get_preview().text == "two"
+    });
+    assert_eq!(ends(&app), "");
+    run(&app, "wipe-after-paste");
+    app.until("the mark", |app| ends(app) == "Goes after one paste");
+    by_list(&app, "expire at");
+    app.type_text("3 days");
+    pause();
+    app.press(Key::Return);
+    let both = "Expires in 3 days   ·   Goes after one paste";
+    app.until("both", |app| ends(app) == both);
+    run(&app, "wipe-after-paste");
+    app.until("the time", |app| ends(app) == "Expires in 3 days");
+    app.select(1);
+    app.until("the other clip", |app| {
+        app.window().get_preview().text == "one"
+    });
+    assert_eq!(ends(&app), "");
+}

@@ -65,7 +65,8 @@ everything you copy into its group until you turn that off. "File clips into gro
 rules, for example for all that comes from one app.
 
 Two commands do the opposite. "Expire at a set time" removes a clip at a time that you pick, and
-"Wipe after one paste" removes it once Hoardling has pasted it. Neither can be undone.
+"Wipe after one paste" removes it once Hoardling has pasted it. Neither can be undone. The preview
+says of such a clip that it will go.
 
 ## Several clips at once
 

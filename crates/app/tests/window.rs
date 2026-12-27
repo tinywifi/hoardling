@@ -2698,6 +2698,12 @@ fn every_control_has_an_accessible_name() {
             text: "text".into(),
             source: "Notes".into(),
             detail: "4 characters".into(),
+            ends: if kind == PreviewKind::Code {
+                "Expires now"
+            } else {
+                ""
+            }
+            .into(),
             files: ModelRc::new(VecModel::from(vec![
                 PreviewFile {
                     name: "a.txt".into(),

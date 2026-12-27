@@ -677,6 +677,11 @@ export component SheetPage inherits Rectangle {
                         text: @tr("rgb({}, {}, {})", Clips.preview.colour.red, Clips.preview.colour.green, Clips.preview.colour.blue);
                         color: Sheet.ink;
                     }
+                    if !Clips.preview.ends.is-empty: Label {
+                        text: Clips.preview.ends;
+                        color: Sheet.ink;
+                        wrap: word-wrap;
+                    }
                 }
                 Rectangle {
                     visible: content.single && Clips.preview.kind != PreviewKind.colour;

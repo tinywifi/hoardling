@@ -9,6 +9,7 @@ use crate::groups_view::{self, Groups, Pick};
 use crate::hands;
 use crate::health::{self, Action, Health, ListenerFault, NotSaved, OpenFolder, Problem};
 use crate::help;
+use crate::history_view::{Say, expires};
 use crate::hotkeys::{Press, window_chord};
 use crate::instance::{Answer, wait_for_the_end};
 use crate::keymap::{global_hotkey, readable, window_warning};
@@ -22,7 +23,7 @@ use crate::notice_view::{self, NoticeView};
 use crate::opening::{self, Desk};
 use crate::palette::{Applies, MOST_RECENT};
 use crate::pictures::Pictures;
-use crate::preview::{Content, Picture, Preview, Size};
+use crate::preview::{Content, Ends, Picture, Preview, Size};
 use crate::recording::Recording;
 use crate::rows::{Rows, Shows, Style, app_name, pixels, source_name, when};
 use crate::screens::commands::Choice;
@@ -3177,6 +3178,9 @@ impl View {
                 let source = store.map(|store| {
                     let formats = store.formats(id).map_err(|e| e.to_string())?;
                     let mut source = Preview::source(&formats);
+                    if let Some(source) = &mut source {
+                        source.ends = Ends::of(store, id);
+                    }
                     if let Some((source, sought)) = source.as_mut().zip(sought) {
                         sought.mark(source);
                     }
@@ -3720,8 +3724,15 @@ fn preview_data(row: &Row, preview: Preview, fixed_width: bool, lang: &Lang) -> 
     let in_files = preview.file_matches.iter();
     let in_files = in_files.map(|(name, folder)| name.len() + folder.len());
     let matches = preview.matches.len() + in_files.sum::<usize>();
+    let expires = preview.ends.expires_at.map(|at| expires(at, now_ms()));
+    let wiped = preview
+        .ends
+        .after_paste
+        .then(|| Say::new("goes-after-paste"));
+    let ends = expires.into_iter().chain(wiped).map(|say| say.said(lang));
     let mut data = PreviewData {
         source: source_name(row),
+        ends: ends.collect::<Vec<_>>().join("   ·   ").into(),
         detail: size
             .map_or(when.clone(), |size| format!("{size}, {when}"))
             .into(),
