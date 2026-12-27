@@ -260,6 +260,7 @@ admin-sync = "Sync is off while Hoardling runs as administrator. Quit it and sta
 admin-keys = "Hoardling is running as administrator, so it does not use these keys in windows of other administrator programs."
 scripts-off = "Does nothing while “Scripts” is off."
 programs-off = "Does nothing while “Let scripts start programs” is off."
+no-program = "{setting}: write a name, an equals sign and the path of the program, as in sort = /usr/bin/sort. Put a path or an argument with spaces in double quotes."
 sync-off = "Does nothing while “Sync with your other computers” is off."
 nothing-cleans = "Does nothing while “Remove trackers on copy”, “Remove empty lines on copy” and “Trim line ends on copy” are off and “Replace text on copy” is empty."
 history-at = "The history is in {path}."
@@ -297,6 +298,7 @@ add = "Add an entry"
 add-app = "Add an app"
 add-title = "Add a window title"
 add-page = "Add an address"
+add-program = "Add a program, as in sort = /usr/bin/sort -u"
 remove = "Remove"
 emptied = "Press Esc and then Delete to remove it."
 on = "on"
@@ -420,10 +422,6 @@ other = "{count} hotkeys"
 [say.settings.apps]
 one = "{count} app"
 other = "{count} apps"
-
-[say.settings.programs]
-one = "{count} program"
-other = "{count} programs"
 
 [say.settings.chains]
 one = "{count} saved"

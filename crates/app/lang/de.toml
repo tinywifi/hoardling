@@ -280,6 +280,7 @@ admin-sync = "Die Synchronisierung ist ausgeschaltet, solange Hoardling als Admi
 admin-keys = "Hoardling läuft als Administrator und verwendet diese Tasten deshalb nicht in Fenstern anderer Programme, die als Administrator laufen."
 scripts-off = "Wirkt nicht, solange „Skripte“ ausgeschaltet ist."
 programs-off = "Wirkt nicht, solange „Skripte dürfen Programme starten“ ausgeschaltet ist."
+no-program = "{setting}: Schreiben Sie einen Namen, ein Gleichheitszeichen und den Pfad des Programms, etwa sort = /usr/bin/sort. Ein Pfad oder Argument mit Leerzeichen steht in doppelten Anführungszeichen."
 sync-off = "Wirkt nicht, solange „Clips synchronisieren“ ausgeschaltet ist."
 nothing-cleans = "Wirkt nicht, solange „Tracker beim Kopieren entfernen“, „Leerzeilen beim Kopieren entfernen“ und „Zeilenenden beim Kopieren säubern“ ausgeschaltet sind und „Text beim Kopieren ersetzen“ leer ist."
 history-at = "Der Verlauf liegt in {path}."
@@ -317,6 +318,7 @@ add = "Eintrag hinzufügen"
 add-app = "App hinzufügen"
 add-title = "Fenstertitel hinzufügen"
 add-page = "Adresse hinzufügen"
+add-program = "Hinzufügen, etwa sort = /usr/bin/sort -u"
 remove = "Entfernen"
 emptied = "Drücken Sie Esc und dann Entf, um den Eintrag zu entfernen."
 on = "ein"
@@ -440,10 +442,6 @@ other = "{count} Tastenkürzel"
 [say.settings.apps]
 one = "{count} App"
 other = "{count} Apps"
-
-[say.settings.programs]
-one = "{count} Programm"
-other = "{count} Programme"
 
 [say.settings.chains]
 one = "{count} gespeichert"

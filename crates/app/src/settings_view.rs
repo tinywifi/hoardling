@@ -5,8 +5,9 @@ use crate::hotkeys;
 use crate::keymap::{Refused, Warning, global_hotkey};
 use crate::lang::{self, Lang};
 use crate::rules_view::RuleProblem;
-use crate::settings::{self, Every, ScheduledBackup, Settings};
+use crate::settings::{self, Every, Program, ScheduledBackup, Settings};
 use hoardling_core::transform::Transform;
+use std::iter;
 use std::path::Path;
 use toml_edit::{Array, InlineTable, Value};
 
@@ -549,7 +550,6 @@ fn screen(id: &str) -> Option<&'static str> {
         // One path of group names, which a list would invite to read as several groups.
         "active-group" => Some("groups"),
         "keys" | "command-hotkeys" | "app-keystrokes" => Some("keys"),
-        "programs" => Some("scripts"),
         // Needs a password first.
         "encrypted-database" => Some("encryption"),
         // What goes to a machine is kept with that machine, not in the settings.
@@ -624,10 +624,63 @@ fn stands(settings: &Settings, state: State, id: &str) -> bool {
 }
 
 fn entries(settings: &Settings, id: &str) -> Vec<String> {
+    if id == "programs" {
+        return settings.programs.iter().map(program_line).collect();
+    }
     let list = settings.get(id);
     let list = list.as_ref().and_then(Value::as_array);
     let texts = list.into_iter().flatten().filter_map(Value::as_str);
     texts.map(str::to_string).collect()
+}
+
+/// A program that scripts may start, on one line: `sort = /usr/bin/sort -u "a word"`.
+fn program_line(program: &Program) -> String {
+    let word = |word: &str| match word.is_empty() || word.contains([' ', '"']) {
+        true => format!("\"{}\"", word.replace('"', "\"\"")),
+        false => word.to_string(),
+    };
+    let words = iter::once(&program.path).chain(&program.args);
+    let words: Vec<String> = words.map(|one| word(one)).collect();
+    format!("{} = {}", program.name, words.join(" "))
+}
+
+/// The other way round. `None` without a name or a path, or when a quote stays open. A backslash is only
+/// itself, since the paths of Windows have them.
+fn program_of(line: &str) -> Option<Program> {
+    let (name, rest) = line.split_once('=')?;
+    let mut words = Vec::new();
+    let mut rest = rest.trim();
+    while !rest.is_empty() {
+        let mut word = String::new();
+        if let Some(mut quoted) = rest.strip_prefix('"') {
+            loop {
+                let (part, after) = quoted.split_once('"')?;
+                word += part;
+                let Some(more) = after.strip_prefix('"') else {
+                    rest = after;
+                    break;
+                };
+                word.push('"');
+                quoted = more;
+            }
+            if !rest.is_empty() && !rest.starts_with(' ') {
+                return None;
+            }
+        } else {
+            let (part, after) = rest.split_once(' ').unwrap_or((rest, ""));
+            word += part;
+            rest = after;
+        }
+        words.push(word);
+        rest = rest.trim_start();
+    }
+    let (name, mut words) = (name.trim(), words.into_iter());
+    let path = words.next().filter(|path| !path.is_empty())?;
+    (!name.is_empty()).then(|| Program {
+        name: name.to_string(),
+        path,
+        args: words.collect(),
+    })
 }
 
 fn add(id: &str, lang: &Lang) -> String {
@@ -635,6 +688,7 @@ fn add(id: &str, lang: &Lang) -> String {
         "skip-apps" | "only-apps" | "hotkeys-off-in" | "never-send-apps" => "settings.add-app",
         "skip-windows" => "settings.add-title",
         "skip-pages" => "settings.add-page",
+        "programs" => "settings.add-program",
         _ => "settings.add",
     };
     lang.say(key, &[])
@@ -671,7 +725,6 @@ fn set_there(settings: &Settings, state: State, id: &str, lang: &Lang) -> String
         "keys" => "settings.changed",
         "command-hotkeys" => "settings.hotkeys",
         "app-keystrokes" => "settings.apps",
-        "programs" => "settings.programs",
         "text-chain" => "settings.chains",
         _ => "settings.rules",
     };
@@ -1435,6 +1488,19 @@ pub fn change(settings: &Settings, id: &str, new: New, lang: &Lang) -> Result<Se
         }
         new => new,
     };
+    if let ("programs", New::List(list)) = (id, &new) {
+        let is_known = |line: &String| {
+            let mut known = settings.programs.iter();
+            known.find(|one| program_line(one) == *line).cloned()
+        };
+        let lines = list.iter().filter(|line| !line.trim().is_empty());
+        let programs = lines.map(|line| is_known(line).or_else(|| program_of(line)));
+        let programs: Option<Vec<Program>> = programs.collect();
+        return Ok(Settings {
+            programs: programs.ok_or_else(|| about_setting("note.no-program"))?,
+            ..settings.clone()
+        });
+    }
     let value = match new {
         New::Part(name, new) => {
             let Some(Value::InlineTable(mut table)) = settings.get(id) else {
@@ -1837,7 +1903,7 @@ mod tests {
             _ => panic!("{id} has no screen"),
         };
         let mut settings = Settings::default();
-        for id in ["file-rules", "active-group", "programs"] {
+        for id in ["file-rules", "active-group"] {
             assert_eq!(state(&settings, id), "none", "{id}");
         }
         assert_eq!(state(&settings, "keys"), "unchanged");
@@ -2644,6 +2710,60 @@ mod tests {
     }
 
     #[test]
+    fn a_program_is_the_same_after_it_was_shown_and_written_again() {
+        let program = |path: &str, args: &[&str]| Program {
+            name: "sort".into(),
+            path: path.into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+        };
+        for (one, line) in [
+            (program("/usr/bin/sort", &["-u"]), "sort = /usr/bin/sort -u"),
+            (
+                program(r"C:\Program Files\a\b.exe", &["", "a=b", r"C:\"]),
+                r#"sort = "C:\Program Files\a\b.exe" "" a=b C:\"#,
+            ),
+            (
+                program("/x", &["say \"hi\"", "\""]),
+                r#"sort = /x "say ""hi""" """""#,
+            ),
+        ] {
+            assert_eq!(program_line(&one), line);
+            assert!(program_of(line) == Some(one), "{line}");
+        }
+        assert!(program_of("  sort=  /x   -u ") == Some(program("/x", &["-u"])));
+    }
+
+    #[test]
+    fn a_line_that_names_no_program_changes_nothing() {
+        let known = Settings {
+            // Written by hand, and not a line that this would take.
+            programs: vec![Program {
+                name: "a=b".into(),
+                path: "/x".into(),
+                args: Vec::new(),
+            }],
+            ..Settings::default()
+        };
+        for line in [
+            "sort",
+            "= /x",
+            "sort =",
+            "sort = \"/x",
+            "sort = \"/x\"y",
+            "sort = \"\" y",
+        ] {
+            let refused = changed_to(&known, "programs", New::Added(line.into())).unwrap_err();
+            assert!(refused.contains("sort = /usr/bin/sort"), "{refused}");
+        }
+        let after = changed_to(&known, "programs", New::Added("sort = /x".into())).unwrap();
+        assert!(after.programs[0] == known.programs[0]);
+        assert_eq!(
+            shown_list(&all(&after), "programs"),
+            ["a=b = /x", "sort = /x"]
+        );
+    }
+
+    #[test]
     fn a_value_out_of_range_in_the_file_shows_what_is_in_force() {
         let dir = tempfile::tempdir().unwrap();
         let file = "row_height = 99\nmax_clips = -5\n\n[scheduled_backup]\nkeep = 0\n";
@@ -2673,7 +2793,6 @@ mod tests {
             ("keys", "keys"),
             ("command-hotkeys", "keys"),
             ("app-keystrokes", "keys"),
-            ("programs", "scripts"),
             ("encrypted-database", "encryption"),
             ("peer-send", "machines"),
             ("peer-receive", "machines"),
@@ -2770,6 +2889,7 @@ mod tests {
             Widget::Choice { choices, chosen } => choice(choices, *chosen),
             Widget::Text { .. } if item.entry.id == "accent" => New::Text("teal".into()),
             Widget::Text { text, .. } => New::Text(format!("{text}x")),
+            Widget::List { .. } if item.entry.id == "programs" => New::Added("x = /x".to_string()),
             Widget::List { .. } => New::Added("x".to_string()),
             Widget::Table => another_part(item.fields.last()?),
             Widget::Key { .. } => New::Text("Ctrl+Alt+H".to_string()),
