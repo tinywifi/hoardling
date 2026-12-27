@@ -2371,6 +2371,10 @@ impl View {
                 self.permission.set(Permission::AskNext);
             }
         }
+        if why == Blocked::NoTarget {
+            // It was closed while our window stayed open, and no other app has come to the front since.
+            self.on_front();
+        }
         self.explain(text, chosen, why == Blocked::NotInFront);
     }
 

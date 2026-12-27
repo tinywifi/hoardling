@@ -59,18 +59,24 @@ const MODIFIERS: [VIRTUAL_KEY; 8] = [
 /// Call from the main thread, when the hotkey fires and before our window opens.
 /// Answers `false` when there is no window to paste into, such as with the
 /// desktop in front, and the target from before is then forgotten. With our own
-/// window in front it is kept, and the answer says whether there is one.
+/// window in front it is kept until its window closes, and the answer says whether
+/// there is one.
 pub fn remember_target() -> bool {
     // SAFETY: plain queries with no pointers.
     let (mut hwnd, own_pid) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
     let mut pid = 0;
     // SAFETY: `pid` outlives the call.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if pid == own_pid {
-        return lock_target().is_some();
+    let is_ours = pid == own_pid;
+    if is_ours {
+        let kept = target();
+        let is_there = |kept: &Target| Target::capture(kept.handle()).as_ref() == Some(kept);
+        if kept.as_ref().is_none_or(is_there) {
+            return kept.is_some();
+        }
     }
-    // Somebody clicked our tray icon, so the app used last is meant.
-    if is_taskbar_class(&class_name(hwnd)) {
+    // Somebody clicked our tray icon, or closed the window that was meant, so the app used last is.
+    if is_ours || is_taskbar_class(&class_name(hwnd)) {
         hwnd = used_last(own_pid).unwrap_or_default();
     }
     let target = is_usable(hwnd, own_pid)
@@ -1262,6 +1268,23 @@ mod tests {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
+    }
+
+    #[test]
+    fn a_window_that_was_closed_makes_room_for_the_one_used_before() {
+        let (first, ours) = (open_probe_window(), open_probe_window());
+        let of_first = Target::capture(first);
+        reach(&Target::capture(ours).expect("our window"), 0).unwrap();
+        *lock_target() = of_first.clone();
+        remember_target();
+        let while_it_is_there = target();
+        close(first);
+        remember_target();
+        let afterwards = target();
+        close(ours);
+        *lock_target() = None;
+        assert_eq!(while_it_is_there, of_first);
+        assert_ne!(afterwards, of_first);
     }
 
     // Puts a probe above every window that does not stay on top.

@@ -627,6 +627,18 @@ fn a_late_paste_does_not_take_the_keyboard_from_a_window_that_stayed_open() {
 }
 
 #[test]
+fn a_window_that_stays_open_finds_the_next_app_when_the_first_was_closed() {
+    let app = open(with(|s| s.stay_open = true), &["one"]);
+    let closed = Platform::target(&app.fake);
+    assert!(closed.is_some());
+    app.fake.block(Blocked::NoTarget);
+    app.fake.put_in_front(Some(2));
+    app.press(Key::Return);
+    app.says("there is no window to paste into");
+    assert_ne!(Platform::target(&app.fake), closed);
+}
+
+#[test]
 fn the_hotkey_brings_back_a_question_that_can_still_be_answered() {
     let app = open(with(|s| s.stay_open = true), &["{=ask:Name}"]);
     template(&app);
