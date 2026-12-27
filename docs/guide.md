@@ -101,7 +101,8 @@ says what exactly is removed.
 
 Hoardling always skips copies that a password manager or a browser marks as private. Not all of
 them do that. Copy a password from yours once, and look if it shows up. If it does, delete it and
-add the app to "Apps to leave out".
+add the app to "Apps to leave out". If such an app is to clear a password from the clipboard after a
+while, do not use "Copy to buffer 1, 2 or 3" before it has done so, or the password can stay there.
 
 There are more rules of this kind. "Windows to leave out" goes by the title of the window, "Web
 pages to leave out" by the address of the page, and "Text to leave out" by the text itself, for
@@ -115,7 +116,7 @@ apps" does. A rule works for new copies and does not remove clips that are alrea
 
 For a short while, "Pause recording" stops everything until you turn it off, and "Skip the next
 copy" leaves out one copy within the next minute. During a pause, clips that your other computers
-send are refused too.
+send are refused too. Only "Copy to buffer 1, 2 or 3" still saves what you selected.
 
 The history is not encrypted. Anybody who can open your account or take your drive can read it.
 Two settings help when somebody looks at your screen or uses your computer after you. "Hide clip

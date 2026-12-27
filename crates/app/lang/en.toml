@@ -1934,7 +1934,7 @@ removable = "The history is on a removable drive."
 ended-early = "Hoardling ended the last time while it was still working on the history."
 
 [say.status.choice-todo]
-paused = "Nothing you copy is saved until you resume recording."
+paused = "Until you resume recording, only what you copy to a buffer is saved."
 administrator = "To be safe it therefore makes no scheduled backups, does not sync, edits no clip in another program, starts no programs for scripts, and uses neither your scripts nor your own paste keys in administrator windows."
 login-rights = "To paste into administrator windows, quit it and start it again."
 declined = "So it cannot paste into administrator windows. To allow it, quit it and start it again."

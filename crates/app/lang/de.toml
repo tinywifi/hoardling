@@ -678,7 +678,7 @@ label = "Kopier- und Einfügetasten je App"
 text = "Verwendet in den aufgeführten Apps andere Tasten, zum Beispiel Umschalt+Einfg in einem Terminal. Einige Terminals bekommen die richtigen Tasten, auch ohne aufgeführt zu sein."
 [help.buffer-copy]
 label = "In Puffer 1, 2 oder 3 kopieren"
-text = "Legt die Auswahl in eine von drei zusätzlichen Zwischenablagen (Puffer), wo sie auch nach einem Neustart oder dem Leeren des Verlaufs bleibt, bis Sie wieder in diesen Puffer kopieren. Die Zwischenablage des Systems behält ihren Inhalt, auf einem Mac können Ihre anderen Geräte ihn aber nicht mehr einfügen."
+text = "Speichert die Auswahl in einer von drei zusätzlichen Zwischenablagen (Puffer), auch bei angehaltener Aufzeichnung und über einen Neustart oder das Leeren des Verlaufs hinweg, bis Sie wieder in diesen Puffer kopieren. Die Zwischenablage des Systems behält ihren Inhalt, auf einem Mac können Ihre anderen Geräte ihn aber nicht mehr einfügen."
 [help.buffer-paste]
 label = "Aus Puffer 1, 2 oder 3 einfügen"
 text = "Fügt ein, was in diesem Puffer liegt. Danach liegt es auch in der Zwischenablage des Systems."
@@ -822,7 +822,7 @@ label = "Text in diesem Bild lesen"
 text = "Findet die Wörter in einem Bild und macht daraus einen neuen Clip. Alles geschieht auf diesem Computer."
 [help.pause]
 label = "Aufzeichnung anhalten"
-text = "Speichert nichts mehr, was Sie kopieren oder was Ihre anderen Computer senden, bis Sie die Aufzeichnung fortsetzen. Kopieren und Einfügen in anderen Apps geht weiterhin."
+text = "Speichert nichts mehr, was Sie kopieren oder was Ihre anderen Computer senden, bis Sie die Aufzeichnung fortsetzen. Kopieren und Einfügen in anderen Apps geht weiterhin, und was Sie in einen Puffer kopieren, wird auch dann gespeichert."
 [help.skip-next]
 label = "Nächste Kopie auslassen"
 text = "Was Sie als Nächstes kopieren, wird nicht gespeichert, wenn Sie es innerhalb einer Minute kopieren. Danach wird wieder aufgezeichnet."
@@ -2585,7 +2585,7 @@ removable = "Der Verlauf liegt auf einem Wechseldatenträger."
 ended-early = "Hoardling wurde beim letzten Mal beendet, während es noch am Verlauf arbeitete."
 
 [say.status.choice-todo]
-paused = "Was Sie kopieren, wird erst wieder gespeichert, wenn Sie die Aufzeichnung fortsetzen."
+paused = "Bis Sie die Aufzeichnung fortsetzen, wird nur gespeichert, was Sie in einen Puffer kopieren."
 administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, synchronisiert nicht, öffnet keine Clips in anderen Programmen, startet keine Programme für Skripte und verwendet in Administratorfenstern weder Ihre Skripte noch Ihre eigenen Tasten zum Einfügen."
 login-rights = "Um in Administratorfenster einzufügen, beenden Sie es und starten Sie es neu."
 declined = "Daher kann es nicht in Administratorfenster einfügen. Um das zu erlauben, beenden Sie es und starten Sie es neu."
