@@ -403,6 +403,43 @@ fn a_new_or_changed_script_waits_for_the_answer_on_the_page() {
     app.copied("five", "five");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_script_whose_page_was_left_starts_no_program_any_more() {
+    use hoardling::settings::Program;
+    let script = "// use: demand\nlet n = 0; while n < 20000 { n += 1; }\nrun(\"touch\", \"\");\n";
+    let started = tempfile::tempdir().unwrap();
+    let file = started.path().join("started");
+    let settings = Settings {
+        outside_programs: true,
+        programs: vec![Program {
+            name: "touch".into(),
+            path: "/usr/bin/touch".into(),
+            args: vec![file.to_str().unwrap().into()],
+        }],
+        ..on()
+    };
+    let app = open(&[("touch", script)], settings);
+    app.copied("one", "one");
+    for stays in [false, true] {
+        app.open_scripts(1);
+        let window = app.window();
+        let list = window.global::<ScriptList>();
+        list.invoke_run("touch".into());
+        if stays {
+            app.ends("no change");
+        } else {
+            app.view.go(Screen::Clips, "");
+            app.until("the clips", |app| app.view.shown() == Screen::Clips);
+            // The files are read on the same thread, after the run.
+            app.open_scripts(1);
+        }
+        assert_eq!(file.exists(), stays);
+        app.view.go(Screen::Clips, "");
+        app.until("the clips", |app| app.view.shown() == Screen::Clips);
+    }
+}
+
 #[test]
 fn the_page_adds_the_example_and_switches_scripts() {
     let app = open(
