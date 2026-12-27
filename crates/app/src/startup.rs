@@ -3,7 +3,7 @@ use crate::data_folder::HISTORY;
 use crate::health::OpenFolder;
 use crate::instance::{self, Answer, Claim, Client, Server};
 use crate::log;
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::update::{Fetch, Update, UpdateError, latest};
 use hoardling_core::{Opened, Store};
 use hoardling_sys::rights::{self, Ended, Starter};
@@ -46,6 +46,7 @@ pub fn take_over(dir: &Path, old: impl Fn() -> Starter, limit: Duration) -> Firs
     let mut notice = None;
     loop {
         match old() {
+            Starter::Ended if is_switched_off(dir) => return (Err(Ok(Vec::new())), None),
             Starter::Ended => break,
             Starter::NotOurs => return (Err(Ok(Vec::new())), None),
             Starter::StillRunning => {}
@@ -58,6 +59,9 @@ pub fn take_over(dir: &Path, old: impl Fn() -> Starter, limit: Duration) -> Firs
             Err(_) => return (Err(Ok(Vec::new())), None),
         }
         if Instant::now() >= until {
+            if is_switched_off(dir) {
+                return (Err(Ok(Vec::new())), None);
+            }
             return (Err(Err(OLD_STAYS.into())), notice);
         }
         thread::sleep(LOOK);
@@ -65,6 +69,14 @@ pub fn take_over(dir: &Path, old: impl Fn() -> Starter, limit: Duration) -> Firs
     // Another start may have been faster.
     let (first, told) = first_or_sent(dir, &Command::Start { hidden: false });
     (first, notice.or(told))
+}
+
+/// The person has changed their mind while the new copy waited. If the file does not say so, or cannot be
+/// read, the new copy goes on: the old one may have ended for it.
+fn is_switched_off(dir: &Path) -> bool {
+    let loaded = Settings::load(dir);
+    let is_told = loaded.problem.is_none() && dir.join(settings::FILE).exists();
+    is_told && !loaded.settings.elevated_mode
 }
 
 /// Asks for administrator rights at a start if the person wants them, before the history is opened.
@@ -961,6 +973,20 @@ mod tests {
         assert_eq!(ends_with(refused), Some(Ok(Vec::new())));
         let alone = ends_with(take_over(dir.path(), || Starter::Ended, SOON));
         assert!(alone.unwrap().is_err());
+    }
+
+    #[test]
+    fn a_new_copy_that_is_not_wanted_any_more_ends_without_a_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let _server = held(dir.path()).0;
+        let end = |old| ends_with(take_over(dir.path(), || old, Duration::ZERO));
+        let set = |text| fs::write(dir.path().join("settings.toml"), text).unwrap();
+        set("elevated_mode = true\n");
+        assert_eq!(end(Starter::StillRunning), Some(Err(OLD_STAYS.into())));
+        set("elevated_mode = false\n");
+        assert_eq!(end(Starter::StillRunning), Some(Ok(Vec::new())));
+        // Nor does it come when the person quits the old one.
+        assert_eq!(end(Starter::Ended), Some(Ok(Vec::new())));
     }
 
     fn held(dir: &Path) -> (Server, PathBuf) {

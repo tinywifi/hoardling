@@ -119,6 +119,26 @@ fn the_old_copy_goes_on_when_the_new_one_has_ended() {
 }
 
 #[test]
+fn whoever_switches_it_off_again_in_time_keeps_the_old_copy() {
+    if has_rights() {
+        return;
+    }
+    let app = app_that_asks(true);
+    turn_on(&app);
+    app.until("the question", asked);
+    let settings = Settings {
+        elevated_mode: false,
+        ..app.view.settings()
+    };
+    app.view.change_settings(settings);
+    mock_elapsed_time(WATCH_NEW);
+    app.wait();
+    assert!(app.view.is_open() && !is_on(&app));
+    assert_eq!(app.view.rights(), Rights::default());
+    assert_eq!(app.window().get_notice(), "");
+}
+
+#[test]
 fn the_rights_stay_until_the_end() {
     if !has_rights() {
         return;

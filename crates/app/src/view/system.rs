@@ -111,6 +111,11 @@ impl View {
 
     fn on_prompt(self: &Rc<Self>, prompt: Prompt) {
         self.system.asking.set(false);
+        if !self.loaded.borrow().settings.elevated_mode {
+            // Switched off again meanwhile. The other copy waits for the end of this one, and then
+            // finds that in the file.
+            return;
+        }
         let after = after_prompt(prompt, true);
         if after.quit {
             // Hoardling goes on in the new copy, so this is not the end of anything for the person.
