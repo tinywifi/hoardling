@@ -2,10 +2,10 @@
 mod clip_screens;
 mod desk;
 
-use desk::{App, HOTKEY, capture, settle};
+use desk::{App, HOTKEY, capture, say_yes, settle};
 use hoardling::{
-    Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Rules, Screen, SyncField,
-    SyncPage, SyncRow, Syncing, TextTools, Transfer, TransferPage,
+    Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Rules, Screen, ScriptList,
+    SyncField, SyncPage, SyncRow, Syncing, TextTools, Transfer, TransferPage,
     commands::Here,
     lang::Lang,
     notice_queue::Cause,
@@ -105,6 +105,7 @@ fn fixture(look: Look, lang: &str, backup: &Path) -> (App, Here) {
             },
             language: lang.into(),
             look,
+            scripts: true,
             skip_apps: [
                 "KeePassXC.exe",
                 "1Password.exe",
@@ -248,6 +249,57 @@ fn pages(app: &App, mut here: Here, backup: &Path, mut draw: impl FnMut(&str)) {
         arrive(Screen::Clips);
         settle();
     }
+
+    // The backup has left the clips in memory for an empty file.
+    app.copy("Meeting notes for Thursday");
+    app.until("a clip", |app| !app.lines().is_empty());
+    app.select(0);
+    let here = app.view.marked();
+    let list = window.global::<ScriptList>();
+    let folder = app.dir.path().join("scripts");
+    std::fs::create_dir(&folder).unwrap();
+    for (name, files) in [("no scripts", &[][..]), ("scripts", &SCRIPTS)] {
+        for (name, text) in files {
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+        say_yes(app.dir.path());
+        if !files.is_empty() {
+            std::fs::write(folder.join(NEW.0), NEW.1).unwrap();
+        }
+        assert!(app.view.run_on("run-script", &here));
+        arrive(Screen::Scripts);
+        app.until(name, |_| {
+            let new = usize::from(!files.is_empty());
+            !list.get_loading() && list.get_rows().row_count() == files.len() + new
+        });
+        settle();
+        draw(name);
+        if !files.is_empty() {
+            list.invoke_run("no-such-function".into());
+            app.until("the mistake", |_| {
+                list.get_rows().iter().any(|row| row.wrong && row.can_run)
+            });
+            settle();
+            draw("scripts mistake");
+            list.invoke_run("correspondence".into());
+            app.until("the question", |_| list.get_previewing());
+            settle();
+            draw("scripts question");
+            list.invoke_discard();
+            app.until("the list", |_| {
+                list.get_rows().iter().all(|row| row.result != "Running")
+            });
+            list.invoke_look("mail to the accounts department".into());
+            assert!(list.get_previewing());
+            settle();
+            draw("scripts first yes");
+        }
+        app.view.go(Screen::Clips, "");
+        arrive(Screen::Clips);
+    }
+    assert!(app.view.run_on("script-log", &Here::default()));
+    arrive(Screen::Commands);
+    draw("script-log");
 }
 
 /// Every page of sync, with the longest that can stand there.
@@ -356,6 +408,32 @@ fn send_pages(data: &Syncing, lang: &Lang, id: &str) {
     data.set_asked(id.into());
     data.set_sending(lang.say("sync.sending", &[("name", name)]).into());
 }
+
+const SCRIPTS: [(&str, &str); 4] = [
+    (
+        "correspondence.rhai",
+        "// use: demand\nclip.text += \" with a longer line than fits into the window\";\n\
+         clip.title = \"Correspondence and project documentation of Monday\"; clip.group = ();\n",
+    ),
+    ("clean-links-of-newsletters.rhai", "// use: copy\n"),
+    (
+        "no-such-function.rhai",
+        "// use: demand\nclip.text = tidy(clip.text);\n",
+    ),
+    ("no use.rhai", "clip.text = ();\n"),
+];
+
+/// Nobody has said yes to it.
+const NEW: (&str, &str) = (
+    "mail to the accounts department.rhai",
+    "// use: paste\n// Puts the name of the customer in front of an invoice.\n\
+     /*\u{5d0}*/ skip(); // \u{5d1}\nlet n = \"\u{5d0}\" + 12 - 3 + \"\u{5d1}\";\n\
+     if clip.text != () && matches(clip.text, \"^Invoice [0-9]+\") {\n\
+     \x20   let name = run(\"customer\", clip.text);\n\
+     \x20   clip.text = `${name}: ${clip.text}`;\n}\n\n\
+     // A title is easier to find.\nif clip.title == () {\n\
+     \x20   clip.title = \"Invoice for the accounts department\";\n}\n",
+);
 
 #[test]
 fn narrow_pages_fit() {

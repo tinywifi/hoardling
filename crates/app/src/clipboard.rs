@@ -736,6 +736,7 @@ mod tests {
             settings: Settings::default(),
             lang: Arc::new(Lang::new("en", &[])),
             own_keys: true,
+            scripts: None,
             report: None,
         }
     }
@@ -749,6 +750,7 @@ mod tests {
                     Job::Fetch { to, .. } => {
                         let formats = clip("ours").to_vec();
                         let _ = to.send(Ok(Stored {
+                            about: Default::default(),
                             formats,
                             template: false,
                             wipe: None,

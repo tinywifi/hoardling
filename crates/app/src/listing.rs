@@ -615,6 +615,15 @@ mod tests {
         }
     }
 
+    /// All heads, also those that a slow computer gives only later.
+    fn heads(store: &Store, wanted: &Wanted) -> Vec<Option<Head>> {
+        let (mut listing, rest) = list(store, wanted, 0).unwrap();
+        if let Some(mut rest) = rest {
+            listing.heads.extend(rest.read(store, || false));
+        }
+        listing.heads
+    }
+
     #[test]
     fn a_match_far_inside_a_clip_comes_with_what_is_around_it() {
         let mut store = Store::in_memory().unwrap();
@@ -626,10 +635,9 @@ mod tests {
         add(&mut store, 2, "text/plain", "a needle\nin front");
         let list_of_files = "file:///a.txt\r\nfile:///b.txt\r\nfile:///needle.txt\r\n";
         add(&mut store, 3, "text/uri-list", list_of_files);
-        let (listing, rest) = list(&store, &wanted("needle"), 0).unwrap();
-        assert!(rest.is_none());
-        let [Some(files), None, Some(text)] = &listing.heads[..] else {
-            panic!("{:?}", listing.heads);
+        let heads = heads(&store, &wanted("needle"));
+        let [Some(files), None, Some(text)] = &heads[..] else {
+            panic!("{heads:?}");
         };
         assert_eq!(files.text, "needle.txt\na.txt\nb.txt");
         assert!(text.cut && text.whole);
@@ -649,13 +657,12 @@ mod tests {
             heads: true,
             ..wanted("")
         };
-        let (listing, _) = list(&store, &more, 0).unwrap();
         let head = Head {
             text: "  one\n    two\n".into(),
             cut: false,
             whole: true,
         };
-        assert_eq!(listing.heads, [None, Some(head)]);
+        assert_eq!(heads(&store, &more), [None, Some(head)]);
     }
 
     #[test]

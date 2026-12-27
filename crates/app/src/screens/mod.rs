@@ -98,7 +98,6 @@ pub trait Page: Any {
 /// The page of something that this version does not offer yet.
 pub(crate) fn is_later(screen: Screen) -> bool {
     help::is_later(match screen {
-        Screen::Scripts => "scripts",
         Screen::Sync => "sync",
         Screen::Unlock => "encrypted-database",
         _ => return false,
@@ -116,7 +115,7 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
         Screen::Rules => Rc::new(rules::RulesPage::default()),
         Screen::Start | Screen::Look => Rc::new(crate::view::first::Setup::default()),
         Screen::Keys => Rc::new(keys::Keys::default()),
-        Screen::Scripts => Rc::new(scripts::Scripts),
+        Screen::Scripts => Rc::new(scripts::ScriptsPage::default()),
         Screen::Editor => Rc::new(editor::NoClip),
         Screen::Compare => Rc::new(compare::ComparePage::default()),
         Screen::Qr => Rc::new(qr::QrPage::default()),

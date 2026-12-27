@@ -8,6 +8,7 @@ mod images;
 mod keys;
 pub(crate) mod paste;
 mod privacy;
+mod scripts;
 mod settings;
 mod status;
 mod sync;
@@ -63,6 +64,7 @@ pub const LISTS: &[&[Command]] = &[
     keys::COMMANDS,
     groups::COMMANDS,
     privacy::COMMANDS,
+    scripts::COMMANDS,
     transfer::COMMANDS,
     sync::COMMANDS,
 ];

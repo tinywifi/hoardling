@@ -1651,7 +1651,7 @@ fn code_goes_on_below_where_its_words_end() {
 
     asked.take();
     show(PreviewKind::Prose, "Not code");
-    assert_eq!(asked.take(), []);
+    assert!(asked.take().is_empty());
 }
 
 /// From where to where what the search found is marked, and how far down.

@@ -796,7 +796,7 @@ fn typing_narrows_the_settings_and_says_where_they_belong() {
         [
             "start and updates",
             "on every copy",
-            "command line",
+            "scripts and command line",
             "settings file"
         ]
     );
@@ -888,7 +888,14 @@ fn a_page_scrolls_only_when_it_has_to() {
     let shades = || fixture.by_id("Fade::shade").len();
     fixture.resize(720.0, 1200.0);
     fixture.go_to("system");
-    assert_eq!((marks(), shades()), (0, 0));
+    // The fonts of the computer make the page longer or shorter. The room at its end may be hidden.
+    let around = 1200.0 - fixture.page().height;
+    let rows = area(&fixture.by_id("SettingsScreen::rows")[0]);
+    let fits = rows.height - 16.0 + around;
+    for (height, shown) in [(fits + 4.0, 0), (fits - 4.0, 1)] {
+        fixture.resize(720.0, height);
+        assert_eq!((marks(), shades()), (shown, shown), "{height}");
+    }
 
     fixture.resize(720.0, 440.0);
     fixture.go_to("pasting");

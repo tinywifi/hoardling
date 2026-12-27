@@ -392,6 +392,16 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   or closes, and nothing is pasted into the wrong place.
 - [ ] Open the settings and click into another program. **Expected:** the window
   stays open behind it. With the clips or the command list it closes.
+- [ ] Turn on scripts, choose "Run a script", add the example, look at it and let it
+  run. Open the folder, edit the script with Shift+Enter, save it, come back and run
+  it on a clip. **Expected:** the folder opens with the script marked, the script
+  opens in the editor for text, it asks for a yes again after the edit, and the clip
+  changes only after another one.
+- [ ] Let scripts start programs, list one that needs three seconds and use it in a
+  script for copies and in one for pastes. Copy five things quickly, one of them
+  from a password manager, and paste. **Expected:** the clips come in the order of
+  the copies, no window of the program flashes up, the password never reaches the
+  program, and the paste goes into the window that was in front.
 - [ ] In the key recorder press Alt+F4, Cmd+Q, Win with a letter, Print Screen, a
   dead key, and a key that was held while the recorder opened. Do it with a
   German, a French and an Arabic keyboard layout. **Expected:** nothing else

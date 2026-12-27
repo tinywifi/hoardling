@@ -2,6 +2,7 @@
 //! keys of the window that a text field does not get.
 
 use super::{Call, MOVES, View, WIN_V, sentence};
+use crate::clipboard::Aim;
 use crate::commands::Here;
 use crate::health::{self, HotkeyFault, Unlogged, WhyNoHotkey};
 use crate::help;
@@ -14,7 +15,7 @@ use crate::screens::News;
 use crate::screens::keys::Keys;
 use crate::settings::{CommandHotkey, Settings};
 use crate::startup::{WIN_V_GIVEN_BACK, win_v_failed};
-use crate::worker::Job;
+use crate::worker::{Job, Look};
 use hoardling_core::{App, AppList, GroupId, HotkeyTarget, Row, Store};
 use hoardling_sys::{Error, Platform};
 use std::cell::{Cell, Ref, RefCell};
@@ -54,6 +55,8 @@ pub(super) struct SystemKeys {
     win_v: RefCell<WinV>,
     /// What the person knows about those that do not work.
     told: RefCell<Vec<Missing>>,
+    /// What was aimed at when the hotkey was pressed whose command begins now.
+    pub(super) aim: RefCell<Option<Aim>>,
     /// Whether the last key that was given to a command went to it and not to the field.
     given_taken: Cell<bool>,
 }
@@ -68,6 +71,7 @@ impl Default for SystemKeys {
             off: Cell::default(),
             win_v: RefCell::default(),
             told: RefCell::default(),
+            aim: RefCell::default(),
             given_taken: Cell::default(),
         }
     }
@@ -378,8 +382,18 @@ impl View {
         if self.is_open() && !self.behind.get() {
             return self.tell_nothing_to_do(id);
         }
-        // Nobody can have marked a clip, so it is for the last one, such as a text tool.
-        self.run_for(id, |store| Ok(store.recent(1, None)?.pop()));
+        // Nobody can have marked a clip, so it is for the last one, such as a text tool. A script can
+        // still have that one, and what is in front or on the clipboard may change meanwhile.
+        let aim = self.aim();
+        let (command, late) = (id.to_string(), id.to_string());
+        let find = |store: &Store| Ok(store.recent(1, None)?.pop());
+        let look = look(find, move |view, row| {
+            view.system_keys.aim.replace(Some(aim));
+            view.run_for_row(&command, row);
+            view.system_keys.aim.take();
+        });
+        let too_late: Call = Box::new(move |view| view.tell_refused("last-not-saved", &late));
+        self.send(Job::Last(look, too_late));
     }
 
     /// Runs a command for a clip that has to be looked up first.
@@ -389,15 +403,17 @@ impl View {
         find: impl FnOnce(&Store) -> Result<Option<Row>, hoardling_core::Error> + Send + 'static,
     ) {
         let id = id.to_string();
-        self.find_out(find, move |view, row| {
-            let here = Here {
-                clips: row.into_iter().collect(),
-                ..Here::default()
-            };
-            if !view.run_on(&id, &here) {
-                view.tell_nothing_to_do(&id);
-            }
-        });
+        self.find_out(find, move |view, row| view.run_for_row(&id, row));
+    }
+
+    fn run_for_row(self: &Rc<Self>, id: &str, row: Option<Row>) {
+        let here = Here {
+            clips: row.into_iter().collect(),
+            ..Here::default()
+        };
+        if !self.run_on(id, &here) {
+            self.tell_nothing_to_do(id);
+        }
     }
 
     /// Looks something up in the history. That it is not open or cannot be read is told.
@@ -406,22 +422,19 @@ impl View {
         find: impl FnOnce(&Store) -> Result<T, hoardling_core::Error> + Send + 'static,
         then: impl FnOnce(&Rc<View>, T) + Send + 'static,
     ) {
-        self.send(Job::Read(Box::new(move |store| {
-            let found = store.map(find);
-            Box::new(move |view| match found {
-                Some(Ok(found)) => then(view, found),
-                Some(Err(e)) => view.tell(Cause::NotDone, &sentence(&e.to_string())),
-                None => {}
-            })
-        })));
+        self.send(Job::Read(look(find, then)));
     }
 
     fn tell_nothing_to_do(&self, id: &str) {
+        self.tell_refused("nothing-to-do", id);
+    }
+
+    fn tell_refused(&self, why: &str, id: &str) {
         let lang = self.lang();
         let command = hotkeys::command_name(id, &lang).unwrap_or_else(|| id.into());
         self.tell(
             Cause::CommandRefused,
-            &lang.say("keys.nothing-to-do", &[("command", &command)]),
+            &lang.say(&format!("keys.{why}"), &[("command", &command)]),
         );
     }
 
@@ -518,6 +531,21 @@ impl View {
             stays
         });
     }
+}
+
+/// That the history is not open or cannot be read is told.
+fn look<T: Send + 'static>(
+    find: impl FnOnce(&Store) -> Result<T, hoardling_core::Error> + Send + 'static,
+    then: impl FnOnce(&Rc<View>, T) + Send + 'static,
+) -> Look {
+    Box::new(move |store| {
+        let found = store.map(find);
+        Box::new(move |view| match found {
+            Some(Ok(found)) => then(view, found),
+            Some(Err(e)) => view.tell(Cause::NotDone, &sentence(&e.to_string())),
+            None => {}
+        })
+    })
 }
 
 fn owners(store: &Store, hides: bool) -> Result<Vec<Owner>, hoardling_core::Error> {

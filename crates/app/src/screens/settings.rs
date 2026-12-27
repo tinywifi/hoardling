@@ -418,7 +418,6 @@ impl Settings {
                 "rules" => Screen::Rules,
                 "chains" => Screen::Text,
                 "groups" => Screen::Groups,
-                "scripts" => Screen::Scripts,
                 "encryption" => Screen::Unlock,
                 "machines" => Screen::Sync,
                 // The recorder is there too.

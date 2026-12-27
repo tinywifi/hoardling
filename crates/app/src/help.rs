@@ -131,11 +131,6 @@ const LATER: &[&str] = &[
     "buffer-paste",
     "encrypted-database",
     "change-password",
-    "scripts",
-    "script-log",
-    "run-script",
-    "outside-programs",
-    "programs",
     "history-size",
     "cli-export",
     "cli-import",
@@ -395,7 +390,7 @@ mod tests {
                 let _ = settings.set(id, true.into());
             }
         }
-        assert!(settings.scripts && settings.encrypted_database);
+        assert!(settings.encrypted_database);
         let state = State {
             elevated: true,
             lends_rights: true,
@@ -418,10 +413,8 @@ mod tests {
         }
         assert!(LATER.iter().all(|id| commands::find(id).is_none()));
         assert!(offered().all(|entry| !LATER.contains(&entry.id)));
-        for screen in [Screen::Scripts, Screen::Unlock] {
-            assert!(screens::is_later(screen), "{screen:?}");
-        }
-        assert!(is_later("run-script:tidy") && !is_later("pause"));
+        assert!(screens::is_later(Screen::Unlock));
+        assert!(is_later("buffer-copy:2") && !is_later("run-script"));
     }
 
     /// Those that move about in the list belong to the list. "Paste by number" is nine commands, and the
@@ -446,8 +439,8 @@ mod tests {
 
     #[test]
     fn no_description_names_what_a_later_version_brings() {
-        let english = ["script", "buffer", ".key"];
-        let german = ["skript", "puffer", ".key"];
+        let english = ["buffer", ".key"];
+        let german = ["puffer", ".key"];
         for (code, words) in [("en", english), ("de", german)] {
             let lang = Lang::new(code, &[]);
             for entry in offered() {

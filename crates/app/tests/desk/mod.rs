@@ -5,6 +5,7 @@
 
 use hoardling::cli::Command;
 use hoardling::instance::Answer;
+use hoardling::scripts::{Scripts, Switches};
 use hoardling::settings::{Loaded, Look, Settings};
 use hoardling::view::{self, Call, View};
 use hoardling::worker::Job;
@@ -266,6 +267,22 @@ pub fn sheet() -> Settings {
     Settings {
         look: Look::Sheet,
         ..Settings::default()
+    }
+}
+
+/// The person's yes to every script as it is now.
+pub fn say_yes(data_folder: &Path) {
+    let switches = Switches {
+        scripts: true,
+        outside_programs: true,
+        elevated: false,
+        off: &[],
+    };
+    let mut scripts = Scripts::new(data_folder);
+    for listed in scripts.list(switches).unwrap() {
+        if let Some(question) = &listed.question {
+            scripts.agree(question).unwrap();
+        }
     }
 }
 

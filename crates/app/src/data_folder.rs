@@ -2,6 +2,7 @@
 //! Hoardling start a program, so it is closed to other accounts before anything is read from it.
 
 use crate::health::{OpenFolder, Unlogged};
+use crate::scripts;
 use crate::settings;
 use hoardling_sys::volume::{self, Access, Links, NotPrivate};
 use std::fs::{self, DirEntry};
@@ -108,6 +109,7 @@ fn prepare_as(
         ));
     }
     if !volume::keeps_private(dir).map_err(kept_out)? {
+        forget_yes(dir)?;
         return Ok(Some(OpenFolder::Drive));
     }
     let marker = dir.join(UNCHECKED);
@@ -146,6 +148,7 @@ fn prepare_as(
             _ => Err(NotPrivate::Drive),
         }
     });
+    forget_yes(dir)?;
     match closed {
         Ok(()) => {}
         Err(NotPrivate::Os(error)) => {
@@ -165,6 +168,14 @@ fn prepare_as(
         _ => {}
     }
     Ok((!empty).then_some(OpenFolder::WasOpen))
+}
+
+/// Another account could have said yes to its own scripts.
+fn forget_yes(dir: &Path) -> io::Result<()> {
+    match second_look(|| fs::remove_file(dir.join(scripts::AGREED))) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Asks about a path without links.
@@ -706,6 +717,19 @@ pub(crate) mod tests {
         assert!(refused.is_err());
         let refused = prepare(&data).unwrap_err().to_string();
         assert!(refused.contains("theirs"), "{refused}");
+    }
+
+    #[test]
+    fn a_yes_to_a_script_goes_when_the_folder_was_open() {
+        let (_dir, data) = open_folder();
+        let agreed = data.join(scripts::AGREED);
+        let forgets: fn(&Path) -> Result<(), NotPrivate> = |_| Ok(());
+        // A drive that stays open, a folder that is closed, and one that is closed already.
+        for (close, stays) in [(forgets, false), (close, false), (close, true)] {
+            fs::write(&agreed, "").unwrap();
+            prepare_as(&data, false, close).unwrap();
+            assert_eq!(agreed.exists(), stays);
+        }
     }
 
     #[test]

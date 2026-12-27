@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -5,16 +6,36 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use regex::RegexBuilder;
-use rhai::{AST, Dynamic, Engine, EvalAltResult, ParseError, Position, Scope};
+use rhai::packages::{
+    ArithmeticPackage, BasicArrayPackage, BasicFnPackage, BasicIteratorPackage, BasicMapPackage,
+    BasicMathPackage, BasicStringPackage, LogicPackage, MoreStringPackage, Package,
+};
+use rhai::{
+    AST, Array, Dynamic, Engine, EvalAltResult, FnPtr, INT, ImmutableString, NativeCallContext,
+    ParseError, Position, Scope,
+};
+
+/// The stack for a thread that runs a script. Lists in lists are compared and written out by functions
+/// that call themselves. The limits below allow 10,000 lists and 10,000 maps in each other, of which each
+/// took up to 1.4 KiB in a release build.
+pub const STACK: usize = 32 << 20;
 
 const MAX_OPERATIONS: u64 = 1_000_000;
 const MAX_STRING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CALL_DEPTH: usize = 32;
 const MAX_ITEMS: usize = 10_000;
 // The largest texts take longer than that in a debug build on a busy machine.
-const TIME_LIMIT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 250 });
+const TIME_LIMIT: Duration = Duration::from_millis(if cfg!(all(test, debug_assertions)) {
+    1000
+} else {
+    250
+});
 // Waiting for programs is not script time, so it needs an end of its own.
 const PROGRAMS_LIMIT: Duration = Duration::from_secs(5);
+// What a script gives is cut there. A file for clips leaves out a clip with much longer names.
+const MAX_TITLE_CHARS: usize = 1_000;
+// As for a group that the person names.
+const MAX_GROUP_CHARS: usize = 100;
 const REGEX_MAX_PATTERN: usize = 1_000;
 const REGEX_MAX_HAYSTACK: usize = 64 * 1024;
 const REGEX_MAX_PROGRAM: usize = 64 * 1024;
@@ -23,12 +44,22 @@ const REGEX_MAX_REPLACEMENT: usize = 1024;
 const SKIP_TOKEN: &str = "hoardling:skip";
 const TIMEOUT_TOKEN: &str = "hoardling:timeout";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptClip {
     pub text: Option<String>,
     pub app: Option<String>,
     pub title: Option<String>,
     pub group: Option<String>,
+}
+
+impl ScriptClip {
+    /// No script runs on it then.
+    pub fn is_too_large(&self) -> bool {
+        [&self.text, &self.app, &self.title, &self.group]
+            .into_iter()
+            .flatten()
+            .any(|field| field.len() > MAX_STRING_BYTES)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,11 +129,7 @@ impl Script {
         clip: ScriptClip,
         runner: Option<Runner<'_>>,
     ) -> Result<Outcome, ScriptError> {
-        let fields = [&clip.text, &clip.app, &clip.title, &clip.group];
-        if fields
-            .iter()
-            .any(|f| f.as_ref().is_some_and(|v| v.len() > MAX_STRING_BYTES))
-        {
+        if clip.is_too_large() {
             return Err(ScriptError {
                 message: "clip is too large for scripts".to_owned(),
                 line: None,
@@ -128,6 +155,7 @@ impl Script {
         let end = EndCalls(&self.calls);
         thread::scope(move |scope| {
             let script = thread::Builder::new()
+                .stack_size(STACK)
                 .spawn_scoped(scope, move || {
                     let _end = end;
                     self.execute(clip)
@@ -186,18 +214,35 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>) -> Engine {
-    let mut engine = Engine::new();
+    // Without the packages for the language itself, whose `sleep` blocks the thread and whose
+    // `parse_json` runs what it reads, and without those for bits and bytes.
+    let mut engine = Engine::new_raw();
+    for package in [
+        ArithmeticPackage::new().as_shared_module(),
+        LogicPackage::new().as_shared_module(),
+        BasicMathPackage::new().as_shared_module(),
+        BasicStringPackage::new().as_shared_module(),
+        MoreStringPackage::new().as_shared_module(),
+        BasicArrayPackage::new().as_shared_module(),
+        BasicMapPackage::new().as_shared_module(),
+        BasicIteratorPackage::new().as_shared_module(),
+        BasicFnPackage::new().as_shared_module(),
+    ] {
+        engine.register_global_module(package);
+    }
     engine.disable_symbol("eval");
+    // What a function pointer holds counts towards no limit.
+    engine.disable_symbol("curry");
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_string_size(MAX_STRING_BYTES);
     engine.set_max_array_size(MAX_ITEMS);
     engine.set_max_map_size(MAX_ITEMS);
     engine.set_max_call_levels(MAX_CALL_DEPTH);
     engine.set_max_expr_depths(64, MAX_CALL_DEPTH);
-    engine.on_print(|_| {});
-    engine.on_debug(|_, _, _| {});
     let replace_deadline = Arc::clone(&deadline);
     let run_deadline = Arc::clone(&deadline);
+    let sort_deadline = Arc::clone(&deadline);
+    let order_deadline = Arc::clone(&deadline);
     engine.on_progress(move |_ops| {
         let limit = *lock(&deadline);
         (Instant::now() >= limit).then(|| Dynamic::from(TIMEOUT_TOKEN))
@@ -213,11 +258,11 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
         Ok(())
     });
     engine.register_set("title", |c: &mut ScriptClip, v: Dynamic| {
-        c.title = from_dynamic(v)?;
+        c.title = from_dynamic(v)?.map(|title| start_of(title, MAX_TITLE_CHARS));
         Ok(())
     });
     engine.register_set("group", |c: &mut ScriptClip, v: Dynamic| {
-        c.group = from_dynamic(v)?;
+        c.group = from_dynamic(v)?.map(|group| start_of(group, MAX_GROUP_CHARS));
         Ok(())
     });
 
@@ -230,10 +275,156 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
     engine.register_fn("replace", move |text: &str, pattern: &str, with: &str| {
         regex_replace(text, pattern, with, &replace_deadline)
     });
+    engine.register_fn("pad", pad);
+    engine.register_fn("to_chars", |text: &str| pieces(text.chars()));
+    engine.register_fn("split", |text: &str| pieces(text.split_whitespace()));
+    engine.register_fn("split", |text: &str, at: &str| pieces(text.split(at)));
+    engine.register_fn("split", |text: &str, at: char| pieces(text.split(at)));
+    engine.register_fn("split", |text: &str, at: &str, most: INT| {
+        pieces(text.splitn(usize::try_from(most).unwrap_or(1).max(1), at))
+    });
+    engine.register_fn("split", |text: &str, at: char, most: INT| {
+        pieces(text.splitn(usize::try_from(most).unwrap_or(1).max(1), at))
+    });
+    engine.register_fn("sort", move |list: &mut Array| {
+        sort(list, &sort_deadline, order_of)
+    });
+    engine.register_fn(
+        "sort",
+        move |context: NativeCallContext, list: &mut Array, function: FnPtr| {
+            sort(list, &order_deadline, |a, b| {
+                order_in(&function.call_raw(&context, None, [a.clone(), b.clone()])?)
+            })
+        },
+    );
+    take_out(&mut engine);
     engine.register_fn("run", move |name: &str, text: &str| {
         run_program(name, text, &run_deadline, &calls)
     });
     engine
+}
+
+/// Rhai's own functions that can end the program or never end, or that make the whole result before
+/// anything looks at its size. A package cannot leave one out, so none of them is found here.
+fn take_out(engine: &mut Engine) {
+    fn not_found(name: &str) -> Result<(), Box<EvalAltResult>> {
+        Err(EvalAltResult::ErrorFunctionNotFound(name.to_owned(), Position::NONE).into())
+    }
+    for name in ["sort_by", "order", "order_by", "dedup"] {
+        engine.register_fn(name, move |_: &mut Array, _: FnPtr| not_found(name));
+    }
+    for name in ["sort_desc", "order", "order_desc"] {
+        engine.register_fn(name, move |_: &mut Array| not_found(name));
+    }
+    for name in ["sort", "dedup"] {
+        engine.register_fn(name, move |_: &mut Array, _: &str| not_found(name));
+    }
+    engine.register_fn("pad", |_: &mut Array, _: INT, _: Dynamic| not_found("pad"));
+    let name = "replace";
+    engine.register_fn(name, move |_: &str, _: char, _: &str| not_found(name));
+    engine.register_fn(name, move |_: &str, _: &str, _: char| not_found(name));
+    engine.register_fn(name, move |_: &str, _: char, _: char| not_found(name));
+    let name = "split_rev";
+    engine.register_fn(name, move |_: &str, _: &str| not_found(name));
+    engine.register_fn(name, move |_: &str, _: char| not_found(name));
+    engine.register_fn(name, move |_: &str, _: &str, _: INT| not_found(name));
+    engine.register_fn(name, move |_: &str, _: char, _: INT| not_found(name));
+}
+
+/// One more than fits in a list is enough for the engine to refuse it.
+fn pieces<T: Into<Dynamic>>(pieces: impl Iterator<Item = T>) -> Array {
+    pieces.map(Into::into).take(MAX_ITEMS + 1).collect()
+}
+
+/// Rhai's own never ends if there is nothing to add.
+fn pad(text: &mut ImmutableString, len: INT, with: &str) -> Result<(), Box<EvalAltResult>> {
+    let len = usize::try_from(len).unwrap_or(0);
+    if len > MAX_STRING_BYTES {
+        return Err(script_failure("result is too long"));
+    }
+    let missing = len.saturating_sub(text.chars().count());
+    *text += with.chars().cycle().take(missing).collect::<String>();
+    Ok(())
+}
+
+/// A merge sort. Rust's own sorting panics if an order contradicts itself, and a panic ends the program.
+fn sort(
+    list: &mut Array,
+    deadline: &Mutex<Instant>,
+    order: impl Fn(&Dynamic, &Dynamic) -> Result<Ordering, Box<EvalAltResult>>,
+) -> Result<(), Box<EvalAltResult>> {
+    let mut places: Vec<usize> = (0..list.len()).collect();
+    let mut width = 1;
+    while width < places.len() {
+        let mut merged = Vec::with_capacity(places.len());
+        for both in places.chunks(2 * width) {
+            let (mut left, mut right) = both.split_at(width.min(both.len()));
+            while let ([first, left_rest @ ..], [second, right_rest @ ..]) = (left, right) {
+                check_time(deadline)?;
+                if order(&list[*first], &list[*second])?.is_gt() {
+                    merged.push(*second);
+                    right = right_rest;
+                } else {
+                    merged.push(*first);
+                    left = left_rest;
+                }
+            }
+            merged.extend(left.iter().chain(right));
+        }
+        places = merged;
+        width *= 2;
+    }
+    let sorted = places.into_iter().map(|at| std::mem::take(&mut list[at]));
+    *list = sorted.collect::<Vec<_>>();
+    Ok(())
+}
+
+/// NaN comes last.
+fn order_of(a: &Dynamic, b: &Dynamic) -> Result<Ordering, Box<EvalAltResult>> {
+    if let (Ok(a), Ok(b)) = (a.as_int(), b.as_int()) {
+        return Ok(a.cmp(&b));
+    }
+    if let (Ok(a), Ok(b)) = (a.as_float(), b.as_float()) {
+        return Ok(a
+            .partial_cmp(&b)
+            .unwrap_or_else(|| a.is_nan().cmp(&b.is_nan())));
+    }
+    if let (Ok(a), Ok(b)) = (a.as_immutable_string_ref(), b.as_immutable_string_ref()) {
+        return Ok(a.as_str().cmp(b.as_str()));
+    }
+    if let (Ok(a), Ok(b)) = (a.as_char(), b.as_char()) {
+        return Ok(a.cmp(&b));
+    }
+    Err(wrong_type("entries of one type that has an order", b))
+}
+
+/// What a function for `sort` says about two entries: below, at or above 0, or whether they stand right.
+fn order_in(answer: &Dynamic) -> Result<Ordering, Box<EvalAltResult>> {
+    if let Ok(number) = answer.as_int() {
+        return Ok(number.cmp(&0));
+    }
+    if let Ok(number) = answer.as_float() {
+        return Ok(number.partial_cmp(&0.0).unwrap_or(Ordering::Equal));
+    }
+    match answer.as_bool() {
+        Ok(true) => Ok(Ordering::Less),
+        Ok(false) => Ok(Ordering::Greater),
+        Err(_) => Err(wrong_type("number or bool", answer)),
+    }
+}
+
+fn check_time(deadline: &Mutex<Instant>) -> Result<(), Box<EvalAltResult>> {
+    if Instant::now() < *lock(deadline) {
+        return Ok(());
+    }
+    Err(EvalAltResult::ErrorTerminated(Dynamic::from(TIMEOUT_TOKEN), Position::NONE).into())
+}
+
+fn start_of(mut text: String, most_chars: usize) -> String {
+    if let Some((end, _)) = text.char_indices().nth(most_chars) {
+        text.truncate(end);
+    }
+    text
 }
 
 fn to_dynamic(value: &Option<String>) -> Dynamic {
@@ -247,16 +438,15 @@ fn from_dynamic(value: Dynamic) -> Result<Option<String>, Box<EvalAltResult>> {
     if value.is_unit() {
         return Ok(None);
     }
-    let found = value.type_name();
-    match value.into_string() {
-        Ok(s) => Ok(Some(s)),
-        Err(_) => Err(EvalAltResult::ErrorMismatchDataType(
-            "string".to_owned(),
-            found.to_owned(),
-            Position::NONE,
-        )
-        .into()),
+    if !value.is_string() {
+        return Err(wrong_type("string", &value));
     }
+    Ok(value.into_string().ok())
+}
+
+fn wrong_type(expected: &str, found: &Dynamic) -> Box<EvalAltResult> {
+    let found = found.type_name().to_owned();
+    EvalAltResult::ErrorMismatchDataType(expected.to_owned(), found, Position::NONE).into()
 }
 
 fn script_failure(message: impl Into<String>) -> Box<EvalAltResult> {
@@ -329,13 +519,7 @@ fn regex_replace(
     let mut last = 0;
     for caps in re.captures_iter(text) {
         let Some(whole) = caps.get(0) else { continue };
-        if Instant::now() >= *lock(deadline) {
-            return Err(EvalAltResult::ErrorTerminated(
-                Dynamic::from(TIMEOUT_TOKEN),
-                Position::NONE,
-            )
-            .into());
-        }
+        check_time(deadline)?;
         out.push_str(&text[last..whole.start()]);
         caps.expand(with, &mut out);
         last = whole.end();
@@ -381,6 +565,9 @@ fn without_position(message: &str) -> String {
         None => message.to_owned(),
     }
 }
+
+#[cfg(test)]
+mod every_function;
 
 #[cfg(test)]
 mod tests {
@@ -496,6 +683,66 @@ mod tests {
     }
 
     #[test]
+    fn no_function_runs_text_or_waits() {
+        let text = r#"{"a": run("tidy", "chosen by the clip"), "b": sleep(3)}"#;
+        for script in [
+            "parse_json(clip.text);",
+            "clip.text.parse_json();",
+            "Fn(\"parse\" + \"_json\").call(clip.text);",
+            "call(Fn(\"parse\" + \"_json\"), clip.text);",
+            "eval(clip.text);",
+            "Fn(\"ev\" + \"al\").call(clip.text);",
+            "call(Fn(\"ev\" + \"al\"), clip.text);",
+            "[clip.text].map(Fn(\"ev\" + \"al\"));",
+            "sleep(3);",
+            "sleep(1e300);",
+            "Fn(\"sle\" + \"ep\").call(3);",
+            "call(Fn(\"sle\" + \"ep\"), 1e300);",
+            "[3].map(Fn(\"sle\" + \"ep\"));",
+        ] {
+            let start = Instant::now();
+            let e = Script::compile(script)
+                .and_then(|s| s.run_with(clip(text), Some(&|_, _| panic!("{script} ran it"))))
+                .expect_err(script);
+            assert!(start.elapsed() < Duration::from_secs(2), "{script}");
+            let is_unknown = e.message.starts_with("Function not found");
+            assert!(is_unknown || e.message.contains("'eval'"), "{script}: {e}");
+        }
+    }
+
+    /// Everything that a script can call or read, besides `Fn`, `call`, `print`, `debug`, `type_of`,
+    /// `is_def_fn` and `is_def_var`. If an update of Rhai brings more, look at it before it goes in
+    /// here: nothing may run text, wait, or reach anything outside the script.
+    const VISIBLE: &str = "\
+        ! != % & * ** + += - / < << <= == > >= >> E PI ^ abs acos acosh all append asin asinh atan
+        atanh bits bytes ceiling chars chop clear contains cos cosh crop debug dedup drain end
+        ends_with exp extract fill_with filter find find_map floor for_each fraction get get$app
+        get$bits get$bytes get$ceiling get$chars get$end get$floor get$fraction get$group get$int
+        get$is_anonymous get$is_empty get$is_even get$is_exclusive get$is_finite get$is_inclusive
+        get$is_infinite get$is_nan get$is_odd get$is_zero get$len get$name get$round get$start
+        get$text get$title hypot index_of insert int is_anonymous is_empty is_even is_exclusive
+        is_finite is_inclusive is_infinite is_nan is_odd is_zero keys len ln log make_lower
+        make_upper map matches max min mixin name order order_by order_desc pad parse_float
+        parse_int pop print push range reduce reduce_rev remove replace retain reverse round run set
+        set$group set$text set$title shift sign sin sinh skip some sort sort_by sort_desc splice
+        split split_rev sqrt start starts_with sub_string tan tanh to_binary to_blob to_chars
+        to_debug to_degrees to_float to_hex to_int to_json to_lower to_octal to_radians to_string
+        to_upper trim truncate values zip |";
+
+    #[test]
+    fn a_script_sees_only_the_functions_that_were_looked_at() {
+        let engine = Script::compile("").unwrap().engine;
+        let signatures = engine.gen_fn_signatures(true);
+        let mut names: Vec<&str> = signatures
+            .iter()
+            .filter_map(|signature| signature.split('(').next())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names, VISIBLE.split_whitespace().collect::<Vec<_>>());
+    }
+
+    #[test]
     fn non_ascii_text_works() {
         let c = kept(
             "clip.text = clip.text.to_upper() + \"!\";",
@@ -587,6 +834,29 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.message.contains("time limit"), "{e}");
+    }
+
+    #[test]
+    fn a_long_title_or_group_is_cut() {
+        let long = "\u{e4}".repeat(MAX_TITLE_CHARS + 1);
+        let given = ScriptClip {
+            title: Some(long.clone()),
+            text: Some(long.clone()),
+            ..ScriptClip::default()
+        };
+        // One that the person gave stays as it is.
+        let keep = Script::compile("clip.group = clip.text;").unwrap();
+        let Outcome::Keep(kept) = keep.run(given.clone()).unwrap() else {
+            panic!("skipped");
+        };
+        assert_eq!(kept.title, given.title);
+        assert_eq!(kept.group, Some("\u{e4}".repeat(MAX_GROUP_CHARS)));
+        let cut = Script::compile("clip.title = clip.text;").unwrap();
+        let Outcome::Keep(cut) = cut.run(given).unwrap() else {
+            panic!("skipped");
+        };
+        assert_eq!(cut.title, Some("\u{e4}".repeat(MAX_TITLE_CHARS)));
+        assert_eq!(cut.text, Some(long));
     }
 
     #[test]
@@ -749,6 +1019,130 @@ mod tests {
         assert_eq!(c.text.map(|t| t.len()), Some(MAX_STRING_BYTES));
         let e = program_failure(script, &long(MAX_STRING_BYTES + 1));
         assert!(e.message.contains("answer is too long"), "{e}");
+    }
+
+    #[test]
+    fn lists_in_lists_fit_on_the_stack() {
+        let list = format!("{}a{}", "[".repeat(12), "]".repeat(12));
+        let script = format!(
+            "let a = 1; for i in 0..100 {{ a = {list}; }} if a == a {{ clip.text = `${{a}}`; }}"
+        );
+        let c = run_programs(&script, clip("a"), &|_, _| Err(String::new()));
+        assert_eq!(c.text.map(|text| text.len()), Some(2401));
+    }
+
+    #[test]
+    fn function_pointers_cannot_be_put_into_each_other() {
+        for script in [
+            "curry(Fn(\"x\"), 1);",
+            "Fn(\"x\").curry(1);",
+            "Fn(\"cur\" + \"ry\").call(Fn(\"x\"), 1);",
+            "[Fn(\"x\")].map(Fn(\"cur\" + \"ry\"));",
+        ] {
+            failure(script, clip("a"));
+        }
+    }
+
+    fn sorted(list: &str, sort: &str) -> String {
+        let script = format!("let l = {list}; l.{sort}; clip.text = `${{l}}`;");
+        kept(&script, clip("a")).text.unwrap()
+    }
+
+    #[test]
+    fn a_list_is_sorted_even_if_its_order_contradicts_itself() {
+        // Rust's own sorting panics at most of these, and that would end the program.
+        let list: Vec<_> = (1..=300).map(|i| (i * 7919 % 1009).to_string()).collect();
+        let list = format!("[{}]", list.join(", "));
+        for answer in [
+            "a < b",
+            "a != b",
+            "true",
+            "false",
+            "1",
+            "-1",
+            "(a * 7 + b * 3) % 5 - 2",
+            "if (a + b) % 3 == 0 { 0.0 / 0.0 } else { 1.5 - (a * b) % 4 }",
+        ] {
+            let twice = sorted(&list, &format!("sort(|a, b| {answer}); l.sort()"));
+            assert_eq!(twice, sorted(&list, "sort()"), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_list_is_sorted_by_its_values_or_by_a_function() {
+        for (list, sort, expected) in [
+            ("[3, 1, -2, 1]", "sort()", "[-2, 1, 1, 3]"),
+            ("[]", "sort()", "[]"),
+            ("[\"b\", \"B\", \"a\"]", "sort()", r#"["B", "a", "b"]"#),
+            ("['b', 'a']", "sort()", "[a, b]"),
+            (
+                "[2.5, 0.0 / 0.0, 1.0, -(0.0 / 0.0), -1.0]",
+                "sort(); l.truncate(3)",
+                "[-1.0, 1.0, 2.5]",
+            ),
+            ("[3, 1, 2]", "sort(|a, b| b - a)", "[3, 2, 1]"),
+            ("[0.3, 0.1, 0.2]", "sort(|a, b| a - b)", "[0.1, 0.2, 0.3]"),
+            ("[3, 1, 2]", "sort(|a, b| a <= b)", "[1, 2, 3]"),
+            // What is equal stays as it was.
+            (
+                "[\"bb\", \"a\", \"aa\", \"b\"]",
+                "sort(|a, b| a.len - b.len)",
+                r#"["a", "b", "bb", "aa"]"#,
+            ),
+        ] {
+            assert_eq!(sorted(list, sort), expected, "{list} {sort}");
+        }
+    }
+
+    #[test]
+    fn a_failed_sort_leaves_the_list_and_says_why() {
+        for (sort, why) in [
+            ("sort()", "Data type incorrect"),
+            ("sort(|a, b| ())", "Data type incorrect"),
+            ("sort(|a, b| parse_int(a) - b)", "Function not found"),
+            ("sort(\"max\")", "Function not found: sort"),
+        ] {
+            let script = format!(
+                "let l = [2, \"total\", 1];\ntry {{ l.{sort}; }} catch {{ }}\n\
+                 if l.len != 3 || l[1] != \"total\" {{ throw \"changed\"; }}\nl.{sort};"
+            );
+            let e = failure(&script, clip("a"));
+            assert_eq!(e.line, Some(4), "{sort}: {e}");
+            assert!(e.message.contains(why), "{sort}: {e}");
+        }
+    }
+
+    #[test]
+    fn texts_are_split_and_filled_up() {
+        for (change, expected) in [
+            ("split()", r#"["k:", "a:", "b"]"#),
+            ("split(\": \")", r#"["k", " a", "b"]"#),
+            ("split(\": \", 2)", r#"["k", " a: b"]"#),
+            ("split(':')", r#"["k", "  a", " b"]"#),
+            ("split(':', 0)", r#"["k:  a: b"]"#),
+            ("to_chars().len", "8"),
+        ] {
+            let c = kept(
+                &format!("clip.text = `${{clip.text.{change}}}`;"),
+                clip("k:  a: b"),
+            );
+            assert_eq!(c.text.as_deref(), Some(expected), "{change}");
+        }
+        for (fill, expected) in [
+            ("pad(6, \"xy\")", "axyxyx"),
+            ("pad(3, 'x')", "axx"),
+            ("pad(3, \"\")", "a"),
+            ("pad(-1, \"x\")", "a"),
+        ] {
+            let c = kept(
+                &format!("let t = clip.text; t.{fill}; clip.text = t;"),
+                clip("a"),
+            );
+            assert_eq!(c.text.as_deref(), Some(expected), "{fill}");
+        }
+        let lines = "\n".repeat(MAX_ITEMS);
+        let e = failure("clip.text.split(\"\\n\");", clip(&lines));
+        assert!(e.message.starts_with("Size of array"), "{e}");
     }
 
     #[test]

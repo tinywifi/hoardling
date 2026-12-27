@@ -7,15 +7,19 @@ use crate::paste_run::{
     self, Filled, JoinError, Outcome, Queue, System, Then, Typing, Why, as_chosen, fill, questions,
     takes_clipboard, text_of,
 };
+use crate::script_thread::{ScriptThread, told};
+use crate::scripts::{Report, Said, Use};
 use crate::settings::Settings;
 use crate::view::only_copied;
 use crate::worker::{Job, Wipe, now_ms};
+use hoardling_core::script::{self, ScriptClip};
 use hoardling_core::template::{MAX_FILLED, Values};
 use hoardling_core::{ClipId, Format, Source, Wanted};
 use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Fields, Pasted, Target, utc_offset_minutes};
 use std::cell::{Cell, RefCell};
+use std::mem;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -24,6 +28,12 @@ use std::time::{Duration, Instant};
 
 /// How often a wait or the typing looks for a copy that the person has made meanwhile.
 const LOOK: Duration = Duration::from_millis(50);
+
+/// So long a paste waits for the scripts. After that the person may be somewhere else in the same window,
+/// and nobody could see that.
+const SCRIPTS_WITHIN: Duration = Duration::from_secs(5);
+/// Then the person is told what the paste waits for.
+const SCRIPTS_TOLD: Duration = Duration::from_secs(1);
 
 /// What the person wants, as it was at the moment of the command.
 #[derive(Clone)]
@@ -37,6 +47,8 @@ pub struct Order {
     pub lang: Arc<Lang>,
     /// See `paste_run::Target::new`.
     pub own_keys: bool,
+    /// `None` when no script is to see what is pasted.
+    pub scripts: Option<Arc<ScriptThread>>,
     /// The command line, if it waits to hear what came of it.
     pub report: Option<mpsc::Sender<Answer>>,
 }
@@ -116,6 +128,8 @@ pub struct Stored {
     pub template: bool,
     /// For a clip that goes after one paste.
     pub wipe: Option<Wipe>,
+    /// What a script can know of it besides its text.
+    pub about: ScriptClip,
 }
 
 /// Everything that one order reaches from this thread.
@@ -129,6 +143,10 @@ struct Desk<'a, F> {
     over: Cell<Option<&'static str>>,
     /// A clip has arrived, so the person may be typing there by now.
     has_arrived: Cell<bool>,
+    /// How long the scripts have taken since the command or the last clip that has arrived.
+    scripts_took: Cell<Duration>,
+    /// The person knows that a script is still at work.
+    is_told: Cell<bool>,
     /// The text of the clipboard that goes into what is written next.
     clipboard: RefCell<Option<String>>,
     /// Those that go once they were pasted, and were not yet.
@@ -148,6 +166,8 @@ impl<F: Fn(Done)> Turn<F> {
             until: Cell::new(Some(from + LATEST)),
             over: Cell::default(),
             has_arrived: Cell::default(),
+            scripts_took: Cell::default(),
+            is_told: Cell::default(),
             clipboard: RefCell::default(),
             marked: RefCell::default(),
         };
@@ -255,12 +275,14 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 self.paste_together(paste_run::file_names(clips)?, &target)
             }
             What::Text(text) => {
-                let formats = vec![Format {
-                    name: "text/plain".into(),
-                    data: text.clone().into(),
-                }];
+                let text = Filled {
+                    formats: plain(text.clone()),
+                    left: 0,
+                    cursor_stays: false,
+                };
+                let scripted = self.through_scripts(text, ScriptClip::default())?;
                 let all = paste_run::Combined {
-                    formats,
+                    formats: scripted.map_err(|why| self.told(why))?.formats,
                     left_out: 0,
                 };
                 self.paste_together(all, &target)
@@ -304,6 +326,8 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 return Err(self.after(&how_far.unwrap_or_default(), done));
             }
             self.until.set(None);
+            self.scripts_took.set(Duration::ZERO);
+            self.is_told.set(false);
             target.is_in_front_now();
         }
         if cursor_stays {
@@ -414,7 +438,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 self.wipe(&self.order.clips);
                 Ok(Done::Pasted(Pasted::Sent, self.chosen()))
             }
-            // Only the answers or the clipboard can have brought that into a template.
+            // Only the answers, the clipboard or a script can have brought that in.
             Typing::Ask(_) => Err(self.failed("not-typed-unasked")),
             Typing::Stopped { .. } => Err(self.aside(self.say("typing-stopped", &[]))),
             Typing::Refused(e) => {
@@ -433,17 +457,97 @@ impl<F: Fn(Done)> Desk<'_, F> {
         }
     }
 
-    /// The clip with its placeholders filled in. The inner error is a sentence, and the same would
-    /// happen to this clip again.
+    /// The clip as it is to be pasted. The inner error is a sentence, and the same would happen to this
+    /// clip again.
     fn filled(
         &self,
         id: ClipId,
         answers: &[(String, String)],
     ) -> Result<Result<Filled, String>, Done> {
-        let clip = self.stored(id)?;
+        let mut clip = self.stored(id)?;
         if clip.formats.is_empty() {
             return Ok(Err(self.say("gone", &[])));
         }
+        let about = mem::take(&mut clip.about);
+        // What is on the clipboard can be a private copy.
+        let is_private = clip.template && takes_clipboard(&clip.formats);
+        match self.fill_in(clip, answers)? {
+            Ok(filled) if !is_private => self.through_scripts(filled, about),
+            filled => Ok(filled),
+        }
+    }
+
+    /// The scripts for a paste see what is pasted, each clip on its own. The inner error is as in `filled`.
+    fn through_scripts(
+        &self,
+        filled: Filled,
+        about: ScriptClip,
+    ) -> Result<Result<Filled, String>, Done> {
+        let scripts = self.order.scripts.as_ref();
+        let Some(scripts) = scripts
+            // A window with administrator rights gets the clip unchanged.
+            .filter(|_| self.order.own_keys && !matches!(self.order.what, What::Copy))
+            .filter(|scripts| scripts.has_any(Use::Paste))
+        else {
+            return Ok(Ok(filled));
+        };
+        let before = text_of(&filled.formats).map(|text| text.to_string());
+        let asked = scripts.on_paste(ScriptClip {
+            text: before.clone(),
+            ..about
+        });
+        let (start, before_it) = (Instant::now(), self.scripts_took.get());
+        let ran = loop {
+            if let Some(ran) = asked.answer(LOOK) {
+                break ran;
+            }
+            self.turn.read_what_nobody_has(false);
+            // Only the scripts have taken so long, not the person.
+            let until = self.until.take();
+            let over = self.is_over().or_else(|| self.is_replaced());
+            self.until.set(until);
+            let took = before_it + start.elapsed();
+            let is_late = took >= SCRIPTS_WITHIN;
+            if let Some(why) = over.or(is_late.then_some("scripts-late")) {
+                return Err(self.given_up(why));
+            }
+            if took >= SCRIPTS_TOLD && !self.is_told.replace(true) {
+                let still = Report(vec![Said::StillAtWork]);
+                (self.turn.done)(Done::Then(told(still)));
+            }
+        };
+        let took = start.elapsed();
+        self.scripts_took.set(before_it + took);
+        self.until.set(self.until.get().map(|until| until + took));
+        if let Some(report) = ran.error {
+            (self.turn.done)(Done::Then(told(report)));
+        }
+        let kept_back = || Ok(Err(self.order.not_done(&self.order.why("script"))));
+        // A picture or files are not given up for a text that was not there.
+        let had_text = before.as_ref().is_some_and(|text| !text.is_empty());
+        match ran.outcome {
+            script::Outcome::Skip => kept_back(),
+            script::Outcome::Keep(clip) if had_text && !ran.failed && clip.text != before => {
+                let text = clip.text.unwrap_or_default();
+                if text.is_empty() {
+                    return kept_back();
+                }
+                Ok(Ok(Filled {
+                    formats: plain(text),
+                    left: 0,
+                    cursor_stays: filled.cursor_stays || filled.left > 0,
+                }))
+            }
+            script::Outcome::Keep(_) => Ok(Ok(filled)),
+        }
+    }
+
+    /// The clip with its placeholders filled in. The inner error is as in `filled`.
+    fn fill_in(
+        &self,
+        clip: Stored,
+        answers: &[(String, String)],
+    ) -> Result<Result<Filled, String>, Done> {
         if !clip.template {
             return Ok(Ok(Filled {
                 formats: clip.formats,
@@ -717,6 +821,13 @@ impl<F: Fn(Done)> Desk<'_, F> {
     }
 }
 
+fn plain(text: String) -> Vec<Format> {
+    vec![Format {
+        name: "text/plain".into(),
+        data: text.into(),
+    }]
+}
+
 impl<F: Fn(Done)> System for Desk<'_, F> {
     type Window = Target;
 
@@ -781,6 +892,7 @@ mod tests {
     use super::*;
     use crate::clipboard::{Requests, spawn};
     use crate::recording::Recording;
+    use crate::script_thread::tests::with_scripts;
     use crate::settings::AppKeystrokes;
     use hoardling_core::{App, Capture, Origin};
     use hoardling_sys::fake::Fake;
@@ -810,6 +922,7 @@ mod tests {
 
     fn text(text: &str) -> Stored {
         Stored {
+            about: ScriptClip::default(),
             formats: vec![format("text/plain", text)],
             template: false,
             wipe: None,
@@ -825,6 +938,7 @@ mod tests {
 
     fn files(addresses: &str) -> Stored {
         Stored {
+            about: ScriptClip::default(),
             formats: vec![format("text/uri-list", addresses)],
             template: false,
             wipe: None,
@@ -833,6 +947,7 @@ mod tests {
 
     fn gone() -> Stored {
         Stored {
+            about: ScriptClip::default(),
             formats: Vec::new(),
             template: false,
             wipe: None,
@@ -847,6 +962,7 @@ mod tests {
             settings: Settings::default(),
             lang: Arc::new(Lang::new("en", &[])),
             own_keys: true,
+            scripts: None,
             report: None,
         }
     }
@@ -863,6 +979,7 @@ mod tests {
                     let clip = &clips[id.0 as usize - 1];
                     let wipe = clip.wipe.as_ref();
                     let _ = to.send(Ok(Stored {
+                        about: clip.about.clone(),
                         formats: clip.formats.clone(),
                         template: clip.template,
                         wipe: wipe.map(|wipe| Wipe { id, ..*wipe }),
@@ -1730,5 +1847,276 @@ mod tests {
         assert!(stays);
         thread.requests.stop(false);
         assert!(thread.wiped.recv_timeout(PATIENCE).is_err());
+    }
+
+    fn scripted(what: What, clips: &[i64], scripts: &Arc<ScriptThread>) -> Order {
+        Order {
+            scripts: Some(scripts.clone()),
+            ..order(what, clips)
+        }
+    }
+
+    fn scripts(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<ScriptThread>) {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            scripts: true,
+            ..Settings::default()
+        };
+        let scripts = with_scripts(dir.path(), files, &settings);
+        (dir, Arc::new(scripts))
+    }
+
+    const MARKS: (&str, &str) = (
+        "a.rhai",
+        "// use: paste\nif clip.text != () { clip.text = `<${clip.text}>`; }",
+    );
+
+    #[test]
+    fn a_script_sees_each_clip_on_its_own_on_every_way_to_paste() {
+        let (_dir, scripts) = scripts(&[MARKS]);
+        let clips = vec![text("one"), text("two"), files("file:///home/a.txt")];
+        let thread = Thread::new(clips);
+        let (next, _) = line(&[2, 1], &[]);
+        let mut joined = scripted(What::Joined, &[1, 2], &scripts);
+        joined.settings.paste_separator = ", ".into();
+        thread.carry_out(joined);
+        for (what, clips) in [
+            (PASTE, &[2, 1][..]),
+            (next.clone(), &[]),
+            (next, &[]),
+            (What::Text("made".into()), &[]),
+            (What::Names, &[3]),
+        ] {
+            thread.carry_out(scripted(what, clips, &scripts));
+        }
+        let all = [
+            "<one>, <two>",
+            "<two>",
+            "<one>",
+            "<two>",
+            "<one>",
+            "<made>",
+            "a.txt",
+        ];
+        assert_eq!(thread.sent(), all.map(pasted));
+        thread.carry_out(scripted(What::Type { agreed: false }, &[1], &scripts));
+        assert_eq!(thread.fake.typed(), "<one>");
+
+        // A copy is no paste, and nothing of a script goes into a window with more rights.
+        thread.carry_out(scripted(What::Copy, &[1], &scripts));
+        assert_eq!(thread.fake.written(), text("one").formats);
+        let mut order = scripted(PASTE, &[2], &scripts);
+        order.own_keys = false;
+        thread.carry_out(order);
+        assert_eq!(thread.sent().pop(), Some(pasted("two")));
+        assert!(scripts.messages().is_empty());
+    }
+
+    #[test]
+    fn a_clip_that_a_script_keeps_back_is_not_pasted() {
+        let keeps = |body: &str| format!("// use: paste\nif clip.text == \"two\" {{ {body} }}");
+        for body in ["skip();", "clip.text = ();", "clip.text = \"\";"] {
+            let (_dir, scripts) = scripts(&[("a.rhai", &keeps(body))]);
+            let thread = Thread::new(vec![text("one"), text("two"), text("three")]);
+            let said = thread.carry_out(scripted(PASTE, &[1, 2, 3], &scripts));
+            let why = "Not pasted: one of your scripts keeps it back.";
+            assert_eq!(said, [format!("Pasted 1 of 3 clips. {why}")]);
+            assert_eq!(thread.sent(), [pasted("one")]);
+            assert_eq!(thread.fake.written(), text("one").formats);
+            let said = thread.carry_out(scripted(What::Joined, &[1, 2], &scripts));
+            assert_eq!(said, [why]);
+            let (next, _) = line(&[2, 3], &[]);
+            let said = thread.carry_out(scripted(next, &[], &scripts));
+            assert!(said[0].contains("passed over: 1"), "{said:?}");
+            assert_eq!(thread.sent().pop(), Some(pasted("three")));
+        }
+    }
+
+    #[test]
+    fn a_script_knows_the_clip_that_is_pasted_and_the_cursor_stays_behind_what_it_made() {
+        let script = "// use: paste\nclip.text = `${clip.title}, ${clip.group}, ${clip.app}`;";
+        let (_dir, scripts) = scripts(&[("a.rhai", script)]);
+        let clip = Stored {
+            about: ScriptClip {
+                text: None,
+                app: Some("mail.exe".into()),
+                title: Some("a title".into()),
+                group: Some("work".into()),
+            },
+            ..template("<{=cursor}>")
+        };
+        let thread = Thread::new(vec![clip]);
+        let said = thread.carry_out(scripted(PASTE, &[1], &scripts));
+        assert_eq!(thread.sent(), [pasted("a title, work, mail.exe")]);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].contains("cursor"), "{said:?}");
+    }
+
+    #[test]
+    fn a_picture_is_pasted_although_a_script_adds_to_the_text() {
+        let adds = "// use: paste\nclip.text += \"!\";";
+        let (_dir, scripts) = scripts(&[("a.rhai", adds)]);
+        let picture = Stored {
+            formats: vec![format("image/png", "a picture")],
+            ..text("")
+        };
+        let formats = picture.formats.clone();
+        let thread = Thread::new(vec![picture]);
+        thread.carry_out(scripted(PASTE, &[1], &scripts));
+        assert_eq!(thread.sent().len(), 1);
+        assert_eq!(thread.fake.written(), formats);
+    }
+
+    #[test]
+    fn a_failed_script_leaves_the_paste_unchanged_and_is_told() {
+        let (_dir, scripts) = scripts(&[MARKS, ("b.rhai", "// use: paste\n\nthrow clip.text;")]);
+        let clip = Stored {
+            formats: vec![
+                format("text/plain", "hunter2"),
+                format("text/html", "<b>hunter2</b>"),
+            ],
+            ..text("")
+        };
+        let formats = clip.formats.clone();
+        let thread = Thread::new(vec![clip]);
+        thread.begin(scripted(PASTE, &[1], &scripts));
+        let is_told = |done| matches!(done, Done::Then(_));
+        let mut told = 0;
+        while told == 0 {
+            told += usize::from(is_told(thread.done.recv_timeout(PATIENCE).unwrap()));
+        }
+        assert_eq!(thread.said(), ["pasted"]);
+        assert_eq!(thread.fake.written(), formats);
+        let messages = scripts.messages();
+        let said = messages[0].1.sentence(&Lang::new("en", &[]));
+        assert!(said.contains("“b” failed at line 3"), "{said}");
+        assert!(!said.contains("hunter2"), "{said}");
+    }
+
+    #[test]
+    fn a_script_does_not_see_what_a_template_takes_from_the_clipboard() {
+        let (_dir, scripts) = scripts(&[MARKS]);
+        let clips = vec![template("{=clipboard}!"), template("{=date}")];
+        let thread = Thread::new(clips);
+        thread.copy("a password");
+        thread.carry_out(scripted(PASTE, &[1, 2], &scripts));
+        let sent: Vec<String> = thread.sent().into_iter().map(|(_, text)| text).collect();
+        assert_eq!(sent[0], "a password!");
+        assert!(sent[1].starts_with('<'), "{sent:?}");
+    }
+
+    /// Holds up everything after it, like a slow program, until the sender is dropped.
+    fn busy(scripts: &Arc<ScriptThread>) -> Sender<()> {
+        let (free, held) = mpsc::channel::<()>();
+        scripts
+            .give(move |_| {
+                let _ = held.recv();
+            })
+            .unwrap();
+        free
+    }
+
+    #[test]
+    fn a_paste_does_not_wait_for_a_script_that_is_only_for_copies() {
+        let (_dir, scripts) = scripts(&[("a.rhai", "// use: copy\n")]);
+        let thread = Thread::new(vec![text("one")]);
+        let _busy = busy(&scripts);
+        assert_eq!(
+            thread.carry_out(scripted(PASTE, &[1], &scripts)),
+            ["pasted"]
+        );
+        assert_eq!(thread.sent(), [pasted("one")]);
+    }
+
+    #[test]
+    fn a_slow_script_does_not_make_a_paste_late() {
+        let (_dir, scripts) = scripts(&[MARKS]);
+        let thread = Thread::new(vec![text("one"), text("two")]);
+        let busy = busy(&scripts);
+        thread.begin(scripted(PASTE, &[1, 2], &scripts));
+        thread::sleep(LATEST + Duration::from_millis(500));
+        drop(busy);
+        assert_eq!(thread.said(), ["pasted"]);
+        assert_eq!(thread.sent(), [pasted("<one>"), pasted("<two>")]);
+    }
+
+    #[test]
+    fn a_paste_is_given_up_when_the_person_goes_on_while_a_script_works() {
+        let copies: fn(&Thread) = |thread| thread.copy("theirs");
+        let changes: fn(&Thread) = |thread| {
+            thread.fake.put_in_front(Some(2));
+            thread.fake.remember_target();
+        };
+        let on = [
+            (copies, "something else was copied meanwhile."),
+            (changes, "another window was chosen meanwhile. Try again."),
+        ];
+        for (goes_on, why) in on {
+            let (_dir, scripts) = scripts(&[MARKS]);
+            let thread = Thread::new(vec![text("one")]);
+            let busy = busy(&scripts);
+            thread.begin(scripted(PASTE, &[1], &scripts));
+            goes_on(&thread);
+            assert_eq!(thread.said(), [format!("Not pasted: {why}")]);
+            drop(busy);
+            assert!(thread.sent().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_paste_that_waits_for_a_script_says_so_and_ends_after_five_seconds() {
+        assert_eq!(SCRIPTS_WITHIN, Duration::from_secs(5));
+        let (_dir, scripts) = scripts(&[MARKS]);
+        let thread = Thread::new(vec![text("one")]);
+        let next = || thread.done.recv_timeout(PATIENCE).expect("an answer");
+        let busy = busy(&scripts);
+        let start = Instant::now();
+        thread.begin(scripted(PASTE, &[1], &scripts));
+        assert!(matches!(next(), Done::Then(_)));
+        assert!(start.elapsed() >= SCRIPTS_TOLD);
+        let Done::Failed(said, chosen) = next() else {
+            panic!("it was said twice");
+        };
+        assert_eq!(said, LATE);
+        // Our window would take the keyboard from what the person does by now.
+        assert!(!chosen.here);
+        assert!(start.elapsed() >= SCRIPTS_WITHIN);
+        assert!(start.elapsed() < 2 * SCRIPTS_WITHIN);
+
+        // What the script says after that brings nothing back.
+        drop(busy);
+        let asked = scripts.on_paste(ScriptClip::default());
+        assert!(asked.answer(PATIENCE).is_some());
+        assert!(thread.said().is_empty());
+        assert!(thread.sent().is_empty() && thread.fake.written().is_empty());
+    }
+
+    const LATE: &str = "Not pasted: your scripts take too long. Try again.";
+
+    #[test]
+    fn the_time_for_the_scripts_and_the_notice_begin_again_only_once_a_clip_has_arrived() {
+        let slow = |_: &mut crate::scripts::Scripts| thread::sleep(SCRIPTS_WITHIN * 3 / 5);
+        for (what, said, notices) in [(PASTE, "pasted", 2), (What::Joined, LATE, 1)] {
+            let (_dir, scripts) = scripts(&[MARKS]);
+            let thread = Thread::new(vec![text("one"), text("two")]);
+            let then = scripts.clone();
+            // Before the question about the first clip and before the one about the second.
+            let twice = move |all: &mut crate::scripts::Scripts| {
+                slow(all);
+                then.give(slow).unwrap();
+            };
+            scripts.give(twice).unwrap();
+            thread.begin(scripted(what, &[1, 2], &scripts));
+            let mut told = 0;
+            let end = loop {
+                match thread.done.recv_timeout(PATIENCE).expect("an answer") {
+                    Done::Then(_) => told += 1,
+                    Done::Failed(text, _) => break text,
+                    Done::Pasted(..) => break "pasted".to_owned(),
+                    _ => {}
+                }
+            };
+            assert_eq!((&*end, told), (said, notices));
+        }
     }
 }

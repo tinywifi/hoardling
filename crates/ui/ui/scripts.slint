@@ -20,6 +20,8 @@ export struct ScriptRow {
     on: bool,
     // It cannot run, or its last run failed.
     wrong: bool,
+    // It is new or has changed, and the person has not said yes to it.
+    waits: bool,
 }
 
 // One thing a script would change.
@@ -41,6 +43,8 @@ export struct ScriptWords {
     change: string,
     // What a screen reader hears of a script that is switched off.
     switched-off: string,
+    // Opens the question about a script that waits for a yes.
+    look: string,
 }
 
 export global ScriptList {
@@ -50,6 +54,8 @@ export global ScriptList {
     // The marked row is another one, or says something else.
     callback marked-changed();
     in property <bool> off;
+    // The scripts are being read, so nobody knows yet whether there are any.
+    in property <bool> loading;
     in property <Help> switch-help;
     in property <Help> folder-help;
     in property <Help> example-help;
@@ -59,21 +65,23 @@ export global ScriptList {
     in property <bool> notice-opens;
     // What the last thing asked for here ended in.
     in property <string> message;
-    // A run that waits for a yes. Nothing is shown while the heading is empty.
+    // A run or a new script that waits for a yes. Nothing is shown while the heading is empty.
     in property <string> preview;
     // Title and group.
     in property <[ScriptChange]> changes;
-    // The text, with what differs. Empty if the text stays.
+    // The text, with what differs. Empty if the text stays. Or the text of the new script.
     in property <[ChangeRow]> lines;
+    in property <bool> code;
     in property <[int]> line-changes;
     in property <Help> lines-help;
     // What is lost. It stands above everything else, so that it is seen without scrolling.
     in property <[string]> lost;
-    // Which clip is asked about.
+    // Which clip is asked about, or when the new script runs.
     in property <string> asked;
     // What the lines do not show, a sentence each.
     in property <[string]> says;
-    // No line shows what changes, or all that was in the clip goes, so the answer is not filled.
+    // No line shows what changes, or all that was in the clip goes, or it is about a new script, so the
+    // answer is not filled.
     in property <bool> unseen;
     // Names the selected clip, or says that there is none.
     in property <string> selected;
@@ -83,6 +91,7 @@ export global ScriptList {
     in property <Help> discard-help;
 
     callback run(name: string);
+    callback look(name: string);
     callback edit(name: string);
     callback open-folder();
     callback add-example();
@@ -90,12 +99,15 @@ export global ScriptList {
     callback switch(name: string, on: bool);
     callback apply();
     callback discard();
+    // Neither yes nor no.
+    callback close();
     callback open-setting();
 
     // For the footer.
     out property <bool> previewing: !self.preview.is-empty;
     out property <bool> can-edit: !self.previewing && self.rows.length > 0;
     out property <bool> can-run: self.can-edit && self.rows[self.current].can-run;
+    out property <bool> can-look: self.can-edit && self.rows[self.current].waits;
     out property <bool> can-switch: self.can-edit && !self.off;
 }
 
@@ -156,6 +168,7 @@ component Line inherits Described {
     callback switch(on: bool);
     callback edit();
     callback run();
+    callback look();
 
     property <color> ink: root.current ? Theme.on-accent : Theme.text;
     property <color> faint: root.current ? Theme.on-accent : Theme.quiet;
@@ -222,7 +235,7 @@ component Line inherits Described {
                     if root.data.wrong: Dot {
                         marked: root.current;
                     }
-                    if !root.data.state.is-empty: QuietLabel {
+                    if !root.data.state.is-empty && !root.data.waits: QuietLabel {
                         accessible-role: none;
                         text: root.data.state;
                         color: root.faint;
@@ -243,16 +256,25 @@ component Line inherits Described {
                     }
                 }
 
-                if !root.data.problem.is-empty: VerticalLayout {
+                if !root.data.problem.is-empty: HorizontalLayout {
                     padding-left: Theme.edge - Theme.gap;
                     padding-right: Theme.gap;
                     padding-bottom: 6px;
+                    spacing: Theme.gap;
 
                     QuietLabel {
                         accessible-role: none;
+                        horizontal-stretch: 1;
                         text: root.data.problem;
-                        color: root.current ? Theme.on-accent : Theme.wrong;
+                        color: root.current ? Theme.on-accent : root.data.waits ? Theme.quiet : Theme.wrong;
                         wrap: word-wrap;
+                    }
+                    if root.data.waits: Word {
+                        min-width: self.preferred-width;
+                        text: ScriptList.words.look;
+                        marked: root.current;
+                        subject: root.data.help.label;
+                        chosen => { root.look(); }
                     }
                 }
             }
@@ -291,6 +313,8 @@ export component ScriptsScreen inherits Rectangle {
     // What had the focus is gone once scripts are on.
     property <bool> all-off: ScriptList.off;
     changed all-off => { later.running = true; }
+    property <bool> loading: ScriptList.loading;
+    changed loading => { later.running = true; }
     property <bool> had-none: true;
     changed count => {
         // A first script or the last one gone: what had the focus is no longer there.
@@ -340,6 +364,8 @@ export component ScriptsScreen inherits Rectangle {
             if !event.repeat {
                 if only-shift {
                     ScriptList.edit(root.marked.help.label);
+                } else if root.marked.waits {
+                    ScriptList.look(root.marked.help.label);
                 } else if root.marked.can-run {
                     ScriptList.run(root.marked.help.label);
                 }
@@ -446,9 +472,16 @@ export component ScriptsScreen inherits Rectangle {
                             accessible-action-default => {
                                 scope.focus();
                                 ScriptList.current = index;
-                                if item.can-run {
+                                if item.waits {
+                                    ScriptList.look(item.help.label);
+                                } else if item.can-run {
                                     ScriptList.run(item.help.label);
                                 }
+                            }
+                            look => {
+                                scope.focus();
+                                ScriptList.current = index;
+                                ScriptList.look(item.help.label);
                             }
                             run => {
                                 scope.focus();
@@ -479,6 +512,8 @@ export component ScriptsScreen inherits Rectangle {
 
             empty := FocusScope {
                 public function focus-first() { example.focus(); }
+
+                visible: !ScriptList.loading;
 
                 vertical-stretch: root.count > 0 ? 0 : 1;
                 focus-on-click: false;
@@ -535,18 +570,20 @@ export component ScriptsScreen inherits Rectangle {
             enabled: root.previewing;
             focus-on-click: false;
             focus-on-tab-navigation: false;
-            // Esc leaves the clip as it is, and only the question is left.
+            // Esc leaves the clip or the script as it is, and only the question is left.
             capture-key-pressed(event) => {
                 if event.text == Key.Escape && Keys.alone(event) {
                     if !event.repeat {
-                        ScriptList.discard();
+                        ScriptList.close();
                     }
                     return accept;
                 }
                 // The focus stays on the answers, so the arrows are free for the text.
                 if Keys.alone(event) && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
-                    if ScriptList.lines.length > 0 {
+                    if ScriptList.line-changes.length > 0 {
                         lines.go(event.text == Key.UpArrow ? -1 : 1);
+                    } else if ScriptList.lines.length > 0 {
+                        lines.scroll-by(event.text == Key.UpArrow ? -Theme.row : Theme.row);
                     } else {
                         root.scroll-head(event.text == Key.UpArrow ? -Theme.row : Theme.row);
                     }
@@ -627,6 +664,7 @@ export component ScriptsScreen inherits Rectangle {
                     help: ScriptList.lines-help;
                     rows: ScriptList.lines;
                     changes: ScriptList.line-changes;
+                    code: ScriptList.code;
                 }
 
                 HorizontalLayout {
