@@ -1094,6 +1094,30 @@ fn a_private_clip_that_stayed_is_named_when_the_clips_come_back() {
     );
 }
 
+/// The app has ended since, and the copy goes on at the next start.
+#[test]
+fn a_private_clip_that_stayed_is_named_after_a_new_start_too() {
+    let old = Old::new();
+    old.add(&["secret"]);
+    let store = Store::open(&old.path).unwrap().store;
+    let id = store.recent(1, None).unwrap()[0].id;
+    store.note_private(&[id]).unwrap();
+    drop(store);
+    let kept = Store::set_aside(&old.path).unwrap();
+    let mut store = Store::open(&old.path).unwrap().store;
+    drop(Rescue::open(&kept, &store).unwrap());
+    store.add(&capture("one")).unwrap();
+    drop(store);
+    let app = old.start();
+    app.see();
+    app.question();
+    assert!(
+        app.notice().contains("may be among them"),
+        "{}",
+        app.notice()
+    );
+}
+
 #[test]
 fn a_lost_history_is_not_called_damaged() {
     let old = Old::new();

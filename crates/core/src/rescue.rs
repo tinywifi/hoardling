@@ -2,8 +2,8 @@ use crate::expire::UNPROTECTED;
 use crate::organise::hotkey_owner;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
-    BRING_BACK, add_in, format_from, index_clip, is_damage, is_plain, now_ms, path_of, recovered,
-    row_from, schema_version, set_meta, set_recovered, total_size, unindex,
+    BRING_BACK, PRIVATE_KEY, add_in, format_from, index_clip, is_damage, is_plain, now_ms, path_of,
+    recovered, row_from, schema_version, set_meta, set_recovered, total_size, unindex,
 };
 use crate::{Capture, ClipId, Format, HotkeyTarget, Origin};
 use rusqlite::types::Value;
@@ -184,6 +184,28 @@ impl Rescue {
             Ok(true)
         })?;
         Ok(more.unwrap_or(true))
+    }
+
+    /// Whether a clip that [`Store::note_private`] has noted is still in the old
+    /// history, and so in what is copied.
+    pub fn holds_private(&self) -> bool {
+        // A single id is kept as a number.
+        let note: rusqlite::Result<String> = self.old.query_row(
+            "SELECT CAST(value AS TEXT) FROM meta WHERE key = ?1",
+            [PRIVATE_KEY],
+            |r| r.get(0),
+        );
+        // In doubt it is still there.
+        note.is_ok_and(|ids| {
+            self.old
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM clips WHERE deleted_at IS NULL
+                         AND instr(' ' || ?1 || ' ', ' ' || id || ' '))",
+                    [ids],
+                    |r| r.get(0),
+                )
+                .unwrap_or(true)
+        })
     }
 
     fn end(&self, store: &Store) -> Result<(), Error> {
