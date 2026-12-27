@@ -179,6 +179,16 @@ impl Tidy {
         self.expire_at = Some(Date::new(at));
     }
 
+    /// Does not wait until the history is at rest: the next job would put off an expiry that has not
+    /// begun. If something else is under way, the next call tries it again.
+    pub fn expire_now(&mut self, now: Instant) {
+        if self.under_way.is_none() {
+            self.begin(Chore::Expire, now);
+        } else {
+            self.apply_limits(now);
+        }
+    }
+
     /// They count after a while without a job, as after a copy. So a number that the person mistyped
     /// and corrects right away removes nothing.
     pub fn limits_changed(&mut self, has_age_limit: bool, now: Instant) {
@@ -365,6 +375,21 @@ mod tests {
         assert_eq!(next(&tidy, start), None);
         tidy.disturbed(start + HOUR);
         assert_eq!(next(&tidy, start), None);
+    }
+
+    #[test]
+    fn an_expiry_that_is_wanted_now_is_not_put_off() {
+        let (mut tidy, start) = tidy(false);
+        tidy.expire_now(start);
+        tidy.disturbed(start);
+        tidy.clip_added(start);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, Duration::ZERO)));
+        // What has begun is finished first.
+        tidy.clips_removed(start);
+        tidy.expire_now(start);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, Duration::ZERO)));
+        step(&mut tidy, start, Done);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, Duration::ZERO)));
     }
 
     #[test]

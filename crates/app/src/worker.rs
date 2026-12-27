@@ -465,7 +465,7 @@ impl<F: Fn(Reply)> Worker<F> {
             match job {
                 Job::Stop => break,
                 Job::Delete(_) => self.tidy.clips_deleted(now),
-                Job::Expire => self.tidy.apply_limits(now),
+                Job::Expire => self.tidy.expire_now(now),
                 Job::Purge => self.tidy.purge_now(now),
                 _ => self.tidy.disturbed(now),
             }
@@ -1159,7 +1159,7 @@ impl<F: Fn(Reply)> Worker<F> {
                     self.received.1 += arrived.size() as u64;
                     let (clips, bytes) = self.received;
                     if limits(&self.settings).is_too_much_received(clips, bytes) {
-                        self.tidy.apply_limits(Instant::now());
+                        self.tidy.expire_now(Instant::now());
                     } else {
                         self.tidy.clip_added(Instant::now());
                     }
