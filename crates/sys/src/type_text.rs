@@ -414,16 +414,26 @@ mod tests {
     #[test]
     fn stop_is_asked_before_every_character_and_during_a_pause() {
         let never = Cell::new(false);
-        for (pause, at_least) in [(0, 5), (60, 12)] {
-            let mut asked = 0;
-            let mut stop = || {
-                asked += 1;
-                false
-            };
-            let pause = Duration::from_millis(pause);
-            drive("abcde", pause, &mut stop, &mut fake(&never)).unwrap();
-            assert!(asked >= at_least, "{asked} times");
-        }
+        let mut asked = 0;
+        let mut stop = || {
+            asked += 1;
+            false
+        };
+        drive("abcde", Duration::ZERO, &mut stop, &mut fake(&never)).unwrap();
+        assert!(asked >= 5, "{asked} times");
+
+        // A machine under load sleeps for longer than it is told to, so the pause is far
+        // longer than the 20 looks into it take.
+        let pause = Duration::from_secs(10);
+        let mut asked = 0;
+        let mut stop = || {
+            asked += 1;
+            asked > 20
+        };
+        let from = Instant::now();
+        let result = drive("ab", pause, &mut stop, &mut fake(&never)).unwrap();
+        assert_eq!(result, typed(1, false));
+        assert!(from.elapsed() < pause, "asked {asked} times only");
     }
 
     #[test]

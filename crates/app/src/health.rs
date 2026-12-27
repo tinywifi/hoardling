@@ -414,6 +414,8 @@ pub struct Health {
     seen: Option<i64>,
     /// The listener could not be started, so each look tries again.
     stopped: bool,
+    /// The clipboard is being read for a copy that was missed, and what comes next is about that one.
+    rereads: bool,
     /// The recording, the listener and the hotkeys.
     heard: [bool; 3],
 }
@@ -475,14 +477,21 @@ impl Health {
             }
             Event::Copied { change } => {
                 self.seen = known(change);
-                if !self.stopped {
+                let was_missed = std::mem::take(&mut self.rereads)
+                    && status.listener == Some(Problem::MissedCopy);
+                if !self.stopped && !was_missed {
                     status.listener = None;
                 }
                 // The clipboard holds something else now, so the clip cannot be pasted by hand.
                 let lasts = Problem::Pasting(Blocked::NeedsPermission);
                 status.pasting.take_if(|problem| *problem != lasts);
             }
-            Event::Seen { change } => self.seen = known(change),
+            Event::Seen { change } => {
+                self.seen = known(change);
+                if std::mem::take(&mut self.rereads) {
+                    status.listener.take_if(|it| *it == Problem::MissedCopy);
+                }
+            }
             Event::SettingsNotSaved(why) => {
                 status.settings = Some(Problem::SettingsNotSaved(why));
             }
@@ -529,6 +538,9 @@ impl Health {
             known(change).is_some_and(|now| self.seen.replace(now).is_some_and(|seen| seen != now));
         if missed && !self.stopped {
             self.status.listener = Some(Problem::MissedCopy);
+            // A Mac is asked for the number a few times a second. A copy from right before this look
+            // has not come yet there, and was not missed.
+            self.rereads = cfg!(not(target_os = "macos"));
         }
         if missed || self.stopped {
             Action::RestartListener
@@ -606,9 +618,23 @@ mod tests {
             assert!(health.status().listener.is_some());
             // The same number is not news twice.
             assert_eq!(health.handle(look), Action::Nothing);
+            // The read that follows finds the one that was missed.
+            health.handle(Event::Copied { change: 8 });
+            let missed = cfg!(not(target_os = "macos")).then_some(Problem::MissedCopy);
+            assert_eq!(health.status().listener, missed);
             health.handle(Event::Copied { change: 9 });
             assert_eq!(health.status().listener, None);
         }
+    }
+
+    #[test]
+    fn a_change_that_was_no_copy_is_not_said_to_be_missed() {
+        let mut health = seen(7);
+        health.handle(Event::Shown { change: 8 });
+        // As the view hears of a change that no copy came out of.
+        health.handle(Event::Seen { change: 8 });
+        health.handle(Event::Copied { change: 8 });
+        assert_eq!(health.status().listener, None);
     }
 
     #[test]

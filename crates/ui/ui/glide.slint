@@ -49,6 +49,7 @@ component GlideRow inherits Rectangle {
             width: 40px * root.s;
             height: 39px * root.s + root.more-lines;
             horizontal-alignment: center;
+            accessible-role: none;
             text: root.digit;
             font-size: 16px * root.s;
             font-weight: 600;
@@ -57,14 +58,14 @@ component GlideRow inherits Rectangle {
         if root.digit.is-empty && root.photo: Rectangle {
             x: (root.selected ? 12px : 6px) * root.s;
             width: (root.selected ? 112px : 28px) * root.s;
-            height: (root.selected ? 70px : 20px) * root.s;
+            height: (root.selected ? 70px : 20px) * root.s + root.more-lines;
             border-radius: 4px * root.s;
             clip: true;
             Image {
                 width: 100%;
                 height: 100%;
                 source: root.data.thumbnail;
-                image-fit: contain;
+                image-fit: root.more-lines > 0px ? cover : contain;
                 changed source => { }
             }
         }
@@ -186,6 +187,7 @@ component GlideRow inherits Rectangle {
             y: 0;
             width: min(118px * root.s, parent.width * 0.2);
             height: title.height;
+            accessible-role: none;
             text: root.data.source;
             color: root.secondary;
         }
@@ -194,6 +196,7 @@ component GlideRow inherits Rectangle {
             y: 0;
             width: 40px * root.s;
             height: title.height;
+            accessible-role: none;
             text: root.data.age + root.data.age-unit;
             horizontal-alignment: right;
             color: root.secondary;

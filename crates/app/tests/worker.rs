@@ -8,7 +8,7 @@ use hoardling::recording::Recording;
 use hoardling::settings::{KindLimits, Settings};
 use hoardling::worker::{self, Job, Reply};
 use hoardling_core::{
-    Added, Capture, ClipId, Format, HotkeyTarget, Kind, Origin, Row, Source, Store,
+    Added, Capture, ClipId, Format, HotkeyTarget, Kind, Origin, Rescue, Row, Source, Store,
 };
 use hoardling_sys::Copied;
 use std::io::ErrorKind;
@@ -1086,6 +1086,9 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
         "{why}"
     );
     assert_eq!(worker.lines(""), ["secret"]);
+    // Another history that gets its clips after the next start says it too.
+    let new = Store::open(&dir.path().join("new.db")).unwrap().store;
+    assert!(Rescue::open(&path, &new).unwrap().holds_private());
 
     other
         .execute_batch("DROP TRIGGER refuse; DELETE FROM clips")

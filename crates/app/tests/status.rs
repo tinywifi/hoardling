@@ -5,11 +5,12 @@ mod desk;
 use desk::*;
 use hoardling::health::{NotSaved, OpenFolder, Problem};
 use hoardling::keymap::readable;
-use hoardling::settings::{Loaded, PatternRule, Settings};
+use hoardling::notice_queue::Cause;
+use hoardling::settings::{Every, Loaded, PatternRule, ScheduledBackup, Settings};
 use hoardling::startup::LoginEntry;
 use hoardling::worker::{ENDED_EARLY, Job};
 use hoardling::{Commands, Condition, Frame, Screen};
-use hoardling_core::{Rescue, Store};
+use hoardling_core::{Rescue, Seen, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
@@ -170,6 +171,19 @@ fn everything_works_and_the_facts_are_those_of_this_app() {
 }
 
 #[test]
+fn the_folder_does_not_stay_in_the_window_after_the_screen_was_left() {
+    let app = App::open_with(&["one"]);
+    app.see();
+    let window = app.window();
+    let condition = window.global::<Condition>();
+    // It stands there only in a copy that runs as administrator.
+    condition.set_place(app.dir.path().to_str().unwrap().into());
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    assert_eq!(condition.get_place(), "");
+}
+
+#[test]
 fn the_command_list_leads_to_the_status_screen() {
     let app = App::open_with(&["one"]);
     app.type_text(">status");
@@ -258,6 +272,45 @@ fn only_record_anyway_goes_on_without_the_settings() {
     assert!(!app.view.is_paused());
     assert_ne!(app.headline(), WELL);
     assert_eq!(app.fact("recording"), "");
+}
+
+#[test]
+fn settings_that_were_put_aside_are_not_called_unread_any_more() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("settings.toml"), "theme = [").unwrap();
+    let loaded = Settings::load(dir.path());
+    let store = Store::in_memory().unwrap();
+    let app = App::in_dir(dir, Fake::default(), store, loaded);
+    app.view.record_anyway();
+    app.see();
+    assert_eq!(app.points()[0], "records-without");
+    // A new file takes the place of the damaged one.
+    let changed = Settings {
+        sound_on_copy: true,
+        ..app.view.settings()
+    };
+    assert!(app.view.change_settings(changed));
+    app.until("the news", |app| app.fact("recording") == "on");
+    assert!(!app.points().contains(&"records-without".into()));
+}
+
+#[test]
+fn another_list_ends_the_note_that_the_old_one_did_nothing() {
+    let skip = |window: &str| Settings {
+        skip_windows: vec![window.into()],
+        ..Settings::default()
+    };
+    let app = app(skip("*bank*"));
+    app.see();
+    let hidden = Source {
+        window_title: Seen::NotAllowed,
+        ..source("notepad.exe")
+    };
+    app.fake.copy(capture("one"), vec![hidden]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.until("the note", |app| app.points() == ["rules-not-allowed"]);
+    app.view.change_settings(skip("*tax*"));
+    app.until("the end of it", |app| app.headline() == WELL);
 }
 
 /// The person has paused it after they had chosen to record anyway, and before that was done.
@@ -378,6 +431,33 @@ fn a_fact_that_cannot_be_looked_up_does_not_stay_open() {
     assert_eq!(app.fact("backup"), "could not be looked up");
 }
 
+/// A Mac looks for copies a few times a second, so there it can have been too early.
+const MISSED: &[&str] = if cfg!(target_os = "macos") {
+    &[]
+} else {
+    &["missed-copy"]
+};
+
+#[test]
+fn a_backup_that_is_made_meanwhile_is_shown() {
+    let old = Old::new();
+    old.add(&["one"]);
+    let app = old.start();
+    app.see();
+    let folder = tempfile::tempdir().unwrap();
+    app.view.change_settings(Settings {
+        scheduled_backup: ScheduledBackup {
+            every: Every::Day,
+            folder: folder.path().to_str().unwrap().into(),
+            ..ScheduledBackup::default()
+        },
+        ..Settings::default()
+    });
+    app.until("the backup", |app| {
+        app.fact("backup") == "less than a minute ago"
+    });
+}
+
 #[test]
 fn a_copy_that_nobody_told_of_is_read_when_the_window_opens() {
     let app = app(Settings::default());
@@ -387,7 +467,67 @@ fn a_copy_that_nobody_told_of_is_read_when_the_window_opens() {
     app.view.on_event(HOTKEY);
     app.until("the copy", |app| app.lines() == ["two", "one"]);
     app.see();
+    assert_eq!(app.points(), MISSED);
+    app.copy("three");
+    app.until("the next copy", |app| app.headline() == WELL);
+}
+
+#[test]
+fn a_copy_that_is_about_to_be_read_is_not_said_to_be_missed() {
+    let app = app(Settings::default());
+    app.copy("one");
+    app.wait();
+    // The read waits a moment for the rest of it.
+    app.fake.set_unfinished(true);
+    app.copy("two");
+    app.view.on_event(HOTKEY);
+    app.until("the copy", |app| app.lines() == ["two", "one"]);
+    app.see();
     assert_eq!(app.headline(), WELL);
+}
+
+/// The view hears of it as if somebody had copied something.
+#[test]
+fn what_we_wrote_ourselves_is_not_said_to_be_missed() {
+    let app = app(Settings::default());
+    app.copy("one");
+    app.until("the copy", |app| app.fake.reads() > 0);
+    app.view.on_event(HOTKEY);
+    app.until("the list", |app| app.lines() == ["one"]);
+    app.press(Key::Return);
+    app.until("the paste", |app| !app.fake.written().is_empty());
+    app.wait();
+    app.see();
+    assert_eq!(app.headline(), WELL);
+}
+
+#[test]
+fn a_listener_that_does_not_start_after_sleep_marks_the_icon() {
+    let app = app(Settings::default());
+    app.copy("one");
+    app.until("the copy", |app| app.fake.reads() > 0);
+    app.wait();
+    app.fake.copy(capture("two"), vec![source("notepad.exe")]);
+    app.fake.refuse("resume");
+    app.view.on_woke();
+    assert!(app.fake.calls().ends_with(&["resume", "pause"]));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    assert_eq!(
+        hoardling_sys::notice::last(),
+        "Nothing is recorded. The Hoardling icon says why."
+    );
+    app.view.on_event(Event::TrayOpen);
+    app.arrived(Screen::Status);
+    assert_eq!(app.points(), ["not-started"]);
+    // The menu takes the mark away, and does not pause what does not run.
+    app.fake.refuse_nothing();
+    app.view.on_event(Event::TrayPause);
+    assert!(!app.view.is_paused());
+    assert_eq!(app.fake.calls().last(), Some(&"resume"));
+    app.until("the end of it", |app| app.headline() == WELL);
+    app.until("the copy", |app| {
+        app.fact("history").starts_with("2 clips,")
+    });
 }
 
 #[test]
@@ -421,7 +561,7 @@ fn a_copy_that_nobody_told_of_after_a_pause_is_read_too() {
     app.view.on_event(HOTKEY);
     app.until("the copy", |app| app.lines() == ["two"]);
     app.see();
-    assert_eq!(app.headline(), WELL);
+    assert_eq!(app.points(), MISSED);
 }
 
 #[test]
@@ -685,6 +825,21 @@ fn a_damaged_history_gives_its_clips_back_and_goes_only_after_a_yes() {
 }
 
 #[test]
+fn an_old_file_that_the_person_has_deleted_is_not_offered_any_more() {
+    let old = Old::new();
+    old.add(&["one"]);
+    let file = old.set_aside_at(old.now());
+    let app = old.start();
+    app.see();
+    assert_eq!(app.points(), ["damaged-history"]);
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    fs::remove_file(file).unwrap();
+    app.see();
+    app.until("the end of it", |app| app.headline() == WELL);
+}
+
+#[test]
 fn the_first_answer_and_no_answer_keep_the_old_file() {
     for answer in [Key::Return, Key::Escape] {
         let old = Old::new();
@@ -905,6 +1060,38 @@ fn a_new_history_that_may_not_begin_yet_is_said_and_can_be_tried_again() {
     app.until("the other one", |app| app.lines() == ["one"]);
 }
 
+const RUNNING: &str =
+    "The clips of the old history are being copied into this one. You can go on working.";
+
+#[test]
+fn what_already_runs_is_said_at_a_second_click() {
+    let old = Old::new();
+    old.add(&["one"]);
+    old.set_aside_at(old.now());
+    let app = old.start();
+    app.see();
+    for _ in 0..2 {
+        app.view.tell(Cause::Done, "Something else.");
+        app.click("Get my clips back");
+        assert_eq!(app.notice(), RUNNING);
+    }
+
+    let old = Old::new();
+    old.add(&["one"]);
+    sql(
+        &old.path,
+        "INSERT INTO meta (key, value) VALUES ('damaged', 1)",
+    );
+    let app = old.start();
+    app.see();
+    app.until("the news", |app| app.points() == ["damaged-in-use"]);
+    for _ in 0..2 {
+        app.view.tell(Cause::Done, "Something else.");
+        app.click("Begin a new history");
+        assert_eq!(app.notice(), RUNNING);
+    }
+}
+
 #[test]
 fn a_new_history_after_one_that_was_gone_records_again() {
     let old = Old::new();
@@ -966,6 +1153,30 @@ fn a_private_clip_that_stayed_is_named_when_the_clips_come_back() {
     // Its notice waits behind the one of the damage.
     app.history(|_| ());
     app.click("Begin a new history");
+    app.question();
+    assert!(
+        app.notice().contains("may be among them"),
+        "{}",
+        app.notice()
+    );
+}
+
+/// The app has ended since, and the copy goes on at the next start.
+#[test]
+fn a_private_clip_that_stayed_is_named_after_a_new_start_too() {
+    let old = Old::new();
+    old.add(&["secret"]);
+    let store = Store::open(&old.path).unwrap().store;
+    let id = store.recent(1, None).unwrap()[0].id;
+    store.note_private(&[id]).unwrap();
+    drop(store);
+    let kept = Store::set_aside(&old.path).unwrap();
+    let mut store = Store::open(&old.path).unwrap().store;
+    drop(Rescue::open(&kept, &store).unwrap());
+    store.add(&capture("one")).unwrap();
+    drop(store);
+    let app = old.start();
+    app.see();
     app.question();
     assert!(
         app.notice().contains("may be among them"),

@@ -54,6 +54,8 @@ pub(super) struct SystemKeys {
     win_v: RefCell<WinV>,
     /// What the person knows about those that do not work.
     told: RefCell<Vec<Missing>>,
+    /// Whether the last key that was given to a command went to it and not to the field.
+    given_taken: Cell<bool>,
 }
 
 impl Default for SystemKeys {
@@ -66,6 +68,7 @@ impl Default for SystemKeys {
             off: Cell::default(),
             win_v: RefCell::default(),
             told: RefCell::default(),
+            given_taken: Cell::default(),
         }
     }
 }
@@ -430,7 +433,14 @@ impl View {
             let id = keys.command(&chord)?;
             window_warning(id, &chord).map(|_| id.to_string())
         });
-        given.is_some_and(|id| repeat && !MOVES.contains(&id.as_str()) || self.run(&id, repeat))
+        given.is_some_and(|id| {
+            let taken = &self.system_keys.given_taken;
+            // Held, it goes on to where its first press went.
+            if !repeat || MOVES.contains(&id.as_str()) {
+                taken.set(self.run(&id, repeat));
+            }
+            taken.get()
+        })
     }
 
     fn look_after_win_v(&self) {

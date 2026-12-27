@@ -39,13 +39,14 @@ component Reversed inherits TextInput {
 
 component Picture inherits Rectangle {
     in property <image> source;
+    in property <bool> crop;
     border-radius: Theme.radius * Theme.scale;
     clip: true;
     Image {
         width: 100%;
         height: 100%;
         source: root.source;
-        image-fit: contain;
+        image-fit: root.crop ? cover : contain;
         changed source => { }
     }
 }
@@ -69,6 +70,7 @@ export component InsetEntry inherits Rectangle {
         y: 0;
         height: root.picture ? Theme.row : parent.height;
         width: self.preferred-width;
+        accessible-role: none;
         text: root.data.age + root.data.age-unit;
         color: root.detail;
     }
@@ -84,6 +86,7 @@ export component InsetEntry inherits Rectangle {
             border-width: root.number.is-empty ? Theme.stroke : 0px;
             border-color: root.ink;
             Label {
+                accessible-role: none;
                 text: root.number.is-empty ? root.data.order : root.number;
                 color: root.ink;
                 horizontal-alignment: center;
@@ -100,7 +103,8 @@ export component InsetEntry inherits Rectangle {
             x: parent.middle - self.width / 2;
             width: 22 * root.unit;
             if root.data.kind == PreviewKind.image: Picture {
-                height: 14 * root.unit;
+                height: 14 * root.unit + Clips.more-lines;
+                crop: Clips.lines > 1;
                 source: root.data.thumbnail;
             }
             if root.data.kind == PreviewKind.colour: Rectangle {
@@ -114,7 +118,7 @@ export component InsetEntry inherits Rectangle {
             if root.data.kind != PreviewKind.image && root.data.kind != PreviewKind.colour: Symbol {
                 stroke: root.detail;
                 kind: root.data.kind == PreviewKind.files ? "files" : root.data.kind == PreviewKind.code ? "code"
-                    : root.data.line.starts-with("https://") || root.data.line.starts-with("http://") ? "link" : "text";
+                    : !root.data.host.is-empty ? "link" : "text";
             }
         }
 
@@ -122,6 +126,7 @@ export component InsetEntry inherits Rectangle {
             x: age.x - 10 * root.unit - self.width;
             width: self.preferred-width;
             color: root.detail;
+            accessible-role: none;
             text: root.data.more.is-empty ? root.data.source : "+" + root.data.more;
             visible: !root.data.more.is-empty || self.x >= line.x + line.preferred-width + 10 * root.unit;
         }
@@ -188,6 +193,7 @@ export component InsetEntry inherits Rectangle {
             Label {
                 width: 100%;
                 height: parent.height / 3;
+                accessible-role: none;
                 text: root.data.source;
                 color: root.ink;
             }
@@ -210,6 +216,7 @@ export component InsetEntry inherits Rectangle {
             x: 10 * root.unit;
             y: 0;
             height: 17 * root.unit;
+            accessible-role: none;
             text: !root.number.is-empty ? root.number : root.data.order;
             color: root.ink;
             font-size: Theme.small;
@@ -726,13 +733,13 @@ export component InsetBar inherits Rectangle {
         x: parent.width - self.width - 8 * root.unit;
         // Leave room for input and wrap the long joined action before its destination.
         width: min(self.natural, parent.width - (self.natural > parent.width - 92 * root.unit ? 200 : 72) * root.unit);
-        label: Clips.primary.action;
+        label: Clips.enter-hint().action;
         key: Clips.primary.key;
         primary: root.primary;
         current: Clips.at-primary;
         size: Theme.body;
         ink: root.primary ? (Theme.hc ? Theme.accent : Theme.focus) : Theme.quiet;
-        invoked => { Clips.command(Clips.primary.id); }
+        invoked => { Clips.enter(); }
     }
 }
 

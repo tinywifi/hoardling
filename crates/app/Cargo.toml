@@ -36,6 +36,7 @@ zeroize.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+fontique.workspace = true
 windows = { workspace = true, features = [
     "std",
     "Win32_Foundation",

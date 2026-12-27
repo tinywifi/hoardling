@@ -154,6 +154,18 @@ export global Clips {
     pure callback name-of-place(id: string) -> string;
     callback visit(id: string);
     in-out property <KeysGoTo> keys-go-to;
+    pure public function enter-hint() -> KeyHint {
+        return root.keys-go-to == KeysGoTo.places
+            ? { key: root.primary.key, action: @tr("Open") } : root.primary;
+    }
+
+    public function enter() {
+        if root.keys-go-to == KeysGoTo.places {
+            if !root.place-marked.is-empty { root.open(root.place-marked); }
+        } else {
+            root.command(root.primary.id);
+        }
+    }
     // Glide, Still and Inset show the places only then. The model is always there.
     out property <bool> places-open: root.keys-go-to == KeysGoTo.places || root.place != "all";
     // While the arrow keys move in the actions: -1 is `primary`, and from 0 on they are in `keys`.
@@ -395,6 +407,10 @@ export global Clips {
     // What the open large preview does with a command before the window gets it.
     public function handle(command: string) -> bool {
         if command == "preview" {
+            // Glide removes the row that still has to receive the release.
+            if root.pointer-down && Theme.look == LookName.glide {
+                return true;
+            }
             // Sheet and Workbench always have it in sight.
             root.previewing = !root.previewing && root.rows.length > 0 && Theme.look != LookName.sheet && Theme.look != LookName.workbench;
             return true;

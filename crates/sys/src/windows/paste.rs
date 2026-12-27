@@ -59,18 +59,24 @@ const MODIFIERS: [VIRTUAL_KEY; 8] = [
 /// Call from the main thread, when the hotkey fires and before our window opens.
 /// Answers `false` when there is no window to paste into, such as with the
 /// desktop in front, and the target from before is then forgotten. With our own
-/// window in front it is kept, and the answer says whether there is one.
+/// window in front it is kept until its window closes, and the answer says whether
+/// there is one.
 pub fn remember_target() -> bool {
     // SAFETY: plain queries with no pointers.
     let (mut hwnd, own_pid) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
     let mut pid = 0;
     // SAFETY: `pid` outlives the call.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if pid == own_pid {
-        return lock_target().is_some();
+    let is_ours = pid == own_pid;
+    if is_ours {
+        let kept = target();
+        let is_there = |kept: &Target| Target::capture(kept.handle()).as_ref() == Some(kept);
+        if kept.as_ref().is_none_or(is_there) {
+            return kept.is_some();
+        }
     }
-    // Somebody clicked our tray icon, so the app used last is meant.
-    if is_taskbar_class(&class_name(hwnd)) {
+    // Somebody clicked our tray icon, or closed the window that was meant, so the app used last is.
+    if is_ours || is_taskbar_class(&class_name(hwnd)) {
         hwnd = used_last(own_pid).unwrap_or_default();
     }
     let target = is_usable(hwnd, own_pid)
@@ -433,14 +439,22 @@ fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-// The last two hold the hidden tray icons, in Windows 10 and 11.
+// What is in front only for a moment, so that the app used last is meant.
 fn is_taskbar_class(class: &str) -> bool {
     matches!(
         class,
         "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
+            // The hidden tray icons, in Windows 10 and 11.
             | "NotifyIconOverflowWindow"
             | "TopLevelWindowForOverflowXamlIsland"
+            // The Start menu and the search. Apps from the Store have a frame of another class.
+            | "Windows.UI.Core.CoreWindow"
+            // Alt+Tab in Windows 11, in Windows 10 and before.
+            | "XamlExplorerHostIslandWindow"
+            | "MultitaskingViewFrame"
+            | "TaskSwitcherWnd"
+            | "ForegroundStaging"
     )
 }
 
@@ -1264,6 +1278,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_window_that_was_closed_makes_room_for_the_one_used_before() {
+        let (first, ours) = (open_probe_window(), open_probe_window());
+        let of_first = Target::capture(first);
+        reach(&Target::capture(ours).expect("our window"), 0).unwrap();
+        *lock_target() = of_first.clone();
+        remember_target();
+        let while_it_is_there = target();
+        close(first);
+        remember_target();
+        let afterwards = target();
+        close(ours);
+        *lock_target() = None;
+        assert_eq!(while_it_is_there, of_first);
+        assert_ne!(afterwards, of_first);
+    }
+
     // Puts a probe above every window that does not stay on top.
     fn raise(hwnd: HWND) {
         for band in [HWND_TOPMOST, HWND_NOTOPMOST] {
@@ -1314,7 +1345,11 @@ mod tests {
         assert!(is_shell_class("Shell_TrayWnd"));
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
         assert!(is_shell_class("TopLevelWindowForOverflowXamlIsland"));
+        assert!(is_shell_class("Windows.UI.Core.CoreWindow"));
+        assert!(is_shell_class("XamlExplorerHostIslandWindow"));
         assert!(!is_shell_class("Notepad"));
+        // The frame of an app from the Store.
+        assert!(!is_shell_class("ApplicationFrameWindow"));
     }
 
     #[test]
