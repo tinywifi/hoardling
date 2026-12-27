@@ -94,6 +94,15 @@ fn holding(folder: &Path, words: &str) -> Vec<PathBuf> {
     found
 }
 
+/// What the small notice of the system has said last. Only the stand-in on Linux remembers it.
+fn last_notice() -> Option<String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    let said = None;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let said = Some(notice::last());
+    said
+}
+
 fn is_readable(history: &Path) -> bool {
     fs::read(history).unwrap().starts_with(b"SQLite format 3")
 }
@@ -310,14 +319,15 @@ fn what_is_copied_while_the_history_is_locked_is_lost_and_the_person_is_told_onc
     app.unlock();
     app.lock();
     assert!(!app.view.is_open());
-    assert_eq!(notice::last(), app.say("screens.locked"));
+    let locked = app.say("screens.locked");
+    assert!(last_notice().is_none_or(|said| said == locked));
     let _ = notice::show("nothing");
     let reads = app.fake.reads();
     for text in ["two", "three"] {
         app.copy(text);
         app.wait();
     }
-    assert_eq!(notice::last(), "nothing");
+    assert!(last_notice().is_none_or(|said| said == "nothing"));
     assert_eq!(app.fake.reads(), reads);
 
     app.opens();
@@ -444,7 +454,8 @@ fn encrypting_leaves_no_clip_behind_that_anybody_can_read() {
     app.until("the copy", |app| app.lines().len() == 5);
     app.lock();
     for words in [words[0], words[1], "one more of mine"] {
-        assert_eq!(holding(app.dir.path(), words), [PathBuf::new(); 0]);
+        let left = holding(app.dir.path(), words);
+        assert!(left.is_empty(), "{left:?}");
     }
     assert_eq!(app.unlock().len(), 5);
 }
@@ -789,7 +800,7 @@ fn a_picture_is_not_read_any_further_once_the_history_is_locked() {
     tell.send("words in the picture").unwrap();
     assert!(cancelled.recv_timeout(PATIENCE).unwrap());
     app.wait();
-    assert!(!notice::last().contains("picture"));
+    assert!(!last_notice().is_some_and(|said| said.contains("picture")));
     assert_eq!(app.unlock().len(), 2);
 }
 
@@ -802,7 +813,7 @@ fn neither_the_system_nor_the_page_shows_a_clip_once_the_history_is_locked() {
     app.select(0);
     app.lock();
     let mut shown = app.fake.tray_words();
-    shown.push(notice::last());
+    shown.extend(last_notice());
     app.opens();
     let window = app.window();
     shown.extend([window.get_notice(), window.get_preview().text].map(String::from));
@@ -904,8 +915,8 @@ fn a_clip_that_is_open_in_another_program_is_taken_over_and_its_file_goes() {
     assert_eq!(holding(app.dir.path(), "outside").len(), 1);
     app.lock();
     assert!(holding(app.dir.path(), "outside").is_empty());
-    let said = notice::last();
-    assert!(said.contains(&app.say("external.at-lock")), "{said}");
+    let told = app.say("external.at-lock");
+    assert!(last_notice().is_none_or(|said| said.contains(&told)));
     assert_eq!(app.unlock(), ["outside"]);
 }
 
