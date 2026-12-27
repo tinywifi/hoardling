@@ -2913,8 +2913,15 @@ fn a_history_of_the_first_version_opens_and_is_encrypted_without_a_loss() {
         assert_eq!(store.check(&Arc::default()).unwrap(), Checked::Fine);
         store = changed(store, Store::decrypt);
         assert!(shown(&store) == readable);
-        if !killed {
-            assert_eq!(store.undo_delete().unwrap(), Some(1));
-        }
     }
+    // The delete is as old as the file, and an undo is only possible for some minutes.
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE clips SET deleted_at = unixepoch() * 1000 WHERE deleted_at IS NOT NULL",
+            [],
+        )
+        .unwrap();
+    let mut store = Store::open(&path).unwrap().store;
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
 }
