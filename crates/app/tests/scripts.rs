@@ -4,6 +4,7 @@
 mod desk;
 
 use desk::*;
+use hoardling::cli::Command;
 use hoardling::commands::Here;
 use hoardling::settings::Settings;
 use hoardling::{Commands, Screen, ScriptList, log};
@@ -148,6 +149,21 @@ fn every_way_to_copy_and_to_paste_asks_the_scripts() {
     app.copied(link, link);
     let pasted = app.pastes("text-strip-trackers", 1);
     assert_eq!(pasted, "https://a.example/?id=1 -m");
+}
+
+#[test]
+fn on_the_command_line_only_a_paste_asks_the_scripts() {
+    let louder = "// use: copy\nclip.text += \"!\";\n";
+    let app = open(&[("louder", louder), SIGN], on());
+    app.copied("one", "one!");
+    let one = app.first(1).clips[0].id;
+    assert_eq!(app.answer(Command::Copy(one)), Ok(Vec::new()));
+    assert_eq!(text(&app.fake.written()), "one!");
+    assert_eq!(app.answer(Command::Paste(one)), Ok(Vec::new()));
+    app.until("the paste", |app| !app.fake.sent().is_empty());
+    assert_eq!(text(&app.fake.sent()[0].clipboard), "one! -m");
+    assert_eq!(app.answer(Command::Add("two".into())), Ok(Vec::new()));
+    app.until("the new clip", |app| app.lines() == ["two", "one!"]);
 }
 
 #[test]
