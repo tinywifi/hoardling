@@ -494,7 +494,8 @@ impl Transfer {
                     Ok(files) => (files, None),
                     Err(failure) => (Vec::new(), Some(failure)),
                 };
-                let mut found = Backups::of(&view.lang(), files, SystemTime::now());
+                let is_encrypted = view.lock.is_encrypted();
+                let mut found = Backups::of(&view.lang(), files, SystemTime::now(), is_encrypted);
                 if let Some(failure) = failure {
                     found.why = failure.sentence(&view.lang());
                 }
@@ -1197,7 +1198,8 @@ impl Running {
 }
 
 impl Backups {
-    fn of(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Backups {
+    /// `is_encrypted` is said of the present history, in whose place no readable one may come.
+    fn of(lang: &Lang, files: Vec<BackupFile>, now: SystemTime, is_encrypted: bool) -> Backups {
         let restore = restore_list(lang, files, now);
         let whens: Vec<String> = restore
             .rows
@@ -1205,7 +1207,15 @@ impl Backups {
             .map(|row| when(lang, row.file.made))
             .collect();
         let lines = restore.rows.iter().enumerate().map(|(at, row)| {
-            let is_proposed = restore.proposed == Some(at);
+            let (note, opens) = match (row.file.clips, row.file.encrypted) {
+                (None, true) => (lang.say("transfer.screen.needs-password", &[]), true),
+                (None, false) => (row.clips.clone(), false),
+                (Some(_), false) if is_encrypted => {
+                    (lang.say("transfer.screen.not-encrypted", &[]), false)
+                }
+                (Some(_), _) => (format!("{} \u{b7} {}", row.clips, row.size), true),
+            };
+            let is_proposed = restore.proposed == Some(at) && opens;
             let hint = restore.reason.rsplit('.').next().unwrap_or_default();
             let hint = lang.say(&format!("transfer.screen.hint-{hint}"), &[]);
             let only = |text: &str| SharedString::from(if is_proposed { text } else { "" });
@@ -1223,19 +1233,14 @@ impl Backups {
                 },
                 hint: only(&hint),
                 reason: only(&restore.why),
-                note: match (row.file.clips, row.file.encrypted) {
-                    (Some(_), false) => format!("{} \u{b7} {}", row.clips, row.size),
-                    // This version cannot ask for its password.
-                    (_, true) => lang.say("transfer.screen.encrypted", &[]),
-                    (None, false) => row.clips.clone(),
-                }
-                .into(),
-                opens: row.file.clips.is_some() && !row.file.encrypted,
+                note: note.into(),
+                opens,
                 encrypted: row.file.encrypted,
             }
         });
         let lines: Vec<BackupLine> = lines.collect();
         let first = lines.iter().position(|line| line.opens);
+        let proposed = restore.proposed.filter(|&at| lines[at].opens).or(first);
         // The reason of the proposed one stands on its row. What follows the reason stays.
         let said = lang.say(restore.reason, &[]);
         let why = match restore.why.strip_prefix(&said) {
@@ -1243,7 +1248,7 @@ impl Backups {
             _ => restore.why.clone(),
         };
         Backups {
-            proposed: restore.proposed.or(first).map_or(-1, index),
+            proposed: proposed.map_or(-1, index),
             rows: restore.rows,
             lines,
             why,
@@ -1382,6 +1387,11 @@ fn draw_settings(view: &View, window: &MainWindow) {
     }
     data.set_last(last.into());
     data.set_last_short(short.into());
+    let warning = match view.lock.is_encrypted() {
+        true => String::new(),
+        false => lang.say("transfer.screen.readable", &[]),
+    };
+    data.set_open_warning(warning.into());
 }
 
 /// What stays the same for as long as the screen is open.
@@ -1398,7 +1408,6 @@ fn fill_texts(lang: &Lang, window: &MainWindow) {
     data.set_import_section(say("section-import"));
     data.set_export_section(say("section-export"));
     data.set_backup_section(say("section-backups"));
-    data.set_open_warning(say("readable"));
     data.set_what_help(words(lang, "what", "what-about"));
     data.set_form_help(words(lang, "form", "form-about"));
     data.set_forms(strings(FORMS.map(|form| form.label(lang))));

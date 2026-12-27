@@ -2164,7 +2164,6 @@ export-cancelled = "Der Export wurde abgebrochen. Es wurde keine Datei geschrieb
 backup-cancelled = "Die Sicherung wurde abgebrochen. Es wurde keine Datei geschrieben."
 backup-damaged = "Die Datei Ihres Verlaufs ist beschädigt, deshalb kann gelöschter Text noch in dieser Sicherung sein."
 back-up = "Sichern"
-encrypted = "verschlüsselt, diese Version kann sie nicht öffnen"
 restored-only = "Der Verlauf wurde wiederhergestellt."
 restored-password = "Ab jetzt öffnet ihn das Passwort dieser Sicherung."
 kept = "Der bisherige Verlauf liegt als {file} daneben."
