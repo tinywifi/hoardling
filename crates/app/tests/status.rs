@@ -378,6 +378,13 @@ fn a_fact_that_cannot_be_looked_up_does_not_stay_open() {
     assert_eq!(app.fact("backup"), "could not be looked up");
 }
 
+/// A Mac looks for copies a few times a second, so there it can have been too early.
+const MISSED: &[&str] = if cfg!(target_os = "macos") {
+    &[]
+} else {
+    &["missed-copy"]
+};
+
 #[test]
 fn a_copy_that_nobody_told_of_is_read_when_the_window_opens() {
     let app = app(Settings::default());
@@ -386,6 +393,37 @@ fn a_copy_that_nobody_told_of_is_read_when_the_window_opens() {
     app.fake.copy(capture("two"), vec![source("notepad.exe")]);
     app.view.on_event(HOTKEY);
     app.until("the copy", |app| app.lines() == ["two", "one"]);
+    app.see();
+    assert_eq!(app.points(), MISSED);
+    app.copy("three");
+    app.until("the next copy", |app| app.headline() == WELL);
+}
+
+#[test]
+fn a_copy_that_is_about_to_be_read_is_not_said_to_be_missed() {
+    let app = app(Settings::default());
+    app.copy("one");
+    app.wait();
+    // The read waits a moment for the rest of it.
+    app.fake.set_unfinished(true);
+    app.copy("two");
+    app.view.on_event(HOTKEY);
+    app.until("the copy", |app| app.lines() == ["two", "one"]);
+    app.see();
+    assert_eq!(app.headline(), WELL);
+}
+
+/// The view hears of it as if somebody had copied something.
+#[test]
+fn what_we_wrote_ourselves_is_not_said_to_be_missed() {
+    let app = app(Settings::default());
+    app.copy("one");
+    app.until("the copy", |app| app.fake.reads() > 0);
+    app.view.on_event(HOTKEY);
+    app.until("the list", |app| app.lines() == ["one"]);
+    app.press(Key::Return);
+    app.until("the paste", |app| !app.fake.written().is_empty());
+    app.wait();
     app.see();
     assert_eq!(app.headline(), WELL);
 }
@@ -421,7 +459,7 @@ fn a_copy_that_nobody_told_of_after_a_pause_is_read_too() {
     app.view.on_event(HOTKEY);
     app.until("the copy", |app| app.lines() == ["two"]);
     app.see();
-    assert_eq!(app.headline(), WELL);
+    assert_eq!(app.points(), MISSED);
 }
 
 #[test]

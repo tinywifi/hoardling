@@ -867,7 +867,8 @@ impl View {
 
     /// A clipboard whose number has changed without an event means that nobody listens any more.
     fn look_for_missed(&self, look: fn(i64) -> health::Event) {
-        if self.paused.get() {
+        // A copy that is about to be read was not missed.
+        if self.paused.get() || self.clipboard.read_waits() {
             return;
         }
         let change = self.platform.clipboard().number();
@@ -2328,11 +2329,10 @@ impl View {
                 self.heard(health::Event::Copied { change });
             }
             Done::NoCopy { change, own, rule } => {
-                self.heard(if own {
-                    health::Event::Seen { change }
-                } else {
-                    health::Event::Copied { change }
-                });
+                self.heard(health::Event::Seen { change });
+                if !own {
+                    self.heard(health::Event::Copied { change });
+                }
                 if let Some(rule) = rule {
                     self.tell(Cause::CopyLeftOut, &rule);
                 }

@@ -165,6 +165,11 @@ impl Requests {
         }
     }
 
+    /// Whether something has come and is still to be read.
+    pub fn read_waits(&self) -> bool {
+        self.shared.read_waits.load(Ordering::SeqCst)
+    }
+
     /// Comes when the recording stops. What has not been read to its end by now is dropped, since
     /// the clipboard can already hold something that was copied during the pause.
     pub fn pause(&self) {
