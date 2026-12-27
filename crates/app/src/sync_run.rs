@@ -1656,8 +1656,8 @@ mod tests {
     use i_slint_backend_testing::{ElementQuery, mock_elapsed_time};
     use slint::platform::Key;
     use slint::{ComponentHandle, Model};
-    use std::io::Read;
-    use std::net::{TcpListener, TcpStream};
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::mpsc::Receiver;
     use tempfile::TempDir;
 
@@ -2606,6 +2606,75 @@ mod tests {
         assert_eq!(other.back(), [0; 0]);
         assert_eq!(other.texts(), ["two"]);
         assert_eq!(footer(&app), "");
+    }
+
+    /// Stands between two computers and passes on what they write once it is told to.
+    struct Between {
+        socket: Silent,
+        to: u16,
+    }
+
+    impl Between {
+        /// From now on this computer reaches the other one only through it.
+        fn new(app: &Hoardling, other: &Other) -> Between {
+            let peers = app.view.sync.peers().unwrap();
+            let machine = peers.find(&other.id).unwrap();
+            let socket = Silent::new();
+            peers.add(machine.peer(), here(socket.port()));
+            let to = machine.address.port();
+            Between { socket, to }
+        }
+
+        /// `change` gets each message of the receiver with its number.
+        fn pass(&self, stream: TcpStream, change: impl Fn(usize, &mut [u8]) + Send + 'static) {
+            let there = TcpStream::connect(here(self.to)).unwrap();
+            stream.set_read_timeout(None).unwrap();
+            let (mut a, mut b) = (stream.try_clone().unwrap(), there.try_clone().unwrap());
+            thread::spawn(move || {
+                let _ = io::copy(&mut a, &mut b);
+                let _ = b.shutdown(Shutdown::Write);
+            });
+            let (mut from, mut back) = (there, stream);
+            thread::spawn(move || {
+                for number in 0.. {
+                    let mut length = [0; 2];
+                    if from.read_exact(&mut length).is_err() {
+                        break;
+                    }
+                    let mut message = vec![0; u16::from_be_bytes(length).into()];
+                    if from.read_exact(&mut message).is_err() {
+                        break;
+                    }
+                    change(number, &mut message);
+                    let sent = back.write_all(&length);
+                    if sent.and_then(|()| back.write_all(&message)).is_err() {
+                        break;
+                    }
+                }
+                let _ = back.shutdown(Shutdown::Both);
+            });
+        }
+    }
+
+    /// The last word of the receiver says that the clip has arrived.
+    #[test]
+    fn a_spoiled_answer_does_not_hide_that_a_clip_can_be_there() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        let between = Between::new(&app, &other);
+        copy(&app, "secret");
+        let stream = between.socket.connection(&app);
+        between.pass(stream, |number, message| {
+            if number == 2 {
+                message[0] ^= 1;
+            }
+        });
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        until(&app, "the end", || app.view.sync.lines.borrow().is_empty());
+        let number = other.numbers.borrow()[0];
+        mark_the_last(&app);
+        between.pass(between.socket.connection(&app), |_, _| {});
+        until(&app, "the news there", || other.back() == [number]);
     }
 
     #[test]

@@ -1076,6 +1076,8 @@ struct Wire<'a> {
     answer: Duration,
     wrote: bool,
     heard: bool,
+    /// The other side has shown whose it is: only after that we write once more.
+    proved: bool,
 }
 
 impl<'a> Wire<'a> {
@@ -1095,6 +1097,7 @@ impl<'a> Wire<'a> {
             answer,
             wrote: false,
             heard: false,
+            proved: false,
         })
     }
 
@@ -1138,7 +1141,8 @@ impl<'a> Wire<'a> {
             SyncError::TimedOut if !self.heard => SendError::NoAnswer,
             // It closes without a word when it cannot read our first message or does not know us.
             SyncError::Closed if !self.heard => SendError::WrongKey,
-            SyncError::Rejected | SyncError::UnknownPeer => SendError::WrongKey,
+            // Later on somebody in between can spoil what comes, and the clip may be there already.
+            SyncError::Rejected | SyncError::UnknownPeer if !self.proved => SendError::WrongKey,
             // A refusal can also come while the clip is under way.
             SyncError::Closed | SyncError::Version => SendError::Refused,
             _ => SendError::CutOff,
@@ -1159,6 +1163,7 @@ impl Write for Wire<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let count = self.wait(SILENCE, |s| s.write(buf))?;
         self.wrote = true;
+        self.proved |= self.heard;
         Ok(count)
     }
 
