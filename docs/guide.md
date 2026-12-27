@@ -3,11 +3,11 @@
 This page says how to do things with Hoardling, in the order in which most people need them. A
 clip is one thing that you copied.
 
-Everything that Hoardling can do is found in the same way. Open its window, type `>` in the search
-field and then a word for what you want, such as `>backup`. Pick a command and press Enter. The
-names in quotes on this page are the names of commands and settings, so you can type a part of
+Nearly everything that Hoardling can do is found in the same way. Open its window, type `>` in the
+search field and then a word for what you want, such as `>backup`. Pick a command and press Enter.
+The names in quotes on this page are the names of commands and settings, so you can type a part of
 them after the `>`. Each one explains itself. A command that does not fit the selected clip is not
-shown.
+shown, and what moves the selection or closes the window has only its key.
 
 The keys on this page are the ones that are set at the start. On a Mac, press Cmd where it says
 Ctrl, and Option where it says Alt.
@@ -31,7 +31,7 @@ under "Copy and paste keys per app". If an app sometimes pastes what you had cop
 "Wait before pasting".
 
 On a Mac, Hoardling needs your permission to paste. The
-[page about installing](../README.md#macos) says where to give it. On Windows it cannot paste into
+[page about installing](installing.md#macos) says where to give it. On Windows it cannot paste into
 a program that runs as administrator, unless you turn on "Paste into administrator windows". Read
 what that setting says first, because it switches several other things off.
 
@@ -149,8 +149,9 @@ gives a command a key that works in every app, for example to paste the newest c
 "Set a hotkey for this clip" does that for a single clip, and "Set a hotkey for this group" opens
 the window on a group.
 
-A hotkey needs Ctrl, Alt or the Windows key, or one of the keys F1 to F24. On a Mac it needs
-Control, Option or Command, or an F key. If another command has the key already, Hoardling says so.
+A hotkey needs Ctrl, Alt or the Windows key, or one of the keys F1 to F24, but not F12 alone on
+Windows. On a Mac it needs Control, Option or Command, or an F key. If another command has the key
+already, Hoardling says so.
 If a hotkey gets in the way in one app, such as a game or a remote computer, add that app to "Apps
 without hotkeys".
 
