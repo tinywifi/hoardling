@@ -638,7 +638,7 @@ label = "Aus der Gruppe nehmen"
 text = "Legt die ausgewählten Clips zurück in den Verlauf, wo sie wieder automatisch gelöscht werden können."
 [help.active-group]
 label = "Gruppe für neue Clips"
-text = "Alles, was Sie kopieren, kommt in diese Gruppe, bis Sie das ausschalten. Gruppierte Clips werden auch dann nicht gelöscht, wenn der Verlauf seine Grenzen erreicht; er wächst also immer weiter."
+text = "Alles, was Sie kopieren, kommt in diese Gruppe, bis Sie das ausschalten, außer eine Regel unter „Clips in Gruppen einsortieren“ legt es in eine andere. Gruppierte Clips werden auch dann nicht gelöscht, wenn der Verlauf seine Grenzen erreicht; er wächst also immer weiter."
 [help.group-hotkey]
 label = "Tastenkürzel für diese Gruppe"
 text = "Öffnet das Fenster mit dieser Gruppe, egal in welcher App Sie gerade sind."
@@ -851,13 +851,13 @@ label = "Gespeicherte Formate je App"
 text = "Speichert für die aufgeführten Apps nur die Formate Ihrer Wahl, etwa Text ohne RTF, und liest die anderen nicht einmal. Für eine App gilt die erste Regel, die passt, und eine neue steht an letzter Stelle."
 [help.record-origin]
 label = "Fenstertitel und Webadressen"
-text = "Speichert Fenstertitel und Webadresse mit jedem Clip, damit Sie danach suchen können. Diese Angaben können Privates enthalten und bleiben, bis der Clip gelöscht ist."
+text = "Speichert mit jedem Clip den Fenstertitel und, wenn der Browser sie nennt, die Webadresse, damit Sie danach suchen können. Diese Angaben können Privates enthalten und bleiben, bis der Clip gelöscht ist; unter macOS braucht der Titel die Berechtigung „Bedienungshilfen“."
 [help.file-rules]
 label = "Clips in Gruppen einsortieren"
-text = "Legt neue Clips, die zu einer App oder einem Muster passen, in eine Gruppe, in der sie erhalten bleiben, auch wenn der Verlauf seine Grenzen erreicht oder geleert wird. Für einen Clip gilt die erste Regel, die passt, und eine neue steht an letzter Stelle."
+text = "Legt neue Clips, die zu einer App oder einem Muster passen, in eine Gruppe, in der sie erhalten bleiben, auch wenn der Verlauf seine Grenzen erreicht oder geleert wird. Für einen Clip gilt die erste Regel, die passt, auch wenn es eine Gruppe für neue Clips gibt, und eine neue Regel steht an letzter Stelle."
 [help.clean-links]
 label = "Tracker beim Kopieren entfernen"
-text = "Entfernt bekannte Tracking-Parameter aus Links in dem reinen Text, den Hoardling speichert, und bewahrt das Original beim Clip auf. Ein normales Einfügen in anderen Apps ändert sich nur, wenn „Bereinigten Text überall verwenden“ eingeschaltet ist."
+text = "Entfernt bekannte Tracking-Parameter aus Links in dem Text, den Hoardling speichert und der dabei seine Formatierung verliert, und bewahrt das Original beim Clip auf. Ein normales Einfügen in anderen Apps ändert sich nur, wenn „Bereinigten Text überall verwenden“ eingeschaltet ist."
 [help.clean-empty-lines]
 label = "Leerzeilen beim Kopieren entfernen"
 text = "Entfernt Leerzeilen aus dem Text, den Hoardling speichert; die Formatierung geht dabei verloren. Das Original bleibt beim Clip erhalten."
@@ -869,7 +869,7 @@ label = "Text beim Kopieren ersetzen"
 text = "Wendet Ihre Muster zum Suchen und Ersetzen, für alle Apps oder für eine, auf den Text an, den Hoardling speichert; die Formatierung geht dabei verloren. Das Original bleibt beim Clip erhalten."
 [help.clean-clipboard]
 label = "Bereinigten Text überall verwenden"
-text = "Legt den bereinigten Text auch in die Zwischenablage des Systems, sodass ein normales Einfügen ihn verwendet. Die Formatierung geht verloren."
+text = "Legt den bereinigten Text ohne Formatierung auch in die Zwischenablage des Systems, sodass ein normales Einfügen ihn verwendet. Das dauert nach dem Kopieren bis zu 2 Sekunden, weil ein Programm die Kopie bis dahin noch als privat kennzeichnen kann."
 [help.max-clips]
 label = "Anzahl der Clips"
 text = "Löscht die ältesten Clips oberhalb dieser Anzahl endgültig und zählt nur solche, die gelöscht werden dürfen. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
