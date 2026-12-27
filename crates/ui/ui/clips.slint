@@ -188,6 +188,8 @@ export global Clips {
     in-out property <bool> previewing;
     // How much larger than its room an image in the preview is.
     in-out property <int> zoom: 1;
+    // Goes up with each step to the right in such an image, and down with each step to the left.
+    in-out property <int> across;
     // It stands beside the menu, so the rows stay in sight.
     in-out property <bool> preview-beside;
     // It takes the place of the rows.
@@ -734,6 +736,7 @@ export component Preview inherits Rectangle {
     in property <bool> body-only;
     // For an image, which can be moved then.
     in property <int> zoom: 1;
+    in property <int> across;
     in property <length> reading-size: Theme.body;
     // Zero keeps the font’s normal proportional spacing.
     in property <length> leading;
@@ -912,8 +915,11 @@ export component Preview inherits Rectangle {
                 // What is in the middle stays there.
                 property <int> zoom: root.zoom;
                 property <int> before: 1;
+                property <int> across: root.across;
+                property <int> stood;
                 init => {
                     self.before = self.zoom;
+                    self.stood = self.across;
                     root.content-height = self.content-height;
                 }
                 changed zoom => {
@@ -924,6 +930,11 @@ export component Preview inherits Rectangle {
                     root.content-y = self.zoomed(root.content-y, self.height, self.content-height, by);
                 }
                 changed content-height => { root.content-height = self.content-height; }
+                changed across => {
+                    let by = (self.across - self.stood) * 2 * Theme.row;
+                    self.stood = self.across;
+                    self.content-x = (self.content-x - by).clamp(min(0px, self.width - self.content-width), 0px);
+                }
 
                 pure function zoomed(offset: length, room: length, length: length, by: float) -> length {
                     let middle = (min(room, length / by) / 2 - offset) * by;

@@ -2385,6 +2385,17 @@ fn accents_keep_text_and_edges_visible_on_all_the_grounds() {
             }
             t.set_hc(true);
             assert_eq!(t.get_accent(), t.get_highlight());
+            let drawn = || {
+                let ink = (t.get_focus(), t.get_outline_ink(), t.get_enter_fill());
+                (ink, t.get_dyed(), t.get_outline(), t.get_bookmark())
+            };
+            let with_dye = drawn();
+            t.set_dye(Color::default());
+            assert_eq!(
+                with_dye,
+                drawn(),
+                "{look:?}: high contrast has its own colours"
+            );
             t.set_hc(false);
         }
     }

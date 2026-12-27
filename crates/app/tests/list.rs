@@ -359,4 +359,31 @@ fn a_picture_comes_after_its_row() {
     app.until("the picture", |app| {
         sides(rows(app).remove(0).thumbnail) == (64, 40)
     });
+
+    // Writing to the pixels copies them if somebody else still holds them.
+    let mut pixels = rows(&app).remove(0).thumbnail.to_rgba8().unwrap();
+    app.view.close();
+    app.wait();
+    let before = pixels.as_bytes().as_ptr();
+    assert_eq!(pixels.make_mut_bytes().as_ptr(), before, "it is still held");
+}
+
+#[test]
+fn nothing_is_picked_and_no_place_is_open_after_closing() {
+    let app = App::open_with(&["one", "two", "three"]);
+    app.until("the places", |app| !places(app).is_empty());
+    visit(&app, "text");
+    app.until("the texts", |app| app.lines().len() == 3);
+    click(&app, 1, true, false);
+    assert_eq!(picked(&app).len(), 2);
+    let window = app.window();
+    app.view.close();
+    settle();
+    let clips = window.global::<Clips>();
+    assert_eq!(clips.get_picked().row_count(), 0);
+    assert_eq!(clips.get_places().row_count(), 0);
+    assert_eq!(
+        (clips.get_place(), clips.get_total()),
+        ("all".into(), "".into())
+    );
 }

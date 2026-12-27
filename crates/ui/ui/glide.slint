@@ -490,7 +490,7 @@ export component GlideFooter inherits Rectangle {
     height: 48px * Theme.scale;
     background: Theme.list;
     property <length> inset: 21px * Theme.scale;
-    property <KeyHint> primary: Clips.question ? Clips.answers[0] : Clips.primary;
+    property <KeyHint> primary: Clips.question ? Clips.answers[0] : Clips.enter-hint();
     property <bool> empty: Clips.rows.length == 0 && !Clips.question;
     in property <int> pointed-hint: -1;
     Rectangle {
@@ -504,7 +504,7 @@ export component GlideFooter inherits Rectangle {
         name: root.primary.key + " " + root.primary.action;
         clicked => {
             if Clips.question { Clips.answered(0); }
-            else { Clips.command(Clips.primary.id); }
+            else { Clips.enter(); }
         }
         Label {
             // As in `FoundLabel`.
