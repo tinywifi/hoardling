@@ -2810,6 +2810,36 @@ mod tests {
         }));
     }
 
+    /// A program can put a picture beside its text.
+    #[test]
+    fn a_picture_stays_if_it_is_turned_off_while_its_clip_waits() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        let between = Between::new(&app, &other);
+        let both = Capture {
+            formats: vec![
+                desk::format("text/plain", "a table"),
+                desk::format("image/png", "a picture of it"),
+            ],
+            ..desk::capture("")
+        };
+        app.fake.copy(both, vec![desk::source("notepad.exe")]);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        let first = between.socket.connection(&app);
+        switch(&app.view, other.id, |all| all.send.images = false);
+        between.pass(between.socket.connection(&app), |_, _| {});
+        assert!(is_closed(first));
+        let got = RefCell::new(None);
+        until(&app, "the clip there", || {
+            got.replace(other.got.try_recv().ok());
+            got.borrow().is_some()
+        });
+        let Some(What::Clip(clip, Some(_))) = got.take().map(|got| got.what) else {
+            panic!("no clip with a number");
+        };
+        assert_eq!(clip.formats, [desk::format("text/plain", "a table")]);
+    }
+
     #[test]
     fn a_clip_does_not_go_once_a_switch_for_it_is_off() {
         assert!(!goes_after(|app, other| {

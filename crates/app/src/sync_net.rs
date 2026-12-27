@@ -278,59 +278,60 @@ fn deliver(
     let kind = c.clip.kind();
     let formats = std::mem::take(&mut c.clip.formats);
     let formats = outgoing(machine.switches.send, kind, formats, &cancelled);
-    let formats = formats.map_err(|why| {
+    let mut formats = formats.map_err(|why| {
         if cancelled() {
             SendError::Cancelled
         } else {
             SendError::NotAllowed(why)
         }
     })?;
+    // shortcut: a clip of a thousand files has no room for it and cannot be taken back. Raise
+    // `MAX_FORMATS` if somebody needs that.
+    if formats.len() < MAX_FORMATS {
+        formats.push(numbered(NUMBER, c.number));
+    }
 
-    // The other machine can take its time before it lets the clip in, so this is asked until the end.
-    let (first, clip) = (&machine.switches, &c);
-    let why_not = || {
-        let now = find().map(|machine| machine.switches)?;
-        if now != *first {
-            may_go(&now, kind, clip).map_err(SendError::NotAllowed)?;
-        }
-        Ok(())
-    };
-    let stop = || cancelled() || why_not().is_err();
-    let sent = connect(machine.address, &stop).and_then(|mut wire| {
-        wire.began = Some(began);
+    loop {
         let machine = find()?;
-        let formats = still_allowed(&machine.switches, kind, clip, formats);
-        let mut formats = formats.map_err(SendError::NotAllowed)?;
-        // shortcut: a clip of a thousand files has no room for it and cannot be taken back. Raise
-        // `MAX_FORMATS` if somebody needs that.
-        if formats.len() < MAX_FORMATS {
-            formats.push(numbered(NUMBER, clip.number));
+        let first = &machine.switches;
+        formats = still_allowed(first, kind, &c, formats).map_err(SendError::NotAllowed)?;
+        // The other machine can take its time before it lets the clip in, so this is asked until the end.
+        let has_changed = || {
+            let Ok(now) = find().map(|machine| machine.switches) else {
+                return true;
+            };
+            let stays = || !began.get() && formats.iter().any(|f| !is_on(&now, f));
+            now != *first && (may_go(&now, kind, &c).is_err() || stays())
+        };
+        let stop = || cancelled() || has_changed();
+        let sent = connect(machine.address, &stop).and_then(|mut wire| {
+            wire.began = Some(began);
+            let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
+            sent.map_err(|e| wire.why(&e))
+        });
+        match sent {
+            // Nothing of it has left, so it starts once more with what may still go.
+            Err(SendError::Cancelled) if !cancelled() && !began.get() => {}
+            sent => return sent,
         }
-        let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
-        sent.map_err(|e| wire.why(&e))
-    });
-    match sent {
-        Err(SendError::Cancelled) if !cancelled() && !began.get() => {
-            Err(why_not().err().unwrap_or(SendError::Cancelled))
-        }
-        sent => sent,
     }
 }
 
-/// Files were read and a connection was opened, so the rules may have changed. `formats` have
+/// Files were read or the other machine was slow, so the rules may have changed. `formats` have
 /// been taken out of `c`.
 fn still_allowed(
     sw: &Switches,
     kind: Kind,
     c: &Outgoing,
-    formats: Vec<Format>,
+    mut formats: Vec<Format>,
 ) -> Result<Vec<Format>, WhyNot> {
     may_go(sw, kind, c)?;
-    Ok(if kind == Kind::Files {
-        formats
-    } else {
-        keep(sw.send, formats)
-    })
+    formats.retain(|f| is_on(sw, f));
+    Ok(formats)
+}
+
+fn is_on(sw: &Switches, format: &Format) -> bool {
+    kind_of(&format.name).is_none_or(|kind| sw.send.holds(kind))
 }
 
 fn outgoing(
