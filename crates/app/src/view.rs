@@ -2138,6 +2138,9 @@ impl View {
 
     /// For something that is over, solved or not so any more.
     pub fn end_notice(&self, cause: Cause) {
+        if cause == Cause::NotTakenBack {
+            self.sync.forget_still_there();
+        }
         self.notices.end(cause);
         self.draw_notice();
     }
@@ -2192,7 +2195,7 @@ impl View {
             "status" => self.go(Screen::Status, ""),
             "settings" => self.go(Screen::Settings, ""),
             "cancel" => {}
-            "dismiss" => self.notices.end(cause),
+            "dismiss" => self.end_notice(cause),
             id => drop(self.run_on(id, &self.marked())),
         }
         self.draw_notice();

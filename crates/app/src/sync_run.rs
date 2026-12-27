@@ -254,6 +254,11 @@ impl SyncRun {
         self.door.inside().is_paused = on;
     }
 
+    /// The person has read that a private copy can still be there.
+    pub(crate) fn forget_still_there(&self) {
+        self.still_there.take();
+    }
+
     fn is_locked(&self) -> bool {
         self.door.inside().is_locked
     }
@@ -1645,7 +1650,7 @@ mod tests {
     use crate::peers::Kinds;
     use crate::settings::{PatternRule, Settings};
     use crate::sync_net::to_uri;
-    use crate::{Condition, MainWindow, Screen, SyncField, SyncPage, SyncSwitch, Syncing};
+    use crate::{Clips, Condition, MainWindow, Screen, SyncField, SyncPage, SyncSwitch, Syncing};
     use hoardling_sync::Peer;
     use i_slint_backend_testing::{ElementQuery, mock_elapsed_time};
     use slint::platform::Key;
@@ -1848,6 +1853,17 @@ mod tests {
             self.texts();
             self.back.borrow().clone()
         }
+    }
+
+    /// Uses the button of the message, which does not go by itself.
+    fn dismiss(app: &Hoardling) {
+        mock_elapsed_time(Duration::from_secs(60));
+        let window = app.window();
+        let clips = window.global::<Clips>();
+        let ids: Vec<_> = clips.get_answers().iter().map(|one| one.id).collect();
+        assert_eq!(ids, ["dismiss"]);
+        clips.invoke_answered(0);
+        assert_eq!(footer(app), "");
     }
 
     fn in_store(app: &Hoardling, work: impl FnOnce(&mut Store) + Send + 'static) {
@@ -2337,6 +2353,25 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_that_could_not_be_deleted_is_told_until_the_person_dismisses_it() {
+        let app = on_with(&["one"]);
+        let from = Other::of(&app, "Laptop", false).id;
+        let arrived = Arrived {
+            from,
+            turn: 0,
+            number: Some(5),
+            clip: None,
+            files: Vec::new(),
+            peers: app.view.sync.peers().unwrap(),
+            door: app.view.sync.door.clone(),
+            answer: mpsc::channel().0,
+        };
+        arrived.lost("the drive is full")(&app.view);
+        assert!(footer(&app).contains("the drive is full"));
+        dismiss(&app);
+    }
+
+    #[test]
     fn a_pause_keeps_out_what_other_computers_send() {
         let app = on_with(&["one"]);
         let other = Other::of(&app, "Laptop", false);
@@ -2454,6 +2489,11 @@ mod tests {
         let said = footer(&app);
         assert!(said.contains("Laptop") && said.contains("Study"), "{said}");
         assert_eq!(said.matches("Laptop").count(), 1, "{said}");
+        // The person has seen it.
+        dismiss(&app);
+        not_taken_back(&app.view, ids[1]);
+        let said = footer(&app);
+        assert!(!said.contains("Laptop") && said.contains("Study"), "{said}");
     }
 
     #[test]
