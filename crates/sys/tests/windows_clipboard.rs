@@ -1492,7 +1492,7 @@ fn only_the_copy_with_that_number_is_written_over() {
     let three = read().unwrap().unwrap().number;
     assert!(clipboard::write_over(three, &cleaned).unwrap());
     assert!(clipboard::holds_own_copy());
-    assert_eq!(raw_data(CF_UNICODETEXT), Some(utf16z("cleaned")));
+    assert!(raw_formats().contains(&(CF_UNICODETEXT, utf16z("cleaned"))));
     assert!(!clipboard::write_over(three, &cleaned).unwrap());
 }
 
