@@ -74,6 +74,7 @@ impl Asked {
             outcome: Outcome::Keep(ScriptClip::default()),
             error: Some(error),
             failed: true,
+            unread: false,
         }
     }
 

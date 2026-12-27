@@ -9,6 +9,8 @@ use crate::notice_queue::Cause;
 use crate::peers::{Outgoing, PeerId, Peers, RECEIVED, Switches, WhyNot, allowed, app_in_history};
 use crate::recording::Recording;
 use crate::screens::sync as screen;
+use crate::script_thread::told;
+use crate::scripts::{Report, Said};
 use crate::settings::Settings;
 use crate::sync_net::{
     self, Listener, PORT, PairError, Received, Refusal, SendError, What, lends_rights, to_path,
@@ -120,6 +122,8 @@ struct Parcel {
     clip: ClipId,
     /// Everything that a new copy may come from. Without that it is the app in the history.
     made_by: Option<Vec<Source>>,
+    /// A script failed on this new copy, so it can still hold what the script was to take out.
+    unchecked: bool,
     /// The person chose it, together with the others of this number.
     batch: Option<u64>,
 }
@@ -1000,8 +1004,9 @@ fn apps_of(sources: &[Source]) -> Vec<App> {
     apps
 }
 
-/// For the history, once it has a copy and while sync is on.
-pub(crate) fn copied(clip: ClipId, made_by: &[Source]) -> Call {
+/// For the history, once it has a copy and while sync is on. If scripts `failed` on it, it goes only by
+/// hand, and what was said of them is said again with that.
+pub(crate) fn copied(clip: ClipId, made_by: &[Source], failed: Option<Report>) -> Call {
     let made_by = made_by.to_vec();
     Box::new(move |view| {
         wait_for_a_mark(view, clip);
@@ -1010,11 +1015,45 @@ pub(crate) fn copied(clip: ClipId, made_by: &[Source]) -> Call {
         };
         for machine in sync_view::others(&peers) {
             if machine.switches.every_copy {
-                view.sync.queue_copy(machine.id, clip, made_by.clone());
+                let copy = Parcel {
+                    clip,
+                    made_by: Some(made_by.clone()),
+                    unchecked: failed.is_some(),
+                    batch: None,
+                };
+                view.sync.queue_copy(machine.id, copy);
                 next(view, machine.id);
             }
         }
+        if let Some(said) = failed.filter(|said| !said.0.is_empty()) {
+            tell_not_sent(view, clip, made_by, said);
+        }
     })
+}
+
+/// Not of a copy that would have stayed here without the scripts too.
+fn tell_not_sent(view: &Rc<View>, clip: ClipId, made_by: Vec<Source>, mut said: Report) {
+    let Some(peers) = view.sync.peers() else {
+        return;
+    };
+    let door = view.sync.door.clone();
+    let checked = Parcel {
+        clip,
+        made_by: Some(made_by),
+        unchecked: false,
+        batch: None,
+    };
+    view.send(Job::Read(Box::new(move |store| {
+        let found = store.and_then(|store| read(store, &checked, &door.rules()).ok());
+        let goes = |clip: &Outgoing| {
+            sync_view::others(&peers).any(|one| allowed(&one.switches, clip).is_ok())
+        };
+        if !matches!(found, Some(Found::Clip(clip)) if goes(&clip)) {
+            return Box::new(|_| {});
+        }
+        said.0.push(Said::NotSent);
+        told(said)
+    })));
 }
 
 fn wait_for_a_mark(view: &Rc<View>, clip: ClipId) {
@@ -1057,6 +1096,7 @@ pub(crate) fn send_by_hand(view: &Rc<View>, to: PeerId, clips: &[ClipId]) -> u64
         let parcel = Parcel {
             clip: *clip,
             made_by: None,
+            unchecked: false,
             batch: Some(number),
         };
         run.queue(to, parcel);
@@ -1079,10 +1119,12 @@ impl SyncRun {
     }
 
     /// A program can take several steps for one copy. It goes once, but any of the apps can be the one
-    /// that is never sent, and any of the steps can say that the copy stays here.
-    fn queue_copy(&self, to: PeerId, clip: ClipId, mut made_by: Vec<Source>) {
+    /// that is never sent, and any of the steps can say that the copy stays here. It is the same
+    /// clip each time, so of the scripts the last run counts.
+    fn queue_copy(&self, to: PeerId, mut copy: Parcel) {
         let mut lines = self.lines.borrow_mut();
         let line = lines.entry(to).or_default();
+        let clip = copy.clip;
         let is_same = |parcel: &Parcel| parcel.batch.is_none() && parcel.clip == clip;
         let going = line
             .going
@@ -1090,16 +1132,12 @@ impl SyncRun {
         line.waiting.extend(going.map(|going| going.parcel));
         line.waiting.retain(|parcel| {
             let is_same = is_same(parcel);
-            if is_same {
+            if is_same && let Some(made_by) = &mut copy.made_by {
                 made_by.extend(parcel.made_by.iter().flatten().cloned());
             }
             !is_same
         });
-        line.waiting.push_back(Parcel {
-            clip,
-            made_by: Some(made_by),
-            batch: None,
-        });
+        line.waiting.push_back(copy);
     }
 
     /// Those that are next for their computer and have not left the history, with their numbers.
@@ -1228,7 +1266,7 @@ fn read(store: &Store, parcel: &Parcel, rules: &Rules) -> Result<Found, Error> {
     };
     let apps = match &parcel.made_by {
         // The person can still send it.
-        Some(made_by) if made_by.iter().any(|source| source.stays_here) => {
+        Some(made_by) if parcel.unchecked || made_by.iter().any(|one| one.stays_here) => {
             return Ok(Found::No(WhyNot::OnlyByHand));
         }
         Some(made_by) => apps_of(made_by),
@@ -1749,7 +1787,7 @@ mod tests {
     use crate::desk::{self, App as Hoardling, HOTKEY, PATIENCE};
     use crate::palette::Applies;
     use crate::peers::Kinds;
-    use crate::scripts::Scripts;
+    use crate::scripts::{Scripts, tests::say_yes};
     use crate::settings::PatternRule;
     use crate::sync_net::to_uri;
     use crate::{Clips, Condition, MainWindow, Screen, SyncField, SyncPage, SyncSwitch, Syncing};
@@ -2783,6 +2821,118 @@ mod tests {
         until(&app, "the news there", || other.back() == [number]);
         app.until("the clip to go", |app| app.lines() == ["one"]);
         assert_eq!(footer(&app), "");
+    }
+
+    const NOT_SENT: &str = "was not sent to your other computers";
+
+    /// The person hears `why` and that the clip was not sent, and it is not.
+    fn stays_here(app: &Hoardling, other: &Other, why: &str) {
+        until(app, "the notice", || footer(app).contains(NOT_SENT));
+        let said = footer(app);
+        assert!(said.contains(why), "{said}");
+        long_after(app);
+        assert_eq!(other.texts(), nothing());
+    }
+
+    #[test]
+    fn a_copy_on_which_a_script_failed_goes_only_by_hand() {
+        let app = on_with(&[]);
+        let script = "// use: copy\nif clip.text == \"secret\" { clip.text = tidy(clip.text); }";
+        use_scripts(&app, &[("a.rhai", script)]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        stays_here(&app, &other, "“a” failed at line 2");
+        copy(&app, "fine");
+        until(&app, "the next copy there", || other.texts() == ["fine"]);
+        app.select(1);
+        let command = format!("send-to:{}", other.id);
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        until(&app, "the clip there", || {
+            other.texts() == ["fine", "secret"]
+        });
+    }
+
+    #[test]
+    fn a_copy_on_which_a_script_ran_into_a_limit_stays_here() {
+        let app = on_with(&[]);
+        use_scripts(&app, &[("a.rhai", "// use: copy\nloop { }")]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        stays_here(&app, &other, "limit");
+    }
+
+    #[test]
+    fn a_copy_that_is_saved_before_its_script_is_done_stays_here() {
+        let app = on_with(&[]);
+        use_scripts(&app, &[("a.rhai", "// use: copy\nclip.text = \"\";")]);
+        let other = Other::of(&app, "Laptop", true);
+        let _held = hold_scripts(&app);
+        copy_unseen(&app, "secret");
+        // Too much waits now.
+        copy_unseen(&app, &"b".repeat(worker::MOST_UNSAVED));
+        app.until("the copy", |app| app.lines() == ["secret"]);
+        stays_here(&app, &other, "gave no answer");
+    }
+
+    #[test]
+    fn copies_stay_here_while_a_script_waits_for_a_yes() {
+        let app = on_with(&[]);
+        use_scripts(&app, &[]);
+        let file = app.dir.path().join("scripts/a.rhai");
+        fs::write(file, "// use: copy\n").unwrap();
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        stays_here(&app, &other, "“a” did not run");
+        app.view.end_notice(Cause::Script);
+        // It is named only once.
+        copy(&app, "next");
+        long_after(&app);
+        assert_eq!((other.texts(), footer(&app)), (nothing(), String::new()));
+        app.view.scripts.give(say_yes).unwrap();
+        copy(&app, "next");
+        until(&app, "the copy there", || other.texts() == ["next"]);
+    }
+
+    /// A file that is there and gives an error when it is read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_stays_here_if_a_script_cannot_be_read() {
+        let app = on_with(&[]);
+        use_scripts(&app, &[("b.rhai", "// use: copy\nclip.text += \"!\";")]);
+        let file = app.dir.path().join("scripts/a.rhai");
+        std::os::unix::fs::symlink("/proc/self/mem", file).unwrap();
+        let other = Other::of(&app, "Laptop", true);
+        copy_unseen(&app, "secret");
+        app.until("the copy", |app| app.lines() == ["secret!"]);
+        stays_here(&app, &other, "“a” did not run");
+    }
+
+    #[test]
+    fn only_of_a_copy_that_would_have_gone_it_is_told_that_it_did_not() {
+        let app = on_with(&[]);
+        use_scripts(
+            &app,
+            &[("a.rhai", "// use: copy\nclip.text = tidy(clip.text);")],
+        );
+        let other = Other::of(&app, "Laptop", false);
+        let failed = |text: &str| {
+            copy(&app, text);
+            long_after(&app);
+            let said = footer(&app);
+            assert!(said.contains("“a” failed"), "{said}");
+            assert!(!said.contains(NOT_SENT), "{said}");
+            app.view.end_notice(Cause::Script);
+        };
+        failed("one");
+        let ours = app.view.sync.peers().unwrap();
+        let mut switches = ours.switches(&other.id);
+        switches.every_copy = true;
+        ours.set_switches(&other.id, switches);
+        change_settings(&app, |settings| {
+            settings.never_send_apps = vec!["notepad.exe".into()];
+        });
+        failed("two");
+        assert_eq!(other.texts(), nothing());
     }
 
     /// The mark that a program adds to its last copy, however long after it.

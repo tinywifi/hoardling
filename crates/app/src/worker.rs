@@ -34,7 +34,7 @@ const KEEP_TRYING: Duration = Duration::from_secs(60);
 const TRY_AGAIN: Duration = Duration::from_millis(250);
 /// What may be kept meanwhile, which is as much as the largest copy that Windows hands over.
 /// Less in tests, where a build without optimisation needs many seconds to hash so much.
-const MOST_UNSAVED: usize = if cfg!(test) { 2 << 20 } else { 128 << 20 };
+pub(crate) const MOST_UNSAVED: usize = if cfg!(test) { 2 << 20 } else { 128 << 20 };
 /// How often the worker looks whether the work on the closed history is done.
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// The end of the session leaves 4 seconds for everything.
@@ -407,6 +407,8 @@ struct NewCopy {
     /// From a script.
     title: Option<String>,
     group: Option<String>,
+    /// What was said of the scripts that failed on it, which can be nothing. `None` if none did.
+    failed: Option<Report>,
     /// The group for new copies when it was made.
     collects: Option<GroupId>,
 }
@@ -444,6 +446,9 @@ impl NewCopy {
     /// Goes by what the scripts said. `false` when it is not to be saved.
     fn hear(&mut self, ran: Ran) -> (bool, Option<Report>) {
         let asked = self.asked.take();
+        if ran.failed || ran.unread {
+            self.failed = Some(ran.error.clone().unwrap_or_default());
+        }
         let clip = match ran.outcome {
             Outcome::Skip => return (false, ran.error),
             Outcome::Keep(_) if ran.failed => return (true, ran.error),
@@ -1145,6 +1150,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 asked,
                 title: None,
                 group: None,
+                failed: None,
                 collects: self.collects,
             })),
             remarks,
@@ -1333,7 +1339,9 @@ impl<F: Fn(Reply)> Worker<F> {
                                 (self.reply)(Reply::Problem(Cause::CopyLeftOut, remark));
                             }
                             if self.settings.sync {
-                                (self.reply)(Reply::Then(sync_run::copied(id, &copy.made.by)));
+                                let failed = copy.failed.take();
+                                let copied = sync_run::copied(id, &copy.made.by, failed);
+                                (self.reply)(Reply::Then(copied));
                             }
                             Reply::Saved
                         }
