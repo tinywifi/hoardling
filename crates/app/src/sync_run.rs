@@ -6,7 +6,7 @@
 use crate::health::{Event, Problem};
 use crate::lang::Lang;
 use crate::notice_queue::Cause;
-use crate::peers::{Outgoing, PeerId, Peers, Switches, WhyNot, app_in_history};
+use crate::peers::{Outgoing, PeerId, Peers, Switches, WhyNot, allowed, app_in_history};
 use crate::recording::Recording;
 use crate::screens::sync as screen;
 use crate::sync_net::{
@@ -1127,19 +1127,23 @@ fn look(view: &Rc<View>, to: PeerId, number: u64) {
 }
 
 /// The history or the rules have changed. A clip can wait for the other computer to answer for a
-/// while, and it does not go if it would not be sent any more. `sync_net` looks at the switches and at
-/// the apps that are never sent.
+/// while, and it does not go if it would not be sent any more. `sync_net` sees by itself when a switch
+/// or the list of the apps that are never sent changes.
 pub(crate) fn look_again(view: &View) {
+    let Some(peers) = view.sync.peers() else {
+        return;
+    };
     for (to, line) in view.sync.lines.borrow().iter() {
         let going = line.going.as_ref();
         let Some(going) = going.filter(|going| going.out.is_some()) else {
             continue;
         };
         let (to, number, parcel) = (*to, going.number, going.parcel.clone());
-        let (clip, door) = (parcel.clip, view.sync.door.clone());
+        let (clip, door, peers) = (parcel.clip, view.sync.door.clone(), peers.clone());
         let look = Box::new(move |store: Option<&Store>| -> Call {
             let found = store.and_then(|store| read(store, &parcel, &door.rules()).ok());
-            let goes = matches!(found, Some(Found::Clip(_)));
+            let goes =
+                matches!(found, Some(Found::Clip(c)) if allowed(&peers.switches(&to), &c).is_ok());
             Box::new(move |view| {
                 if !goes {
                     view.sync.stop_going(&to, number);
@@ -2792,6 +2796,23 @@ mod tests {
             app.view.send(Job::Delete(vec![id]));
             app.until("the clip to go", |app| app.lines() == ["one"]);
         }));
+    }
+
+    #[test]
+    fn a_clip_that_is_to_be_wiped_or_to_expire_by_now_does_not_go() {
+        type Mark = fn(&mut Store, ClipId);
+        let wipe: Mark = |store, id| store.set_wipe_after_paste(&[id], true).unwrap();
+        let expire: Mark = |store, id| {
+            let later = now_ms() + 3_600_000;
+            store.set_expires_at(&[id], Some(later)).unwrap();
+        };
+        for mark in [wipe, expire] {
+            assert!(!goes_after(|app, _| {
+                app.select(0);
+                let id = app.view.marked().clips[0].id;
+                in_store(app, move |store| mark(store, id));
+            }));
+        }
     }
 
     #[test]
