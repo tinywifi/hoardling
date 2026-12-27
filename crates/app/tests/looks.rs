@@ -832,9 +832,20 @@ fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
         assert!(small.width >= 200.0, "{look:?}: {small:?}");
         for times in [2, 4] {
             zoom();
+            let moved = (times == 4).then(|| {
+                let before = shown().1.y;
+                assert!(app.view.run("scroll-page-down", false));
+                settle();
+                let after = shown().1.y;
+                assert!(after < before - 20., "{look:?}");
+                after
+            });
             // Each size is rounded to whole pixels by itself.
             app.until("a sharper copy", |app| wide(app) > (pixels - 2) * times);
             let (size, at) = shown();
+            if let Some(y) = moved {
+                assert!((at.y - y).abs() < 8., "{look:?}: {y} to {at:?}");
+            }
             let expected = small.width * times as f32;
             assert!(
                 (size.width - expected).abs() < 8.0,
@@ -842,10 +853,6 @@ fn an_image_becomes_larger_in_every_look_and_can_be_moved() {
             );
             assert!(at.x < place.x - 50.0, "{look:?}: its middle stays");
         }
-        let before = shown().1.y;
-        assert!(app.view.run("scroll-page-down", false));
-        settle();
-        assert!(shown().1.y < before - 20.0, "{look:?}");
 
         zoom();
         let (size, at) = shown();
