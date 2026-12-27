@@ -333,9 +333,12 @@ fn a_copy_made_in_several_steps_is_one_clip_and_a_later_mark_finds_it() {
     let app = on(everywhere());
     let other = format!("{CLEAN}&utm_source=other");
     for step in [TRACKED, TRACKED, &other] {
+        let reads = app.fake.reads();
         app.copy(step);
         let step = step.to_string();
-        app.until("the step", |app| clips(app)[..] == [changed(CLEAN, &step)]);
+        app.until("the step", |app| {
+            app.fake.reads() > reads && clips(app)[..] == [changed(CLEAN, &step)]
+        });
         thread::sleep(Duration::from_millis(200));
     }
     // More than half a second after the first step, but not after the last one.
@@ -343,6 +346,46 @@ fn a_copy_made_in_several_steps_is_one_clip_and_a_later_mark_finds_it() {
     until_saved(&app, 0);
     rest(&app);
     assert_eq!(written(&app), None);
+}
+
+/// The last step can be the clean text as well.
+#[test]
+fn a_mark_finds_the_clip_when_the_last_step_needed_no_cleaning() {
+    // On macOS a mark belongs to a number and does not raise it.
+    for is_only_added in [false, true] {
+        let app = on(links());
+        app.copy(TRACKED);
+        assert_eq!(until_saved(&app, 1), [changed(CLEAN, TRACKED)]);
+        thread::sleep(Duration::from_millis(250));
+        app.copy(CLEAN);
+        let has_html = |clip: &Clip| clip.formats.len() == 2;
+        app.until("the last step", |app| has_html(&clips(app)[0]));
+        if is_only_added {
+            app.fake.add_mark(vec![source("notepad.exe")]);
+            app.view.on_event(Event::ClipboardChanged);
+        } else {
+            thread::sleep(Duration::from_millis(300));
+            app.mark("notepad.exe");
+        }
+        until_saved(&app, 0);
+    }
+}
+
+/// The same where the clip was there before: it stays, but not what the first step left beside it.
+#[test]
+fn a_mark_on_a_clean_last_step_finds_what_the_first_one_left_in_an_older_clip() {
+    let mut store = Store::in_memory().unwrap();
+    store.add(&capture(CLEAN)).unwrap();
+    let app = App::with(store, links());
+    app.copy(TRACKED);
+    app.until("the first step", |app| clips(app)[0].original.is_some());
+    thread::sleep(Duration::from_millis(250));
+    app.copy(CLEAN);
+    // Nothing of it shows in the list.
+    pass(&app, 300);
+    app.mark("notepad.exe");
+    app.until("it is gone", |app| clips(app)[0].original.is_none());
+    assert_eq!(clips(&app), [untouched(CLEAN)]);
 }
 
 /// The clip was there before, so it stays, but without anything that only the private copy had.

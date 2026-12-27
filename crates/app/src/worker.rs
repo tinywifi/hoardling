@@ -1094,6 +1094,12 @@ impl<F: Fn(Reply)> Worker<F> {
             if let Ok(Added::Moved(id) | Added::Restored(id)) = added {
                 // This copy has not been pasted yet, and the clip still has its mark.
                 self.pasted.retain(|wipe| wipe.id != id);
+                // Steps that differ can have the same cleaned text, or be that text.
+                let fresh = self.fresh.iter_mut().map(|one| (one.id, &mut one.made));
+                let moved = self.moved.iter_mut().map(|(id, made)| (*id, made));
+                for (_, earlier) in fresh.chain(moved).filter(|(of, _)| *of == id) {
+                    earlier.follow(&next.made);
+                }
             }
             let is_recent =
                 |made: &Made| next.made.at.saturating_duration_since(made.at) <= MARK_WAIT;
@@ -1108,9 +1114,6 @@ impl<F: Fn(Reply)> Worker<F> {
             if let Ok(Added::Moved(id) | Added::Restored(id)) = added
                 && next.has_more()
             {
-                // Steps that differ can have the same cleaned text.
-                let steps = self.fresh.iter_mut().filter(|one| one.id == id);
-                steps.for_each(|one| one.made.follow(&next.made));
                 self.moved.retain(|(_, made)| is_recent(made));
                 self.moved.push((id, next.made.clone()));
             }
