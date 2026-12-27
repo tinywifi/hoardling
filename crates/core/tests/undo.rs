@@ -137,6 +137,28 @@ fn a_purge_spares_what_can_still_be_undone() {
 }
 
 #[test]
+fn a_clip_is_known_by_the_start_of_its_hash_until_it_is_gone_for_good() {
+    let (mut bench, [a, b]) = Bench::with(["a", "b"]);
+    let [first, second] = ["a", "b"].map(|t| text(t).hash());
+    let holds = |bench: &Bench, start: &[u8]| bench.store.holds_hash(start).unwrap();
+    assert!(holds(&bench, &first) && holds(&bench, &first[..6]) && holds(&bench, &[]));
+    assert!(!holds(&bench, &text("c").hash()[..6]));
+    let mut other = first;
+    other[5] ^= 1;
+    assert!(!holds(&bench, &other[..6]));
+
+    bench.store.delete(&[a]).unwrap();
+    bench.purge();
+    assert!(holds(&bench, &first[..6]), "an undo can bring it back");
+    bench.shift_last_delete(-UNDO_MS - 1000);
+    bench.purge();
+    assert!(!holds(&bench, &first[..6]));
+
+    bench.store.delete_now(&[b]).unwrap();
+    assert!(!holds(&bench, &second[..6]) && !holds(&bench, &[]));
+}
+
+#[test]
 fn a_wrong_clock_keeps_no_deleted_clip_for_long() {
     for off in [5 * YEAR, -5 * YEAR] {
         let (mut bench, [a, b, c]) = Bench::with(["a", "b", "c"]);

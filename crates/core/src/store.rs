@@ -855,6 +855,17 @@ impl Store {
         Ok(find.exists([id.0])?)
     }
 
+    /// If a clip has a hash that begins with these bytes. Also while the clip is deleted
+    /// and an undo could bring it back.
+    pub fn holds_hash(&self, start: &[u8]) -> Result<bool, Error> {
+        let mut last = start.to_vec();
+        last.resize(32.max(start.len()), 0xff);
+        let mut find = self
+            .conn
+            .prepare_cached("SELECT 1 FROM clips WHERE hash BETWEEN ?1 AND ?2")?;
+        Ok(find.exists(params![start, last])?)
+    }
+
     pub fn details(&self, id: ClipId) -> Result<Option<Details>, Error> {
         Ok(self
             .conn
