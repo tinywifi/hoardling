@@ -449,10 +449,6 @@ other = "ms"
 one = "MB"
 other = "MB"
 
-[say.unit.percent]
-one = "%"
-other = "%"
-
 [say.unit.lines]
 one = "line"
 other = "lines"

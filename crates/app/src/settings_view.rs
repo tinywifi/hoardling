@@ -870,7 +870,6 @@ fn unit(of: &str, value: u32, lang: &Lang) -> String {
         "max-history-mb" | "max-clip-mb" => "unit.megabytes",
         "paste-delay" | "type-delay" => "unit.milliseconds",
         "clear-clipboard-after" => "unit.seconds",
-        "preview-width" => "unit.percent",
         "row-height" => "unit.lines",
         _ => return String::new(),
     };
@@ -1775,7 +1774,9 @@ mod tests {
         assert_eq!(none("clear-clipboard-after"), Some("never"));
         for found in items(&list) {
             if let Widget::Number(number) = &found.widget {
-                assert!(!number.unit.is_empty(), "{}", found.entry.id);
+                // It is no share of the window that anybody could measure.
+                let has_none = found.entry.id == "preview-width";
+                assert_eq!(number.unit.is_empty(), has_none, "{}", found.entry.id);
                 assert!(number.max <= MOST, "{}", found.entry.id);
             }
         }
