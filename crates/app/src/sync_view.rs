@@ -57,6 +57,7 @@ sentences!(why_key, why_keys, WhyNot {
     WhyNot::Received => WhyNot::Received => "sync.why.received",
     WhyNot::OnlyByHand => WhyNot::OnlyByHand => "sync.why.only-by-hand",
     WhyNot::Wipe => WhyNot::Wipe => "sync.why.wipe",
+    WhyNot::Expires => WhyNot::Expires => "sync.why.expires",
     WhyNot::Rule => WhyNot::Rule => "sync.why.rule",
     WhyNot::NotRead => WhyNot::NotRead => "sync.why.not-read",
     WhyNot::PublicAddress => WhyNot::PublicAddress => "sync.why.public-address",
@@ -526,6 +527,8 @@ pub struct Selected {
     /// Every app it may come from: one for a clip from the history, none if that is not known.
     pub apps: Vec<App>,
     pub wipe: bool,
+    /// It has an expiry time of its own.
+    pub expires: bool,
     /// It came from another computer.
     pub received: bool,
     /// It holds `image/png`.
@@ -557,7 +560,7 @@ pub fn send_to(lang: &Lang, peers: &Peers, clips: &[Selected]) -> Vec<Target> {
 
 fn target(lang: &Lang, machine: &Machine, name: String, clips: &[Selected]) -> Target {
     let mut goes = Vec::new();
-    let (mut reasons, mut pictures, mut unsure) = (Vec::new(), false, 0);
+    let (mut reasons, mut pictures, mut unsure, mut expire) = (Vec::new(), false, 0, 0);
     for (at, clip) in clips.iter().enumerate() {
         match check(&machine.switches, clip) {
             Err(not) => {
@@ -571,6 +574,7 @@ fn target(lang: &Lang, machine: &Machine, name: String, clips: &[Selected]) -> T
                 pictures |=
                     clip.kind == Kind::Text && clip.picture && !machine.switches.send.images;
                 unsure += u64::from(app == AppCheck::Unsure);
+                expire += u64::from(clip.expires);
             }
         }
     }
@@ -594,17 +598,21 @@ fn target(lang: &Lang, machine: &Machine, name: String, clips: &[Selected]) -> T
         lang.say(key, &[])
     });
     let left_out: Vec<String> = skipped.into_iter().chain(picture).collect();
-    let warning = (unsure > 0).then(|| match clips.len() {
-        1 => lang.say("sync.target.unsure-clip", &[]),
-        _ => lang.count("sync.target.unsure", unsure, &[]),
-    });
+    let warning = |key: &str, count| {
+        (count > 0).then(|| match clips.len() {
+            1 => lang.say(&format!("sync.target.{key}-clip"), &[]),
+            _ => lang.count(&format!("sync.target.{key}"), count, &[]),
+        })
+    };
+    let warnings = [warning("unsure", unsure), warning("expires", expire)];
+    let warnings: Vec<String> = warnings.into_iter().flatten().collect();
     Target {
         id: machine.id,
         name,
         goes,
         blocked,
         left_out: (!left_out.is_empty()).then(|| left_out.join(" ")),
-        warning,
+        warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
     }
 }
 
@@ -620,6 +628,7 @@ fn check(switches: &Switches, clip: &Selected) -> Result<AppCheck, WhyNot> {
         apps: clip.apps.clone(),
         number: 0,
         wipe: clip.wipe,
+        expires: clip.expires,
         received: clip.received,
         by_hand: true,
     };
@@ -908,6 +917,7 @@ mod tests {
         ("sync.why.received", "came from another computer", "kam von einem anderen"),
         ("sync.why.only-by-hand", "to the other computer only when you send", "nur dann an den anderen Computer"),
         ("sync.why.wipe", "stay on both computers", "auf beiden Computern bleiben"),
+        ("sync.why.expires", "has its own expiry time", "eine eigene Ablaufzeit"),
         ("sync.why.rule", "rule for recording", "Regel für das Aufzeichnen"),
         ("sync.why.not-read", "not in the history any more", "nicht mehr im Verlauf"),
         ("sync.why.public-address", "address of the other computer is not on a local", "Adresse des anderen Computers"),
@@ -1273,6 +1283,7 @@ mod tests {
             kind,
             apps: vec![app_in_history(Some("editor.exe"))],
             wipe: false,
+            expires: false,
             received: false,
             picture: false,
         }
@@ -1355,6 +1366,36 @@ mod tests {
             .warning
             .unwrap();
         assert!(two.contains("2 of these clips"), "{two}");
+    }
+
+    #[test]
+    fn a_clip_with_its_own_expiry_time_goes_after_a_question() {
+        let lang = lang("en");
+        let (_dir, peers, _machine) = paired("Desk");
+        peers.set_never_send(Some(&["vault.exe".to_string()]));
+        let expires = || Selected {
+            expires: true,
+            ..selected(Kind::Text)
+        };
+        let to = |clips: &[Selected]| send_to(&lang, &peers, clips).remove(0);
+        let one = to(&[expires()]);
+        assert_eq!((one.goes, one.blocked), (vec![0], None));
+        let warned = one.warning.unwrap();
+        assert!(
+            warned.contains("the other computer will keep it"),
+            "{warned}"
+        );
+        let both = to(&[
+            expires(),
+            expires(),
+            Selected {
+                apps: Vec::new(),
+                ..selected(Kind::Text)
+            },
+        ]);
+        let warned = both.warning.unwrap();
+        assert!(warned.contains("2 of these clips have"), "{warned}");
+        assert!(warned.contains("1 of these clips comes"), "{warned}");
     }
 
     #[test]

@@ -234,6 +234,9 @@ fn look_up(store: &Store, clips: &[Row]) -> Result<Vec<Selected>, Error> {
             kind: clip.kind,
             apps: vec![app_in_history(clip.source_app.as_deref())],
             wipe: details.as_ref().is_some_and(|known| known.wipe_after_paste),
+            expires: details
+                .as_ref()
+                .is_some_and(|known| known.expires_at.is_some()),
             received: details.is_some_and(|known| known.received_from.is_some()),
             picture,
         })

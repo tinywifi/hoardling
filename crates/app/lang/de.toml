@@ -1126,6 +1126,7 @@ no-kind = "Gesendet werden nur Text, Bilder und Dateien, und dieser Clip enthäl
 app = "Der Clip stammt aus einer App, die unter „Nie aus diesen Apps senden“ steht, deshalb bleibt er hier. Nehmen Sie die App von der Liste, können alle ihre Clips gesendet werden, nicht nur dieser."
 only-by-hand = "Clips gehen nur dann an den anderen Computer, wenn Sie sie senden. Senden Sie den Clip selbst, oder schalten Sie für den anderen Computer „Jeden neuen Clip senden“ ein."
 wipe = "Der Clip soll nach dem Einfügen gelöscht werden, deshalb wird keine Kopie gesendet. Schalten Sie das nur aus, wenn der Clip auf beiden Computern bleiben darf."
+expires = "Der Clip hat eine eigene Ablaufzeit, und der andere Computer würde ihn behalten. Deshalb wird er nicht automatisch gesendet. Senden Sie ihn selbst, wenn er dort bleiben darf."
 public-address = "Die Adresse des anderen Computers liegt nicht in einem lokalen Netzwerk. Koppeln Sie ihn über Ihr eigenes Netzwerk neu."
 too-large = "Der Clip ist größer als 64 MB. Übertragen Sie ihn auf anderem Weg, oder senden Sie weniger Dateien auf einmal."
 too-many-files = "Ein Clip fasst höchstens 1.000 Dateien. Kopieren Sie weniger Dateien auf einmal."
@@ -1228,6 +1229,7 @@ question = "{name} vergessen? Dann wird nichts mehr an ihn gesendet und nichts m
 [say.sync.target]
 no-picture = "Nur der Text wird gesendet. Das Bild bleibt auf diesem Computer."
 no-pictures = "Enthält ein Clip Text und ein Bild, wird nur der Text gesendet."
+expires-clip = "Dieser Clip hat eine eigene Ablaufzeit. Er verschwindet dann von diesem Computer, aber der andere Computer behält ihn."
 unsure-clip = "Hoardling kann nicht erkennen, ob dieser Clip aus einer App stammt, aus der nie gesendet wird. Prüfen Sie ihn, bevor Sie ihn senden."
 
 [say.sync.step]
@@ -1273,6 +1275,10 @@ other = "{count} von {total} Clips können nicht dorthin."
 [say.sync.target.unsure]
 one = "Hoardling kann nicht erkennen, ob {count} dieser Clips aus einer App stammt, aus der nie gesendet wird. Prüfen Sie ihn vor dem Senden."
 other = "Hoardling kann nicht erkennen, ob {count} dieser Clips aus Apps stammen, aus denen nie gesendet wird. Prüfen Sie sie vor dem Senden."
+
+[say.sync.target.expires]
+one = "{count} dieser Clips hat eine eigene Ablaufzeit. Er verschwindet dann von diesem Computer, aber der andere Computer behält ihn."
+other = "{count} dieser Clips haben eine eigene Ablaufzeit. Sie verschwinden dann von diesem Computer, aber der andere Computer behält sie."
 
 [say.sync.button]
 open-folder = "Ordner öffnen"

@@ -163,6 +163,8 @@ pub struct Outgoing {
     pub number: i64,
     /// The clip is marked to be wiped after one paste.
     pub wipe: bool,
+    /// The clip leaves the history here at a time of its own, and the copy there would stay.
+    pub expires: bool,
     /// The clip came from another machine.
     pub received: bool,
     /// The user chose to send this clip now. It is not on its way only because it was copied.
@@ -209,6 +211,8 @@ pub enum WhyNot {
     OnlyByHand,
     /// The clip is marked to be wiped, so no copy of it may stay on another machine.
     Wipe,
+    /// The clip has an expiry time of its own, so it does not go by itself.
+    Expires,
     /// A rule keeps such clips out of the history by now, or the rules cannot be used.
     Rule,
     /// The clip is gone from the history, or it cannot be read there.
@@ -246,6 +250,9 @@ impl fmt::Display for WhyNot {
                 "the clip came from another machine, so it does not go on to the next one by itself"
             }
             WhyNot::Wipe => "the clip is wiped after one paste, so no copy of it is sent",
+            WhyNot::Expires => {
+                "the clip has its own expiry time, and the other machine would keep it, so it does not go by itself"
+            }
             WhyNot::Rule => {
                 "a rule keeps such clips out of the history by now, or the rules cannot be used"
             }
@@ -271,6 +278,9 @@ pub fn allowed(sw: &Switches, c: &Outgoing) -> Result<AppCheck, WhyNot> {
 pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<AppCheck, WhyNot> {
     if c.wipe {
         return Err(WhyNot::Wipe);
+    }
+    if c.expires && !c.by_hand {
+        return Err(WhyNot::Expires);
     }
     if c.received && !c.by_hand {
         return Err(WhyNot::Received);
@@ -738,6 +748,7 @@ pub(crate) mod tests {
             }],
             number: 1,
             wipe: false,
+            expires: false,
             received: false,
             by_hand: true,
         }
@@ -908,6 +919,17 @@ pub(crate) mod tests {
             ..clip("text/plain", "notes")
         };
         assert_eq!(ask(&wiped), Err(WhyNot::Wipe));
+        let by_itself = Outgoing {
+            expires: true,
+            by_hand: false,
+            ..clip("text/plain", "notes")
+        };
+        assert_eq!(ask(&by_itself), Err(WhyNot::Expires));
+        let by_hand = Outgoing {
+            by_hand: true,
+            ..by_itself
+        };
+        assert_eq!(ask(&by_hand), Ok(AppCheck::Clear));
         assert_eq!(
             ask(&clip("secret-format", "notes")),
             Err(WhyNot::Kind(Kind::Other))

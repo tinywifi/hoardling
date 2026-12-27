@@ -1543,6 +1543,7 @@ mod tests {
             apps: vec![app_in_history(Some("notes.exe"))],
             number: 7,
             wipe: false,
+            expires: false,
             received: false,
             by_hand: true,
         }

@@ -510,6 +510,7 @@ fn selection() -> Vec<Selected> {
         kind,
         apps: vec![App::default()],
         wipe: false,
+        expires: false,
         received: false,
         picture,
     };

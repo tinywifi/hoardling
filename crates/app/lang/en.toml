@@ -471,6 +471,7 @@ no-kind = "Only text, images and files can be sent, and this clip has none of th
 app = "The clip comes from an app under “Never send from these apps”, so it stays here. If you take the app off the list, all its clips can be sent, not only this one."
 only-by-hand = "Clips go to the other computer only when you send them. Send it yourself, or turn on “Send every copy” for that computer."
 wipe = "The clip is to be wiped after one paste, so no copy of it is sent. Turn that off only if the clip may stay on both computers."
+expires = "The clip has its own expiry time, and the other computer would keep it, so it is not sent automatically. Send it yourself if it may stay there."
 public-address = "The address of the other computer is not on a local network. Pair it again over your own network."
 too-large = "The clip is larger than 64 MB. Move it another way, or send fewer files at once."
 too-many-files = "One clip holds at most 1,000 files. Copy fewer files at once."
@@ -573,6 +574,7 @@ question = "Forget {name}? Nothing is sent to it any more, and nothing from it i
 [say.sync.target]
 no-picture = "Only the text is sent. The picture stays on this computer."
 no-pictures = "Where a clip holds text and a picture, only the text is sent."
+expires-clip = "This clip has its own expiry time. It goes from this computer then, but the other computer will keep it."
 unsure-clip = "Hoardling cannot tell if this clip comes from an app under “Never send from these apps”. Check it before you send it."
 
 [say.sync.step]
@@ -618,6 +620,10 @@ other = "{count} of {total} clips cannot go there."
 [say.sync.target.unsure]
 one = "Hoardling cannot tell if {count} of these clips comes from an app under “Never send from these apps”. Check it before you send."
 other = "Hoardling cannot tell if {count} of these clips come from an app under “Never send from these apps”. Check them before you send."
+
+[say.sync.target.expires]
+one = "{count} of these clips has its own expiry time. It goes from this computer then, but the other computer will keep it."
+other = "{count} of these clips have their own expiry time. They go from this computer then, but the other computer will keep them."
 
 [say.sync.button]
 open-folder = "Open the folder"

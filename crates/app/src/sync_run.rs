@@ -1154,6 +1154,7 @@ fn read(store: &Store, parcel: &Parcel, rules: &Rules) -> Result<Found, Error> {
         // It gets one when it goes.
         number: 0,
         wipe: details.wipe_after_paste,
+        expires: details.expires_at.is_some(),
         received: details.received_from.is_some(),
         by_hand: parcel.batch.is_some(),
     })))
@@ -1830,6 +1831,7 @@ mod tests {
                 apps: vec![app_in_history(Some("notes.exe"))],
                 number,
                 wipe: false,
+                expires: false,
                 received: false,
                 by_hand: true,
             };
@@ -2604,6 +2606,39 @@ mod tests {
         assert_eq!(other.back(), [0; 0]);
         assert_eq!(other.texts(), ["two"]);
         assert_eq!(footer(&app), "");
+    }
+
+    #[test]
+    fn a_clip_with_its_own_expiry_time_goes_only_after_a_question() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        in_store(&app, |store| {
+            let later = now_ms() + 3_600_000;
+            store.set_expires_at(&[ClipId(1)], Some(later)).unwrap();
+        });
+        copy(&app, "one");
+        long_after(&app);
+        copy(&app, "two");
+        until(&app, "the next copy there", || !other.texts().is_empty());
+        assert_eq!(other.texts(), ["two"]);
+
+        app.select(1);
+        let command = format!("send-to:{}", other.id);
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        let window = page(&app, SyncPage::SendTo);
+        let data = window.global::<Syncing>();
+        until(&app, "the answer", || {
+            data.get_targets().iter().all(|row| !row.off)
+        });
+        rest(&app);
+        app.press(Key::Return);
+        page(&app, SyncPage::Warning);
+        let warning = data.get_warning();
+        assert!(warning.contains("will keep it"), "{warning}");
+        app.press(Key::Tab);
+        app.press(Key::Return);
+        assert_eq!(message(&app), "Laptop has received 1 clip.");
+        assert_eq!(other.texts(), ["two", "one"]);
     }
 
     #[test]
