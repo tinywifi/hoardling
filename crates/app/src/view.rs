@@ -1797,10 +1797,15 @@ impl View {
 
     /// A page that is open or still has work, for `go_with`: the one about a certain clip, for example.
     pub fn find_page<P: Page>(&self, is_meant: impl Fn(&P) -> bool) -> Option<Rc<P>> {
+        self.pages().into_iter().find(|page| is_meant(page))
+    }
+
+    /// All of this kind that are open or still have work, the last one first.
+    pub(crate) fn pages<P: Page>(&self) -> Vec<Rc<P>> {
         let (page, kept) = (self.page.borrow(), self.kept.borrow());
         let pages = page.iter().chain(kept.iter().rev());
-        let mut pages = pages.filter_map(|open| (open.page.clone() as Rc<dyn Any>).downcast().ok());
-        pages.find(|page: &Rc<P>| is_meant(page))
+        let pages = pages.filter_map(|open| (open.page.clone() as Rc<dyn Any>).downcast().ok());
+        pages.collect()
     }
 
     /// Drops the pages that were left and have no work any more. A page calls it when its work ends.

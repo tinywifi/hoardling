@@ -1885,6 +1885,8 @@ too-large = "Was Sie gespeichert haben, ist größer als die maximale Clipgröß
 not-stored = "Was Sie gespeichert haben, konnte nicht übernommen werden, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"
 given-up = "Im anderen Programm wurde einen Tag lang nichts gespeichert, deshalb übernimmt Hoardling nicht mehr, was Sie dort speichern. Öffnen Sie den Clip noch einmal darin, um weiterzumachen."
 elevated = "Hoardling läuft als Administrator und öffnet kein anderes Programm zum Bearbeiten. Bearbeiten Sie den Clip hier, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
+at-lock = "Ein Clip war in einem anderen Programm geöffnet. Was Sie dort noch ändern, kommt nicht mehr in den Verlauf. Speichern Sie es deshalb unter einem anderen Namen."
+held = "Das andere Programm gibt seine Datei nicht frei. Diesen Clip kann deshalb jeder lesen, bis Hoardling neu startet: {file}"
 
 [say.external.left]
 one = "Eine Datei vom Bearbeiten in einem anderen Programm enthält Änderungen, die dem Clip fehlen, und wurde deshalb nicht gelöscht. Sie liegt hier: {files}"

@@ -334,6 +334,17 @@ impl Session {
         self.remove_files()
     }
 
+    /// Ends the session although the other program may go on, and removes the file. Returns the files that
+    /// stay because they hold changes that were not taken over, and the one that the program does not let
+    /// go of. The next start removes that.
+    pub fn leave(mut self) -> (Vec<PathBuf>, Option<PathBuf>) {
+        self.let_go();
+        let kept = self.remove_files();
+        let held = Some(self.file.clone());
+        let held = held.filter(|file| file.exists() && !kept.contains(file));
+        (kept, held)
+    }
+
     fn poll_at(&mut self, now: Instant) -> Result<Status, Error> {
         // Asked first, so that everything a process wrote before it ended is seen.
         let running = self.process.as_mut().map_or(Ok(false), Process::running);

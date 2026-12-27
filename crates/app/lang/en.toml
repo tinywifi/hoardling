@@ -1227,6 +1227,8 @@ too-large = "What you saved is larger than the maximum clip size, so the clip wa
 not-stored = "What you saved could not be stored, so the clip was not changed. Save it again. Your file is still here: {path}"
 given-up = "Nothing was saved in the other program for a day, so Hoardling no longer takes over what you save there. Open the clip in it again to go on."
 elevated = "Hoardling runs as administrator and does not open an outside editor. Edit the clip here, or quit Hoardling and start it without administrator rights."
+at-lock = "A clip was open in another program. What you change there no longer reaches the history, so save it under another name."
+held = "The other program does not let go of its file, so anyone can read that clip until Hoardling starts again: {file}"
 
 [say.external.left]
 one = "A file from editing in another program holds changes that the clip does not have, so it was not deleted. It is here: {files}"

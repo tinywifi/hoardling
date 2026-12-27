@@ -5,7 +5,7 @@ use crate::keeper::{Ask, Keeper, System};
 use crate::lock_work::{Known, LockWork, Present, Went, With};
 use crate::notice_queue::Cause;
 use crate::screens::commands::answer;
-use crate::screens::{status::recovery, unlock};
+use crate::screens::{editor, status::recovery, unlock};
 use crate::transfer_view::{BackupFile, Failure};
 use crate::unlock_view::{
     self, Facts, OpenedBy, Other, Questions, Reader, Refused, State, left_copy,
@@ -941,6 +941,7 @@ pub(crate) fn lock(view: &Rc<View>) {
     view.once_left(move |view| {
         view.put_window_away();
         view.lock.at_work.set(true);
+        before_lock(view);
         let (lock, began) = (work_of(view), SystemTime::now());
         view.send(Job::Vault(Box::new(move |mut vault| {
             let went = lock.lock(&mut vault);
@@ -948,8 +949,7 @@ pub(crate) fn lock(view: &Rc<View>) {
                 let is_locked = !went.is_open;
                 came(view, went, began);
                 if is_locked {
-                    let _ = notice::show(&view.lang().say("screens.locked", &[]));
-                    return;
+                    return after_lock(view);
                 }
                 if was_recording {
                     view.record_since(Some(number));
@@ -960,6 +960,24 @@ pub(crate) fn lock(view: &Rc<View>) {
             (vault, Box::new(then) as Call)
         })));
     });
+}
+
+/// What lies outside the history and still goes into it. A new way for a clip to leave the history gets a
+/// line here or in `after_lock`: what the copy buffers have borrowed of the clipboard goes back here, and
+/// the files of pictures that were pasted as a path go away there.
+fn before_lock(view: &Rc<View>) {
+    editor::before_lock(view);
+}
+
+/// What anybody could still read outside the history goes away, and the person hears of the lock.
+fn after_lock(view: &Rc<View>) {
+    let left = editor::end_outside(view);
+    if !left.is_empty() {
+        view.tell(Cause::EditedFile, &left.join(" "));
+    }
+    let mut said = vec![view.lang().say("screens.locked", &[])];
+    said.extend(left);
+    let _ = notice::show(&said.join(" "));
 }
 
 /// Does this at once, or after a change of the encryption, but not if nobody could open the history again

@@ -726,6 +726,37 @@ fn wipe(editor: &Editor) {
     editor.set_searching(false);
 }
 
+/// The history is about to be locked, and this is the last time that it takes what other programs have
+/// saved.
+pub(crate) fn before_lock(view: &Rc<View>) {
+    for page in view.pages::<EditorPage>() {
+        page.look(view);
+    }
+}
+
+/// A clip that stays open in another program would lie in a file that anybody can read. Gives what the
+/// person has to know about that.
+pub(crate) fn end_outside(view: &View) -> Vec<String> {
+    let (lang, mut said) = (view.lang(), Vec::new());
+    let (mut kept, mut held) = (Vec::new(), Vec::new());
+    for page in view.pages::<EditorPage>() {
+        if let Some(session) = page.session.take() {
+            page.looks.stop();
+            let (changed, in_use) = session.leave();
+            kept.extend(changed);
+            held.extend(in_use);
+            said = vec![lang.say("external.at-lock", &[])];
+        }
+    }
+    said.extend(left_sentence(&kept, &lang));
+    said.extend(held.iter().map(|file| {
+        let file = file.display().to_string();
+        lang.say("external.held", &[("file", &file)])
+    }));
+    view.let_go();
+    said
+}
+
 /// Comes once at the start. What an earlier run left of clips in other programs is removed, except for
 /// changes that it did not take over.
 pub fn sweep(view: &View) {
