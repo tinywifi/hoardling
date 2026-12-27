@@ -1,8 +1,8 @@
 //! The copy of a history that is made before an update changes its layout.
 use crate::lock::{create, settle_folder};
 use crate::store::{
-    ENDINGS, Error, Store, aside_name, free_name, is_plain, move_history, path_of, recovered,
-    with_ending,
+    ENDINGS, Error, Store, aside_name, free_name, is_plain, move_history, path_of,
+    readable_copy_of, recovered, with_ending,
 };
 use rusqlite::Connection;
 use std::cmp::Reverse;
@@ -106,7 +106,7 @@ fn copy_files(history: &Path, copy: &Path) -> io::Result<usize> {
             copy_without(&from, &mut to, gap)?;
             to.sync_all()
         });
-        // As in `is_plain`: closing it would drop the locks of the store.
+        // Closing it would drop the locks of the store.
         #[cfg(unix)]
         std::mem::forget(from);
         copied?;
@@ -148,11 +148,13 @@ pub(crate) fn is_copy(why: &str) -> bool {
     [WHY, WHY_WAITING].contains(&why)
 }
 
-/// A history that was set aside, or copied before an update.
+/// A history that was set aside, or copied before an update, or a readable copy that has
+/// gone along with one that was set aside.
 pub(crate) struct Aside {
     pub(crate) path: PathBuf,
+    /// Only those from before an update. They go by themselves.
     pub(crate) is_copy: bool,
-    /// None if there is only what a crash has left of it, which nobody can use.
+    /// None if there are only files that lay beside it. Nobody can use them.
     pub(crate) made: Option<u128>,
 }
 
@@ -173,10 +175,13 @@ pub(crate) fn asides(history: &Path) -> io::Result<Vec<Aside>> {
         let (is_copy, made) = if path == unfinished {
             (true, None)
         } else {
-            let (_, why, ms) = aside_name(&path).filter(|(of, ..)| Some(*of) == name)?;
+            let copy_of = readable_copy_of(&path);
+            let known = aside_name(copy_of.as_deref().unwrap_or(&path));
+            let (_, why, ms) = known.filter(|(of, ..)| Some(*of) == name)?;
             // One that cannot be looked at now, as on a network drive, is there.
             let is_there = path.try_exists().unwrap_or(true);
-            (is_copy(why), is_there.then_some(ms))
+            let is_copy = copy_of.is_none() && is_copy(why);
+            (is_copy, is_there.then_some(ms))
         };
         Some(Aside {
             path,
@@ -206,29 +211,38 @@ pub(crate) fn deletable(conn: &Connection) -> Result<Vec<Aside>, Error> {
 /// What [`Store::copies_before_update`] has found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyBeforeUpdate {
-    /// [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
+    /// [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it. If it ends
+    /// in `.readable`, a change of the encryption has left this copy, and it was set
+    /// aside later. It may never have been finished, and nothing deletes it by itself.
     pub path: PathBuf,
     /// In milliseconds since 1970, by the clock of that time. If that was behind, it
-    /// is right after the time of the one before.
+    /// is right after the time of the one before. For a `.readable` it is when that
+    /// was set aside.
     pub made: i64,
     /// Without a key. Also true if nobody can tell now.
     pub is_readable: bool,
 }
 
 impl Store {
-    /// The copies of this history from before an update that are there now, the last
-    /// one first. For what a person has to know: after [`Store::forget_deleted`]
-    /// that deleted clips are still in a copy, and beside a damaged history that a
-    /// copy may have what it has lost.
+    /// The copies of this history that are there now, from before an update or from a
+    /// change of the encryption, the last one first. For what a person has to know:
+    /// after [`Store::forget_deleted`] that deleted clips are still in a copy, and
+    /// beside a damaged history that a copy may have what it has lost. Beside a
+    /// readable history nothing else names a `.readable` one.
     pub fn copies_before_update(&self) -> Result<Vec<CopyBeforeUpdate>, Error> {
-        let Some(history) = path_of(&self.conn) else {
+        let history = self
+            .conn
+            .run(|conn| Ok(path_of(conn).map(Path::to_path_buf)))?;
+        let Some(history) = history else {
             return Ok(Vec::new());
         };
-        let copies = asides(history)?.into_iter().filter(|aside| aside.is_copy);
+        let copies = asides(&history)?.into_iter();
+        let copies =
+            copies.filter(|aside| aside.is_copy || readable_copy_of(&aside.path).is_some());
         let copy = |aside: Aside| {
             Some(CopyBeforeUpdate {
                 made: aside.made? as i64,
-                is_readable: is_plain(&aside.path, false).unwrap_or(true),
+                is_readable: is_plain(&aside.path).unwrap_or(true),
                 path: aside.path,
             })
         };
@@ -300,12 +314,12 @@ mod tests {
         const WEEK: i64 = 7 * 86_400_000;
         let dir = tempfile::tempdir().unwrap();
         let history = dir.path().join("clips.db");
-        let conn = Store::open(&history).unwrap().store.conn;
+        let mut conn = Store::open(&history).unwrap().store.conn;
         // The last two are from a clock that was ahead.
         for age in [0, WEEK, WEEK + 1, 30 * WEEK, -WEEK, -WEEK - 1] {
             let copy = with_ending(&history, &format!(".{WHY}-{}", NOW - age));
             std::fs::write(&copy, "").unwrap();
-            delete_old(&conn, NOW);
+            delete_old(conn.raw(), NOW);
             assert_eq!(copy.exists(), age.abs() <= WEEK, "{age}");
             let _ = remove(&copy);
         }
@@ -316,13 +330,13 @@ mod tests {
         const NOW: i64 = 1_800_000_000_000;
         let dir = tempfile::tempdir().unwrap();
         let history = dir.path().join("clips.db");
-        let conn = Store::open(&history).unwrap().store.conn;
+        let mut conn = Store::open(&history).unwrap().store.conn;
         let [first, second, too_late] = [NOW - 2, NOW - 1, 2 * NOW].map(|made| {
             let copy = with_ending(&history, &format!(".{WHY}-{made}"));
             std::fs::write(&copy, "").unwrap();
             copy
         });
-        delete_old(&conn, NOW);
+        delete_old(conn.raw(), NOW);
         assert_eq!(
             [first, second, too_late].map(|copy| copy.exists()),
             [false, true, false]
@@ -339,9 +353,7 @@ mod tests {
         let readable = free_name(&path, WHY);
         std::fs::write(&readable, "SQLite format 3\0 and clips").unwrap();
         assert_eq!(lock::plain_copy(&path), Some(readable));
-        let conn = Connection::open(&path).unwrap();
-        key.apply(&conn).unwrap();
-        drop(Store::setup(conn, None).unwrap());
+        drop(Store::open_with(&path, &key).unwrap());
         assert_eq!(lock::plain_copy(&path), None);
         assert!(asides(&path).unwrap().is_empty());
     }
@@ -351,24 +363,28 @@ mod tests {
     fn a_copy_that_cannot_be_looked_at_is_no_leftover() {
         let dir = tempfile::tempdir().unwrap();
         let history = dir.path().join("clips.db");
-        let conn = Store::open(&history).unwrap().store.conn;
+        let mut conn = Store::open(&history).unwrap().store.conn;
         // A link to itself.
         let copy = with_ending(&history, &format!(".{WHY}-{}", crate::store::now_ms()));
         std::os::unix::fs::symlink(&copy, &copy).unwrap();
         assert!(copy.try_exists().is_err());
-        delete_leftovers(&conn);
+        delete_leftovers(conn.raw());
         assert!(copy.symlink_metadata().is_ok());
     }
 
     // An encryption was cut short right after the key file, and later the history was
     // lost.
     #[test]
-    fn a_new_history_with_the_key_of_a_lost_one_leaves_the_readable_copy() {
+    fn a_new_history_with_the_key_of_a_lost_one_leaves_the_readable_copies() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clips.db");
         drop(Store::open(&path).unwrap());
-        let readable = free_name(&path, WHY);
-        std::fs::copy(&path, &readable).unwrap();
+        // Only the last one is named as what is left of the history.
+        let readable = [WHY_WAITING, WHY].map(|why| {
+            let readable = free_name(&path, why);
+            std::fs::copy(&path, &readable).unwrap();
+            readable
+        });
         let other = tempfile::tempdir().unwrap();
         let other = other.path().join("clips.db");
         drop(Store::open(&other).unwrap());
@@ -378,10 +394,8 @@ mod tests {
 
         assert_eq!(lock::clean_up(&path).unwrap(), lock::Found::KeyOnly);
         let key = lock::unlock(&path, "a password").unwrap();
-        let conn = Connection::open(&path).unwrap();
-        key.apply(&conn).unwrap();
-        assert!(Store::setup(conn, None).unwrap().created);
-        assert!(readable.exists());
+        assert!(Store::open_with(&path, &key).unwrap().created);
+        assert_eq!(readable.map(|copy| copy.exists()), [true, true]);
     }
 
     #[test]
@@ -406,7 +420,8 @@ mod tests {
         )
         .unwrap();
 
-        let opened = Store::setup(open(&path, &key), None).unwrap();
+        let opened = Store::open_with(&path, &key).unwrap();
+        assert!(!opened.created);
         let copy = opened.saved_before_update.unwrap();
         assert!(lock::is_encrypted(&copy).unwrap());
         for ending in ["", "-wal"] {

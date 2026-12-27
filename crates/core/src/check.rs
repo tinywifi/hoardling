@@ -1,6 +1,6 @@
 use crate::before_update;
 use crate::search::Stop;
-use crate::store::{Error, Store, is_damage, now_ms};
+use crate::store::{Error, Store, is_damage, now_ms, past};
 use rusqlite::ffi;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,43 +39,44 @@ impl Store {
         if self.is_damaged()? {
             return Ok(Checked::Damaged("noted before".into()));
         }
-        self.stop_at.set(Some(Stop::When(stop.clone())));
+        self.conn.stop_at.set(Some(Stop::When(stop.clone())));
         let found = self.find_damage();
-        self.stop_at.set(None);
+        self.conn.stop_at.set(None);
         // An interruption can look like damage.
         if stop.load(Ordering::Relaxed) {
             return Ok(Checked::Interrupted);
         }
         match found? {
-            Damage::None => {
-                before_update::delete_old(&self.conn, now_ms());
+            Damage::None => self.conn.run(|conn| {
+                before_update::delete_old(conn, now_ms());
                 Ok(Checked::Fine)
-            }
+            }),
             Damage::OfTheIndex(e) => {
                 // One that is on its way back already must not count as damaged a
                 // second time, or it would be given up.
                 if self.index_is_whole()? {
-                    self.note_index_damage(e)?;
+                    self.note_index_damage(e.into())?;
                 }
                 Ok(Checked::Fine)
             }
             Damage::OfTheFile(why) => {
                 // On a full disk it cannot be noted, and has to be told all the same.
-                self.ignore(self.note_damage());
+                let _ = self.note_damage();
                 Ok(Checked::Damaged(why))
             }
         }
     }
 
-    fn find_damage(&self) -> rusqlite::Result<Damage> {
+    fn find_damage(&self) -> Result<Damage, Error> {
         let Some(why) = self.damage_in("1")? else {
             return Ok(Damage::None);
         };
-        let tables = self
-            .conn
-            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
-            .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect());
-        let tables: Vec<String> = self.past(is_damage, tables)?.unwrap_or_default();
+        let tables = self.conn.run(|conn| {
+            let mut stmt = conn.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")?;
+            let tables = stmt.query_map([], |r| r.get(0))?;
+            Ok(tables.collect::<Result<_, _>>()?)
+        });
+        let tables: Vec<String> = past(is_damage, tables)?.unwrap_or_default();
         let mut index = None;
         for table in tables {
             match self.damage_in(&table)? {
@@ -95,23 +96,19 @@ impl Store {
     }
 
     // `what` is a table, or how many faults are enough when it is the whole file.
-    fn damage_in(&self, what: &str) -> rusqlite::Result<Option<rusqlite::Error>> {
+    fn damage_in(&self, what: &str) -> Result<Option<rusqlite::Error>, Error> {
+        let sql = format!("PRAGMA quick_check({what})");
         let said = self
             .conn
-            .query_row(&format!("PRAGMA quick_check({what})"), [], |r| {
-                r.get::<_, String>(0)
-            });
-        let e = match said {
-            Ok(said) if said == "ok" => return Ok(None),
-            Ok(said) => {
-                rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT), Some(said))
-            }
-            Err(e) => e,
-        };
-        if self.go_on_after(&e, is_damage) {
-            Ok(Some(e))
-        } else {
-            Err(e)
+            .run(|conn| Ok(conn.query_row(&sql, [], |r| r.get::<_, String>(0))?));
+        match said {
+            Ok(said) if said == "ok" => Ok(None),
+            Ok(said) => Ok(Some(rusqlite::Error::SqliteFailure(
+                ffi::Error::new(ffi::SQLITE_CORRUPT),
+                Some(said),
+            ))),
+            Err(Error::Db(e)) if is_damage(&e) => Ok(Some(e)),
+            Err(e) => Err(e),
         }
     }
 }

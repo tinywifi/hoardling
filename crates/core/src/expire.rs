@@ -1,6 +1,9 @@
-use crate::store::{Error, STEP_TIME, Store, delete_in, is_damage, kind_from, may_be_the_index};
+use crate::store::{
+    Error, STEP_TIME, Store, delete_in, is_damage, kind_from, may_be_the_index, past,
+};
 use crate::{ClipId, Kind};
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::Connection;
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::time::Instant;
 
@@ -126,19 +129,18 @@ impl Store {
     }
 
     // The clips that are over the limits, the newest first.
-    fn over(&self, limits: &Limits, now: i64) -> rusqlite::Result<Vec<Doomed>> {
+    fn over(&self, limits: &Limits, now: i64) -> Result<Vec<Doomed>, Error> {
         let (mut own, mut received) = (limits.room(), limits.room_for_received());
         let (most_own, most_received) = (own.bytes, received.bytes);
-        // Not along the index on `seq`: clips that were used again lie all over the
-        // table, and each would mean another page to read.
-        let mut clips = self
-            .conn
-            .prepare_cached(&format!(
+        let mut clips: Vec<(Doomed, Option<(u64, bool)>)> = self.conn.run(|conn| {
+            // Not along the index on `seq`: clips that were used again lie all over the
+            // table, and each would mean another page to read.
+            let mut stmt = conn.prepare_cached(&format!(
                 "SELECT id, seq, kind, used_at, size, received_from IS NOT NULL
                  FROM clips NOT INDEXED
                  WHERE {UNPROTECTED} AND (expires_at IS NULL OR expires_at > ?1)"
-            ))?
-            .query_map([now], |r| {
+            ))?;
+            let clips = stmt.query_map([now], |r| {
                 let size = r.get::<_, i64>(4)?.max(0) as u64;
                 let is_received: bool = r.get(5)?;
                 let most = if is_received { most_received } else { most_own };
@@ -149,8 +151,9 @@ impl Store {
                     r.get::<_, i64>(3)? < limits.oldest(kind_from(r.get(2)?), now) || size > most;
                 let counts = (!alone).then_some((size, is_received));
                 Ok(((r.get(0)?, r.get(1)?), counts))
-            })?
-            .collect::<Result<Vec<(Doomed, Option<(u64, bool)>)>, _>>()?;
+            })?;
+            Ok(clips.collect::<Result<_, _>>()?)
+        })?;
         clips.sort_unstable_by_key(|((_, seq), _)| Reverse(*seq));
 
         clips.retain(|(_, counts)| match counts {
@@ -162,90 +165,141 @@ impl Store {
     }
 
     fn remove_over_limits(&mut self, limits: &Limits, now: i64) -> Result<bool, Error> {
-        let version = self.data_version()?;
         let picked = match self.picked.take() {
             Some(picked)
                 if picked.limits == *limits
-                    && picked.version == version
-                    && picked.changes == self.conn.total_changes()
+                    && picked.state == self.state()?
                     // The clock was ahead, and has been set right.
                     && picked.now <= now =>
             {
                 picked
             }
             // This can take a while in a long history, so it runs before the lock.
-            _ => Picked {
-                limits: limits.clone(),
-                now,
-                version,
-                changes: self.conn.total_changes(),
-                over: self.over(limits, now)?,
-            },
+            _ => self.pick(limits, now)?,
         };
         self.remove_picked(picked)
     }
 
-    fn remove_picked(&mut self, mut picked: Picked) -> Result<bool, Error> {
-        let over = &mut picked.over;
-        let oldest: Vec<Doomed> = over.iter().rev().take(CLIPS_PER_STEP).copied().collect();
-        let (past, _) = self.remove(&oldest, &still_over(picked.version))?;
-        over.truncate(over.len() - past);
-        // After a change elsewhere nothing was removed, and the next step looks again.
-        let more =
-            !over.is_empty() || (!oldest.is_empty() && self.data_version()? != picked.version);
-        picked.changes = self.conn.total_changes();
+    fn pick(&self, limits: &Limits, now: i64) -> Result<Picked, Error> {
+        Ok(Picked {
+            limits: limits.clone(),
+            now,
+            state: self.state()?,
+            over: self.over(limits, now)?,
+        })
+    }
+
+    fn state(&self) -> Result<State, Error> {
+        Ok(State {
+            opened: self.conn.times_opened(),
+            version: self.data_version()?,
+            changes: self.conn.run(|conn| Ok(conn.total_changes()))?,
+        })
+    }
+
+    fn remove_picked(&mut self, picked: Picked) -> Result<bool, Error> {
+        let oldest = picked.over.iter().rev().take(CLIPS_PER_STEP);
+        let oldest: Vec<Doomed> = oldest.copied().collect();
+        let picked = RefCell::new(picked);
+        let (past, any) = self.remove(&oldest, |tx, clip| self.is_still_over(tx, clip, &picked))?;
+        let mut picked = picked.into_inner();
+        if let Some((_, last)) = oldest[..past].last() {
+            let left = picked.over.partition_point(|(_, seq)| seq > last);
+            picked.over.truncate(left);
+        }
+        let state = self.state()?;
+        let more = if state.opened == picked.state.opened {
+            // After a change elsewhere nothing was removed, and the next step looks again.
+            !picked.over.is_empty() || (!oldest.is_empty() && state.version != picked.state.version)
+        } else {
+            // The last one is stuck. The next step would look again and find only such
+            // clips if this one has.
+            any && !picked.over.is_empty()
+        };
+        picked.state.changes = state.changes;
         self.picked = more.then_some(picked);
         Ok(more)
+    }
+
+    // To be asked with the lock held. A clip on top keeps its `seq` when it is used,
+    // which `remove_over_limits` sees by `total_changes`. Once another connection has
+    // changed something, the limit may be kept without this clip.
+    fn is_still_over(
+        &self,
+        tx: &Connection,
+        clip: Doomed,
+        picked: &RefCell<Picked>,
+    ) -> Result<bool, Error> {
+        let mut picked = picked.borrow_mut();
+        // Damage in an encrypted history has ended the connection, and what SQLite counts
+        // on the new one says nothing about the time before. So this looks again.
+        if picked.state.opened != self.conn.times_opened() {
+            *picked = self.pick(&picked.limits, picked.now)?;
+        }
+        let still = format!(
+            "seq = ?2 AND {UNPROTECTED}
+             AND (SELECT data_version FROM pragma_data_version) = {}",
+            picked.state.version
+        );
+        Ok(picked.over.iter().rev().any(|over| *over == clip) && holds(tx, clip, &still)?)
     }
 
     // Removes some of the clips whose time in `column` is over the limit, the
     // earliest first. Returns whether there may be more to remove.
     pub(crate) fn remove_where(&self, column: &str, over: &str, limit: i64) -> Result<bool, Error> {
-        let doomed = self
-            .conn
-            .prepare_cached(&format!(
-                "SELECT id, ?1 FROM clips WHERE {column} {over} ?1 ORDER BY {column} LIMIT ?2"
-            ))?
-            .query_map([limit, CLIPS_PER_STEP as i64], |r| {
+        let sql =
+            format!("SELECT id, ?1 FROM clips WHERE {column} {over} ?1 ORDER BY {column} LIMIT ?2");
+        let doomed: Vec<Doomed> = self.conn.run(|conn| {
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let doomed = stmt.query_map([limit, CLIPS_PER_STEP as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?))
-            })?
-            .collect::<Result<Vec<Doomed>, _>>()?;
-        let (past, any) = self.remove(&doomed, &format!("{column} {over} ?2"))?;
+            })?;
+            Ok(doomed.collect::<Result<_, _>>()?)
+        })?;
+        let still = format!("{column} {over} ?2");
+        let (past, any) = self.remove(&doomed, |tx, clip| holds(tx, clip, &still))?;
         // shortcut: 100 clips on damaged pages at the old end stop the others. A
         // file with that much damage is better set aside.
         Ok(any && (past < doomed.len() || doomed.len() == CLIPS_PER_STEP))
     }
 
-    // `still` is the condition under which a clip has to go, with its value as
-    // ?2. Returns how many of them it got through before the time was up, and
-    // whether damage did not stop them all.
-    fn remove(&self, doomed: &[Doomed], still: &str) -> Result<(usize, bool), Error> {
+    // `goes` tells whether a clip still has to go. Returns how many of them it got
+    // through before the time was up, and whether damage did not stop them all.
+    fn remove(
+        &self,
+        doomed: &[Doomed],
+        goes: impl Fn(&Connection, Doomed) -> Result<bool, Error>,
+    ) -> Result<(usize, bool), Error> {
         if doomed.is_empty() {
             return Ok((0, false));
         }
         // Not with `write`: its second run could be out of time before it comes to
         // the clip that stopped the first, and then the index gets the blame.
-        let all_at_once = || {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let remove = |tx: &Connection, clip: Doomed| {
+            if goes(tx, clip)? {
+                delete_in(tx, &[ClipId(clip.0)])?;
+            }
+            Ok(())
+        };
+        let all_at_once = self.change(|tx| {
             let started = Instant::now();
             let mut left = doomed.iter();
             while started.elapsed() < STEP_TIME
                 && let Some(clip) = left.next()
             {
-                remove_unchanged(&tx, *clip, still)?;
+                remove(tx, *clip)?;
             }
-            tx.commit()?;
             Ok(doomed.len() - left.len())
-        };
-        if let Some(past) = self.past(may_be_the_index, all_at_once())? {
+        });
+        if let Some(past) = past(may_be_the_index, all_at_once)? {
             return Ok((past, true));
         }
         // One of them lies on a damaged page and cannot be removed. The others
         // can, each on its own.
         let mut stuck = 0;
         for clip in doomed {
-            match self.write(|tx| Ok(remove_unchanged(tx, *clip, still)?)) {
-                Err(Error::Db(e)) if self.go_on_after(&e, is_damage) => stuck += 1,
+            match self.write(|tx| remove(tx, *clip)) {
+                Err(Error::Db(e)) if is_damage(&e) => stuck += 1,
                 done => done?,
             }
         }
@@ -255,10 +309,11 @@ impl Store {
     /// When the next clip expires on its own, so that a timer for `expire` is
     /// only needed if there is one.
     pub fn next_expiry(&self) -> Result<Option<i64>, Error> {
-        Ok(self
-            .conn
-            .prepare_cached("SELECT MIN(expires_at) FROM clips WHERE expires_at IS NOT NULL")?
-            .query_row([], |r| r.get(0))?)
+        self.conn.run(|conn| {
+            Ok(conn
+                .prepare_cached("SELECT MIN(expires_at) FROM clips WHERE expires_at IS NOT NULL")?
+                .query_row([], |r| r.get(0))?)
+        })
     }
 }
 
@@ -270,32 +325,26 @@ type Doomed = (i64, i64);
 pub(crate) struct Picked {
     limits: Limits,
     now: i64,
-    version: i64,
-    changes: u64,
+    state: State,
     over: Vec<Doomed>,
 }
 
-// The condition for `remove`, with the `seq` that the clip had. On top it keeps that
-// when it is used, which `remove_over_limits` sees by `total_changes`. Once another
-// connection has changed something, the limit may be kept without this clip.
-fn still_over(version: i64) -> String {
-    format!(
-        "seq = ?2 AND {UNPROTECTED}
-         AND (SELECT data_version FROM pragma_data_version) = {version}"
-    )
+// Stays the same as long as nobody changes the history.
+#[derive(PartialEq)]
+struct State {
+    opened: u64,
+    version: i64,
+    changes: u64,
 }
 
-fn remove_unchanged(conn: &Connection, (id, value): Doomed, still: &str) -> rusqlite::Result<()> {
-    // It may have been used, protected or brought back since it was picked.
-    let unchanged: bool = conn
+// Whether a clip still is what it was picked for, with that value as ?2. It may have
+// been used, protected or brought back since.
+fn holds(conn: &Connection, (id, value): Doomed, still: &str) -> Result<bool, Error> {
+    Ok(conn
         .prepare_cached(&format!(
             "SELECT EXISTS (SELECT 1 FROM clips WHERE id = ?1 AND {still})"
         ))?
-        .query_row([id, value], |r| r.get(0))?;
-    if unchanged {
-        delete_in(conn, &[ClipId(id)])?;
-    }
-    Ok(())
+        .query_row([id, value], |r| r.get(0))?)
 }
 
 #[cfg(test)]
@@ -345,7 +394,7 @@ mod tests {
         // Half of a GB each, so four fit in, and the own one counts apart.
         let change = "UPDATE clips SET size = 536870912;
             UPDATE clips SET received_from = 'desk' WHERE id > 1";
-        store.conn.execute_batch(change).unwrap();
+        store.conn.raw().execute_batch(change).unwrap();
         while store.expire(&Limits::default(), 9).unwrap() {}
         let left = store.recent(9, None).unwrap();
         let left: Vec<_> = left.iter().map(|row| row.id.0).collect();
@@ -358,6 +407,7 @@ mod tests {
         // As if clip 10 was on a damaged page.
         store
             .conn
+            .raw()
             .execute_batch(
                 "CREATE TRIGGER damaged BEFORE DELETE ON clips WHEN OLD.id = 10
                  BEGIN SELECT RAISE(ABORT, 'no'); END",
@@ -369,10 +419,13 @@ mod tests {
                 sleep(STEP_TIME);
             }
         };
-        store.conn.update_hook(Some(slow_the_second_time)).unwrap();
+        store
+            .conn
+            .raw()
+            .update_hook(Some(slow_the_second_time))
+            .unwrap();
         let doomed = all_but_one(&store);
-        let version = store.data_version().unwrap();
-        let _ = store.remove(&doomed, &still_over(version));
+        let _ = store.remove(&doomed, |tx, clip| holds(tx, clip, "seq = ?2"));
         assert!(store.index_is_whole().unwrap());
     }
 
@@ -386,13 +439,7 @@ mod tests {
             max_clips: Some(100),
             ..Limits::default()
         };
-        let picked = Picked {
-            limits: limits.clone(),
-            now: 0,
-            version: store.data_version().unwrap(),
-            changes: store.conn.total_changes(),
-            over: store.over(&limits, 0).unwrap(),
-        };
+        let picked = store.pick(&limits, 0).unwrap();
         assert_eq!(picked.over.len(), 200);
         // Another process is faster, and now 100 clips are left that count.
         let newest: Vec<ClipId> = (101..=300).map(ClipId).collect();
@@ -404,19 +451,61 @@ mod tests {
         assert_eq!(store.recent(1000, None).unwrap().len(), 300);
     }
 
+    // As after damage in an encrypted history. A new connection can have the same
+    // `data_version` as the one before, whatever has happened in between.
+    #[test]
+    fn a_limit_that_is_kept_by_the_time_the_history_is_open_again_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        fill(&mut store, 300);
+        let limits = Limits {
+            max_clips: Some(100),
+            ..Limits::default()
+        };
+        let mut picked = store.pick(&limits, 0).unwrap();
+        store.conn.close();
+        let newest: Vec<ClipId> = (101..=300).map(ClipId).collect();
+        let mut other = Store::open(&path).unwrap().store;
+        other.set_keep(&newest, true).unwrap();
+        drop(other);
+        let state = store.state().unwrap();
+        (picked.state.version, picked.state.changes) = (state.version, state.changes);
+
+        store.picked = Some(picked);
+        while store.expire(&limits, 0).unwrap() {}
+        assert_eq!(store.recent(1000, None).unwrap().len(), 300);
+    }
+
+    // As when the first clip of a step is stuck.
+    #[test]
+    fn a_step_looks_again_when_the_history_was_opened_again_within_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        fill(&mut store, 5);
+        let limits = Limits {
+            max_clips: Some(1),
+            ..Limits::default()
+        };
+        let picked = store.pick(&limits, 0).unwrap();
+        store.conn.close();
+        let mut other = Store::open(&path).unwrap().store;
+        other.set_keep(&[ClipId(5)], true).unwrap();
+        drop(other);
+        assert!(!store.remove_picked(picked).unwrap());
+        let left = store.recent(10, None).unwrap();
+        let left: Vec<_> = left.iter().map(|row| row.id.0).collect();
+        assert_eq!(left, [5, 4]);
+    }
+
     #[test]
     fn nothing_over_the_limits_is_the_end_while_another_connection_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clips.db");
         let mut store = Store::open(&path).unwrap().store;
         fill(&mut store, 5);
-        let picked = Picked {
-            limits: Limits::default(),
-            now: 0,
-            version: store.data_version().unwrap(),
-            changes: store.conn.total_changes(),
-            over: Vec::new(),
-        };
+        let picked = store.pick(&Limits::default(), 0).unwrap();
         let mut other = Store::open(&path).unwrap().store;
         other.set_keep(&[ClipId(1)], true).unwrap();
         assert!(!store.remove_picked(picked).unwrap());
@@ -431,11 +520,13 @@ mod tests {
         store.touch(ClipId(3), 6).unwrap();
         store.set_pin(&[ClipId(4)], Some(Pin::Top)).unwrap();
 
-        let still = still_over(store.data_version().unwrap());
+        let now = RefCell::new(store.pick(&Limits::default(), 0).unwrap());
+        now.borrow_mut().over = doomed.clone();
         // On a busy computer the time of a step can be over before all have had their turn.
         let mut to_do = &doomed[..];
         while !to_do.is_empty() {
-            let (past, any) = store.remove(to_do, &still).unwrap();
+            let still_over = |tx: &_, clip| store.is_still_over(tx, clip, &now);
+            let (past, any) = store.remove(to_do, still_over).unwrap();
             assert!(any);
             to_do = &to_do[past..];
         }
@@ -448,19 +539,14 @@ mod tests {
         assert_eq!(left, [3, 5, 4, 2]);
 
         // The same for a purge, when an undo came first.
-        store.remove(&[(5, 100)], "deleted_at < ?2").unwrap();
+        let is_old = |tx: &_, clip| holds(tx, clip, "deleted_at < ?2");
+        store.remove(&[(5, 100)], is_old).unwrap();
         assert!(store.row(ClipId(5)).unwrap().is_some());
     }
 
     // What a step has left for the next one.
     fn pick(store: &mut Store, limits: &Limits, now: i64) {
-        store.picked = Some(Picked {
-            limits: limits.clone(),
-            now,
-            version: store.data_version().unwrap(),
-            changes: store.conn.total_changes(),
-            over: store.over(limits, now).unwrap(),
-        });
+        store.picked = Some(store.pick(limits, now).unwrap());
     }
 
     // Such a clip keeps its `seq`, so only `total_changes` tells.

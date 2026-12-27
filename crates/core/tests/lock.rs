@@ -815,7 +815,7 @@ fn a_history_with_a_damaged_beginning_keeps_its_copy() {
     // It looks like an encrypted one, only without a key file.
     assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
     assert!(copy.exists());
-    assert_eq!(plain_copy(&db), None);
+    assert_eq!(plain_copy(&db).as_ref(), Some(&copy));
 
     // One can be left from an encryption that was cut short, or from another history.
     let other = tempfile::tempdir().unwrap();
@@ -835,6 +835,9 @@ fn a_new_password_counts_for_the_copies_too() {
     let key_of = |db: &Path| dir.path().join(format!("{}.key", db.display()));
     fs::copy(&db, &copy).unwrap();
     fs::copy(key_of(&db), key_of(&copy)).unwrap();
+    // There is no history to this one, and its key opens the one of today all the same.
+    let left = dir.path().join("h.db.left-1");
+    fs::copy(key_of(&db), key_of(&left)).unwrap();
     let other = tempfile::tempdir().unwrap();
     let of_another = dir.path().join("h.db.before-update-0000000000002");
     encrypted(other.path());
@@ -864,6 +867,10 @@ fn a_new_password_counts_for_the_copies_too() {
         assert_whole(file, Some(&unlock(file, "a new one").unwrap()));
         assert!(login_blob(file).unwrap().is_some());
     }
+    assert!(matches!(
+        unlock(&left, PASSWORD),
+        Err(LockError::WrongPassword)
+    ));
     set_login_blob(&db, None).unwrap();
     assert_eq!(login_blob(&copy).unwrap(), None);
     assert!(unlock(&of_another, PASSWORD).is_ok());

@@ -113,8 +113,34 @@ clips, clips with a hotkey and clips marked "keep" never expire. A clip can also
 have an expiry time of its own, or be marked to be wiped after one paste, and both
 of those win over "keep". History can be cleared when Hoardling quits.
 
-`<history>.lock` keeps a second Hoardling away while a backup is restored. It is
-empty and stays there.
+An encrypted history is a SQLCipher file with a random key. `<history>.key` beside
+it holds that key, wrapped with the password, and with the login as well if that is
+switched on. A new password rewrites only this small file, and those beside it that
+have the same key: of a copy from before an update, and of a history that was set
+aside. Turning encryption on or off writes a second history, checks it and swaps it
+in, so a crash or a full disk leaves the old one in place. The readable file is then
+overwritten and deleted, and so is a readable copy from before an update, except
+where such a copy has to stay, see below. Solid-state disks, snapshots and backups
+can still hold parts of them. So can the free space of the disk, because SQLite
+deletes its log without overwriting it. Older files stay readable as they are:
+histories that were set aside (`*.damaged-*`, `*.kept-*`, `*.left-*`), backups and
+exports.
+
+A change that was cut short can leave a readable copy. It stays until the key has
+opened the history, because until then it can be the last one that anybody can read.
+If the history is set aside before that, the copy goes along as `<new name>.readable`.
+Nothing deletes that one but the person, and if they delete the history that was set
+aside, the copy goes with it. Both that copy and those from before an update are in one
+list, also beside a history that is not encrypted.
+
+Once SQLCipher has met a page that it cannot decrypt, it refuses the whole history on
+that connection. So the history is then opened again, and what comes after the damaged
+page can still be read.
+
+`<history>.lock` keeps a second Hoardling away while the encryption changes or a
+backup is restored. It is empty and stays there. A key file that is already there when encryption is turned
+on is kept as `<history>.key.old-<time>`, because it may belong to a history that
+was moved away.
 
 The database is checked once after each start, when idle, and copied before its
 layout changes. If the copy fails, for example on a full disk, the layout stays as

@@ -12,24 +12,26 @@ impl Store {
             Kind::Image => "image/png",
             Kind::Other => return Ok(None),
         };
-        // SQLite knows the length of a blob without reading it.
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, CASE WHEN length(data) <= ?3 THEN data END FROM formats
-             WHERE clip_id = ?1 AND name = ?2 AND original = 0",
-        )?;
-        let short = i64::try_from(most).unwrap_or(i64::MAX);
-        let found = stmt
-            .query_row(params![id.0, name, short], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        let Some((format, data)): Option<(i64, Option<Vec<u8>>)> = found else {
-            return Ok(None);
-        };
-        if data.is_some() {
-            return Ok(data);
-        }
-        let mut head = Vec::new();
-        read_head(&self.conn, &mut None, format, most, &mut head)?;
-        Ok(Some(head))
+        self.conn.run(|conn| {
+            // SQLite knows the length of a blob without reading it.
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, CASE WHEN length(data) <= ?3 THEN data END FROM formats
+                 WHERE clip_id = ?1 AND name = ?2 AND original = 0",
+            )?;
+            let short = i64::try_from(most).unwrap_or(i64::MAX);
+            let found = stmt
+                .query_row(params![id.0, name, short], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let Some((format, data)): Option<(i64, Option<Vec<u8>>)> = found else {
+                return Ok(None);
+            };
+            if data.is_some() {
+                return Ok(data);
+            }
+            let mut head = Vec::new();
+            read_head(conn, &mut None, format, most, &mut head)?;
+            Ok(Some(head))
+        })
     }
 }
 

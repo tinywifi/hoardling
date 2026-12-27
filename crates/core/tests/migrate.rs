@@ -1,3 +1,4 @@
+use hoardling_core::lock::LockError;
 use hoardling_core::{Checked, Error, Query, Rescue, Store};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -56,7 +57,7 @@ fn beside(path: &Path) -> BTreeMap<String, Vec<u8>> {
         .map(|f| f.unwrap())
         .filter(|f| f.path() != path && f.file_type().unwrap().is_file())
         .map(|f| (f.file_name().into_string().unwrap(), f.path()))
-        .filter(|(name, _)| !name.ends_with("-wal") && !name.ends_with("-shm"))
+        .filter(|(name, _)| ["-wal", "-shm", ".lock"].iter().all(|e| !name.ends_with(e)))
         .map(|(name, file)| (name, fs::read(file).unwrap()))
         .collect()
 }
@@ -161,7 +162,11 @@ fn a_change_that_fails_leaves_the_history_and_no_copy() {
     drop(side);
     let before = rows(&path);
     for _ in 0..3 {
-        assert!(matches!(Store::open(&path), Err(Error::Db(_))));
+        let refused = Store::open(&path).err();
+        assert!(
+            matches!(refused, Some(Error::Lock(LockError::Db(_)))),
+            "{refused:?}"
+        );
     }
     assert_eq!((version(&path), rows(&path)), (1, before));
     assert!(beside(&path).is_empty());

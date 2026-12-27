@@ -40,10 +40,12 @@ pub struct FormatSize {
 impl Store {
     /// Reads every clip in the list, so ask on the thread of the store.
     pub fn usage(&self, limits: &Limits, now: i64) -> Result<Usage, Error> {
-        let path = path_of(&self.conn);
+        let path = self
+            .conn
+            .run(|conn| Ok(path_of(conn).map(Path::to_path_buf)))?;
         let mut usage = Usage {
-            path: path.map(Path::to_path_buf),
-            file_bytes: path.map_or(Ok(0), bytes_on_disk)?,
+            file_bytes: path.as_deref().map_or(Ok(0), bytes_on_disk)?,
+            path,
             clips: 0,
             by_kind: Vec::new(),
             limited_bytes: 0,
@@ -51,19 +53,22 @@ impl Store {
         };
         // Counted here, because GROUP BY would sort all the clips first.
         let mut kinds = [(0, 0); 4];
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT kind, size, {UNPROTECTED} FROM clips WHERE deleted_at IS NULL"
-        ))?;
-        let mut rows = stmt.query([])?;
-        while let Some(r) = rows.next()? {
-            let size = r.get::<_, i64>(1)?.max(0) as u64;
-            let (clips, bytes) = &mut kinds[kind_from(r.get(0)?) as usize];
-            *clips += 1;
-            *bytes += size;
-            if r.get(2)? {
-                usage.limited_bytes += size;
+        self.conn.run(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT kind, size, {UNPROTECTED} FROM clips WHERE deleted_at IS NULL"
+            ))?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let size = r.get::<_, i64>(1)?.max(0) as u64;
+                let (clips, bytes) = &mut kinds[kind_from(r.get(0)?) as usize];
+                *clips += 1;
+                *bytes += size;
+                if r.get(2)? {
+                    usage.limited_bytes += size;
+                }
             }
-        }
+            Ok(())
+        })?;
         for (kind, (clips, bytes)) in (0..).map(kind_from).zip(kinds) {
             usage.clips += clips;
             if clips > 0 {
@@ -76,30 +81,34 @@ impl Store {
     /// The clips with the most data, the largest first, also those that no limit
     /// removes.
     pub fn largest(&self, n: u32) -> Result<Vec<Row>, Error> {
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {ROW_COLUMNS} FROM clips c WHERE c.deleted_at IS NULL
-             ORDER BY c.size DESC, c.seq DESC LIMIT ?1"
-        ))?;
-        let rows = stmt.query_map([n], row_from)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.conn.run(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM clips c WHERE c.deleted_at IS NULL
+                 ORDER BY c.size DESC, c.seq DESC LIMIT ?1"
+            ))?;
+            let rows = stmt.query_map([n], row_from)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
 
     /// The formats of a clip in the order in which they were copied, and then
     /// those from before it was cleaned. The data itself is not read.
     pub fn format_sizes(&self, id: ClipId) -> Result<Vec<FormatSize>, Error> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT f.name, length(f.data), f.original
-             FROM clips c JOIN formats f ON f.clip_id = c.id
-             WHERE c.id = ?1 AND c.deleted_at IS NULL ORDER BY f.original, f.id",
-        )?;
-        let sizes = stmt.query_map([id.0], |r| {
-            Ok(FormatSize {
-                name: r.get(0)?,
-                bytes: r.get::<_, i64>(1)? as u64,
-                original: r.get(2)?,
-            })
-        })?;
-        Ok(sizes.collect::<Result<_, _>>()?)
+        self.conn.run(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT f.name, length(f.data), f.original
+                 FROM clips c JOIN formats f ON f.clip_id = c.id
+                 WHERE c.id = ?1 AND c.deleted_at IS NULL ORDER BY f.original, f.id",
+            )?;
+            let sizes = stmt.query_map([id.0], |r| {
+                Ok(FormatSize {
+                    name: r.get(0)?,
+                    bytes: r.get::<_, i64>(1)? as u64,
+                    original: r.get(2)?,
+                })
+            })?;
+            Ok(sizes.collect::<Result<_, _>>()?)
+        })
     }
 }
 

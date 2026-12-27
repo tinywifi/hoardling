@@ -993,14 +993,14 @@ fn a_time_that_is_over_does_not_expire_a_new_copy() {
 }
 
 #[test]
-fn only_a_plain_history_can_be_copied_from() {
+fn an_encrypted_history_is_not_copied_from_without_its_key() {
     let (_dir, old, new) = two_histories();
     let store = open(&new);
     assert!(Rescue::open(&old, &store).is_err());
     assert!(!old.exists());
     fs::write(&old, [1; 8192]).unwrap();
     let encrypted = Rescue::open(&old, &store);
-    assert!(matches!(encrypted, Err(Error::NotPlain)));
+    assert!(matches!(encrypted, Err(Error::NeedsPassword { .. })));
 }
 
 #[test]
@@ -1051,6 +1051,7 @@ fn only_the_files_of_a_history_set_aside_are_deleted() {
         "clips.db",
         "clips.db-wal",
         "clips.db.key",
+        "clips.db.lock",
         "clips.db.damaged-1",
         "clips.db.damaged-1-wal",
         "clips.db.damaged-123",
@@ -1100,6 +1101,33 @@ fn only_the_files_of_a_history_set_aside_are_deleted() {
     assert_eq!(names(), left);
 }
 
+// If the program ends in between, the copy is still named, and a second try deletes it.
+#[test]
+fn a_readable_copy_goes_after_the_history_that_it_went_along_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |ending: &str| dir.path().join(format!("clips.db.kept-1{ending}"));
+    let there = || [file("").exists(), file(".readable").exists()];
+    fs::write(file(""), [7; 100]).unwrap();
+    fs::write(file(".readable"), "SQLite format 3\0").unwrap();
+    // These cannot be deleted like a file.
+    fs::create_dir(file("-wal")).unwrap();
+    assert!(Store::delete_set_aside(&file("")).is_err());
+    assert_eq!(there(), [true, true]);
+    fs::remove_dir(file("-wal")).unwrap();
+    fs::create_dir(file(".readable-wal")).unwrap();
+    assert!(Store::delete_set_aside(&file("")).is_err());
+    assert_eq!(there(), [false, true]);
+    fs::remove_dir(file(".readable-wal")).unwrap();
+    Store::delete_set_aside(&file("")).unwrap();
+    assert_eq!(there(), [false, false]);
+
+    // The copy alone, if only that was asked for.
+    fs::write(file(""), [7; 100]).unwrap();
+    fs::write(file(".readable"), "SQLite format 3\0").unwrap();
+    Store::delete_set_aside(&file(".readable")).unwrap();
+    assert_eq!(there(), [true, false]);
+}
+
 #[test]
 fn deleting_a_history_set_aside_ends_with_the_history() {
     let dir = tempfile::tempdir().unwrap();
@@ -1139,16 +1167,18 @@ fn the_key_of_a_history_goes_after_the_history() {
 }
 
 #[test]
-fn only_a_history_is_deleted() {
+fn only_a_file_with_such_a_name_is_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let refused = |path: &Path| {
         let result = Store::delete_set_aside(path);
         assert!(matches!(result, Err(Error::NotSetAside)), "{result:?}");
     };
-    let report = dir.path().join("Report.kept-2024");
-    fs::write(&report, "my report").unwrap();
-    refused(&report);
-    assert!(report.exists());
+    for name in ["Report", "Report.readable", "clips.db.left-1.readable"] {
+        let file = dir.path().join(name);
+        fs::write(&file, "mine").unwrap();
+        refused(&file);
+        assert!(file.exists());
+    }
 
     let folder = dir.path().join("x.kept-1");
     fs::create_dir(&folder).unwrap();

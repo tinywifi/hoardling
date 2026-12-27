@@ -194,8 +194,10 @@ impl Failure {
                 Failure::StillOpen
             }
             // shortcut: this version opens no encrypted history. Ask for its password once it can.
-            Error::NeedsPassword | Error::Lock(_) => Failure::Encrypted,
-            Error::NotEncrypted => Failure::NotEncrypted,
+            Error::OtherNeedsPassword | Error::NeedsPassword { .. } | Error::Lock(_) => {
+                Failure::Encrypted
+            }
+            Error::BackupNotEncrypted => Failure::NotEncrypted,
             Error::NotClosed => Failure::NotClosed,
             Error::HoldsDeletedText => Failure::DeletedText,
             _ => Failure::Unexpected,

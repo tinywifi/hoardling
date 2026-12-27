@@ -2,7 +2,7 @@ use crate::ClipId;
 use crate::before_update;
 use crate::expire::UNPROTECTED;
 use crate::store::{Error, Store, count_replaced, is_damage, now_ms};
-use rusqlite::{Connection, Params, Transaction};
+use rusqlite::{Connection, Params};
 use std::ops::RangeInclusive;
 
 /// How long a delete can be undone.
@@ -15,30 +15,25 @@ impl Store {
         if ids.is_empty() {
             return Ok(0);
         }
-        let (tx, step) = self.begin_delete()?;
-        let mut deleted = 0;
-        {
+        self.delete_step(|tx, step| {
             let mut stmt = tx.prepare_cached(
                 "UPDATE clips SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
             )?;
+            let mut deleted = 0;
             for id in ids {
                 deleted += stmt.execute([id.0, step])?;
             }
-        }
-        tx.commit()?;
-        Ok(deleted)
+            Ok(deleted)
+        })
     }
 
     /// Deletes every clip that the limits could remove, as one step for an undo.
     /// Clips that are kept, pinned, in a group or have a hotkey stay.
     pub fn clear_history(&mut self) -> Result<usize, Error> {
-        let (tx, step) = self.begin_delete()?;
-        let deleted = tx
-            .prepare_cached(&format!(
-                "UPDATE clips SET deleted_at = ?1 WHERE {UNPROTECTED}"
-            ))?
-            .execute([step])?;
-        tx.commit()?;
+        let deleted = self.delete_step(|tx, step| {
+            let sql = format!("UPDATE clips SET deleted_at = ?1 WHERE {UNPROTECTED}");
+            Ok(tx.prepare_cached(&sql)?.execute([step])?)
+        })?;
         self.cleared = true;
         Ok(deleted)
     }
@@ -65,7 +60,7 @@ impl Store {
     /// both cases which ones.
     pub fn forget_deleted(&mut self) -> Result<(), Error> {
         self.end_undo()?;
-        let copies = before_update::deletable(&self.conn)?;
+        let copies = self.conn.run(before_update::deletable)?;
         let removed = copies.iter().map(|copy| before_update::remove(&copy.path));
         // One that is stuck does not keep the others.
         Ok(removed.fold(Ok(()), std::io::Result::and)?)
@@ -95,10 +90,10 @@ impl Store {
     }
 
     fn count(&self, what: &str) -> Result<u64, Error> {
+        let sql = format!("SELECT COUNT(*) FROM {what}");
         let found: i64 = self
             .conn
-            .prepare_cached(&format!("SELECT COUNT(*) FROM {what}"))?
-            .query_row([], |r| r.get(0))?;
+            .run(|conn| Ok(conn.prepare_cached(&sql)?.query_row([], |r| r.get(0))?))?;
         Ok(found.max(0) as u64)
     }
 
@@ -107,21 +102,21 @@ impl Store {
     /// before that one. None means that there is nothing to undo.
     pub fn undo_delete(&mut self) -> Result<Option<usize>, Error> {
         let span = undo_span(now_ms(), self.undo_ended);
-        let tx = self.begin()?;
-        let Some(step) = last_step(&tx, &span)? else {
-            return Ok(None);
-        };
-        // After a wrong clock the group around it can still be deleted. A group
-        // would be out of sight in there, and a clip would go on counting as
-        // protected until the purge.
-        take_out_of_groups(&tx, "deleted_at = ?1", "deleted_at <> ?1", [step])?;
-        tx.prepare_cached("UPDATE clip_groups SET deleted_at = NULL WHERE deleted_at = ?1")?
-            .execute([step])?;
-        let restored = tx
-            .prepare_cached("UPDATE clips SET deleted_at = NULL WHERE deleted_at = ?1")?
-            .execute([step])?;
-        tx.commit()?;
-        Ok(Some(restored))
+        self.change(|tx| {
+            let Some(step) = last_step(tx, &span)? else {
+                return Ok(None);
+            };
+            // After a wrong clock the group around it can still be deleted. A group
+            // would be out of sight in there, and a clip would go on counting as
+            // protected until the purge.
+            take_out_of_groups(tx, "deleted_at = ?1", "deleted_at <> ?1", [step])?;
+            tx.prepare_cached("UPDATE clip_groups SET deleted_at = NULL WHERE deleted_at = ?1")?
+                .execute([step])?;
+            let restored = tx
+                .prepare_cached("UPDATE clips SET deleted_at = NULL WHERE deleted_at = ?1")?
+                .execute([step])?;
+            Ok(Some(restored))
+        })
     }
 
     /// Ends the undo for everything that is deleted by now, so that
@@ -129,7 +124,7 @@ impl Store {
     /// what earlier sessions deleted.
     pub fn end_undo(&mut self) -> Result<(), Error> {
         let span = undo_span(now_ms(), self.undo_ended);
-        if let Some(step) = last_step(&self.conn, &span)? {
+        if let Some(step) = self.conn.run(|conn| Ok(last_step(conn, &span)?))? {
             self.undo_ended = step;
         }
         Ok(())
@@ -171,19 +166,23 @@ impl Store {
         }
         match self.write(|tx| Ok(purge_groups(tx, &span)?)) {
             // A clip of theirs lies on a damaged page. The groups stay, too.
-            Err(Error::Db(e)) if self.go_on_after(&e, is_damage) => {}
+            Err(Error::Db(e)) if is_damage(&e) => {}
             purged => purged?,
         }
         Ok(false)
     }
 
     // A delete is known by its time, so two of them may not share one.
-    pub(crate) fn begin_delete(&mut self) -> Result<(Transaction<'_>, i64), Error> {
+    pub(crate) fn delete_step<T>(
+        &self,
+        work: impl FnOnce(&Connection, i64) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let now = now_ms();
         let span = undo_span(now, self.undo_ended);
-        let tx = self.begin()?;
-        let after_last = last_step(&tx, &span)?.map_or(now, |step| step + 1);
-        Ok((tx, after_last.max(now).max(*span.start())))
+        self.change(|tx| {
+            let after_last = last_step(tx, &span)?.map_or(now, |step| step + 1);
+            work(tx, after_last.max(now).max(*span.start()))
+        })
     }
 }
 

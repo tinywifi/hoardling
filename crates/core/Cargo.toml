@@ -38,6 +38,8 @@ unicode-segmentation.workspace = true
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
+aes.workspace = true
+cbc.workspace = true
 # For the list of the functions that a script can see.
 rhai = { workspace = true, features = ["metadata"] }
 tempfile.workspace = true

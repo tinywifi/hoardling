@@ -277,7 +277,7 @@ fn encrypted_file_asks_for_its_password() {
     let store = ours(dir.path());
     lock::encrypt(&path, "secret").unwrap();
     let open = |password| merge::open(&path, password, &store);
-    assert!(matches!(open(None), Err(Error::NeedsPassword)));
+    assert!(matches!(open(None), Err(Error::OtherNeedsPassword)));
     let wrong = open(Some("wrong"));
     assert!(matches!(
         wrong,
@@ -289,6 +289,39 @@ fn encrypted_file_asks_for_its_password() {
         open(Some("secret")),
         Err(Error::Lock(lock::LockError::KeyFileMissing))
     ));
+}
+
+// A page that cannot be decrypted ends every check that comes upon it.
+#[test]
+fn a_damaged_search_index_does_not_keep_an_encrypted_history_from_being_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = theirs(dir.path());
+    let store = ours(dir.path());
+    let key = lock::encrypt(&path, "secret").unwrap();
+    let conn = Connection::open(&path).unwrap();
+    key.apply(&conn).unwrap();
+    let page = |table: &str| {
+        let last = "SELECT max(pageno) FROM dbstat WHERE name = ?1";
+        let page: i64 = conn.query_row(last, [table], |r| r.get(0)).unwrap();
+        page as usize
+    };
+    let pages = [
+        ("clip_text_data", page("clip_text_data")),
+        ("clips", page("clips")),
+    ];
+    drop(conn);
+    let whole = fs::read(&path).unwrap();
+    for (table, page) in pages {
+        let mut bytes = whole.clone();
+        bytes[(page - 1) * 4096..page * 4096].fill(0xa5);
+        fs::write(&path, bytes).unwrap();
+        let opened = merge::open(&path, Some("secret"), &store);
+        if table == "clips" {
+            assert!(matches!(opened, Err(Error::Db(_))));
+        } else {
+            assert_eq!(read(&opened.unwrap()).len(), 7);
+        }
+    }
 }
 
 #[test]

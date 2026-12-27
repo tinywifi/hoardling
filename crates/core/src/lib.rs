@@ -12,6 +12,8 @@ mod cipher;
 pub mod clean;
 mod clip;
 pub mod compare;
+#[cfg(feature = "store")]
+mod conn;
 #[cfg(feature = "ditto")]
 pub mod ditto;
 #[cfg(feature = "store")]
@@ -81,7 +83,7 @@ pub use rules::{
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
-pub use store::{Added, CleanUp, Details, Error, Opened, Row, Store};
+pub use store::{Added, Changed, CleanUp, Details, Error, Opened, Row, Store};
 #[cfg(feature = "store")]
 pub use transfer::{Clips, ImportError, Outcome, Unlock, check_backup, restore};
 #[cfg(feature = "store")]

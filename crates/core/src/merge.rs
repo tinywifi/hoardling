@@ -5,9 +5,9 @@ use crate::archive::{MAX_FORMATS, MAX_GROUP_LEVELS, MAX_NAME_BYTES};
 use crate::buffers::SLOTS;
 use crate::ditto::{PrivateFolder, TOO_DEEP, TOO_LARGE, private_copy};
 use crate::rescue::names_of_apps;
-use crate::transfer::vet;
+use crate::transfer::{open_as, vet};
 use crate::{Capture, ClipId, Error, Incoming, Origin, Skipped, Store, lock};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::OpenFlags;
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -26,7 +26,7 @@ pub struct HoardlingDb {
 /// what lies beside it are only read, and may be in use by another Hoardling.
 ///
 /// The history that is open as `into` is [`Error::StillOpen`]. An encrypted one
-/// needs its key file beside it, and is [`Error::NeedsPassword`] without a
+/// needs its key file beside it, and is [`Error::OtherNeedsPassword`] without a
 /// password. One that holds more than Hoardling writes is [`Error::NotOurs`].
 pub fn open(path: &Path, password: Option<&str>, into: &Store) -> Result<HoardlingDb, Error> {
     // Before the file is opened for the first time, see `Store::open`.
@@ -34,25 +34,23 @@ pub fn open(path: &Path, password: Option<&str>, into: &Store) -> Result<Hoardli
         return Err(Error::StillOpen);
     }
     let key = match (lock::is_encrypted(path)?, password) {
-        (true, None) => return Err(Error::NeedsPassword),
+        (true, None) => return Err(Error::OtherNeedsPassword),
         (true, Some(password)) => Some(lock::unlock(path, password)?),
         (false, _) => None,
     };
     let changed = fs::metadata(path)?.modified()?;
     let (folder, copy) = private_copy(path)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let mut conn = Connection::open_with_flags(copy, flags)?;
-    if let Some(key) = key {
-        key.apply(&conn)?;
-    }
-    vet(&mut conn)?;
-    let store = Store::setup(conn, None)?.store;
-    let clips: i64 = store.conn.query_row(
-        "SELECT (SELECT count(*) FROM clips WHERE deleted_at IS NULL)
-            + (SELECT count(DISTINCT slot) FROM buffers)",
-        [],
-        |r| r.get(0),
-    )?;
+    vet(|| open_as(&copy, flags, key.as_ref()))?;
+    let store = Store::open_file(&copy, key, false, None)?;
+    let clips: i64 = store.conn.run(|conn| {
+        Ok(conn.query_row(
+            "SELECT (SELECT count(*) FROM clips WHERE deleted_at IS NULL)
+                + (SELECT count(DISTINCT slot) FROM buffers)",
+            [],
+            |r| r.get(0),
+        )?)
+    })?;
     Ok(HoardlingDb {
         store,
         clips: clips as u64,
@@ -87,25 +85,30 @@ impl HoardlingDb {
         let conn = &self.store.conn;
         let groups = self.store.group_names()?;
         // They only help to find clips, so it goes on without them.
-        let app_names = names_of_apps(conn).unwrap_or_default();
-        let ids: Vec<i64> = conn
-            .prepare("SELECT id FROM clips WHERE deleted_at IS NULL ORDER BY seq")?
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
+        let app_names = conn.run(|conn| Ok(names_of_apps(conn)?));
+        let app_names = app_names.unwrap_or_default();
+        let ids: Vec<i64> = conn.run(|conn| {
+            Ok(conn
+                .prepare("SELECT id FROM clips WHERE deleted_at IS NULL ORDER BY seq")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?)
+        })?;
         for id in ids {
-            let (soon_gone, formats, bytes, longest) = conn
-                .prepare_cached(
-                    "SELECT c.expires_at IS NOT NULL OR c.wipe_after_paste, count(f.id),
-                        ifnull(sum(octet_length(f.data)), 0),
-                        max(octet_length(c.preview), ifnull(octet_length(c.title), 0),
-                            ifnull(octet_length(c.source_app), 0),
-                            ifnull(octet_length(c.window_title), 0),
-                            ifnull(octet_length(c.page_address), 0),
-                            ifnull(max(octet_length(f.name)), 0))
-                     FROM clips c LEFT JOIN formats f ON f.clip_id = c.id AND f.original = 0
-                     WHERE c.id = ?1",
-                )?
-                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let (soon_gone, formats, bytes, longest) = conn.run(|conn| {
+                Ok(conn
+                    .prepare_cached(
+                        "SELECT c.expires_at IS NOT NULL OR c.wipe_after_paste, count(f.id),
+                            ifnull(sum(octet_length(f.data)), 0),
+                            max(octet_length(c.preview), ifnull(octet_length(c.title), 0),
+                                ifnull(octet_length(c.source_app), 0),
+                                ifnull(octet_length(c.window_title), 0),
+                                ifnull(octet_length(c.page_address), 0),
+                                ifnull(max(octet_length(f.name)), 0))
+                         FROM clips c LEFT JOIN formats f ON f.clip_id = c.id AND f.original = 0
+                         WHERE c.id = ?1",
+                    )?
+                    .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?)
+            })?;
             let why = if soon_gone {
                 Some("it was to be deleted soon")
             } else {
@@ -136,13 +139,15 @@ impl HoardlingDb {
             }
         }
         for slot in SLOTS {
-            let (formats, bytes, longest) = conn
-                .prepare_cached(
-                    "SELECT count(*), ifnull(sum(octet_length(data)), 0),
-                        ifnull(max(octet_length(name)), 0) FROM buffers
-                     WHERE slot = ?1",
-                )?
-                .query_row([slot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let (formats, bytes, longest) = conn.run(|conn| {
+                Ok(conn
+                    .prepare_cached(
+                        "SELECT count(*), ifnull(sum(octet_length(data)), 0),
+                            ifnull(max(octet_length(name)), 0) FROM buffers
+                         WHERE slot = ?1",
+                    )?
+                    .query_row([slot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
+            })?;
             if formats == 0 {
                 continue;
             }

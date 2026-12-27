@@ -1,3 +1,4 @@
+use hoardling_core::lock::{Found, LockError};
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Format, Kind, Limits, Origin, Query, Rescue, Store,
 };
@@ -340,13 +341,14 @@ fn an_empty_file_starts_a_new_history() {
     assert_eq!(previews(&opened.store, 10), ["fresh"]);
 }
 
+// Without the file that only holds the lock of `lock.rs`.
 fn files_in(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let files = fs::read_dir(dir).unwrap().map(|e| {
         let e = e.unwrap();
         let name = e.file_name().into_string().unwrap();
         (name, fs::read(e.path()).unwrap())
     });
-    files.collect()
+    files.filter(|(name, _)| name != "clips.db.lock").collect()
 }
 
 // Histories that are not plain SQLite files, and a log that SQLite would replay
@@ -385,19 +387,27 @@ fn a_history_that_is_not_plain_is_left_alone() {
             let before = files_in(dir.path());
 
             let result = Store::open(&path).map(|opened| opened.recovered_from);
-            let names: Vec<String> = files_in(dir.path()).into_keys().collect();
+            let after = files_in(dir.path());
+            let names: Vec<&String> = after.keys().collect();
             assert!(
-                matches!(result, Err(Error::NotPlain)),
+                matches!(result, Err(Error::NeedsPassword { .. })),
                 "{what}, log {with_log}: {result:?}, {names:?}"
             );
             assert_eq!(
                 result.unwrap_err().to_string(),
-                "the history is encrypted or was changed by something else, and was left alone"
+                "the history needs its password"
             );
-            assert!(
-                files_in(dir.path()) == before,
-                "{what}, log {with_log}: {names:?}"
-            );
+            // This one is too short to be a history, so it makes room for a backup.
+            if what == "ten bytes" {
+                let kept = |bytes| {
+                    after
+                        .iter()
+                        .any(|(name, b)| name != "clips.db" && b == bytes)
+                };
+                assert!(before.values().all(kept), "log {with_log}: {names:?}");
+            } else {
+                assert!(after == before, "{what}, log {with_log}: {names:?}");
+            }
         }
     }
 }
@@ -471,6 +481,7 @@ fn a_crash_while_a_history_is_set_aside_loses_nothing() {
     let files = files_of_a_history();
     // The files are renamed in this order, and back again if one fails.
     for moved in 1..files.len() {
+        let key_is_left = moved < 3;
         let dir = tempfile::tempdir().unwrap();
         for (i, (ending, bytes)) in files.iter().enumerate() {
             let name = if i < moved {
@@ -480,17 +491,30 @@ fn a_crash_while_a_history_is_set_aside_loses_nothing() {
             };
             fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
         }
-        let mut opened = Store::open(&dir.path().join("clips.db")).unwrap();
-        assert!(opened.recovered_from.is_none());
-        assert!(opened.store.recent(10, None).unwrap().is_empty());
-        opened.store.add(&text("fresh", 1)).unwrap();
-        drop(opened);
+        let opened = Store::open(&dir.path().join("clips.db"));
+        // The key file stays for the next history, and a copy goes with the log.
+        if key_is_left {
+            let found = opened.err();
+            let key_only = matches!(
+                found,
+                Some(Error::NeedsPassword {
+                    found: Found::KeyOnly,
+                    ..
+                })
+            );
+            assert!(key_only, "{found:?}");
+        } else {
+            let mut opened = opened.unwrap();
+            assert!(opened.recovered_from.is_none());
+            assert!(opened.store.recent(10, None).unwrap().is_empty());
+            opened.store.add(&text("fresh", 1)).unwrap();
+        }
 
         let after = files_in(dir.path());
         for (ending, bytes) in &files {
-            let kept = after
-                .iter()
-                .any(|(name, b)| name != &format!("clips.db{ending}") && b == bytes);
+            let kept = after.iter().any(|(name, b)| {
+                (key_is_left || name != &format!("clips.db{ending}")) && b == bytes
+            });
             assert!(
                 kept,
                 "{moved} moved: {ending:?} is gone, {:?}",
@@ -518,9 +542,13 @@ fn a_crash_while_a_history_is_set_aside_leaves_its_files_together() {
                 let name = if i < moved { &aside } else { "clips.db" };
                 fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
             }
-            let opened = Store::open(&dir.path().join("clips.db")).unwrap();
-            assert_eq!(opened.recovered_from, Some(dir.path().join(&aside)));
-            drop(opened);
+            let recovered_from = match Store::open(&dir.path().join("clips.db")) {
+                Ok(opened) => opened.recovered_from,
+                // The key file is still there, and stays for the next history.
+                Err(Error::NeedsPassword { recovered_from, .. }) if moved < 3 => recovered_from,
+                Err(e) => panic!("{moved} moved: {e:?}"),
+            };
+            assert_eq!(recovered_from, Some(dir.path().join(&aside)));
             let after = files_in(dir.path());
             for (ending, bytes) in &files[moved..] {
                 let there = after.get(&format!("{aside}{ending}")) == Some(bytes);
@@ -547,7 +575,12 @@ fn a_history_set_aside_by_a_clock_that_was_ahead_gets_no_files_of_another() {
         let name = if ending.is_empty() { &last } else { "clips.db" };
         fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
     }
-    drop(Store::open(&dir.path().join("clips.db")).unwrap());
+    // The key file stays, so the person is asked.
+    let asks = Store::open(&dir.path().join("clips.db")).err();
+    assert!(
+        matches!(&asks, Some(Error::NeedsPassword { found, .. }) if *found == Found::KeyOnly),
+        "{asks:?}"
+    );
     let after = files_in(dir.path());
     for (ending, bytes) in &files {
         assert_eq!(after.get(&format!("{last}{ending}")), Some(bytes));
@@ -579,18 +612,25 @@ fn a_history_of_which_only_the_key_is_left_can_be_set_aside() {
 #[test]
 fn a_history_emptied_by_something_else_leaves_its_log_and_key() {
     let [_, log, key, _] = files_of_a_history();
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("clips.db"), b"").unwrap();
-    for (ending, bytes) in [&log, &key] {
-        fs::write(dir.path().join(format!("clips.db{ending}")), bytes).unwrap();
-    }
-    drop(Store::open(&dir.path().join("clips.db")).unwrap());
-    let after = files_in(dir.path());
-    for (ending, bytes) in [log, key] {
-        let kept = after
-            .iter()
-            .find(|(name, _)| name.contains(".left-") && name.ends_with(ending));
-        assert!(kept.is_some_and(|k| *k.1 == bytes), "{:?}", after.keys());
+    for with_key in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        fs::write(&path, b"").unwrap();
+        fs::write(dir.path().join("clips.db-wal"), &log.1).unwrap();
+        if with_key {
+            fs::write(dir.path().join("clips.db.key"), &key.1).unwrap();
+        }
+        let result = Store::open(&path).map(|opened| opened.recovered_from);
+        let after = files_in(dir.path());
+        let needs_key = matches!(result, Err(Error::NeedsPassword { .. }));
+        assert_eq!(needs_key, with_key, "{result:?}");
+        assert_eq!(after.get("clips.db.key") == Some(&key.1), with_key);
+        for (ending, bytes) in [&log, &key].into_iter().take(1 + usize::from(with_key)) {
+            let kept = after
+                .iter()
+                .find(|(name, _)| name.contains(".left-") && name.ends_with(ending));
+            assert!(kept.is_some_and(|k| k.1 == bytes), "{:?}", after.keys());
+        }
     }
 }
 
@@ -657,13 +697,18 @@ fn locked_is_an_error_not_a_reset() {
         .unwrap();
     let before = fs::read(&path).unwrap();
 
-    assert!(Store::open(&path).err().unwrap().may_pass());
+    let refused = Store::open(&path).err().unwrap();
+    assert!(
+        matches!(refused, Error::Lock(LockError::Busy)),
+        "{refused:?}"
+    );
+    assert!(refused.may_pass());
 
     let after = fs::read(&path).unwrap();
     assert_eq!(before, after);
-    let files = fs::read_dir(dir.path()).unwrap().count();
+    let files = files_in(dir.path());
     drop(holder);
-    assert!(files <= 2, "no damaged copy may be made");
+    assert!(files.len() <= 2, "no damaged copy may be made");
 }
 
 #[test]

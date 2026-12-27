@@ -2,17 +2,18 @@
 //! and a backup that takes the place of the history.
 
 use crate::archive::{Entry, MAX_GROUP_LEVELS, MAX_NAME_BYTES, Writer, check_entry};
+use crate::conn;
 use crate::lock::{self, DbKey, Found, LockError};
 use crate::store::{
-    self, ENDINGS, Error, Store, add_formats, format_set, index_clip, keep_leftovers, last_aside,
-    move_history, recovered, rename, set_recovered, total_size, unindex, with_ending,
+    self, ENDINGS, Error, Store, add_formats, index_clip, is_damage, keep_leftovers, last_aside,
+    move_history, past, recovered, rename, set_recovered, total_size, unindex, with_ending,
 };
 use crate::{
     Capture, ClipId, GroupId, Incoming, Skipped, count_clips, holds_only_ours, organise,
     read_only_address,
 };
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ffi, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
@@ -143,7 +144,6 @@ impl Store {
         if let (Ok(outcome), Err(Error::Db(e))) = (&mut done, &emptied) {
             outcome.drive_full = e.sqlite_error_code() == Some(ErrorCode::DiskFull);
         }
-        self.ignore(emptied);
         done.map_err(|e| stopped.take().unwrap_or(ImportError::Store(e)))
     }
 
@@ -153,11 +153,12 @@ impl Store {
     pub fn export(&self, ids: &[ClipId], out: impl Write) -> Result<u64, Error> {
         let mut order = Vec::new();
         for id in ids {
-            let seq: Option<i64> = self
-                .conn
-                .prepare_cached("SELECT seq FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
-                .query_row([id.0], |r| r.get(0))
-                .optional()?;
+            let seq: Option<i64> = self.conn.run(|conn| {
+                Ok(conn
+                    .prepare_cached("SELECT seq FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
+                    .query_row([id.0], |r| r.get(0))
+                    .optional()?)
+            })?;
             order.extend(seq.map(|seq| (seq, *id)));
         }
         order.sort_unstable();
@@ -189,16 +190,18 @@ impl Store {
     // The name of every group and what it is in. A broken letter in one of them does
     // no harm, and one that is far too long is cut, but not to a length that passes.
     pub(crate) fn group_names(&self) -> Result<GroupNames, Error> {
-        let mut all = self.conn.prepare(
-            "SELECT id, parent, substr(CAST(name AS BLOB), 1, ?1) FROM clip_groups
-             WHERE deleted_at IS NULL",
-        )?;
-        let groups = all.query_map([MAX_NAME_BYTES + 1], |r| {
-            let name = String::from_utf8_lossy(r.get_ref(2)?.as_bytes()?).into_owned();
-            let parent = r.get::<_, Option<i64>>(1)?.map(GroupId);
-            Ok((GroupId(r.get(0)?), (parent, name)))
-        })?;
-        Ok(groups.collect::<Result<_, _>>()?)
+        self.conn.run(|conn| {
+            let mut all = conn.prepare(
+                "SELECT id, parent, substr(CAST(name AS BLOB), 1, ?1) FROM clip_groups
+                 WHERE deleted_at IS NULL",
+            )?;
+            let groups = all.query_map([MAX_NAME_BYTES + 1], |r| {
+                let name = String::from_utf8_lossy(r.get_ref(2)?.as_bytes()?).into_owned();
+                let parent = r.get::<_, Option<i64>>(1)?.map(GroupId);
+                Ok((GroupId(r.get(0)?), (parent, name)))
+            })?;
+            Ok(groups.collect::<Result<_, _>>()?)
+        })
     }
 
     // Pins and hotkeys belong to one history. What they say everywhere is that the
@@ -223,7 +226,7 @@ impl Store {
         path.reverse();
         Ok(Some(Incoming {
             capture: Capture {
-                formats: format_set(&self.conn, id, false)?,
+                formats: self.formats(id)?,
                 source_app: row.source_app,
                 at: row.used_at,
                 origin: details.origin,
@@ -267,8 +270,10 @@ impl Store {
             Ok(_) => true,
             Err(_) => File::create_new(&to).map(|_| false)?,
         };
-        let written = self.conn.execute("VACUUM INTO ?1", [name]);
-        let done = written.map_err(Error::from).and_then(|_| flush(&to));
+        let written = self
+            .conn
+            .run(|conn| Ok(conn.execute("VACUUM INTO ?1", [name])?));
+        let done = written.and_then(|_| flush(&to));
         if done.is_err() {
             // SQLite leaves this one behind when the disk is full.
             let _ = lock::remove(&with_ending(&to, "-journal"));
@@ -284,7 +289,7 @@ impl Store {
     /// Whether `path` leads to the file of this history, or to one of those beside
     /// it. An import or a restore must not even open that one, see [`Store::open`].
     pub fn is_at(&self, path: &Path) -> bool {
-        let Some(own) = self.conn.path().filter(|own| !own.is_empty()) else {
+        let Some(own) = self.conn.path() else {
             return false;
         };
         let Ok(there) = identity(path) else {
@@ -292,7 +297,7 @@ impl Store {
         };
         ENDINGS
             .iter()
-            .any(|ending| identity(&with_ending(Path::new(own), ending)).is_ok_and(|f| f == there))
+            .any(|ending| identity(&with_ending(own, ending)).is_ok_and(|f| f == there))
     }
 }
 
@@ -507,45 +512,71 @@ impl Intake<'_> {
 /// after a restore, when the layout is brought up to date. `recovered_from` names it
 /// then, and a [`Rescue`](crate::Rescue) copies its clips.
 pub fn check_backup(backup: &Path, key: Option<&DbKey>) -> Result<u64, Error> {
-    let mut conn = Connection::open_with_flags(
-        read_only_address(backup),
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let address = read_only_address(backup);
+    let open = || open_as(Path::new(&address), flags, key);
+    vet(open)?;
+    read_texts(&open()?)?;
+    count_clips(&open()?)
+}
+
+pub(crate) fn open_as(
+    path: &Path,
+    flags: OpenFlags,
+    key: Option<&DbKey>,
+) -> Result<Connection, Error> {
+    let conn = Connection::open_with_flags(path, flags)?;
     if let Some(key) = key {
         key.apply(&conn)?;
     }
-    vet(&mut conn)?;
-    read_texts(&conn)?;
-    count_clips(&conn)
+    Ok(conn)
 }
 
 // Whether a history from outside is one of ours, and whole. Damage inside the
 // search index does not count, because that can be made again.
-pub(crate) fn vet(conn: &mut Connection) -> Result<(), Error> {
-    if !holds_only_ours(conn)? {
+//
+// Takes a new connection from `open` for each look: one that has met a page of an
+// encrypted history that cannot be decrypted reads nothing any more.
+pub(crate) fn vet(open: impl Fn() -> Result<Connection, Error>) -> Result<(), Error> {
+    if !holds_only_ours(&mut open()?)? {
         return Err(Error::NotOurs);
     }
-    let check = |of: &str| -> rusqlite::Result<Vec<String>> {
+    let check = |of: &str| -> Result<Vec<String>, Error> {
         // `quick_check` does not compare the other indexes with the clips, and the list
         // is read by one of them.
+        let conn = open()?;
         let mut check = conn.prepare(&format!("PRAGMA integrity_check{of}"))?;
-        check.query_map([], |r| r.get(0))?.collect()
+        let found = check.query_map([], |r| r.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
     };
-    let found = check("")?;
-    if found != ["ok"] {
-        let in_index = check("(clip_text)")?;
-        if !found.iter().all(|what| in_index.contains(what)) {
-            return Err(damage());
+    let only_in_index = match past(is_damage, check(""))? {
+        Some(found) if found == ["ok"] => true,
+        Some(found) => {
+            let in_index = check("(clip_text)")?;
+            found.iter().all(|what| in_index.contains(what))
         }
-    }
-    Ok(())
-}
-
-fn damage() -> Error {
-    let damage = ffi::Error::new(ffi::SQLITE_CORRUPT);
-    rusqlite::Error::SqliteFailure(damage, None).into()
+        // Such a page ends the check. So each table is asked for itself.
+        None => {
+            let (mut index, mut others) = (0, 0);
+            let tables: Vec<String> = open()?
+                .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            for table in tables {
+                let found = past(is_damage, check(&format!("({table})")))?;
+                if found.is_none_or(|found| found != ["ok"]) {
+                    let is_index = table.starts_with("clip_text");
+                    *if is_index { &mut index } else { &mut others } += 1;
+                }
+            }
+            index > 0 && others == 0
+        }
+    };
+    only_in_index
+        .then_some(())
+        .ok_or_else(|| conn::damage().into())
 }
 
 // One broken letter keeps a whole list from being shown, that of the clips or that
@@ -568,7 +599,7 @@ fn read_texts(conn: &Connection) -> Result<(), Error> {
                     _ => false,
                 };
                 if wrong {
-                    return Err(damage());
+                    return Err(conn::damage().into());
                 }
             }
         }
@@ -622,8 +653,7 @@ pub enum Unlock<'a> {
 /// [`change_password`](lock::change_password) mends it.
 ///
 /// Whoever opens the history before this returns gets [`LockError::InUse`], and so
-/// does this if another restore is running or the encryption is changing. An
-/// encrypted history that is open already is not always noticed.
+/// does this if another restore is running or the encryption is changing.
 ///
 /// If the history was waiting for the rest of a damaged one, the restored one is
 /// waiting for it as well, and [`Store::open`] still says `recovered_from`. Only if the
@@ -638,7 +668,6 @@ pub fn restore(
     // Until the end, because whoever opens the history would take the copies for left
     // over.
     let _alone = lock::alone(history)?;
-    finish(history)?;
     // Before anything else opens the file, see `Store::open`.
     if is_open(history) {
         return Err(Error::StillOpen);
@@ -649,9 +678,9 @@ pub fn restore(
         return Err(Error::NotClosed);
     }
     let unlock = match (lock::is_encrypted(backup)?, unlock) {
-        (true, None) => return Err(Error::NeedsPassword),
+        (true, None) => return Err(Error::OtherNeedsPassword),
         (true, unlock) => unlock,
-        (false, _) if present != Found::Plain => return Err(Error::NotEncrypted),
+        (false, _) if present != Found::Plain => return Err(Error::BackupNotEncrypted),
         (false, _) => None,
     };
     fetch(backup, unlock, history)
@@ -670,8 +699,12 @@ fn swap_in(history: &Path) -> Result<Option<PathBuf>, Error> {
     if is_open(history) {
         return Err(Error::StillOpen);
     }
-    let kept = match Store::set_aside(history) {
-        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => None,
+    let kept = match Store::set_aside_alone(history) {
+        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => {
+            // An unfinished one of a history that is gone. The key of the backup would delete it.
+            lock::keep_copies(history, None)?;
+            None
+        }
         kept => Some(kept?),
     };
     if history.try_exists()? {
@@ -688,6 +721,10 @@ fn swap_in(history: &Path) -> Result<Option<PathBuf>, Error> {
 }
 
 fn is_open(history: &Path) -> bool {
+    // Without the key the look below cannot tell.
+    if lock::is_open(history) {
+        return true;
+    }
     // SQLite deletes a log beside an empty file, and that log can hold the only clips.
     // Nobody has such a history open: its first page is written before its log.
     if fs::metadata(history).is_ok_and(|file| file.len() == 0)
@@ -735,7 +772,9 @@ fn fetch(backup: &Path, unlock: Option<Unlock<'_>>, history: &Path) -> Result<()
     if key.is_some() {
         rename(&new_key, &with_ending(history, READY_KEY))?;
     }
+    lock::step(19);
     rename(&new, &with_ending(history, READY))?;
+    lock::step(18);
     lock::settle_folder(history);
     Ok(())
 }
@@ -750,12 +789,8 @@ fn still_to_rescue(history: &Path, key: Option<&DbKey>) -> Result<Option<PathBuf
     let from = if there {
         let noted = || {
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-            let conn = Connection::open_with_flags(history, flags)?;
-            if let Some(key) = key
-                && lock::is_encrypted(history)?
-            {
-                key.apply(&conn)?;
-            }
+            let is_encrypted = lock::is_encrypted(history)?;
+            let conn = open_as(history, flags, key.filter(|_| is_encrypted))?;
             Ok::<_, Error>(recovered(&conn)?)
         };
         let noted = match noted() {
@@ -784,10 +819,7 @@ fn is_broken(e: &rusqlite::Error) -> bool {
 
 fn note(copy: &Path, key: Option<&DbKey>, damaged: &Path) -> Result<(), Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(copy, flags)?;
-    if let Some(key) = key {
-        key.apply(&conn)?;
-    }
+    let conn = open_as(copy, flags, key)?;
     // Without a file beside the copy, which would be left out when it is renamed.
     // After a crash in here the copy is not used.
     conn.pragma_update(None, "journal_mode", "MEMORY")?;
@@ -803,19 +835,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 // Finishes a restore that has already moved the history out of the way, and
-// forgets one that has not. Has to come before anything else opens the history.
-pub(crate) fn finish_restore(history: &Path) -> Result<(), LockError> {
-    for ending in COPIES {
-        if with_ending(history, ending).try_exists()? {
-            // Or it is still running.
-            let _alone = lock::alone(history)?;
-            return Ok(finish(history)?);
-        }
-    }
-    Ok(())
-}
-
-// Only while `lock::alone` holds.
+// forgets one that has not. Has to come before anything else opens the history, and
+// only while `lock::alone` holds.
 pub(crate) fn finish(history: &Path) -> io::Result<()> {
     let [ready, key] = [READY, READY_KEY].map(|ending| with_ending(history, ending));
     if ready.try_exists()? && !history.try_exists()? {
@@ -824,6 +845,7 @@ pub(crate) fn finish(history: &Path) -> io::Result<()> {
         if key.try_exists()? {
             copy(&key, &with_ending(history, ".key"))?;
         }
+        lock::step(20);
         rename(&ready, history)?;
         lock::settle_folder(history);
     }
@@ -900,6 +922,7 @@ mod tests {
             .collect();
         store
             .conn
+            .raw()
             .execute_batch("PRAGMA max_page_count = 100")
             .unwrap();
         let Err(ImportError::Store(full)) = import(&mut store, &clips) else {
@@ -909,6 +932,7 @@ mod tests {
         assert_eq!(list(&store), ["here"]);
         store
             .conn
+            .raw()
             .execute_batch("PRAGMA max_page_count = 100000")
             .unwrap();
         assert_eq!(import(&mut store, &clips).unwrap().added, 200);
@@ -998,7 +1022,7 @@ mod tests {
             looks += 1;
             looks > 20
         };
-        store.conn.progress_handler(100, Some(stop)).unwrap();
+        store.conn.raw().progress_handler(100, Some(stop)).unwrap();
         for to in [&empty, &dir.path().join("new.db")] {
             assert!(matches!(store.backup(to), Err(Error::Db(_))));
             assert_eq!(files(dir.path()), before);
@@ -1006,16 +1030,14 @@ mod tests {
         }
         store
             .conn
+            .raw()
             .progress_handler(0, None::<fn() -> bool>)
             .unwrap();
         store.backup(&empty).unwrap();
     }
 
-    // An open history that is encrypted, as far as there is one yet.
     fn open_encrypted(path: &Path, key: &DbKey) -> Store {
-        let conn = Connection::open(path).unwrap();
-        key.apply(&conn).unwrap();
-        Store::setup(conn, None).unwrap().store
+        Store::open_with(path, key).unwrap().store
     }
 
     #[test]
@@ -1073,36 +1095,43 @@ mod tests {
         fs::copy(with_ending(&path, ".key"), with_ending(&to, ".key")).unwrap();
         let damaged = with_ending(&path, ".damaged-1");
         fs::write(&damaged, "").unwrap();
-        set_recovered(&open_encrypted(&path, &key).conn, Some(&damaged)).unwrap();
+        set_recovered(open_encrypted(&path, &key).conn.raw(), Some(&damaged)).unwrap();
         restore(&to, Some(Unlock::Key(&key)), &path).unwrap();
-        let noted = recovered(&open_encrypted(&path, &key).conn).unwrap();
+        let noted = recovered(open_encrypted(&path, &key).conn.raw()).unwrap();
         assert_eq!(noted.as_deref(), Some("clips.db.damaged-1"));
     }
 
     // The history "present", and a copy of the history "past" that is ready to
-    // take its place.
+    // take its place. Each has its own name as the password.
     fn ready(dir: &Path) -> PathBuf {
         let path = dir.join("clips.db");
         for (name, clip) in [("", "present"), (READY, "past")] {
-            let mut store = open(&with_ending(&path, name));
-            import(&mut store, &[incoming(clip.into(), 1)]).unwrap();
+            let history = with_ending(&path, name);
+            import(&mut open(&history), &[incoming(clip.into(), 1)]).unwrap();
+            lock::encrypt(&history, clip).unwrap();
         }
-        fs::write(with_ending(&path, READY_KEY), "past key").unwrap();
-        fs::write(with_ending(&path, ".key"), "present key").unwrap();
         path
+    }
+
+    fn list_with(path: &Path, password: &str) -> Vec<String> {
+        // As a start does it, because this can be what finishes the restore.
+        assert!(matches!(
+            Store::open(path),
+            Err(Error::NeedsPassword { .. })
+        ));
+        let key = lock::unlock(path, password).unwrap();
+        list(&open_encrypted(path, &key))
     }
 
     #[test]
     fn a_restore_that_ends_early_is_finished_or_forgotten() {
         let names = ["clips.db", "clips.db.key"];
-        let key = |path: &Path| fs::read_to_string(with_ending(path, ".key")).unwrap();
 
         // The history was still in its place.
         let dir = tempfile::tempdir().unwrap();
         let path = ready(dir.path());
-        assert_eq!(list(&open(&path)), ["present"]);
+        assert_eq!(list_with(&path, "present"), ["present"]);
         assert_eq!(files(dir.path()), names);
-        assert_eq!(key(&path), "present key");
 
         // It was not any more, with or without the new key file there.
         for half_done in [false, true] {
@@ -1112,10 +1141,8 @@ mod tests {
             if half_done {
                 fs::write(with_ending(&path, ".key"), "past k").unwrap();
             }
-            assert_eq!(list(&open(&path)), ["past"]);
-            assert_eq!(key(&path), "past key");
-            assert_eq!(list(&open(&kept)), ["present"]);
-            assert_eq!(key(&kept), "present key");
+            assert_eq!(list_with(&path, "past"), ["past"]);
+            assert_eq!(list_with(&kept, "present"), ["present"]);
             assert!(
                 !files(dir.path())
                     .iter()
@@ -1158,19 +1185,24 @@ mod tests {
             assert_eq!(files(dir.path()), before, "{step}");
         }
         drop(restoring);
-        assert_eq!(list(&open(&path)), ["past"]);
+        assert_eq!(list_with(&path, "past"), ["past"]);
     }
 
     #[test]
     fn a_history_that_was_opened_during_the_copy_stays() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("clips.db");
-        let mut present = open(&path);
-        import(&mut present, &[incoming("present".into(), 1)]).unwrap();
-        drop(open(&with_ending(&path, READY)));
-        assert!(matches!(swap_in(&path), Err(Error::StillOpen)));
-        assert_eq!(list(&present), ["present"]);
-        assert!(!files(dir.path()).iter().any(|name| name.contains("kept")));
+        for is_encrypted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("clips.db");
+            let mut present = open(&path);
+            if is_encrypted {
+                assert!(present.encrypt("secret").refused.is_none());
+            }
+            import(&mut present, &[incoming("present".into(), 1)]).unwrap();
+            drop(open(&with_ending(&path, READY)));
+            assert!(matches!(swap_in(&path), Err(Error::StillOpen)));
+            assert_eq!(list(&present), ["present"]);
+            assert!(!files(dir.path()).iter().any(|name| name.contains("kept")));
+        }
     }
 
     // They wait for the copy: a thread with the old file open shares the new one's log, a SIGBUS.
@@ -1222,9 +1254,7 @@ mod tests {
         fs::remove_file(with_ending(&path, READY_KEY)).unwrap();
         fs::create_dir(with_ending(&path, READY_KEY)).unwrap();
         assert!(swap_in(&path).is_err());
-        assert_eq!(list(&open(&path)), ["present"]);
-        let key = fs::read_to_string(with_ending(&path, ".key")).unwrap();
-        assert_eq!(key, "present key");
+        assert_eq!(list_with(&path, "present"), ["present"]);
         assert!(!files(dir.path()).iter().any(|name| name.contains("kept")));
     }
 }

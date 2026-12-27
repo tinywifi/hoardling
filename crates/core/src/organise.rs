@@ -6,10 +6,7 @@ use crate::store::{
 };
 use crate::{Capture, ClipId, Format, Origin};
 use rusqlite::types::Value;
-use rusqlite::{
-    Connection, OptionalExtension, ToSql, Transaction, TransactionBehavior, params,
-    params_from_iter,
-};
+use rusqlite::{Connection, OptionalExtension, ToSql, params, params_from_iter};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
@@ -57,73 +54,71 @@ impl Store {
     /// Every group comes right before the groups inside it. Groups beside each
     /// other are sorted by name.
     pub fn groups(&self) -> Result<Vec<Group>, Error> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT g.id, g.parent, g.name, g.hotkey,
-                    (SELECT COUNT(*) FROM clips c WHERE c.group_id = g.id AND c.deleted_at IS NULL)
-             FROM clip_groups g WHERE g.deleted_at IS NULL",
-        )?;
-        let groups = stmt.query_map([], |r| {
-            Ok(Group {
-                id: GroupId(r.get(0)?),
-                parent: r.get::<_, Option<i64>>(1)?.map(GroupId),
-                name: r.get(2)?,
-                hotkey: r.get(3)?,
-                clips: r.get(4)?,
-            })
+        let groups = self.conn.run(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT g.id, g.parent, g.name, g.hotkey,
+                        (SELECT COUNT(*) FROM clips c WHERE c.group_id = g.id AND c.deleted_at IS NULL)
+                 FROM clip_groups g WHERE g.deleted_at IS NULL",
+            )?;
+            let groups = stmt.query_map([], |r| {
+                Ok(Group {
+                    id: GroupId(r.get(0)?),
+                    parent: r.get::<_, Option<i64>>(1)?.map(GroupId),
+                    name: r.get(2)?,
+                    hotkey: r.get(3)?,
+                    clips: r.get(4)?,
+                })
+            })?;
+            Ok(groups.collect::<Result<_, _>>()?)
         })?;
-        Ok(in_tree_order(groups.collect::<Result<_, _>>()?))
+        Ok(in_tree_order(groups))
     }
 
     pub fn add_group(&mut self, parent: Option<GroupId>, name: &str) -> Result<GroupId, Error> {
         let name = group_name(name)?;
-        let tx = self.begin()?;
-        if let Some(parent) = parent {
-            need_group(&tx, parent)?;
-        }
-        let id = insert_group(&tx, parent, name)?;
-        tx.commit()?;
-        Ok(id)
+        self.change(|tx| {
+            if let Some(parent) = parent {
+                need_group(tx, parent)?;
+            }
+            Ok(insert_group(tx, parent, name)?)
+        })
     }
 
     /// Finds the group at the end of a path of names, and creates what is
     /// missing on the way. Blank names are left out.
     pub fn group_at(&mut self, path: &[String]) -> Result<Option<GroupId>, Error> {
-        let tx = self.begin()?;
-        let at = group_at(&tx, path)?;
-        tx.commit()?;
-        Ok(at)
+        self.change(|tx| Ok(group_at(tx, path)?))
     }
 
     pub fn rename_group(&mut self, id: GroupId, name: &str) -> Result<(), Error> {
         let name = group_name(name)?;
-        let tx = self.begin()?;
-        need_group(&tx, id)?;
-        tx.prepare_cached("UPDATE clip_groups SET name = ?2 WHERE id = ?1")?
-            .execute(params![id.0, name])?;
-        count_replaced(&tx)?;
-        tx.commit()?;
-        Ok(())
+        self.change(|tx| {
+            need_group(tx, id)?;
+            tx.prepare_cached("UPDATE clip_groups SET name = ?2 WHERE id = ?1")?
+                .execute(params![id.0, name])?;
+            Ok(count_replaced(tx)?)
+        })
     }
 
     /// Fails with `GroupLoop` when `parent` is the group itself or inside it.
     pub fn move_group(&mut self, id: GroupId, parent: Option<GroupId>) -> Result<(), Error> {
-        let tx = self.begin()?;
-        need_group(&tx, id)?;
-        if let Some(parent) = parent {
-            need_group(&tx, parent)?;
-            let inside: bool = tx
-                .prepare_cached(&format!(
-                    "{BRANCH} SELECT EXISTS (SELECT 1 FROM branch WHERE id = ?2)"
-                ))?
-                .query_row([id.0, parent.0], |r| r.get(0))?;
-            if inside {
-                return Err(Error::GroupLoop);
+        self.change(|tx| {
+            need_group(tx, id)?;
+            if let Some(parent) = parent {
+                need_group(tx, parent)?;
+                let inside: bool = tx
+                    .prepare_cached(&format!(
+                        "{BRANCH} SELECT EXISTS (SELECT 1 FROM branch WHERE id = ?2)"
+                    ))?
+                    .query_row([id.0, parent.0], |r| r.get(0))?;
+                if inside {
+                    return Err(Error::GroupLoop);
+                }
             }
-        }
-        tx.prepare_cached("UPDATE clip_groups SET parent = ?2 WHERE id = ?1")?
-            .execute(params![id.0, parent.map(|p| p.0)])?;
-        tx.commit()?;
-        Ok(())
+            tx.prepare_cached("UPDATE clip_groups SET parent = ?2 WHERE id = ?1")?
+                .execute(params![id.0, parent.map(|p| p.0)])?;
+            Ok(())
+        })
     }
 
     /// Removes the group and the groups inside it. With `with_clips` their clips
@@ -134,113 +129,113 @@ impl Store {
     /// clips stay in the history and are marked "keep", or the next expiry would
     /// remove what the group protected so far.
     pub fn remove_group(&mut self, id: GroupId, with_clips: bool) -> Result<(), Error> {
-        let (tx, step) = self.begin_delete()?;
-        need_group(&tx, id)?;
-        if with_clips {
-            for (table, group) in [("clips", "group_id"), ("clip_groups", "id")] {
-                tx.prepare_cached(&format!(
-                    "{BRANCH} UPDATE {table} SET deleted_at = ?2
-                     WHERE {group} IN (SELECT id FROM branch) AND deleted_at IS NULL"
-                ))?
-                .execute([id.0, step])?;
+        self.delete_step(|tx, step| {
+            need_group(tx, id)?;
+            if with_clips {
+                for (table, group) in [("clips", "group_id"), ("clip_groups", "id")] {
+                    tx.prepare_cached(&format!(
+                        "{BRANCH} UPDATE {table} SET deleted_at = ?2
+                         WHERE {group} IN (SELECT id FROM branch) AND deleted_at IS NULL"
+                    ))?
+                    .execute([id.0, step])?;
+                }
+            } else {
+                for change in [
+                    "UPDATE clips SET group_id = NULL, keep = 1 WHERE group_id",
+                    "UPDATE clip_groups SET parent = NULL WHERE deleted_at IS NOT NULL AND parent",
+                    "DELETE FROM clip_groups WHERE id",
+                ] {
+                    tx.prepare_cached(&format!("{BRANCH} {change} IN (SELECT id FROM branch)"))?
+                        .execute([id.0])?;
+                }
+                count_replaced(tx)?;
             }
-        } else {
-            for change in [
-                "UPDATE clips SET group_id = NULL, keep = 1 WHERE group_id",
-                "UPDATE clip_groups SET parent = NULL WHERE deleted_at IS NOT NULL AND parent",
-                "DELETE FROM clip_groups WHERE id",
-            ] {
-                tx.prepare_cached(&format!("{BRANCH} {change} IN (SELECT id FROM branch)"))?
-                    .execute([id.0])?;
-            }
-            count_replaced(&tx)?;
-        }
-        tx.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     /// A clip is in one group at most, so this takes it out of the one it was in.
     pub fn set_group(&mut self, ids: &[ClipId], group: Option<GroupId>) -> Result<(), Error> {
-        let tx = self.begin()?;
-        if let Some(group) = group {
-            need_group(&tx, group)?;
-        }
-        set_each(
-            &tx,
-            ids,
-            "UPDATE clips SET group_id = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-            group.map(|g| g.0),
-        )?;
-        Ok(tx.commit()?)
+        self.change(|tx| {
+            if let Some(group) = group {
+                need_group(tx, group)?;
+            }
+            Ok(set_each(
+                tx,
+                ids,
+                "UPDATE clips SET group_id = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                group.map(|g| g.0),
+            )?)
+        })
     }
 
     pub fn set_keep(&mut self, ids: &[ClipId], keep: bool) -> Result<(), Error> {
-        let tx = self.begin()?;
-        set_each(
-            &tx,
-            ids,
-            "UPDATE clips SET keep = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-            keep,
-        )?;
-        Ok(tx.commit()?)
+        self.change(|tx| {
+            Ok(set_each(
+                tx,
+                ids,
+                "UPDATE clips SET keep = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                keep,
+            )?)
+        })
     }
 
     /// The clips pinned to the top in their order, then those at the bottom.
     pub fn pinned(&self) -> Result<Vec<Row>, Error> {
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {ROW_COLUMNS} FROM clips c WHERE c.pin IS NOT NULL AND c.deleted_at IS NULL
-             ORDER BY c.pin, c.pin_order"
-        ))?;
-        let rows = stmt.query_map([], row_from)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.conn.run(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM clips c WHERE c.pin IS NOT NULL AND c.deleted_at IS NULL
+                 ORDER BY c.pin, c.pin_order"
+            ))?;
+            let rows = stmt.query_map([], row_from)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
 
     /// New pins go after the ones already there, in the order given. A clip
     /// that is pinned to the same end keeps its place.
     pub fn set_pin(&mut self, ids: &[ClipId], pin: Option<Pin>) -> Result<(), Error> {
-        let tx = self.begin()?;
-        set_each(
-            &tx,
-            ids,
-            "UPDATE clips SET pin = ?2, pin_order =
-                (SELECT COALESCE(MAX(pin_order), -1) + 1 FROM clips WHERE pin = ?2)
-             WHERE id = ?1 AND pin IS NOT ?2 AND deleted_at IS NULL",
-            pin.map(|p| p as u8),
-        )?;
-        Ok(tx.commit()?)
+        self.change(|tx| {
+            Ok(set_each(
+                tx,
+                ids,
+                "UPDATE clips SET pin = ?2, pin_order =
+                    (SELECT COALESCE(MAX(pin_order), -1) + 1 FROM clips WHERE pin = ?2)
+                 WHERE id = ?1 AND pin IS NOT ?2 AND deleted_at IS NULL",
+                pin.map(|p| p as u8),
+            )?)
+        })
     }
 
     /// Moves a pinned clip to place `to`, counted from 0 among the clips pinned
     /// to the same end. A place past the last one means the last.
     pub fn move_pin(&mut self, id: ClipId, to: u32) -> Result<(), Error> {
-        let tx = self.begin()?;
-        let pin: Option<i64> = tx
-            .prepare_cached("SELECT pin FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
-            .query_row([id.0], |r| r.get(0))
-            .optional()?
-            .flatten();
-        let pin = pin.ok_or(Error::Missing)?;
-        let mut order: Vec<(i64, bool)> = tx
-            .prepare_cached(
-                "SELECT id, deleted_at IS NULL FROM clips
-                 WHERE pin = ?1 AND id <> ?2 ORDER BY pin_order",
-            )?
-            .query_map([pin, id.0], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        // Deleted clips are not counted but keep their place for an undo.
-        let mut places = (0..order.len()).filter(|i| order[*i].1);
-        let place = places.nth(to as usize).unwrap_or(order.len());
-        order.insert(place, (id.0, true));
-        {
+        self.change(|tx| {
+            let pin: Option<i64> = tx
+                .prepare_cached("SELECT pin FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
+                .query_row([id.0], |r| r.get(0))
+                .optional()?
+                .flatten();
+            let pin = pin.ok_or(Error::Missing)?;
+            let mut order: Vec<(i64, bool)> = tx
+                .prepare_cached(
+                    "SELECT id, deleted_at IS NULL FROM clips
+                     WHERE pin = ?1 AND id <> ?2 ORDER BY pin_order",
+                )?
+                .query_map([pin, id.0], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            // Deleted clips are not counted but keep their place for an undo.
+            let mut places = (0..order.len()).filter(|i| order[*i].1);
+            let place = places.nth(to as usize).unwrap_or(order.len());
+            order.insert(place, (id.0, true));
             let mut stmt = tx.prepare_cached(
                 "UPDATE clips SET pin_order = ?2 WHERE id = ?1 AND pin_order <> ?2",
             )?;
             for (place, (id, _)) in order.iter().enumerate() {
                 stmt.execute(params![id, place as i64])?;
             }
-        }
-        tx.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     /// A title is found by every search, beside the text of the clip.
@@ -319,75 +314,68 @@ impl Store {
     /// taken for none.
     pub fn set_hotkey(&mut self, target: HotkeyTarget, keys: Option<&str>) -> Result<(), Error> {
         let keys = keys.filter(|k| !k.trim().is_empty());
-        let tx = self.begin()?;
-        if let Some(keys) = keys
-            && let Some(owner) = hotkey_owner(&tx, keys)?.filter(|owner| *owner != target)
-        {
-            return Err(Error::HotkeyTaken(owner));
-        }
-        let (sql, id) = match target {
-            HotkeyTarget::Clip(id) => (
-                "UPDATE clips SET hotkey = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-                id.0,
-            ),
-            HotkeyTarget::Group(id) => (
-                "UPDATE clip_groups SET hotkey = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-                id.0,
-            ),
-        };
-        if tx.prepare_cached(sql)?.execute(params![id, keys])? == 0 {
-            return Err(Error::Missing);
-        }
-        tx.commit()?;
-        Ok(())
+        self.change(|tx| {
+            if let Some(keys) = keys
+                && let Some(owner) = hotkey_owner(tx, keys)?.filter(|owner| *owner != target)
+            {
+                return Err(Error::HotkeyTaken(owner));
+            }
+            let (sql, id) = match target {
+                HotkeyTarget::Clip(id) => (
+                    "UPDATE clips SET hotkey = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                    id.0,
+                ),
+                HotkeyTarget::Group(id) => (
+                    "UPDATE clip_groups SET hotkey = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                    id.0,
+                ),
+            };
+            if tx.prepare_cached(sql)?.execute(params![id, keys])? == 0 {
+                return Err(Error::Missing);
+            }
+            Ok(())
+        })
     }
 
     pub fn hotkeys(&self) -> Result<Vec<(String, HotkeyTarget)>, Error> {
-        Ok(hotkeys_in(&self.conn)?)
+        self.conn.run(|conn| Ok(hotkeys_in(conn)?))
     }
 
     /// The clip is removed for good at this time, in Unix milliseconds, by the
     /// next `expire`. Nothing that protects it from the usual limits helps.
     pub fn set_expires_at(&mut self, ids: &[ClipId], at: Option<i64>) -> Result<(), Error> {
-        let tx = self.begin()?;
-        set_each(
-            &tx,
-            ids,
-            "UPDATE clips SET expires_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-            at,
-        )?;
-        Ok(tx.commit()?)
+        self.change(|tx| {
+            Ok(set_each(
+                tx,
+                ids,
+                "UPDATE clips SET expires_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                at,
+            )?)
+        })
     }
 
     /// Only a mark: whoever pastes the clip calls `delete_now` afterwards.
     pub fn set_wipe_after_paste(&mut self, ids: &[ClipId], on: bool) -> Result<(), Error> {
-        let tx = self.begin()?;
-        set_each(
-            &tx,
-            ids,
-            "UPDATE clips SET wipe_after_paste = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-            on,
-        )?;
-        Ok(tx.commit()?)
+        self.change(|tx| {
+            Ok(set_each(
+                tx,
+                ids,
+                "UPDATE clips SET wipe_after_paste = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                on,
+            )?)
+        })
     }
 
     /// Marks a clip whose placeholders are filled in when it is pasted.
     pub fn set_template(&mut self, id: ClipId, on: bool) -> Result<(), Error> {
+        let sql = "UPDATE clips SET template = ?2 WHERE id = ?1 AND deleted_at IS NULL";
         let changed = self
             .conn
-            .prepare_cached("UPDATE clips SET template = ?2 WHERE id = ?1 AND deleted_at IS NULL")?
-            .execute(params![id.0, on])?;
+            .run(|conn| Ok(conn.prepare_cached(sql)?.execute(params![id.0, on])?))?;
         if changed == 0 {
             return Err(Error::Missing);
         }
         Ok(())
-    }
-
-    // Takes the write lock at once, so what is checked first still holds when
-    // the change is made.
-    pub(crate) fn begin(&mut self) -> rusqlite::Result<Transaction<'_>> {
-        self.conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
     }
 }
 

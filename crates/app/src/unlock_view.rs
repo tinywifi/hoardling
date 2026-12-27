@@ -404,9 +404,11 @@ pub fn after_opening(error: Error) -> State {
         | Error::NoSuchBuffer(_)
         | Error::EmptyText
         | Error::NotSetAside
-        | Error::NeedsPassword
+        | Error::NeedsPassword { .. }
+        | Error::OtherNeedsPassword
         | Error::NotOurs
-        | Error::NotEncrypted
+        | Error::NotEncrypted { .. }
+        | Error::BackupNotEncrypted
         | Error::StillOpen
         | Error::NotClosed
         | Error::HoldsDeletedText => Shut::Unreadable,

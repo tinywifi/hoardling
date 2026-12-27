@@ -880,7 +880,8 @@ fn restore_refuses_a_file_that_is_not_ours() {
     fs::write(file("unclosed.db"), fs::read(&to).unwrap()).unwrap();
     fs::write(file("unclosed.db-wal"), "the newest clips").unwrap();
 
-    let before = files(dir.path());
+    let mut before = files(dir.path());
+    before.retain(|n| n != "clips.db.lock");
     let refused = |name: &Path| restore(name, None, &path).unwrap_err();
     assert!(matches!(refused(&altered), Error::NotOurs));
     assert!(matches!(
@@ -924,7 +925,7 @@ fn an_encrypted_backup_is_restored_with_its_key_file() {
     let before = fs::read(&path).unwrap();
     assert!(matches!(
         restore(&to, None, &path),
-        Err(Error::NeedsPassword)
+        Err(Error::OtherNeedsPassword)
     ));
     assert!(matches!(
         restore(&to, Some(Unlock::Password("wrong")), &path),
@@ -950,16 +951,28 @@ fn an_encrypted_backup_is_restored_with_its_key_file() {
 
     // From here on no readable history may take its place.
     let refused = restore(&plain, None, &path);
-    assert!(matches!(refused, Err(Error::NotEncrypted)), "{refused:?}");
+    assert!(
+        matches!(refused, Err(Error::BackupNotEncrypted)),
+        "{refused:?}"
+    );
     fs::remove_file(&path).unwrap();
     let refused = restore(&plain, None, &path);
-    assert!(matches!(refused, Err(Error::NotEncrypted)), "{refused:?}");
+    assert!(
+        matches!(refused, Err(Error::BackupNotEncrypted)),
+        "{refused:?}"
+    );
     fs::write(&path, "").unwrap();
     fs::write(file("clips.db-wal"), "a log").unwrap();
     let refused = restore(&plain, None, &path);
-    assert!(matches!(refused, Err(Error::NotEncrypted)), "{refused:?}");
-    assert!(file("clips.db-wal").exists() && file("clips.db.key").exists());
-    fs::remove_file(file("clips.db-wal")).unwrap();
+    assert!(
+        matches!(refused, Err(Error::BackupNotEncrypted)),
+        "{refused:?}"
+    );
+    assert!(file("clips.db.key").exists());
+    // As with every opening, no other history can come upon the log.
+    let mut logs = files(dir.path());
+    logs.retain(|name| name.starts_with("clips.db.left-") && name.ends_with("-wal"));
+    assert_eq!(fs::read_to_string(file(&logs[0])).unwrap(), "a log");
 
     // The key file of the history that goes stays with it.
     fs::copy(&to, &path).unwrap();
