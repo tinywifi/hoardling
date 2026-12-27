@@ -2292,6 +2292,27 @@ mod tests {
         app.until("the clean file", |_| count("meta WHERE key = 'scrub'") == 0);
     }
 
+    /// The clean-up would come after a quiet time, and this computer does not give one.
+    #[test]
+    fn more_than_their_share_of_received_clips_go_at_once_and_no_own_one() {
+        let settings = Settings {
+            max_clips: Some(4),
+            ..desk::sheet()
+        };
+        let app = Hoardling::with(Store::in_memory().unwrap(), settings);
+        app.view.on_event(HOTKEY);
+        app.until("the window", |app| app.view.is_open());
+        turn_on(&app);
+        let other = Other::of(&app, "Laptop", false);
+        copy(&app, "mine");
+        for (number, text) in [(1, "one"), (2, "two"), (3, "three")] {
+            assert_eq!(other.send(text, number), Ok(()));
+        }
+        until(&app, "the clean-up", || {
+            app.lines() == ["three", "two", "mine"]
+        });
+    }
+
     #[test]
     fn a_clip_that_was_deleted_here_and_came_again_goes_again() {
         let app = on_with(&["one", "private"]);

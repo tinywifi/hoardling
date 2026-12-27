@@ -251,6 +251,7 @@ fn spawn_with(
         pace,
         settings: settings.clone(),
         synced: settings.sync,
+        received: (0, 0),
         collects: None,
         quits: false,
     };
@@ -324,6 +325,8 @@ struct Worker<F> {
     settings: Settings,
     /// Whether sync was on at any time of this run.
     synced: bool,
+    /// How many clips have come from other computers since the limits were applied, and their bytes.
+    received: (u32, u64),
     /// New copies go into this group. It is kept by id, because two groups can have one path.
     collects: Option<GroupId>,
     /// See `Job::Quitting`.
@@ -1150,7 +1153,18 @@ impl<F: Fn(Reply)> Worker<F> {
                 Waiting::Arrived(arrived) if arrived.takes_back() => {
                     self.tidy.purge_now(Instant::now());
                 }
-                _ => self.tidy.clip_added(Instant::now()),
+                // So many do not wait for a quiet moment, or they fill the drive before it comes.
+                Waiting::Arrived(arrived) => {
+                    self.received.0 += 1;
+                    self.received.1 += arrived.size() as u64;
+                    let (clips, bytes) = self.received;
+                    if limits(&self.settings).is_too_much_received(clips, bytes) {
+                        self.tidy.apply_limits(Instant::now());
+                    } else {
+                        self.tidy.clip_added(Instant::now());
+                    }
+                }
+                Waiting::Copy(..) => self.tidy.clip_added(Instant::now()),
             }
             (self.reply)(match saved {
                 Ok(reply) => reply,
@@ -1362,6 +1376,7 @@ impl<F: Fn(Reply)> Worker<F> {
         let step = match chore {
             Chore::Purge => store.purge_deleted(now_ms()).map(more),
             Chore::Expire => {
+                self.received = (0, 0);
                 self.expired_until = now_ms();
                 store
                     .expire(&limits(&self.settings), self.expired_until)
