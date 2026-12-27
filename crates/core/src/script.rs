@@ -11,8 +11,8 @@ use rhai::packages::{
     BasicMathPackage, BasicStringPackage, LogicPackage, MoreStringPackage, Package,
 };
 use rhai::{
-    AST, Array, Dynamic, Engine, EvalAltResult, FnPtr, NativeCallContext, ParseError, Position,
-    Scope,
+    AST, Array, Dynamic, Engine, EvalAltResult, FnPtr, INT, ImmutableString, NativeCallContext,
+    ParseError, Position, Scope,
 };
 
 /// The stack for a thread that runs a script. Lists in lists are compared and written out by functions
@@ -227,6 +227,8 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
         engine.register_global_module(package);
     }
     engine.disable_symbol("eval");
+    // What a function pointer holds counts towards no limit.
+    engine.disable_symbol("curry");
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_string_size(MAX_STRING_BYTES);
     engine.set_max_array_size(MAX_ITEMS);
@@ -269,6 +271,17 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
     engine.register_fn("replace", move |text: &str, pattern: &str, with: &str| {
         regex_replace(text, pattern, with, &replace_deadline)
     });
+    engine.register_fn("pad", pad);
+    engine.register_fn("to_chars", |text: &str| pieces(text.chars()));
+    engine.register_fn("split", |text: &str| pieces(text.split_whitespace()));
+    engine.register_fn("split", |text: &str, at: &str| pieces(text.split(at)));
+    engine.register_fn("split", |text: &str, at: char| pieces(text.split(at)));
+    engine.register_fn("split", |text: &str, at: &str, most: INT| {
+        pieces(text.splitn(usize::try_from(most).unwrap_or(1).max(1), at))
+    });
+    engine.register_fn("split", |text: &str, at: char, most: INT| {
+        pieces(text.splitn(usize::try_from(most).unwrap_or(1).max(1), at))
+    });
     engine.register_fn("sort", move |list: &mut Array| {
         sort(list, &sort_deadline, order_of)
     });
@@ -287,18 +300,47 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
     engine
 }
 
-/// Rhai's own functions that can end the program. A package cannot leave one out, so none of them is found here.
+/// Rhai's own functions that can end the program or never end, or that make the whole result before
+/// anything looks at its size. A package cannot leave one out, so none of them is found here.
 fn take_out(engine: &mut Engine) {
     fn not_found(name: &str) -> Result<(), Box<EvalAltResult>> {
         Err(EvalAltResult::ErrorFunctionNotFound(name.to_owned(), Position::NONE).into())
     }
-    for name in ["sort_by", "order", "order_by"] {
+    for name in ["sort_by", "order", "order_by", "dedup"] {
         engine.register_fn(name, move |_: &mut Array, _: FnPtr| not_found(name));
     }
     for name in ["sort_desc", "order", "order_desc"] {
         engine.register_fn(name, move |_: &mut Array| not_found(name));
     }
-    engine.register_fn("sort", |_: &mut Array, _: &str| not_found("sort"));
+    for name in ["sort", "dedup"] {
+        engine.register_fn(name, move |_: &mut Array, _: &str| not_found(name));
+    }
+    engine.register_fn("pad", |_: &mut Array, _: INT, _: Dynamic| not_found("pad"));
+    let name = "replace";
+    engine.register_fn(name, move |_: &str, _: char, _: &str| not_found(name));
+    engine.register_fn(name, move |_: &str, _: &str, _: char| not_found(name));
+    engine.register_fn(name, move |_: &str, _: char, _: char| not_found(name));
+    let name = "split_rev";
+    engine.register_fn(name, move |_: &str, _: &str| not_found(name));
+    engine.register_fn(name, move |_: &str, _: char| not_found(name));
+    engine.register_fn(name, move |_: &str, _: &str, _: INT| not_found(name));
+    engine.register_fn(name, move |_: &str, _: char, _: INT| not_found(name));
+}
+
+/// One more than fits in a list is enough for the engine to refuse it.
+fn pieces<T: Into<Dynamic>>(pieces: impl Iterator<Item = T>) -> Array {
+    pieces.map(Into::into).take(MAX_ITEMS + 1).collect()
+}
+
+/// Rhai's own never ends if there is nothing to add.
+fn pad(text: &mut ImmutableString, len: INT, with: &str) -> Result<(), Box<EvalAltResult>> {
+    let len = usize::try_from(len).unwrap_or(0);
+    if len > MAX_STRING_BYTES {
+        return Err(script_failure("result is too long"));
+    }
+    let missing = len.saturating_sub(text.chars().count());
+    *text += with.chars().cycle().take(missing).collect::<String>();
+    Ok(())
 }
 
 /// A merge sort. Rust's own sorting panics if an order contradicts itself, and a panic ends the program.
@@ -661,8 +703,8 @@ mod tests {
         }
     }
 
-    /// Everything that a script can call or read, besides `Fn`, `call`, `curry`, `print`, `debug`,
-    /// `type_of`, `is_def_fn` and `is_def_var`. If an update of Rhai brings more, look at it before it goes in
+    /// Everything that a script can call or read, besides `Fn`, `call`, `print`, `debug`, `type_of`,
+    /// `is_def_fn` and `is_def_var`. If an update of Rhai brings more, look at it before it goes in
     /// here: nothing may run text, wait, or reach anything outside the script.
     const VISIBLE: &str = "\
         ! != % & * ** + += - / < << <= == > >= >> E PI ^ abs acos acosh all append asin asinh atan
@@ -982,6 +1024,18 @@ mod tests {
         assert_eq!(c.text.map(|text| text.len()), Some(2401));
     }
 
+    #[test]
+    fn function_pointers_cannot_be_put_into_each_other() {
+        for script in [
+            "curry(Fn(\"x\"), 1);",
+            "Fn(\"x\").curry(1);",
+            "Fn(\"cur\" + \"ry\").call(Fn(\"x\"), 1);",
+            "[Fn(\"x\")].map(Fn(\"cur\" + \"ry\"));",
+        ] {
+            failure(script, clip("a"));
+        }
+    }
+
     fn sorted(list: &str, sort: &str) -> String {
         let script = format!("let l = {list}; l.{sort}; clip.text = `${{l}}`;");
         kept(&script, clip("a")).text.unwrap()
@@ -1049,6 +1103,39 @@ mod tests {
             assert_eq!(e.line, Some(4), "{sort}: {e}");
             assert!(e.message.contains(why), "{sort}: {e}");
         }
+    }
+
+    #[test]
+    fn texts_are_split_and_filled_up() {
+        for (change, expected) in [
+            ("split()", r#"["k:", "a:", "b"]"#),
+            ("split(\": \")", r#"["k", " a", "b"]"#),
+            ("split(\": \", 2)", r#"["k", " a: b"]"#),
+            ("split(':')", r#"["k", "  a", " b"]"#),
+            ("split(':', 0)", r#"["k:  a: b"]"#),
+            ("to_chars().len", "8"),
+        ] {
+            let c = kept(
+                &format!("clip.text = `${{clip.text.{change}}}`;"),
+                clip("k:  a: b"),
+            );
+            assert_eq!(c.text.as_deref(), Some(expected), "{change}");
+        }
+        for (fill, expected) in [
+            ("pad(6, \"xy\")", "axyxyx"),
+            ("pad(3, 'x')", "axx"),
+            ("pad(3, \"\")", "a"),
+            ("pad(-1, \"x\")", "a"),
+        ] {
+            let c = kept(
+                &format!("let t = clip.text; t.{fill}; clip.text = t;"),
+                clip("a"),
+            );
+            assert_eq!(c.text.as_deref(), Some(expected), "{fill}");
+        }
+        let lines = "\n".repeat(MAX_ITEMS);
+        let e = failure("clip.text.split(\"\\n\");", clip(&lines));
+        assert!(e.message.starts_with("Size of array"), "{e}");
     }
 
     #[test]
