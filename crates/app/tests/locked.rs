@@ -4,23 +4,36 @@ mod desk;
 
 use desk::keeper::Keep;
 use desk::*;
+use hoardling::backups;
+use hoardling::cli::Command;
+use hoardling::cli_output::{self, LOCKED};
+use hoardling::commands::Here;
 use hoardling::data_folder::HISTORY;
 use hoardling::lock_run;
-use hoardling::settings::Settings;
+use hoardling::settings::{Every, ScheduledBackup, Settings};
 use hoardling::startup::open_history;
-use hoardling::{Frame, Screen, Unlock, UnlockPage};
-use hoardling_core::{Store, lock};
+use hoardling::worker::Job;
+use hoardling::{
+    Commands, Condition, Editor, EditorAct, Frame, Screen, Transfer, TransferAction, TransferPage,
+    Unlock, UnlockPage,
+};
+use hoardling_core::{Capture, ClipId, Format, Origin, Rescue, Store, lock};
 use hoardling_sys::fake::Fake;
-use hoardling_sys::notice;
+use hoardling_sys::presence::PresenceError;
+use hoardling_sys::{Event, notice};
 use i_slint_backend_testing::mock_elapsed_time;
+use rusqlite::Connection;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model};
-use std::path::Path;
-use std::sync::Arc;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::TempDir;
 
 const PASSWORD: &str = "correct horse battery";
+const ANOTHER: &str = "a new horse";
 
 /// A data folder with an encrypted history that holds these clips.
 fn encrypted(texts: &[&str]) -> TempDir {
@@ -52,6 +65,37 @@ fn start_with(dir: TempDir, settings: Settings, keep: Arc<Keep>) -> App {
     lock_run::set_keeper(&app.view, keep);
     lock_run::came(&app.view, went, began);
     app
+}
+
+/// Ends Hoardling, and starts it again in the same folder.
+fn restart(app: App, keep: &Arc<Keep>) -> App {
+    let settings = app.view.settings();
+    app.view.finish();
+    let App { view, dir, .. } = app;
+    drop(view);
+    start_with(dir, settings, keep.clone())
+}
+
+/// The files under this folder that hold these words.
+fn holding(folder: &Path, words: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(holding(&path, words));
+        } else if let Ok(bytes) = fs::read(&path)
+            && bytes
+                .windows(words.len())
+                .any(|part| part == words.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn is_readable(history: &Path) -> bool {
+    fs::read(history).unwrap().starts_with(b"SQLite format 3")
 }
 
 impl App {
@@ -101,7 +145,9 @@ impl App {
 
     /// The clips, once it is unlocked.
     fn unlock(&self) -> Vec<String> {
-        self.opens();
+        if !self.view.is_open() {
+            self.opens();
+        }
         self.enter(PASSWORD);
         assert_eq!(self.view.shown(), Screen::Clips);
         self.catch_up();
@@ -110,8 +156,62 @@ impl App {
 
     fn lock(&self) {
         assert!(self.view.run("lock-history", false));
-        self.until("the lock", |app| app.view.is_paused());
+        // The recording stops before the page that was open is left, and that is gone from the menu last.
+        self.until("the lock", |app| {
+            app.view.is_paused() && app.fake.tray_lock().is_none()
+        });
         self.catch_up();
+    }
+
+    fn history(&self) -> PathBuf {
+        self.dir.path().join(HISTORY)
+    }
+
+    fn page<T>(&self, ask: impl FnOnce(Unlock<'_>) -> T) -> T {
+        ask(self.window().global::<Unlock>())
+    }
+
+    /// This page is there, and nothing runs that a click would have to wait for.
+    fn comes_to(&self, page: UnlockPage) {
+        self.until(&format!("{page:?}"), |app| {
+            app.view.is_open() && app.shows(page) && !app.page(|data| data.get_checking())
+        });
+        self.pause();
+    }
+
+    /// Opens the page for the encryption.
+    fn goes_to(&self, page: UnlockPage) {
+        self.view.go(Screen::Unlock, "");
+        self.comes_to(page);
+    }
+
+    fn encrypt(&self) {
+        self.goes_to(UnlockPage::On);
+        assert_eq!(self.page(|data| data.invoke_encrypt(PASSWORD.into())), "");
+        self.comes_to(UnlockPage::Message);
+    }
+
+    /// From the page of the encrypted history.
+    fn change_password(&self, present: &str, new: &str) {
+        self.page(|data| data.invoke_open(UnlockPage::Change));
+        self.comes_to(UnlockPage::Change);
+        assert_eq!(
+            self.page(|data| data.invoke_change(present.into(), new.into())),
+            ""
+        );
+    }
+
+    fn arrives(&self, at: Screen) {
+        self.until(&format!("the screen {at:?}"), |app| {
+            app.view.is_open()
+                && app.view.shown() == at
+                && app.window().global::<Frame>().get_shown() == at
+        });
+        self.pause();
+    }
+
+    fn lists(&self, clips: &[&str]) {
+        self.until(&format!("{clips:?}"), |app| app.lines() == clips);
     }
 }
 
@@ -247,4 +347,842 @@ fn a_history_that_only_this_hoardling_can_open_is_not_locked() {
     std::fs::rename(app.dir.path().join("elsewhere"), &key).unwrap();
     app.lock();
     assert_eq!(app.unlock(), ["two", "one"]);
+}
+
+// What stays as it is.
+
+#[test]
+fn nothing_locks_when_the_computer_sleeps() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    app.view.on_woke();
+    app.catch_up();
+    app.wait();
+    assert!(!app.view.is_paused());
+    app.copy("two");
+    app.lists(&["two", "one"]);
+}
+
+#[test]
+fn a_pause_of_the_person_outlives_the_lock() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    app.view.pause(true);
+    app.lock();
+    assert_eq!(app.unlock(), ["one"]);
+    app.copy("two");
+    app.wait();
+    assert!(app.view.is_paused());
+    assert_eq!(app.lines(), ["one"]);
+}
+
+#[test]
+fn a_locked_history_is_not_cleared_at_quitting_nor_after_that() {
+    let settings = Settings {
+        clear_on_quit: true,
+        ..sheet()
+    };
+    let keep = Arc::default();
+    let app = start_with(encrypted(&["one"]), settings, Arc::clone(&keep));
+    app.unlock();
+    app.lock();
+    app.view.quit();
+    app.wait();
+    let app = restart(app, &keep);
+    assert_eq!(app.unlock(), ["one"]);
+}
+
+/// Files of the version before are on the computers of other people.
+#[test]
+fn a_history_of_the_first_version_opens_as_before_and_stays_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(HISTORY);
+    let history = include_bytes!("../../core/tests/fixtures/first-version.sqlite");
+    let log = include_bytes!("../../core/tests/fixtures/first-version-log.bin");
+    fs::write(&path, history).unwrap();
+    fs::write(dir.path().join(format!("{HISTORY}-wal")), log).unwrap();
+    let app = start(dir);
+    assert!(!app.view.is_paused());
+    assert_eq!(app.fake.tray_lock(), None);
+    app.view.on_event(HOTKEY);
+    app.until("the clips", |app| app.lines().len() == 18);
+    assert_eq!(app.window().get_notice(), "");
+    app.copy("new");
+    app.until("the copy", |app| app.lines().len() == 19);
+    let path = app.history();
+    app.view.finish();
+    assert!(is_readable(&path) && !path.with_extension("db.key").exists());
+}
+
+// Turning it on and off.
+
+/// The copy from before an update holds the same clips as the history.
+#[test]
+fn encrypting_leaves_no_clip_behind_that_anybody_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Connection::open(dir.path().join(HISTORY)).unwrap();
+    old.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;")
+        .unwrap();
+    old.execute_batch(include_str!("../../core/tests/fixtures/layout-1.sql"))
+        .unwrap();
+    drop(old);
+    let app = start(dir);
+    app.opens();
+    app.copy("a word of mine");
+    app.until("the copy", |app| app.lines().len() == 4);
+    let words = ["the yearly numbers", "a word of mine"];
+    let before = words.map(|words| holding(app.dir.path(), words).len());
+    assert!(before[0] >= 2 && before[1] >= 1, "{before:?}");
+
+    app.encrypt();
+    assert_eq!(app.line(0), app.say("unlock.message.encrypted"));
+    app.page(|data| data.invoke_back());
+    app.comes_to(UnlockPage::Home);
+    app.view.go(Screen::Clips, "");
+    app.arrives(Screen::Clips);
+    app.copy("and one more of mine");
+    app.until("the copy", |app| app.lines().len() == 5);
+    app.lock();
+    for words in [words[0], words[1], "one more of mine"] {
+        assert_eq!(holding(app.dir.path(), words), [PathBuf::new(); 0]);
+    }
+    assert_eq!(app.unlock().len(), 5);
+}
+
+#[test]
+fn a_changed_password_is_the_only_one_that_opens_the_history() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    app.pause();
+    assert!(app.view.run("change-password", false));
+    app.comes_to(UnlockPage::Change);
+    app.change_password("another one", ANOTHER);
+    app.comes_to(UnlockPage::Change);
+    assert_eq!(app.wrong(), app.say("unlock.wrong"));
+    app.change_password(PASSWORD, ANOTHER);
+    app.comes_to(UnlockPage::Message);
+    app.lock();
+    app.opens();
+    app.enter(PASSWORD);
+    assert_eq!(app.wrong(), app.say("unlock.wrong"));
+    app.enter(ANOTHER);
+    assert_eq!(app.view.shown(), Screen::Clips);
+}
+
+#[test]
+fn the_encryption_goes_only_with_the_password_and_takes_the_login_along() {
+    let keep = Arc::new(Keep::default());
+    let app = start_with(encrypted(&["one"]), sheet(), keep.clone());
+    app.unlock();
+    app.goes_to(UnlockPage::Home);
+    app.page(|data| data.invoke_login(true));
+    app.comes_to(UnlockPage::Home);
+    assert_eq!(keep.kept(), (1, 0));
+    app.page(|data| data.invoke_open(UnlockPage::Off));
+    app.comes_to(UnlockPage::Off);
+    app.page(|data| data.invoke_decrypt("another one".into()));
+    app.comes_to(UnlockPage::Off);
+    assert_eq!(app.wrong(), app.say("unlock.wrong"));
+    assert!(!is_readable(&app.history()));
+
+    app.page(|data| data.invoke_decrypt(PASSWORD.into()));
+    app.comes_to(UnlockPage::Message);
+    assert_eq!(keep.kept(), (0, 0));
+    assert_eq!(app.fake.tray_lock(), None);
+    app.page(|data| data.invoke_back());
+    app.arrives(Screen::Clips);
+    app.copy("two");
+    app.lists(&["two", "one"]);
+    let app = restart(app, &keep);
+    assert!(is_readable(&app.history()) && !app.view.is_paused());
+}
+
+// The login and the reader.
+
+#[test]
+fn the_login_opens_the_history_at_the_start_and_not_after_the_lock() {
+    let keep = Arc::new(Keep::default());
+    let app = start_with(encrypted(&["one"]), sheet(), keep.clone());
+    app.unlock();
+    app.goes_to(UnlockPage::Home);
+    app.page(|data| data.invoke_login(true));
+    app.comes_to(UnlockPage::Home);
+    assert!(app.page(|data| data.get_login_on()));
+    app.lock();
+    app.opens();
+    assert!(app.shows(UnlockPage::Locked));
+
+    let app = restart(app, &keep);
+    assert!(!app.view.is_paused());
+    app.view.on_event(HOTKEY);
+    app.lists(&["one"]);
+
+    // As after a reset of the password of the system.
+    keep.login_fails(true);
+    let app = restart(app, &keep);
+    app.opens();
+    assert!(app.shows(UnlockPage::Locked));
+    assert_eq!(app.unlock(), ["one"]);
+}
+
+#[test]
+fn nobody_is_asked_for_a_finger_before_that_is_turned_on_and_the_password_goes_on_after_it() {
+    let keep = Arc::new(Keep::default());
+    let app = start_with(readable(&["one"]), sheet(), keep.clone());
+    app.opens();
+    app.encrypt();
+    app.lock();
+    app.unlock();
+    app.goes_to(UnlockPage::Home);
+    assert!(!app.page(|data| data.get_presence_on()));
+    assert_eq!((keep.asked(), keep.kept()), (0, (0, 0)));
+
+    app.page(|data| data.invoke_presence(true));
+    app.until("the reader", |app| app.page(|data| data.get_presence_on()));
+    app.comes_to(UnlockPage::Home);
+    app.lock();
+
+    // Not now.
+    let asked = keep.asked();
+    keep.answers(PresenceError::Cancelled);
+    app.opens();
+    app.until("the question", |_| keep.asked() == asked + 1);
+    app.wait();
+    assert!(app.shows(UnlockPage::Locked));
+    assert_eq!(app.unlock(), ["one"]);
+
+    app.lock();
+    app.view.on_event(HOTKEY);
+    app.lists(&["one"]);
+
+    // Another finger was added, and the system gives the key to nobody.
+    app.lock();
+    keep.forget_all();
+    let asked = keep.asked();
+    app.opens();
+    app.until("the question", |_| keep.asked() == asked + 1);
+    app.wait();
+    assert!(app.shows(UnlockPage::Locked) && app.view.is_paused());
+    assert_eq!(app.unlock(), ["one"]);
+}
+
+/// The login would open it for anybody who sits at the computer.
+#[test]
+fn the_reader_goes_before_a_login_that_a_crash_has_left() {
+    let keep = Arc::new(Keep::default());
+    let app = start_with(encrypted(&["one"]), sheet(), keep.clone());
+    app.unlock();
+    app.goes_to(UnlockPage::Home);
+    app.page(|data| data.invoke_presence(true));
+    app.until("the reader", |app| app.page(|data| data.get_presence_on()));
+    app.comes_to(UnlockPage::Home);
+    let path = app.history();
+    let key = lock::unlock(&path, PASSWORD).unwrap();
+    let line = hoardling::keeper::Keeper::keep_for_login(&*keep, key.bytes()).unwrap();
+    app.lock();
+    lock::set_login_blob(&path, Some(&line)).unwrap();
+
+    let app = restart(app, &keep);
+    assert!(app.view.is_paused());
+    assert!(lock::login_blob(&path).unwrap().is_some());
+    app.view.on_event(HOTKEY);
+    app.lists(&["one"]);
+    assert_eq!(lock::login_blob(&path).unwrap(), None);
+    assert_eq!(keep.kept(), (0, 1));
+}
+
+// Quitting.
+
+#[test]
+fn quitting_waits_for_a_change_of_the_encryption_and_says_so() {
+    let app = start(readable(&["one"]));
+    app.opens();
+    app.goes_to(UnlockPage::On);
+    let (go, wait) = mpsc::channel::<()>();
+    app.view.send(Job::With(Box::new(move |_| {
+        let _ = wait.recv_timeout(PATIENCE);
+        Box::new(|_| {})
+    })));
+    app.page(|data| data.invoke_encrypt(PASSWORD.into()));
+    let answer = app.answer(Command::Quit).unwrap_err();
+    assert!(answer.contains("does not end yet: it changes the encryption"));
+    assert!(app.view.is_open() && app.shows(UnlockPage::Running));
+    let quits = app.say("unlock.running.quits");
+    let lines = app.page(|data| data.get_lines());
+    assert!(lines.iter().any(|line| line == quits));
+
+    go.send(()).unwrap();
+    app.until("the end", |app| !app.view.is_open());
+    app.view.finish();
+    assert!(!is_readable(&app.history()));
+    assert!(lock::unlock(&app.history(), PASSWORD).is_ok());
+}
+
+/// The file with the key is gone, so after the end nobody could open the history again.
+#[test]
+fn hoardling_asks_before_it_ends_with_the_only_key() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    fs::rename(
+        app.dir.path().join(format!("{HISTORY}.key")),
+        app.dir.path().join("elsewhere"),
+    )
+    .unwrap();
+    let answer = app.answer(Command::Quit).unwrap_err();
+    assert!(answer.contains("does not end yet: it asks something"));
+    app.arrives(Screen::Commands);
+    // The first answer stays.
+    app.press(Key::Return);
+    app.comes_to(UnlockPage::KeyLost);
+    assert!(!app.view.is_paused());
+
+    app.view.quit();
+    app.arrives(Screen::Commands);
+    let rows = app.window().global::<Commands>().get_rows();
+    assert_eq!(rows.row_count(), 2);
+    app.press(Key::DownArrow);
+    app.pause();
+    app.press(Key::Return);
+    app.until("the end", |app| !app.view.is_open());
+}
+
+// What is closed together with the history.
+
+#[test]
+fn the_menu_of_the_icon_locks_the_history_as_long_as_it_is_open() {
+    let app = start(encrypted(&["one"]));
+    assert_eq!(app.fake.tray_lock(), None);
+    app.unlock();
+    assert!(app.fake.tray_lock().is_some());
+    app.view.on_event(Event::TrayLock);
+    app.until("the lock", |app| app.fake.tray_lock().is_none());
+    assert!(app.view.is_paused());
+    app.opens();
+    assert!(app.shows(UnlockPage::Locked));
+}
+
+#[test]
+fn the_command_line_tells_a_locked_history_from_a_clip_that_is_not_there() {
+    let app = start(encrypted(&["one"]));
+    let code = |command: Command| {
+        let (mut said, mut why) = (Vec::new(), Vec::new());
+        let code = cli_output::report(app.answer(command), false, &mut said, &mut why);
+        assert!(said.is_empty());
+        (code, String::from_utf8(why).unwrap())
+    };
+    let id = ClipId(1);
+    app.unlock();
+    app.lock();
+    for command in [
+        Command::List,
+        Command::Search("one".into()),
+        Command::Copy(id),
+        Command::Paste(id),
+        Command::Print(id),
+        Command::Add("two".into()),
+        Command::Resume,
+    ] {
+        let (code, why) = code(command);
+        assert_eq!(code, 3, "{why}");
+        assert!(why.contains(LOCKED), "{why}");
+    }
+    assert!(app.fake.written().is_empty() && app.view.is_paused());
+
+    app.unlock();
+    let (code, why) = code(Command::Copy(ClipId(99)));
+    assert_eq!(code, 1, "{why}");
+}
+
+#[test]
+fn a_regular_backup_waits_for_the_password_and_is_encrypted_with_its_key_beside_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        scheduled_backup: ScheduledBackup {
+            every: Every::Week,
+            folder: folder.path().to_str().unwrap().into(),
+            keep: 5,
+        },
+        ..sheet()
+    };
+    let app = start_with(encrypted(&["a word of mine"]), settings, Arc::default());
+    let files = || {
+        let files = fs::read_dir(folder.path()).unwrap().flatten();
+        let mut files: Vec<PathBuf> = files.map(|file| file.path()).collect();
+        files.sort();
+        files
+    };
+    backups::look(&app.view);
+    app.wait();
+    assert!(files().is_empty());
+    assert_eq!(app.view.backups.state.borrow().trouble, None);
+
+    app.unlock();
+    app.until("the backup", |app| {
+        backups::look(&app.view);
+        app.view.backups.state.borrow().last.flatten().is_some()
+    });
+    let files = files();
+    assert_eq!(files.len(), 2, "{files:?}");
+    let key = format!("{}.key", files[0].display());
+    assert_eq!(files[1].to_str().unwrap(), key);
+    assert!(holding(folder.path(), "a word of mine").is_empty());
+    let key = lock::unlock(&files[0], PASSWORD).unwrap();
+    let store = Store::open_with(&files[0], &key).unwrap().store;
+    assert_eq!(store.clips().unwrap(), 1);
+}
+
+#[test]
+fn no_script_runs_on_a_copy_while_the_history_is_locked() {
+    let dir = encrypted(&["one"]);
+    fs::create_dir(dir.path().join("scripts")).unwrap();
+    let script = "// use: copy\nclip.text += \" seen\";\n";
+    fs::write(dir.path().join("scripts/mark.rhai"), script).unwrap();
+    say_yes(dir.path());
+    let settings = Settings {
+        scripts: true,
+        ..sheet()
+    };
+    let app = start_with(dir, settings, Arc::default());
+    app.unlock();
+    app.copy("two");
+    app.lists(&["two seen", "one"]);
+    app.lock();
+    let reads = app.fake.reads();
+    app.copy("three");
+    app.wait();
+    assert_eq!(app.fake.reads(), reads);
+    assert_eq!(app.unlock(), ["two seen", "one"]);
+}
+
+#[test]
+fn a_picture_is_not_read_any_further_once_the_history_is_locked() {
+    let dir = readable(&["one"]);
+    let path = dir.path().join(HISTORY);
+    let mut store = Store::open(&path).unwrap().store;
+    let picture = Capture {
+        formats: vec![Format {
+            name: "image/png".into(),
+            data: b"\x89PNG\r\n\x1a\n not a real one".to_vec(),
+        }],
+        source_app: None,
+        at: 1_798_209_005_250,
+        origin: Origin::default(),
+    };
+    store.add(&picture).unwrap();
+    drop(store);
+    lock::encrypt(&path, PASSWORD).unwrap();
+    let app = start(dir);
+    assert_eq!(app.unlock().len(), 2);
+    app.select(0);
+    let (tell, text) = mpsc::channel::<&str>();
+    let (say, cancelled) = mpsc::channel();
+    let (began, begins) = mpsc::channel();
+    app.view
+        .read_picture(&app.view.marked(), move |_, cancel: &AtomicBool| {
+            began.send(()).unwrap();
+            let text = text.recv_timeout(PATIENCE).unwrap_or_default();
+            let _ = say.send(cancel.load(Ordering::Relaxed));
+            Ok(text.to_string())
+        });
+    app.until("the reading", |_| begins.try_recv().is_ok());
+    app.lock();
+    tell.send("words in the picture").unwrap();
+    assert!(cancelled.recv_timeout(PATIENCE).unwrap());
+    app.wait();
+    assert!(!notice::last().contains("picture"));
+    assert_eq!(app.unlock().len(), 2);
+}
+
+#[test]
+fn neither_the_system_nor_the_page_shows_a_clip_once_the_history_is_locked() {
+    let app = start(encrypted(&["a word of mine"]));
+    app.unlock();
+    app.copy("another word of mine");
+    app.lists(&["another word of mine", "a word of mine"]);
+    app.select(0);
+    app.lock();
+    let mut shown = app.fake.tray_words();
+    shown.push(notice::last());
+    app.opens();
+    let window = app.window();
+    shown.extend([window.get_notice(), window.get_preview().text].map(String::from));
+    shown.extend(app.page(|data| {
+        data.get_lines()
+            .iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    }));
+    assert!(!shown.join("\n").contains("mine"), "{shown:?}");
+    assert!(app.lines().is_empty());
+}
+
+// The editor.
+
+impl App {
+    fn edit(&self, command: &str) {
+        let here = Here {
+            clips: self.view.marked().clips,
+            ..Here::default()
+        };
+        assert!(self.view.run_on(command, &here));
+        self.arrives(Screen::Editor);
+    }
+
+    fn edited(&self) -> String {
+        let window = self.window();
+        let part = window.global::<Editor>();
+        part.invoke_act(EditorAct::Show, 1000).text.into()
+    }
+}
+
+#[test]
+fn what_was_typed_before_the_lock_is_there_after_it() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    app.select(0);
+    app.edit("edit");
+    app.type_text("not ");
+    app.lock();
+    assert_eq!(app.unlock(), ["not one"]);
+}
+
+/// It is only in memory, and the page of the lock does not show it.
+#[test]
+fn a_draft_that_cannot_be_saved_waits_until_the_history_is_open_again() {
+    let settings = Settings {
+        max_clip_mb: 1,
+        ..sheet()
+    };
+    let app = start_with(encrypted(&["one"]), settings, Arc::default());
+    app.unlock();
+    app.select(0);
+    app.edit("edit");
+    let long = "word ".repeat((1 << 20) / 5);
+    app.fake.copy(capture(&long), vec![source("notepad.exe")]);
+    let window = app.window();
+    let ctrl = slint::SharedString::from(Key::Control);
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    app.press('v');
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: ctrl });
+    app.until("the paste", |app| app.edited().len() > 100);
+    app.type_text("more ");
+    app.lock();
+    app.opens();
+    assert!(app.shows(UnlockPage::Locked) && app.lines().is_empty());
+    assert_eq!(app.unlock(), ["one"]);
+    app.select(0);
+    app.edit("edit");
+    assert!(app.edited().contains("word word"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clip_that_is_open_in_another_program_is_taken_over_and_its_file_goes() {
+    use std::os::unix::fs::PermissionsExt;
+    let programs = tempfile::tempdir().unwrap();
+    let pencil = programs.path().join("pencil");
+    fs::write(
+        &pencil,
+        "#!/bin/sh\nprintf outside > \"$1\"\nexec sleep 5\n",
+    )
+    .unwrap();
+    fs::set_permissions(&pencil, PermissionsExt::from_mode(0o700)).unwrap();
+    let mut settings = sheet();
+    settings.outside_editor.text = Some(pencil.to_str().unwrap().into());
+    let app = start_with(encrypted(&["one"]), settings, Arc::default());
+    app.unlock();
+    app.select(0);
+    app.edit("edit-outside");
+    app.until("the change", |app| {
+        mock_elapsed_time(Duration::from_millis(100));
+        app.edited() == "outside"
+    });
+    assert_eq!(holding(app.dir.path(), "outside").len(), 1);
+    app.lock();
+    assert!(holding(app.dir.path(), "outside").is_empty());
+    let said = notice::last();
+    assert!(said.contains(&app.say("external.at-lock")), "{said}");
+    assert_eq!(app.unlock(), ["outside"]);
+}
+
+// Files with another password.
+
+impl App {
+    fn transfer<T>(&self, ask: impl FnOnce(Transfer<'_>) -> T) -> T {
+        ask(self.window().global::<Transfer>())
+    }
+
+    fn transfers(&self, page: TransferPage) {
+        self.arrives(Screen::Transfer);
+        self.until(&format!("{page:?}"), |app| {
+            let now = app.transfer(|data| data.get_page());
+            // It says why the work has ended.
+            assert!(
+                now == page || now != TransferPage::Message,
+                "{}",
+                app.said()
+            );
+            now == page
+        });
+    }
+
+    fn said(&self) -> String {
+        let lines = self.transfer(|data| data.get_lines());
+        lines.iter().collect::<Vec<_>>().join(" ")
+    }
+
+    /// What the page of the transfer says at the end.
+    fn outcome(&self) -> String {
+        self.transfers(TransferPage::Message);
+        self.said()
+    }
+
+    /// Answers the page that asks for the password of a file, first with a wrong one.
+    fn gives(&self, password: &str) {
+        self.comes_to(UnlockPage::Off);
+        self.page(|data| data.invoke_decrypt("not this one".into()));
+        self.comes_to(UnlockPage::Off);
+        assert_eq!(self.wrong(), self.say("unlock.wrong"));
+        self.page(|data| data.invoke_decrypt(password.into()));
+    }
+}
+
+#[test]
+fn after_a_restore_the_password_of_the_backup_opens_the_history() {
+    let folder = tempfile::tempdir().unwrap();
+    let backup = folder.path().join("mine.db");
+    let app = start(encrypted(&["old"]));
+    app.unlock();
+    app.view.go(Screen::Transfer, "");
+    app.transfers(TransferPage::Home);
+    app.fake.choose(Some(backup.clone()));
+    app.transfer(|data| data.invoke_open(TransferAction::BackupNow));
+    assert_eq!(app.outcome(), "The backup was made.");
+    assert!(!is_readable(&backup) && folder.path().join("mine.db.key").exists());
+    app.goes_to(UnlockPage::Home);
+    app.change_password(PASSWORD, ANOTHER);
+    app.comes_to(UnlockPage::Message);
+    app.copy("new");
+    app.catch_up();
+
+    app.view.go(Screen::Transfer, "");
+    app.transfers(TransferPage::Home);
+    app.transfer(|data| data.invoke_open(TransferAction::Restore));
+    app.transfers(TransferPage::Restore);
+    app.until("the folder was looked at", |app| {
+        app.transfer(|data| data.get_why()) != app.say("transfer.screen.looking")
+    });
+    app.transfer(|data| data.invoke_other_file());
+    app.transfers(TransferPage::Confirm);
+    let asked = app.transfer(|data| data.get_asked());
+    app.transfer(|data| data.invoke_restore(asked, "".into()));
+    app.gives(PASSWORD);
+    let said = app.outcome();
+    assert!(said.starts_with("The history was restored."), "{said}");
+    assert!(said.contains(&app.say("transfer.screen.restored-password")));
+
+    app.lock();
+    app.opens();
+    app.enter(ANOTHER);
+    assert_eq!(app.wrong(), app.say("unlock.wrong"));
+    assert_eq!(app.unlock(), ["old"]);
+}
+
+#[test]
+fn a_regular_backup_is_chosen_from_the_list_and_opened_with_its_password() {
+    let folder = tempfile::tempdir().unwrap();
+    let name = |seconds| {
+        let name = format!("hoardling-backup-abc-000001-{seconds}.db");
+        folder.path().join(name)
+    };
+    let back_up = |store: &Store, of: &Path, seconds| {
+        store.backup(&name(seconds)).unwrap();
+        let key_of = |history: &Path| history.with_extension("db.key");
+        fs::copy(key_of(&of.join(HISTORY)), key_of(&name(seconds))).unwrap();
+    };
+    let settings = Settings {
+        scheduled_backup: ScheduledBackup {
+            every: Every::Off,
+            folder: folder.path().to_str().unwrap().into(),
+            keep: 5,
+        },
+        ..sheet()
+    };
+    // One of the same history, one with a password of another time, and one that anybody can read.
+    let dir = encrypted(&["mine"]);
+    let key = lock::unlock(&dir.path().join(HISTORY), PASSWORD).unwrap();
+    let own = Store::open_with(&dir.path().join(HISTORY), &key).unwrap();
+    back_up(&own.store, dir.path(), 1_700_000_300);
+    drop(own);
+    let earlier = readable(&["earlier"]);
+    let key = lock::encrypt(&earlier.path().join(HISTORY), ANOTHER).unwrap();
+    let store = Store::open_with(&earlier.path().join(HISTORY), &key).unwrap();
+    back_up(&store.store, earlier.path(), 1_700_000_200);
+    let plain = readable(&["plain"]);
+    let plain = Store::open(&plain.path().join(HISTORY)).unwrap();
+    plain.store.backup(&name(1_700_000_400)).unwrap();
+
+    let app = start_with(dir, settings, Arc::default());
+    app.unlock();
+    app.view.go(Screen::Transfer, "");
+    app.transfers(TransferPage::Home);
+    assert_eq!(app.transfer(|data| data.get_open_warning()), "");
+    app.transfer(|data| data.invoke_open(TransferAction::Restore));
+    let rows = |app: &App| app.transfer(|data| data.get_backups().iter().collect::<Vec<_>>());
+    app.until("the backups", |app| rows(app).len() == 3);
+    let found = rows(&app);
+    let opens: Vec<bool> = found.iter().map(|row| row.opens).collect();
+    assert_eq!(opens, [false, true, true]);
+    assert_eq!(found[0].note, app.say("transfer.screen.not-encrypted"));
+    assert!(found[1].note.starts_with("1 clip"), "{}", found[1].note);
+    assert_eq!(found[2].note, app.say("transfer.screen.needs-password"));
+    assert_eq!(app.transfer(|data| data.get_proposed()), 1);
+
+    app.transfer(|data| data.invoke_ask_restore(found[2].id.clone()));
+    app.transfers(TransferPage::Confirm);
+    let asked = app.transfer(|data| data.get_asked());
+    app.transfer(|data| data.invoke_restore(asked, "".into()));
+    app.gives(ANOTHER);
+    let said = app.outcome();
+    assert!(said.starts_with("The history was restored."), "{said}");
+    app.view.go(Screen::Clips, "");
+    app.lists(&["earlier"]);
+}
+
+#[test]
+fn a_file_with_a_password_is_imported_once_that_is_typed() {
+    let theirs = encrypted(&["theirs"]);
+    let app = start(readable(&["mine"]));
+    app.opens();
+    app.view.go(Screen::Transfer, "");
+    app.transfers(TransferPage::Home);
+    let warning = app.say("transfer.screen.readable");
+    assert_eq!(app.transfer(|data| data.get_open_warning()), warning);
+    app.fake.choose(Some(theirs.path().join(HISTORY)));
+    app.transfer(|data| data.invoke_open(TransferAction::ImportFile));
+    // Whoever does not know it goes back, and nothing has happened.
+    app.comes_to(UnlockPage::Off);
+    app.page(|data| data.invoke_back());
+    app.transfers(TransferPage::Home);
+
+    app.transfer(|data| data.invoke_open(TransferAction::ImportFile));
+    app.gives(PASSWORD);
+    app.transfers(TransferPage::Ask);
+    app.transfer(|data| data.invoke_yes());
+    app.outcome();
+    app.view.go(Screen::Clips, "");
+    app.arrives(Screen::Clips);
+    app.until("both", |app| app.lines().len() == 2);
+    assert!(app.lines().contains(&"theirs".to_string()));
+    assert!(is_readable(&app.history()));
+}
+
+#[test]
+fn a_new_history_in_place_of_a_damaged_one_has_its_password_and_its_clips() {
+    let dir = readable(&["one", "two"]);
+    let path = dir.path().join(HISTORY);
+    // As the store notes it when it meets the damage.
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch("INSERT INTO meta (key, value) VALUES ('damaged', 1)")
+        .unwrap();
+    drop(other);
+    lock::encrypt(&path, PASSWORD).unwrap();
+    let app = start(dir);
+    app.unlock();
+    app.view.go(Screen::Status, "");
+    app.arrives(Screen::Status);
+    let begins = |app: &App| {
+        app.window()
+            .global::<Condition>()
+            .invoke_act("damaged-in-use".into());
+    };
+    let has_point = |app: &App| {
+        let points = app.window().global::<Condition>().get_points();
+        points.iter().any(|point| point.id == "damaged-in-use")
+    };
+    app.until("the news", has_point);
+    begins(&app);
+    app.arrives(Screen::Commands);
+    assert!(app.window().get_notice().contains("2 clips"));
+    app.press(Key::Return);
+    app.arrives(Screen::Status);
+    app.lock();
+    assert!(!is_readable(&path));
+    assert_eq!(app.unlock(), ["two", "one"]);
+}
+
+/// As after "Begin a new history", with another password since then or with none.
+#[test]
+fn the_clips_of_an_old_history_come_back_with_its_password() {
+    let dir = encrypted(&["one", "two"]);
+    let path = dir.path().join(HISTORY);
+    let old = Store::set_aside(&path).unwrap();
+    let store = Store::open(&path).unwrap().store;
+    let key = lock::unlock(&old, PASSWORD).unwrap();
+    drop(Rescue::open_with(&old, &key, &store).unwrap());
+    drop(store);
+    let app = start(dir);
+    app.opens();
+    app.view.go(Screen::Status, "");
+    app.arrives(Screen::Status);
+    app.window()
+        .global::<Condition>()
+        .invoke_act("damaged-history".into());
+    app.arrives(Screen::Commands);
+    app.press(Key::Return);
+    app.gives(PASSWORD);
+    app.arrives(Screen::Commands);
+    assert!(app.window().get_notice().contains("2 clips"));
+    assert!(old.exists());
+    app.press(Key::Return);
+    app.arrives(Screen::Status);
+    app.view.go(Screen::Clips, "");
+    app.arrives(Screen::Clips);
+    app.lists(&["two", "one"]);
+}
+
+/// The power went off while the encryption was being turned off, because the key file was gone. What was
+/// copied by then is all that anybody can still read.
+#[test]
+fn an_unfinished_copy_gives_its_clips_back_when_the_key_file_is_gone() {
+    let dir = encrypted(&["one", "two"]);
+    let path = dir.path().join(HISTORY);
+    fs::remove_file(path.with_extension("db.key")).unwrap();
+    let half = readable(&["one"]);
+    fs::copy(half.path().join(HISTORY), path.with_extension("db.new")).unwrap();
+    // The version is set last.
+    let other = Connection::open(path.with_extension("db.new")).unwrap();
+    other.execute_batch("PRAGMA user_version = 0").unwrap();
+    drop(other);
+    let app = start(dir);
+    app.opens();
+    app.comes_to(UnlockPage::Shut);
+    assert_eq!(app.page(|data| data.get_use_copy_help().label), "");
+    app.page(|data| data.invoke_ask_aside());
+    app.comes_to(UnlockPage::Aside);
+    app.page(|data| data.invoke_start_new());
+    app.arrives(Screen::Clips);
+    let said = app.say("screens.locked-out");
+    app.until("the notice", |app| app.window().get_notice() == said);
+    app.view.go(Screen::Status, "");
+    app.arrives(Screen::Status);
+    app.window()
+        .global::<Condition>()
+        .invoke_act("locked-out".into());
+    app.arrives(Screen::Commands);
+    app.press(Key::Return);
+    app.until("the notice", |app| {
+        app.window().get_notice().contains("1 clip")
+    });
+    app.arrives(Screen::Commands);
+    app.press(Key::Return);
+    app.arrives(Screen::Status);
+    app.view.go(Screen::Clips, "");
+    app.arrives(Screen::Clips);
+    app.lists(&["one"]);
 }
