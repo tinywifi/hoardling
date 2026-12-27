@@ -5,6 +5,7 @@ use crate::limit::retry;
 use crate::lock::{self, DbKey, Found, LockError};
 use crate::search::{HEAD_BYTES, one_i, read_head, searched_texts};
 use crate::seen::one_space;
+use crate::transfer;
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
 use rusqlite::{
@@ -863,8 +864,9 @@ impl Store {
     /// such a one. If there are two, the older one has a name like that of its own.
     pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
         let is_left = |ending| with_ending(path, ending).exists();
-        // After a crash the history can have only its other name.
-        let _alone = if is_left(".old") || is_left(".new") {
+        // After a crash the history can have only its other name, and the backup of a restore
+        // that was cut short would take the place that this makes free.
+        let _alone = if [".old", ".new", transfer::READY].into_iter().any(is_left) {
             Some(clean_up(path)?)
         } else {
             None

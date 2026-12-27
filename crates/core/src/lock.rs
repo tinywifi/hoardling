@@ -696,11 +696,9 @@ pub(crate) fn clean_up_and_hold(db: &Path) -> Result<(Found, impl Sized), LockEr
 
 // Only while `alone` holds.
 pub(crate) fn clean_up_alone(db: &Path) -> Result<Found, LockError> {
-    // With an `.old` the change came last, and that file can be the history.
-    if !beside(db, ".old").try_exists()? {
-        crate::transfer::finish(db)?;
-    }
+    // First, because an `.old` can be the history. A backup must not take its place.
     finish_or_undo(db)?;
+    crate::transfer::finish(db)?;
     let found = if is_encrypted(db)? {
         Found::Encrypted
     } else if !is_plain(db)? && beside(db, ".key").try_exists()? {

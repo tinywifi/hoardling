@@ -607,7 +607,7 @@ fn read_texts(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-const READY: &str = ".restore";
+pub(crate) const READY: &str = ".restore";
 const READY_KEY: &str = ".restore.key";
 const UNFINISHED: &str = ".restore-new";
 const UNFINISHED_KEY: &str = ".restore-new.key";
@@ -831,8 +831,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 // Finishes a restore that has already moved the history out of the way, and
-// forgets one that has not. Has to come before anything else opens the history, and
-// only while `lock::alone` holds.
+// forgets one that has not. Has to come before anything makes a new history, and only
+// while `lock::alone` holds.
 pub(crate) fn finish(history: &Path) -> Result<(), LockError> {
     let [ready, key] = [READY, READY_KEY].map(|ending| with_ending(history, ending));
     if ready.try_exists()? && !history.try_exists()? {
@@ -1135,7 +1135,7 @@ mod tests {
         for half_done in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let path = ready(dir.path());
-            let kept = Store::set_aside(&path).unwrap();
+            let kept = Store::set_aside_alone(&path).unwrap();
             if half_done {
                 fs::write(with_ending(&path, ".key"), "past k").unwrap();
             }
@@ -1167,7 +1167,7 @@ mod tests {
         let restoring = lock::alone(&path).unwrap();
         for step in ["ready", "set aside"] {
             if step == "set aside" {
-                Store::set_aside(&path).unwrap();
+                Store::set_aside_alone(&path).unwrap();
             }
             let before = files(dir.path());
             for refused in [

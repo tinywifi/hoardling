@@ -157,6 +157,27 @@ fn a_restore_that_ended_early_does_not_cost_an_unfinished_copy() {
     assert_eq!(opened.plain_copy.as_ref(), left.first());
 }
 
+// A restore of earlier has left its copy, and the encryption was just changing.
+#[test]
+fn a_backup_of_an_unfinished_restore_never_comes_back_as_the_history() {
+    for was_opened in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = put(dir.path(), "clips.db", mine(), true);
+        put(dir.path(), "clips.db.restore", backup(), true);
+        if was_opened {
+            fs::write(path.with_extension("db.old"), &mine().plain).unwrap();
+            assert!(Store::open(&path).is_err());
+            let opened = Store::open_with(&path, &key_of(&path, mine())).unwrap();
+            assert_eq!(texts(&opened.store), wanted("mine"));
+        }
+        // The person chooses "Begin a new history".
+        Store::set_aside(&path).unwrap();
+        assert!(!path.exists());
+        let opened = Store::open(&path).unwrap();
+        assert!(opened.created && texts(&opened.store).is_empty());
+    }
+}
+
 // An encrypted backup takes the place of a readable history, which is set aside as it is.
 #[test]
 fn a_readable_history_beside_a_restored_encrypted_one_is_named() {
