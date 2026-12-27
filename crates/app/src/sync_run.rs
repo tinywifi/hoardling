@@ -1755,6 +1755,7 @@ mod tests {
     use crate::sync_net::to_uri;
     use crate::{Clips, Condition, MainWindow, Screen, SyncField, SyncPage, SyncSwitch, Syncing};
     use hoardling_sync::Peer;
+    use hoardling_sys::Copied;
     use i_slint_backend_testing::{ElementQuery, mock_elapsed_time};
     use slint::platform::Key;
     use slint::{ComponentHandle, Model};
@@ -2759,17 +2760,33 @@ mod tests {
         assert_eq!(app.lines(), ["one", "two"]);
     }
 
+    /// Steps belong together if they come within half a second. A slow computer needs longer than that
+    /// to send the first one here, so the test says itself when they came.
     #[test]
     fn every_step_of_a_copy_that_went_out_is_taken_back() {
         let app = on_with(&["one"]);
         let other = Other::of(&app, "Laptop", true);
-        for count in 1..=2 {
-            copy(&app, "secret");
-            until(&app, "the copy there", || other.texts().len() == count);
+        let recording = app.view.sync.door.rules().recording.clone();
+        let (program, at) = (desk::source("notepad.exe"), Instant::now());
+        for number in 1..=2 {
+            let step = Copied {
+                capture: desk::capture("secret"),
+                source: program.clone(),
+                others: Vec::new(),
+                number,
+                too_large: Vec::new(),
+                missing: Vec::new(),
+            };
+            let step = Job::Capture(Box::new(step), recording.clone(), at);
+            app.view.send(step);
+            until(&app, "the copy there", || {
+                other.texts().len() == number as usize
+            });
         }
         let numbers = other.numbers.borrow().clone();
         assert_ne!(numbers[0], numbers[1]);
-        mark_the_last(&app);
+        app.view
+            .send(Job::MarkedPrivate(Box::new(program), at, Some(2)));
         until(&app, "the news there", || other.back().len() == 2);
         let mut back = other.back();
         back.sort_unstable();
