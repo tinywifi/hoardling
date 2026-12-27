@@ -2463,7 +2463,6 @@ fn colours_warn_and_do_not_recommend() {
 
 /// Enter in the second field begins the work, so by then the warning must have been in sight.
 #[test]
-#[ignore = "next version"]
 fn the_warning_about_a_forgotten_password_is_seen_before_the_last_enter() {
     let screen = screen();
     for (code, width) in [("en", 480), ("de", 480), ("en", 560), ("de", 640)] {

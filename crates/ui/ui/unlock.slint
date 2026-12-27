@@ -718,9 +718,6 @@ component NewPassword inherits VerticalLayout {
         return true;
     }
 
-    // Before the fields, because Enter in the second one begins the work.
-    Words { text: Unlock.forget-words; }
-
     first := Password {
         help: Unlock.new-help;
         show: Unlock.show-help;
@@ -728,6 +725,10 @@ component NewPassword inherits VerticalLayout {
         locked: root.locked;
         accepted => { repeat.focus(); }
     }
+
+    // Right above the second field, because Enter in that one begins the work, and in a low window
+    // nothing further up is in sight by then.
+    Words { text: Unlock.forget-words; }
 
     repeat := Password {
         help: Unlock.repeat-help;
