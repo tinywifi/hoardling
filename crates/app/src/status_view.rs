@@ -56,6 +56,8 @@ pub struct Known {
     pub removable: bool,
     /// The folder of this copy has the file `portable`.
     pub portable: bool,
+    /// What `startup::is_from_scoop` says.
+    pub scoop: bool,
     /// The number of clips and the bytes of the file. `None` until they were counted.
     pub history: Option<Result<(u64, u64), ()>>,
     pub sync: bool,
@@ -581,6 +583,7 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
     let newer = known.newer.as_deref().unwrap_or_default();
     let compared = match &known.checked {
         // The download is the setup, which would put a second copy beside this one.
+        _ if !newer.is_empty() && known.scoop => "version-newer-scoop",
         _ if !newer.is_empty() && known.portable => "version-newer-portable",
         _ if !newer.is_empty() => "version-newer",
         // An answer from before it was switched off grows old.
@@ -757,6 +760,7 @@ mod tests {
             ended_early: false,
             removable: false,
             portable: false,
+            scoop: false,
             history: Some(Ok((1204, 50_540_000))),
             sync: false,
             never_send_is_cut: false,
@@ -1334,13 +1338,22 @@ mod tests {
             assert_eq!(value("version", &known), format!("{version}{said}"));
             assert!(facts(&english(), &known).iter().all(|f| f.act.is_none()));
         }
-        for portable in [false, true] {
+        for (portable, scoop, how) in [
+            (false, false, "is out"),
+            (true, false, "portable zip"),
+            (true, true, "“scoop update hoardling”"),
+        ] {
             let known = Known {
                 newer: Some("9.1.0".into()),
                 portable,
+                scoop,
                 ..well()
             };
-            assert!(value("version", &known).contains("and 9.1.0 is out"));
+            let said = value("version", &known);
+            assert!(
+                said.contains("and 9.1.0 is out") && said.contains(how),
+                "{said}"
+            );
             let last = facts(&english(), &known).pop().unwrap();
             assert_eq!(last.act, (!portable).then_some(Act::Download));
         }

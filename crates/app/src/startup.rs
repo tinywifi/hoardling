@@ -641,9 +641,22 @@ pub enum Checked {
 /// Whether this copy has its data beside it. Its download is a zip and not the setup, which would put
 /// another copy with an empty history on the computer.
 pub fn is_portable() -> bool {
-    let program = std::env::current_exe().ok();
-    let folder = program.as_deref().and_then(Path::parent);
-    folder.is_some_and(|folder| folder.join("portable").is_file())
+    program_folder().is_some_and(|folder| folder.join("portable").is_file())
+}
+
+/// Whether Scoop has put this copy here, which is then the one to update it.
+pub fn is_from_scoop() -> bool {
+    program_folder().is_some_and(|folder| is_of_scoop(&folder))
+}
+
+/// It leaves a note beside every program. Older versions of it call that by the second name.
+fn is_of_scoop(folder: &Path) -> bool {
+    let notes = ["scoop-install.json", "install.json"];
+    notes.iter().any(|name| folder.join(name).is_file())
+}
+
+fn program_folder() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.into())
 }
 
 /// `None` when no check is due, and then nothing is fetched. Blocks for as long as
@@ -1230,6 +1243,17 @@ mod tests {
         let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
         let key = pair.pk.to_base64();
         (pair, key)
+    }
+
+    #[test]
+    fn a_copy_from_scoop_is_told_by_the_note_beside_it() {
+        for name in ["scoop-install.json", "install.json"] {
+            let folder = tempfile::tempdir().unwrap();
+            fs::write(folder.path().join("portable"), "").unwrap();
+            assert!(!is_of_scoop(folder.path()));
+            fs::write(folder.path().join(name), "{}").unwrap();
+            assert!(is_of_scoop(folder.path()), "{name}");
+        }
     }
 
     #[test]

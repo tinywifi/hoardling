@@ -9,7 +9,7 @@ use crate::notice_queue::Cause;
 use crate::settings::Settings;
 use crate::startup::{
     Checked, ELEVATED_UNTIL_QUIT, Elevation, Prompt, Rights, WATCH_NEW, after_prompt,
-    ask_with_args, check_for_update, elevation, has_ended, is_portable,
+    ask_with_args, check_for_update, elevation, has_ended, is_from_scoop, is_portable,
 };
 use crate::update::{self, Fetch, Update, UpdateError};
 use slint::{Timer, TimerMode};
@@ -197,7 +197,12 @@ impl View {
                 if known.is_none_or(|known| known.version != update.version) {
                     self.tell(
                         Cause::Update,
-                        &newer(&self.lang(), &update.version, is_portable()),
+                        &newer(
+                            &self.lang(),
+                            &update.version,
+                            is_portable(),
+                            is_from_scoop(),
+                        ),
                     );
                 }
             }
@@ -272,7 +277,10 @@ impl View {
     }
 }
 
-fn newer(lang: &Lang, version: &str, portable: bool) -> String {
+fn newer(lang: &Lang, version: &str, portable: bool, scoop: bool) -> String {
+    if scoop {
+        return lang.say("system.newer-scoop", &[("version", version)]);
+    }
     if portable {
         return lang.say("system.newer-portable", &[("version", version)]);
     }
@@ -288,12 +296,16 @@ mod tests {
     fn a_portable_copy_is_not_sent_to_the_download() {
         for code in ["en", "de"] {
             let lang = Lang::new(code, &[]);
-            let portable = newer(&lang, "1.2.3", true);
+            let portable = newer(&lang, "1.2.3", true, false);
             assert!(portable.contains("1.2.3"), "{portable}");
             assert!(portable.to_lowercase().contains("zip"), "{portable}");
             let status = lang.say("screens.status", &[]);
             assert!(!portable.contains(&status), "{portable}");
-            assert!(newer(&lang, "1.2.3", false).contains(&status));
+            assert!(newer(&lang, "1.2.3", false, false).contains(&status));
+            // It is a portable copy too, but Scoop would not know of a zip that was put over it.
+            let scoop = newer(&lang, "1.2.3", true, true);
+            assert!(scoop.contains("scoop update hoardling"), "{scoop}");
+            assert!(!scoop.to_lowercase().contains("zip"), "{scoop}");
         }
     }
 }

@@ -55,6 +55,7 @@ fn well() -> Known {
         ended_early: false,
         removable: false,
         portable: false,
+        scoop: false,
         history: Some(Ok((1204, 50_540_000))),
         sync: false,
         never_send_is_cut: false,
