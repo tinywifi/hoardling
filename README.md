@@ -15,11 +15,18 @@ into groups. You can also edit or compare clips, and read the text in a picture.
 
 ## Get Hoardling
 
-Version 0.1.0 is being tested and has no download yet. Until it is out, you can
-[build Hoardling yourself](#build-from-source).
+[Download Hoardling](https://github.com/tinywifi/hoardling/releases/latest) for Windows 10 and 11
+(installer or portable ZIP, x64 and ARM64) or for macOS 11 and later (one disk image for Intel and
+Apple silicon). Or let a package manager do it:
 
-It will run on Windows 10 and 11 (installer or portable ZIP, x64 and ARM64) and on macOS 11 and later
-(one disk image for Intel and Apple silicon). Packages for winget, Scoop and Homebrew come with it.
+| | |
+|---|---|
+| Scoop | `scoop bucket add hoardling https://github.com/tinywifi/hoardling`<br>`scoop install hoardling/hoardling` |
+| Homebrew | `brew tap tinywifi/hoardling https://github.com/tinywifi/hoardling`<br>`brew install --cask tinywifi/hoardling/hoardling` |
+
+winget follows as soon as Microsoft has taken Hoardling into its list. The downloads have no paid
+certificate, so Windows and macOS warn you before the first start.
+[Installing Hoardling](docs/installing.md) says which click goes on and how to check a download.
 
 To paste directly into other apps on a Mac, allow Hoardling under System Settings →
 Privacy & Security → Accessibility.
@@ -82,7 +89,8 @@ needs less processor time for a text, and is much sooner with text that a progra
 through OLE (3.0 ms against 54.2 ms). [All figures and the method](docs/performance.md) are on a
 page of their own.
 
-The release build still needs a full [test by hand](docs/manual-checks.md) on Windows and macOS.
+Version 0.1.0 was tried by hand on one Windows PC, but not with every point of the
+[list](docs/manual-checks.md). Nobody has used it by hand on a Mac yet.
 
 Planned for later releases, and not part of this one: sync between computers, scripts, a history
 locked with a password, Touch ID or Windows Hello, copy buffers, and more control from the command line.
