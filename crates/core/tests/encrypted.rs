@@ -6,7 +6,7 @@ use hoardling_core::{
     Added, Capture, Changed, Checked, CleanUp, ClipId, Clips, Error, Format, Group, Kind, Limits,
     Origin, Outcome, Pin, Query, Rescue, Row, Store, Unlock, check_backup, restore,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, types::Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -2806,5 +2806,96 @@ fn a_restore_keeps_an_encrypted_history_that_nothing_opens_any_more() {
         assert!(fs::read(&kept).unwrap() == history, "{what}");
         let kept_key = fs::read(format!("{}.key", kept.display())).ok();
         assert!(kept_key == key_file, "{what}");
+    }
+}
+
+// All that lies in the tables, except for the search index and the notes.
+fn rows(path: &Path) -> Vec<String> {
+    let conn = Connection::open(path).unwrap();
+    if lock::is_encrypted(path).unwrap() {
+        let key = lock::unlock(path, PASSWORD).unwrap();
+        key.apply(&conn).unwrap();
+    }
+    let mut all = Vec::new();
+    for table in ["clips", "formats", "clip_groups", "buffers", "apps"] {
+        let mut stmt = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY id"))
+            .unwrap();
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let values = (0..columns).map(|at| row.get::<_, Value>(at).unwrap());
+            all.push(format!("{table} {:?}", values.collect::<Vec<_>>()));
+        }
+    }
+    all
+}
+
+// Written by 0.1.0, which could not encrypt a history, with all that it can store. It was killed
+// then, and the last clip is only in the log.
+fn from_the_first_version(dir: &Path) -> PathBuf {
+    let path = dir.join("clips.db");
+    fs::write(&path, include_bytes!("fixtures/first-version.sqlite")).unwrap();
+    let log = include_bytes!("fixtures/first-version-log.bin");
+    fs::write(dir.join("clips.db-wal"), log).unwrap();
+    path
+}
+
+#[test]
+fn a_history_of_the_first_version_opens_and_is_encrypted_without_a_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let wanted = rows(&from_the_first_version(dir.path()));
+    let has = |what: &str| wanted.iter().filter(|row| row.starts_with(what)).count();
+    let seen = ["clips", "formats", "clip_groups", "buffers", "apps"].map(has);
+    assert_eq!(seen, [19, 23, 3, 4, 1]);
+
+    let shown = |store: &Store| {
+        let ids: Vec<ClipId> = (1..=20).map(ClipId).collect();
+        let details = ids.iter().map(|id| store.details(*id).unwrap());
+        let originals = ids.iter().map(|id| store.original(*id).unwrap());
+        let words = ["größe", "你好", "a page", "only in the log", "Editor"];
+        let found = words.map(|word| hits(store, word));
+        assert_eq!(found, [10, 10, 1, 1, 0]);
+        let organised = (store.pinned().unwrap(), store.hotkeys().unwrap());
+        let lists = (details.collect::<Vec<_>>(), originals.collect::<Vec<_>>());
+        (
+            everything(store),
+            organised,
+            lists,
+            store.buffer(3).unwrap(),
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = from_the_first_version(dir.path());
+    let opened = Store::open(&path).unwrap();
+    assert!(!opened.created);
+    assert_eq!(opened.recovered_from, None);
+    assert_eq!(opened.saved_before_update, None);
+    let readable = shown(&opened.store);
+    assert_eq!(readable.0.0.len(), 18);
+    assert_eq!(opened.store.check(&Arc::default()).unwrap(), Checked::Fine);
+    drop(opened);
+    assert_eq!(rows(&path), wanted);
+
+    // It is encrypted from there, once out of its log and once after a start.
+    for killed in [true, false] {
+        if killed {
+            from_the_first_version(dir.path());
+            drop(lock::encrypt(&path, PASSWORD).unwrap());
+        } else {
+            let store = Store::open(&path).unwrap().store;
+            drop(changed(store, |s| s.encrypt(PASSWORD)));
+        }
+        assert_eq!(names(dir.path()), ["clips.db", "clips.db.key"]);
+        assert_eq!(rows(&path), wanted);
+        let key = lock::unlock(&path, PASSWORD).unwrap();
+        let mut store = Store::open_with(&path, &key).unwrap().store;
+        assert!(shown(&store) == readable);
+        assert_eq!(store.check(&Arc::default()).unwrap(), Checked::Fine);
+        store = changed(store, Store::decrypt);
+        assert!(shown(&store) == readable);
+        if !killed {
+            assert_eq!(store.undo_delete().unwrap(), Some(1));
+        }
     }
 }
