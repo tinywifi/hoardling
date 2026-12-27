@@ -23,8 +23,8 @@ pub struct Recording {
 }
 
 pub enum Judged {
-    /// With what to say once it is saved.
-    Save(Capture, Vec<String>),
+    /// With what to say once it is saved, the last of it if a rule could not clean the copy in time.
+    Save(Capture, Vec<String>, Option<String>),
     /// With the reason, if there is something to say.
     LeftOut(Option<String>),
 }
@@ -127,11 +127,11 @@ impl Recording {
                 if partly {
                     remarks.push(self.lang.say("copy.partly", &[]));
                 }
-                if let Some((list, at)) = clean_stopped {
+                let uncleaned = clean_stopped.map(|(list, at)| {
                     let place = self.place(list, at);
-                    remarks.push(self.lang.say("copy.not-cleaned", &[("place", &place)]));
-                }
-                Judged::Save(capture, remarks)
+                    self.lang.say("copy.not-cleaned", &[("place", &place)])
+                });
+                Judged::Save(capture, remarks, uncleaned)
             }
             Outcome::LeftOut { rule } => why("copy.left-out", &rule),
             Outcome::Stopped { rule } => why("copy.slow", &rule),
@@ -258,7 +258,7 @@ mod tests {
             assert_eq!(why, "A copy was left out by the rule \"secret\".");
         }
         let saved = judge("a secret", ["Mail", "Notes"]);
-        let Judged::Save(capture, remarks) = saved else {
+        let Judged::Save(capture, remarks, None) = saved else {
             panic!("it is left out");
         };
         assert_eq!(capture.formats.len(), 2);
@@ -295,7 +295,7 @@ mod tests {
                 })
                 .collect();
             match recording.judge(copied) {
-                Judged::Save(_, remarks) => remarks,
+                Judged::Save(_, remarks, _) => remarks,
                 Judged::LeftOut(_) => panic!("it is left out"),
             }
         };

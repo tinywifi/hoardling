@@ -409,6 +409,8 @@ struct NewCopy {
     group: Option<String>,
     /// What was said of the scripts that failed on it, which can be nothing. `None` if none did.
     failed: Option<Report>,
+    /// What to say if a rule could not clean it in time.
+    uncleaned: Option<String>,
     /// The group for new copies when it was made.
     collects: Option<GroupId>,
 }
@@ -775,7 +777,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 let number = copied.number;
                 let name = copied.source.program.clone();
                 match recording.judge(*copied) {
-                    Judged::Save(clip, remarks) => {
+                    Judged::Save(clip, remarks, uncleaned) => {
                         let app = clip.source_app.clone();
                         let made = Made {
                             by,
@@ -784,7 +786,7 @@ impl<F: Fn(Reply)> Worker<F> {
                             number,
                             hash: clip.hash(),
                         };
-                        self.capture(clip, remarks, made);
+                        self.capture(clip, remarks, uncleaned, made);
                         self.name(app, name);
                     }
                     Judged::LeftOut(why) => self.say(why),
@@ -1087,7 +1089,13 @@ impl<F: Fn(Reply)> Worker<F> {
         self.save();
     }
 
-    fn capture(&mut self, clip: Capture, remarks: Vec<String>, mut made: Made) {
+    fn capture(
+        &mut self,
+        clip: Capture,
+        remarks: Vec<String>,
+        uncleaned: Option<String>,
+        mut made: Made,
+    ) {
         // The last clip is not the one any more that was meant.
         for (_, too_late, _) in self.last.drain(..) {
             (self.reply)(Reply::Then(too_late));
@@ -1151,6 +1159,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 title: None,
                 group: None,
                 failed: None,
+                uncleaned,
                 collects: self.collects,
             })),
             remarks,
@@ -1334,13 +1343,14 @@ impl<F: Fn(Reply)> Worker<F> {
                                 );
                                 (self.reply)(Reply::Problem(Cause::HistoryTrouble, why));
                             }
-                            for remark in &next.remarks {
+                            for remark in next.remarks.iter().chain(&copy.uncleaned) {
                                 let remark = remark.clone();
                                 (self.reply)(Reply::Problem(Cause::CopyLeftOut, remark));
                             }
                             if self.settings.sync {
-                                let failed = copy.failed.take();
-                                let copied = sync_run::copied(id, &copy.made.by, failed);
+                                let (failed, uncleaned) =
+                                    (copy.failed.take(), copy.uncleaned.take());
+                                let copied = sync_run::copied(id, &copy.made.by, failed, uncleaned);
                                 (self.reply)(Reply::Then(copied));
                             }
                             Reply::Saved

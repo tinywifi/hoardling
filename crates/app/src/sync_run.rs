@@ -9,7 +9,6 @@ use crate::notice_queue::Cause;
 use crate::peers::{Outgoing, PeerId, Peers, RECEIVED, Switches, WhyNot, allowed, app_in_history};
 use crate::recording::Recording;
 use crate::screens::sync as screen;
-use crate::script_thread::told;
 use crate::scripts::{Report, Said};
 use crate::settings::Settings;
 use crate::sync_net::{
@@ -122,7 +121,8 @@ struct Parcel {
     clip: ClipId,
     /// Everything that a new copy may come from. Without that it is the app in the history.
     made_by: Option<Vec<Source>>,
-    /// A script failed on this new copy, so it can still hold what the script was to take out.
+    /// A script or a rule for cleaning failed on this new copy, so it can still hold what was to be
+    /// taken out.
     unchecked: bool,
     /// The person chose it, together with the others of this number.
     batch: Option<u64>,
@@ -1004,9 +1004,14 @@ fn apps_of(sources: &[Source]) -> Vec<App> {
     apps
 }
 
-/// For the history, once it has a copy and while sync is on. If scripts `failed` on it, it goes only by
-/// hand, and what was said of them is said again with that.
-pub(crate) fn copied(clip: ClipId, made_by: &[Source], failed: Option<Report>) -> Call {
+/// For the history, once it has a copy and while sync is on. If scripts `failed` on it, or if it is
+/// `uncleaned`, it goes only by hand, and what was said of that is said again with this.
+pub(crate) fn copied(
+    clip: ClipId,
+    made_by: &[Source],
+    failed: Option<Report>,
+    uncleaned: Option<String>,
+) -> Call {
     let made_by = made_by.to_vec();
     Box::new(move |view| {
         wait_for_a_mark(view, clip);
@@ -1018,21 +1023,25 @@ pub(crate) fn copied(clip: ClipId, made_by: &[Source], failed: Option<Report>) -
                 let copy = Parcel {
                     clip,
                     made_by: Some(made_by.clone()),
-                    unchecked: failed.is_some(),
+                    unchecked: failed.is_some() || uncleaned.is_some(),
                     batch: None,
                 };
                 view.sync.queue_copy(machine.id, copy);
                 next(view, machine.id);
             }
         }
-        if let Some(said) = failed.filter(|said| !said.0.is_empty()) {
+        let failed = failed.filter(|said| !said.0.is_empty());
+        let failed = failed.map(|said| (Cause::Script, said.sentence(&view.lang())));
+        let uncleaned = uncleaned.map(|said| (Cause::CopyLeftOut, said));
+        let said: Vec<_> = failed.into_iter().chain(uncleaned).collect();
+        if !said.is_empty() {
             tell_not_sent(view, clip, made_by, said);
         }
     })
 }
 
-/// Not of a copy that would have stayed here without the scripts too.
-fn tell_not_sent(view: &Rc<View>, clip: ClipId, made_by: Vec<Source>, mut said: Report) {
+/// Not of a copy that would have stayed here anyway.
+fn tell_not_sent(view: &Rc<View>, clip: ClipId, made_by: Vec<Source>, said: Vec<(Cause, String)>) {
     let Some(peers) = view.sync.peers() else {
         return;
     };
@@ -1051,8 +1060,12 @@ fn tell_not_sent(view: &Rc<View>, clip: ClipId, made_by: Vec<Source>, mut said: 
         if !matches!(found, Some(Found::Clip(clip)) if goes(&clip)) {
             return Box::new(|_| {});
         }
-        said.0.push(Said::NotSent);
-        told(said)
+        Box::new(move |view| {
+            let not_sent = Said::NotSent.sentence(&view.lang());
+            for (cause, said) in said {
+                view.tell(cause, &format!("{said} {not_sent}"));
+            }
+        })
     })));
 }
 
@@ -1788,7 +1801,7 @@ mod tests {
     use crate::palette::Applies;
     use crate::peers::Kinds;
     use crate::scripts::{Scripts, tests::say_yes};
-    use crate::settings::PatternRule;
+    use crate::settings::{CleanReplace, PatternRule};
     use crate::sync_net::to_uri;
     use crate::{Clips, Condition, MainWindow, Screen, SyncField, SyncPage, SyncSwitch, Syncing};
     use hoardling_sync::Peer;
@@ -2891,6 +2904,31 @@ mod tests {
         app.view.scripts.give(say_yes).unwrap();
         copy(&app, "next");
         until(&app, "the copy there", || other.texts() == ["next"]);
+    }
+
+    #[test]
+    fn a_copy_that_a_rule_could_not_clean_goes_only_by_hand() {
+        let app = on_with(&[]);
+        // It is stopped once the text is more than 4 MiB longer.
+        change_settings(&app, |settings| {
+            settings.clean_replace = vec![CleanReplace {
+                pattern: "x".into(),
+                replace: "y".repeat(4096),
+                ..CleanReplace::default()
+            }];
+        });
+        let other = Other::of(&app, "Laptop", true);
+        let secret = "x".repeat(2000);
+        copy_unseen(&app, &secret);
+        stays_here(&app, &other, "A copy was saved as it was");
+        copy(&app, "fine");
+        until(&app, "the next copy there", || other.texts() == ["fine"]);
+        app.select(1);
+        let command = format!("send-to:{}", other.id);
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        until(&app, "the clip there", || {
+            other.texts() == ["fine", &*secret]
+        });
     }
 
     /// A file that is there and gives an error when it is read.
