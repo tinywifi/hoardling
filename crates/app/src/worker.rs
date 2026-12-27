@@ -7,7 +7,7 @@ use crate::notice_queue::Cause;
 use crate::preview::{Picture, Preview, hidden_line};
 use crate::recording::{Judged, Recording};
 use crate::script_thread::{Asked, ScriptThread, no_answer, told};
-use crate::scripts::{Ran, Report, Said};
+use crate::scripts::{Ran, Report, Said, Use};
 use crate::settings::{Settings, replace_private};
 use crate::tidy::{self, Chore, Tidy};
 use crate::view::Call;
@@ -946,7 +946,8 @@ impl<F: Fn(Reply)> Worker<F> {
             let problem = "The last copy was not saved: another program locks the history, and too much is waiting for it";
             return (self.reply)(Reply::NotSaved(NotSaved::Locked, problem.into()));
         }
-        let scripts = self.scripts.as_ref().filter(|scripts| scripts.has_any());
+        let scripts = self.scripts.as_ref();
+        let scripts = scripts.filter(|scripts| scripts.has_any(Use::Copy));
         let asked = scripts.map(|scripts| {
             let about = ScriptClip {
                 text: clip.text().map(String::from),

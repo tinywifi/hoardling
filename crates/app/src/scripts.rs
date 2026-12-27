@@ -3,6 +3,7 @@
 //! Nothing here starts a thread or a timer. The caller gives the time. `script_thread` runs every
 //! call on one thread that does not own the database.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Read};
@@ -268,6 +269,14 @@ struct Seen {
     modified: Option<SystemTime>,
 }
 
+impl Seen {
+    /// Its name ends in `.rhai.txt`.
+    fn is_misnamed(&self) -> bool {
+        let end = self.path.extension();
+        end.is_some_and(|x| x.eq_ignore_ascii_case("txt"))
+    }
+}
+
 struct Item {
     name: String,
     path: PathBuf,
@@ -287,12 +296,40 @@ impl Item {
     }
 }
 
-/// Whether there is a script that is not off, without opening any. A folder that cannot be read counts,
-/// so that the run says it.
-pub(crate) fn has_any(data_folder: &Path, off: &[String]) -> bool {
-    look(&data_folder.join(FOLDER)).map_or(true, |seen| {
-        seen.iter().any(|entry| !off.contains(&entry.name))
-    })
+/// What the scripts are for, without the engine. The files are read again once the folder has changed.
+#[derive(Default)]
+pub(crate) struct Uses {
+    seen: Option<Vec<Seen>>,
+    off: Vec<String>,
+    /// Of those that are not off.
+    all: Vec<Option<Use>>,
+}
+
+impl Uses {
+    /// Whether there is a script for this that is not off. One that does not say what it is for counts
+    /// once, so that a run names it. What cannot be read counts, since it can be for this.
+    pub(crate) fn has(&mut self, data_folder: &Path, used: Use, off: &[String]) -> bool {
+        let Ok(seen) = look(&data_folder.join(FOLDER)) else {
+            return true;
+        };
+        if self.seen.as_ref() != Some(&seen) || self.off != off {
+            *self = Uses::default();
+            for entry in seen.iter().filter(|entry| !off.contains(&entry.name)) {
+                let (bytes, read) = read(entry);
+                if entry.file && read.is_err() {
+                    return true;
+                }
+                self.all.push(match entry.is_misnamed() {
+                    true => None,
+                    false => use_of(&text_in(&bytes)),
+                });
+            }
+            (self.seen, self.off) = (Some(seen), off.to_vec());
+        }
+        let has = self.all.iter().any(|one| one.is_none_or(|one| one == used));
+        self.all.retain(Option::is_some);
+        has
+    }
 }
 
 impl Scripts {
@@ -554,22 +591,8 @@ fn look(folder: &Path) -> io::Result<Vec<Seen>> {
     Ok(seen)
 }
 
-fn read_script(entry: &Seen, within_count: bool) -> Item {
-    if entry
-        .path
-        .extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("txt"))
-    {
-        return Item {
-            name: entry.name.clone(),
-            path: entry.path.clone(),
-            within: within_count,
-            used: None,
-            script: Err(Fault::Rename),
-            told: false,
-            unread: false,
-        };
-    }
+/// Not more of the file than is needed to see that it is too large.
+fn read(entry: &Seen) -> (Vec<u8>, io::Result<()>) {
     let mut bytes = Vec::new();
     // Anything but a file, a pipe for one, could block the read.
     let read = if entry.file {
@@ -583,11 +606,30 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
             "it is not a file, or a link that leads nowhere",
         ))
     };
+    (bytes, read)
+}
+
+fn text_in(bytes: &[u8]) -> Cow<'_, str> {
+    String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+}
+
+fn read_script(entry: &Seen, within_count: bool) -> Item {
+    if entry.is_misnamed() {
+        return Item {
+            name: entry.name.clone(),
+            path: entry.path.clone(),
+            within: within_count,
+            used: None,
+            script: Err(Fault::Rename),
+            told: false,
+            unread: false,
+        };
+    }
+    let (bytes, read) = read(entry);
     // The use is read even from a file that cannot run, so that a copy or a
     // paste can say that it did not.
-    let text = String::from_utf8_lossy(&bytes);
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let used = use_of(text);
+    let text = text_in(&bytes);
+    let used = use_of(&text);
     let unread = entry.file && read.is_err();
     let script = if let Err(e) = read {
         Err(Fault::Unreadable(e.to_string()))
@@ -600,7 +642,7 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
     } else if used.is_none() {
         Err(Fault::NoUse)
     } else {
-        Script::compile(text).map_err(|e| Fault::Mistake {
+        Script::compile(&text).map_err(|e| Fault::Mistake {
             line: e.line,
             engine: Some(e.to_string()),
         })

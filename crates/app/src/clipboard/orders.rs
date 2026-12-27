@@ -7,6 +7,7 @@ use crate::paste_run::{
     takes_clipboard, text_of,
 };
 use crate::script_thread::{ScriptThread, told};
+use crate::scripts::Use;
 use crate::settings::Settings;
 use crate::view::only_copied;
 use crate::worker::{Job, Wipe, now_ms};
@@ -461,7 +462,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let Some(scripts) = scripts
             // A window with administrator rights gets the clip unchanged.
             .filter(|_| self.order.own_keys && !matches!(self.order.what, What::Copy))
-            .filter(|scripts| scripts.has_any())
+            .filter(|scripts| scripts.has_any(Use::Paste))
         else {
             return Ok(Ok(filled));
         };
@@ -1946,6 +1947,18 @@ mod tests {
             })
             .unwrap();
         free
+    }
+
+    #[test]
+    fn a_paste_does_not_wait_for_a_script_that_is_only_for_copies() {
+        let (_dir, scripts) = scripts(&[("a.rhai", "// use: copy\n")]);
+        let thread = Thread::new(vec![text("one")]);
+        let _busy = busy(&scripts);
+        assert_eq!(
+            thread.carry_out(scripted(PASTE, &[1], &scripts)),
+            ["pasted"]
+        );
+        assert_eq!(thread.sent(), [pasted("one")]);
     }
 
     #[test]

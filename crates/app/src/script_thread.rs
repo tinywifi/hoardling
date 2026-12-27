@@ -5,7 +5,7 @@ use crate::lang::Lang;
 use crate::log;
 use crate::notice_queue::Cause;
 use crate::programs::{Program, Programs};
-use crate::scripts::{self, Ran, Report, Said, Scripts, Switches, Use};
+use crate::scripts::{Ran, Report, Said, Scripts, Switches, Use, Uses};
 use crate::settings::Settings;
 use crate::view::Call;
 use crate::worker::now_ms;
@@ -29,6 +29,7 @@ pub struct ScriptThread {
     elevated: bool,
     idle: Duration,
     allowed: Mutex<Arc<Allowed>>,
+    uses: Mutex<Uses>,
     /// `None` while there is no thread.
     queue: Mutex<Option<Sender<Work>>>,
     /// With the time, the newest one last.
@@ -83,6 +84,7 @@ impl ScriptThread {
             elevated,
             idle: IDLE,
             allowed: Mutex::default(),
+            uses: Mutex::default(),
             queue: Mutex::default(),
             messages: Mutex::default(),
         }
@@ -103,10 +105,10 @@ impl ScriptThread {
         });
     }
 
-    /// Whether there is a script to ask. Only looks at the names of the files, so it starts nothing.
-    pub fn has_any(&self) -> bool {
+    /// Whether there is a script to ask about this. Starts nothing.
+    pub fn has_any(&self, used: Use) -> bool {
         let allowed = self.allowed();
-        allowed.scripts && scripts::has_any(&self.data_folder, &allowed.off)
+        allowed.scripts && lock(&self.uses).has(&self.data_folder, used, &allowed.off)
     }
 
     /// A program gets the clip only once it is `settled`, since until then it can turn out to be private.
@@ -298,22 +300,46 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let nothing = Arc::new(ScriptThread::new(dir.path(), false));
         nothing.allow(&on());
-        assert!(!nothing.has_any());
+        assert!(!nothing.has_any(Use::Copy));
 
         let files = [("a.rhai", "// use: copy\nskip();")];
         let made = Arc::new(with_scripts(dir.path(), &files, &Settings::default()));
-        assert!(!made.has_any());
+        assert!(!made.has_any(Use::Copy));
         made.allow(&Settings {
             scripts_off: vec!["a".into()],
             ..on()
         });
-        assert!(!made.has_any());
+        assert!(!made.has_any(Use::Copy));
         assert!(!is_running(&made) && !is_running(&nothing));
 
         made.allow(&on());
-        assert!(made.has_any());
+        assert!(made.has_any(Use::Copy));
         let asked = made.on_copy(clip("a"), Instant::now());
         assert_eq!(asked.answer(PATIENCE).unwrap().outcome, Outcome::Skip);
+    }
+
+    #[test]
+    fn only_scripts_for_the_same_use_are_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [("a.rhai", "\u{feff}// use: copy\n")];
+        let made = with_scripts(dir.path(), &files, &on());
+        let asked = || [Use::Copy, Use::Paste, Use::Demand].map(|used| made.has_any(used));
+        for _ in 0..2 {
+            assert_eq!(asked(), [true, false, false]);
+        }
+        // One that does not say its use is named by the next run, whatever that is for.
+        let folder = dir.path().join("scripts");
+        fs::write(folder.join("b.rhai"), "// use: cpoy\n").unwrap();
+        assert!(made.has_any(Use::Paste));
+        assert_eq!(asked(), [true, false, false]);
+        fs::write(folder.join("b.rhai"), "// use: paste\n").unwrap();
+        assert_eq!(asked(), [true, true, false]);
+
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(asked(), [false; 3]);
+        // The run says that the folder cannot be read.
+        fs::write(&folder, "").unwrap();
+        assert_eq!(asked(), [true; 3]);
     }
 
     #[test]
