@@ -237,12 +237,11 @@ mod real {
         view.change_settings(settings);
         assert!(view.run("reset-place", false));
         let window = open(view).await;
-        let [.., low] = rect(&window);
-        assert!(low < 300.0, "nothing to test, it is {low} high");
+        let before = rect(&window);
+        assert!(before[3] < 300.0, "nothing to test, it is {before:?}");
         assert!(view.run("reset-place", false));
         rest().await;
-        let [.., now] = rect(&window);
-        assert!((now - low).abs() <= 1.0, "it is {now} high and not {low}");
+        assert_is_at(&window, before, "reset");
         view.close();
     }
 

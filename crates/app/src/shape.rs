@@ -145,8 +145,13 @@ pub fn now(window: &MainWindow) -> Size<Logical> {
 }
 
 fn set(window: &MainWindow, size: Size<Logical>) {
-    let size = LogicalSize::new(size.width as f32, size.height as f32);
-    window.window().set_size(size);
+    let window = window.window();
+    let at = window.position();
+    window.set_size(LogicalSize::new(size.width as f32, size.height as f32));
+    // There the lower edge stays where it is.
+    if cfg!(target_os = "macos") {
+        window.set_position(at);
+    }
 }
 
 fn panel(window: &MainWindow) -> u32 {
