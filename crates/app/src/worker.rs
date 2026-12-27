@@ -381,7 +381,9 @@ impl Unsaved {
             Outcome::Keep(clip) => clip,
         };
         let text = clip.text.unwrap_or_default();
-        if text != self.clip.text().unwrap_or_default() {
+        let before = self.clip.text().unwrap_or_default();
+        // A picture or files are not given up for a text that was not there.
+        if !before.is_empty() && text != before {
             if text.is_empty() {
                 return (false, Some(Report(vec![Said::Emptied])));
             }
@@ -1706,6 +1708,12 @@ mod tests {
             rows.recv_timeout(Duration::from_secs(20)).unwrap()
         }
 
+        /// Another look at the same file.
+        fn store(&self) -> Store {
+            let path = self.dir.path().join("clips.db");
+            Store::open(&path).unwrap().store
+        }
+
         fn texts(&self) -> Vec<String> {
             self.rows().into_iter().map(|row| row.preview).collect()
         }
@@ -1752,8 +1760,7 @@ mod tests {
         assert!(matches!(next(), Ok(Reply::Then(_))));
         assert!(matches!(next(), Ok(Reply::Saved)));
         let id = history.rows()[0].id;
-        let store = Store::open(&history.dir.path().join("clips.db"));
-        assert_eq!(store.unwrap().store.formats(id).unwrap(), formats);
+        assert_eq!(history.store().formats(id).unwrap(), formats);
         let said = history.messages();
         assert!(said[0].contains("“a” failed at line 3"), "{said:?}");
         assert!(!said[0].contains("hunter2"), "{said:?}");
@@ -1792,6 +1799,26 @@ mod tests {
         assert_eq!((rows[0].id, rows[0].title.as_deref()), (id, Some("mine")));
         assert!(rows[0].group.is_some());
         assert!(history.messages().is_empty());
+    }
+
+    #[test]
+    fn a_picture_stays_when_a_script_adds_to_the_text() {
+        let script = "// use: copy\nclip.text += \"!\"; clip.title = \"seen\";";
+        let mut history = Scripted::new(script, Pace::default());
+        history.free = None;
+        let Job::Capture(mut copied, recording, at) = copy("") else {
+            panic!("no copy");
+        };
+        copied.capture.formats = vec![Format {
+            name: "image/png".into(),
+            data: b"a picture".to_vec(),
+        }];
+        let formats = copied.capture.formats.clone();
+        let job = Job::Capture(copied, recording, at);
+        history.jobs.send(job).unwrap();
+        let row = history.rows().remove(0);
+        assert_eq!(row.title.as_deref(), Some("seen"));
+        assert_eq!(history.store().formats(row.id).unwrap(), formats);
     }
 
     #[test]
@@ -1847,8 +1874,7 @@ mod tests {
         let start = Instant::now();
         while !matches!(next_of(&history.replies), Reply::Stopped) {}
         assert!(start.elapsed() < 2 * SCRIPTS_WITHIN);
-        let store = Store::open(&history.dir.path().join("clips.db")).unwrap();
-        let rows = store.store.recent(100, None).unwrap();
+        let rows = history.store().recent(100, None).unwrap();
         let texts: Vec<_> = rows.iter().map(|row| &*row.preview).collect();
         assert_eq!(texts, ["two", "one"]);
     }

@@ -508,9 +508,11 @@ impl<F: Fn(Done)> Desk<'_, F> {
             (self.turn.done)(Done::Then(told(report)));
         }
         let kept_back = || Ok(Err(self.order.not_done(&self.order.why("script"))));
+        // A picture or files are not given up for a text that was not there.
+        let had_text = before.as_ref().is_some_and(|text| !text.is_empty());
         match ran.outcome {
             script::Outcome::Skip => kept_back(),
-            script::Outcome::Keep(clip) if !ran.failed && clip.text != before => {
+            script::Outcome::Keep(clip) if had_text && !ran.failed && clip.text != before => {
                 let text = clip.text.unwrap_or_default();
                 if text.is_empty() {
                     return kept_back();
@@ -1912,6 +1914,21 @@ mod tests {
             assert!(said[0].contains("passed over: 1"), "{said:?}");
             assert_eq!(thread.sent().pop(), Some(pasted("three")));
         }
+    }
+
+    #[test]
+    fn a_picture_is_pasted_although_a_script_adds_to_the_text() {
+        let adds = "// use: paste\nclip.text += \"!\";";
+        let (_dir, scripts) = scripts(&[("a.rhai", adds)]);
+        let picture = Stored {
+            formats: vec![format("image/png", "a picture")],
+            ..text("")
+        };
+        let formats = picture.formats.clone();
+        let thread = Thread::new(vec![picture]);
+        thread.carry_out(scripted(PASTE, &[1], &scripts));
+        assert_eq!(thread.sent().len(), 1);
+        assert_eq!(thread.fake.written(), formats);
     }
 
     #[test]
