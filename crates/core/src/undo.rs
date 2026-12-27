@@ -188,7 +188,7 @@ impl Store {
 
 // The deletes that an undo may take. The purge takes all others, so an undo
 // never finds one that is half gone. `ended` is the last that was given up.
-fn undo_span(now: i64, ended: i64) -> RangeInclusive<i64> {
+pub(crate) fn undo_span(now: i64, ended: i64) -> RangeInclusive<i64> {
     let start = now.saturating_sub(UNDO_MS);
     let end = now.saturating_add(UNDO_MS);
     // Further ahead than that, the clock has been set back in the meantime, and

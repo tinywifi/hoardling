@@ -512,7 +512,7 @@ fn private_folder(dir: &Path) -> io::Result<PathBuf> {
 
 /// Removes the folder of all sessions, and then the one that holds it, if nothing
 /// is left in them.
-fn remove_empty(editing: &Path) {
+pub(crate) fn remove_empty(editing: &Path) {
     for folder in editing.ancestors().take(2) {
         // Windows removes a link even when the folder behind it is full.
         if fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {

@@ -18,6 +18,7 @@ cask "hoardling" do
 
   zap trash: [
     "~/Library/Application Support/Hoardling",
+    "~/Library/Caches/cc.tinywifi.hoardling",
     "~/Library/LaunchAgents/cc.tinywifi.hoardling.plist",
   ]
 

@@ -175,9 +175,15 @@ fn the_keys_follow_the_open_clip() {
     };
     store.add(&files).unwrap();
     add(&mut store, 1, "words");
+    let picture = Capture {
+        formats: vec![format("image/png", "a picture")],
+        at: 2,
+        ..capture("")
+    };
+    store.add(&picture).unwrap();
     let app = App::with(store, Settings::default());
     app.view.open();
-    app.until("the rows", |app| app.lines().len() == 2);
+    app.until("the rows", |app| app.lines().len() == 3);
     let plain = || {
         let keys = app.window().get_keys();
         let hint = keys.iter().find(|hint| hint.id == "paste-plain");
@@ -189,6 +195,8 @@ fn the_keys_follow_the_open_clip() {
         assert_eq!(plain(), "Paste paths");
         click(&app, at("words"), false, false);
         assert_eq!(plain(), "Paste plain");
+        click(&app, 0, false, false);
+        assert_eq!(plain(), "Paste path");
     }
 }
 

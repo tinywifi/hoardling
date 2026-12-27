@@ -262,6 +262,7 @@ chosen for them.
 | Program | `%LOCALAPPDATA%\Programs\Hoardling`, or the folder picked in Setup |
 | Clips and settings | `%APPDATA%\Hoardling` |
 | Clips and settings of a portable copy | `data`, beside `hoardling.exe` |
+| Files for other programs | `%USERPROFILE%\.hoardling` |
 | Start menu entry | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Hoardling.lnk` |
 | Login entry, if turned on | `Hoardling` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Uninstall entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{CBC0E224-E587-409B-9F73-76330F875D70}_is1` |
@@ -331,11 +332,12 @@ see what a program loads by name while it runs.
 | --- | --- |
 | Bundle identifier | `cc.tinywifi.hoardling` |
 | Clips and settings | `~/Library/Application Support/Hoardling` |
+| Pictures pasted as a path | `~/Library/Caches/cc.tinywifi.hoardling` |
 | Login entry, if turned on | `~/Library/LaunchAgents/cc.tinywifi.hoardling.plist` |
 
 The identifier must stay the same for good, because macOS files permissions under
 it. There is no uninstaller: quit Hoardling, move the app to the Bin, and delete
-the two paths above if they should go too. Scheduled backups stay in
+the three paths above if they should go too. Scheduled backups stay in
 the folder that was chosen for them.
 
 ## Building the files locally

@@ -215,7 +215,8 @@ begin
   end;
 end;
 
-{ Clips that were edited in another program and hold changes that Hoardling did not take over. }
+{ Clips that were edited in another program and hold changes that Hoardling did not take over, }
+{ and pictures that were pasted as a path. }
 { The folder is `folder` in crates/app/src/external.rs. }
 procedure RemoveEditing;
 var
@@ -223,7 +224,7 @@ var
 begin
   Folder := ExpandConstant('{%USERPROFILE}\.hoardling');
   if DirExists(Folder) and not DelTree(Folder, True, True, True) then
-    MsgBox('Some files from editing clips in another program could not be deleted. They are still in ' +
+    MsgBox('Some files that other programs got from Hoardling could not be deleted. They are still in ' +
       Folder + '. Another program may be using them.', mbError, MB_OK);
 end;
 
