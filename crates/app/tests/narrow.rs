@@ -4,8 +4,8 @@ mod desk;
 
 use desk::{App, HOTKEY, capture, settle};
 use hoardling::{
-    Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Rules, Screen, TextTools,
-    Transfer, TransferPage,
+    Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Rules, Screen, ScriptList,
+    TextTools, Transfer, TransferPage,
     commands::Here,
     notice_queue::Cause,
     settings::{Look, Settings},
@@ -94,6 +94,7 @@ fn fixture(look: Look, lang: &str, backup: &Path) -> (App, Here) {
             },
             language: lang.into(),
             look,
+            scripts: true,
             skip_apps: [
                 "KeePassXC.exe",
                 "1Password.exe",
@@ -237,7 +238,59 @@ fn pages(app: &App, mut here: Here, backup: &Path, mut draw: impl FnMut(&str)) {
         arrive(Screen::Clips);
         settle();
     }
+
+    // The backup has left the clips in memory for an empty file.
+    app.copy("Meeting notes for Thursday");
+    app.until("a clip", |app| !app.lines().is_empty());
+    app.select(0);
+    let here = app.view.marked();
+    let list = window.global::<ScriptList>();
+    let folder = app.dir.path().join("scripts");
+    std::fs::create_dir(&folder).unwrap();
+    for (name, files) in [("no scripts", &[][..]), ("scripts", &SCRIPTS)] {
+        for (name, text) in files {
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+        assert!(app.view.run_on("run-script", &here));
+        arrive(Screen::Scripts);
+        app.until(name, |_| {
+            !list.get_loading() && list.get_rows().row_count() == files.len()
+        });
+        settle();
+        draw(name);
+        if !files.is_empty() {
+            list.invoke_run("no-such-function".into());
+            app.until("the mistake", |_| {
+                list.get_rows().iter().any(|row| row.wrong && row.can_run)
+            });
+            settle();
+            draw("scripts mistake");
+            list.invoke_run("correspondence".into());
+            app.until("the question", |_| list.get_previewing());
+            settle();
+            draw("scripts question");
+        }
+        app.view.go(Screen::Clips, "");
+        arrive(Screen::Clips);
+    }
+    assert!(app.view.run_on("script-log", &Here::default()));
+    arrive(Screen::Commands);
+    draw("script-log");
 }
+
+const SCRIPTS: [(&str, &str); 4] = [
+    (
+        "correspondence.rhai",
+        "// use: demand\nclip.text += \" with a longer line than fits into the window\";\n\
+         clip.title = \"Correspondence and project documentation of Monday\"; clip.group = ();\n",
+    ),
+    ("clean-links-of-newsletters.rhai", "// use: copy\n"),
+    (
+        "no-such-function.rhai",
+        "// use: demand\nclip.text = tidy(clip.text);\n",
+    ),
+    ("no use.rhai", "clip.text = ();\n"),
+];
 
 #[test]
 fn narrow_pages_fit() {

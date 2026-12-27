@@ -188,6 +188,15 @@ fn open_as(
     Ok(session)
 }
 
+/// Opens a text file of the person's own in place, such as a script, and follows nothing of it. Without a
+/// program in the system's editor for text: the default for the type of a script could run it.
+pub fn show(file: &Path, program: Option<&Path>) -> Result<(), Error> {
+    if elevated() {
+        return Err(Error::Elevated);
+    }
+    system::show(file, program).map_err(Error::Start)
+}
+
 /// The `dir` for `open` and `sweep` of a Hoardling that has its history in `data`.
 pub fn folder(data: &Path) -> PathBuf {
     let var = |name| std::env::var_os(name).map(PathBuf::from);
@@ -651,6 +660,28 @@ mod system {
         Ok(Some(Process { child, opener }))
     }
 
+    pub fn show(file: &Path, program: Option<&Path>) -> io::Result<()> {
+        reap();
+        #[cfg(target_os = "macos")]
+        let mut command = match program {
+            Some(program) if program.extension().is_some_and(|e| e == "app") => {
+                let mut open = Command::new("/usr/bin/open");
+                open.arg("-a").arg(program);
+                open
+            }
+            Some(program) => Command::new(program),
+            None => {
+                let mut open = Command::new("/usr/bin/open");
+                open.arg("-t");
+                open
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut command = Command::new(program.unwrap_or(Path::new("xdg-open")));
+        Process::from(command.arg(file).spawn()?).let_go();
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     fn editor(program: Option<&Path>) -> (Command, bool) {
         let is_bundle = |p: &Path| p.extension().is_some_and(|e| e == "app");
@@ -729,6 +760,12 @@ mod system {
             ));
         }
         Ok(Some(Command::new(program).arg(file).spawn()?.into()))
+    }
+
+    pub fn show(file: &Path, program: Option<&Path>) -> io::Result<()> {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let notepad = Path::new(&root).join("System32").join("notepad.exe");
+        start(file, Some(program.unwrap_or(&notepad))).map(drop)
     }
 
     fn start_default(file: &Path) -> io::Result<Option<Process>> {

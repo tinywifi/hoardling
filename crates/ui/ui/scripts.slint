@@ -50,6 +50,8 @@ export global ScriptList {
     // The marked row is another one, or says something else.
     callback marked-changed();
     in property <bool> off;
+    // The scripts are being read, so nobody knows yet whether there are any.
+    in property <bool> loading;
     in property <Help> switch-help;
     in property <Help> folder-help;
     in property <Help> example-help;
@@ -291,6 +293,8 @@ export component ScriptsScreen inherits Rectangle {
     // What had the focus is gone once scripts are on.
     property <bool> all-off: ScriptList.off;
     changed all-off => { later.running = true; }
+    property <bool> loading: ScriptList.loading;
+    changed loading => { later.running = true; }
     property <bool> had-none: true;
     changed count => {
         // A first script or the last one gone: what had the focus is no longer there.
@@ -479,6 +483,8 @@ export component ScriptsScreen inherits Rectangle {
 
             empty := FocusScope {
                 public function focus-first() { example.focus(); }
+
+                visible: !ScriptList.loading;
 
                 vertical-stretch: root.count > 0 ? 0 : 1;
                 focus-on-click: false;

@@ -1913,14 +1913,14 @@ mod tests {
 
     #[test]
     fn a_paste_is_given_up_when_the_person_goes_on_while_a_script_works() {
-        let copies = |thread: &Thread| thread.copy("theirs");
-        let changes = |thread: &Thread| {
+        let copies: fn(&Thread) = |thread| thread.copy("theirs");
+        let changes: fn(&Thread) = |thread| {
             thread.fake.put_in_front(Some(2));
             thread.fake.remember_target();
         };
-        let on: [(&dyn Fn(&Thread), &str); 2] = [
-            (&copies, "something else was copied meanwhile."),
-            (&changes, "another window was chosen meanwhile. Try again."),
+        let on = [
+            (copies, "something else was copied meanwhile."),
+            (changes, "another window was chosen meanwhile. Try again."),
         ];
         for (goes_on, why) in on {
             let (_dir, scripts) = scripts(&[MARKS]);

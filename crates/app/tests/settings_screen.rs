@@ -793,7 +793,12 @@ fn typing_narrows_the_settings_and_says_where_they_belong() {
     assert_eq!(fixture.frame().get_query(), "");
     assert_eq!(
         fixture.headings(),
-        ["start and updates", "on every copy", "settings file"]
+        [
+            "start and updates",
+            "on every copy",
+            "scripts",
+            "settings file"
+        ]
     );
     assert_eq!(fixture.kind(), SettingKind::Sections);
 }

@@ -273,7 +273,7 @@ moment = "{day}.{month}.{year}, {time}"
 spared = "Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 windows-only = "Nur unter Windows."
 admin-command-line = "Hoardling läuft als Administrator und nimmt deshalb von der Befehlszeile nur show, hide und quit an."
-admin-programs = "Hoardling läuft als Administrator. Deshalb wird „In anderem Programm bearbeiten“ abgelehnt."
+admin-programs = "Hoardling läuft als Administrator. Deshalb können Skripte keine Programme starten, und „In anderem Programm bearbeiten“ wird abgelehnt."
 admin-backup = "Regelmäßige Sicherungen laufen nicht, solange Hoardling als Administrator läuft. Sichern Sie von Hand, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
 admin-scripts = "Hoardling läuft als Administrator, deshalb laufen Ihre Skripte nicht beim Einfügen in ein Administratorfenster. Der Clip kommt dort unverändert an."
 admin-sync = "Die Synchronisierung ist ausgeschaltet, solange Hoardling als Administrator läuft. Beenden Sie Hoardling und starten Sie es ohne Administratorrechte, um sie zu verwenden."
@@ -381,7 +381,7 @@ here = "Dieser Computer"
 each = "Jeder gekoppelte Computer"
 start = "Start und Updates"
 copying = "Bei jeder Kopie"
-programs = "Skripte und Befehlszeile"
+programs = "Skripte"
 settings = "Einstellungsdatei"
 more = "Weiteres"
 
@@ -1631,6 +1631,12 @@ formatting-lost = "Es bleibt nur der reine Text, der Clip verliert also seine Fo
 blanks = "{what}: Nur die Leerzeichen am Anfang oder Ende unterscheiden sich."
 deleted-meanwhile = "Der Clip wurde inzwischen gelöscht, deshalb ist nichts geschehen."
 example-failed = "Das Beispiel konnte nicht geschrieben werden. Prüfen Sie, ob in den Ordner der Skripte geschrieben werden kann. {error}"
+no-messages = "Seit dem Start von Hoardling hat kein Skript etwas gemeldet."
+
+[say.scripts.key]
+run = "ausführen"
+edit = "bearbeiten"
+switch = "ein oder aus"
 
 [say.scripts.too-many-lines]
 one = "Der Text hat zu viele Zeilen für einen Vergleich. Aus {from} Zeilen wird {count} Zeile."
@@ -2489,7 +2495,7 @@ elevation-failed = "Windows konnte Hoardling nicht als Administrator starten, da
 update-older = "Der Update-Server hat eine ältere Version als zuvor gemeldet, daher wurde sie nicht verwendet."
 
 [say.status.todo]
-folder-was-open = "Sehen Sie Ihre Einstellungen durch, weil jemand sie geändert haben kann. Starten Sie auch den Computer einmal neu, weil ein Programm, das eine Datei geöffnet hat, sie weiterhin lesen kann."
+folder-was-open = "Sehen Sie Ihre Einstellungen, Skripte und Programme durch, weil jemand sie geändert haben kann. Starten Sie auch den Computer einmal neu, weil ein Programm, das eine Datei geöffnet hat, sie weiterhin lesen kann."
 folder-open = "Machen Sie Ihr Konto zum Besitzer des Datenordners mit allem, was darin liegt."
 folder-open-drive = "Beenden Sie Hoardling, verschieben Sie den Datenordner auf ein Laufwerk mit NTFS und setzen Sie HOARDLING_DATA auf den neuen Ort. Sonst beginnt Hoardling mit einem leeren Verlauf."
 folder-open-drive-portable = "Beenden Sie Hoardling und verschieben Sie den ganzen Ordner dieser Kopie samt dem Programm auf ein Laufwerk mit NTFS."
@@ -2548,7 +2554,7 @@ ended-early = "Hoardling wurde beim letzten Mal beendet, während es noch am Ver
 
 [say.status.choice-todo]
 paused = "Was Sie kopieren, wird erst wieder gespeichert, wenn Sie die Aufzeichnung fortsetzen."
-administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, öffnet keine Clips in anderen Programmen und verwendet in Administratorfenstern nicht Ihre eigenen Tasten zum Einfügen."
+administrator = "Zur Sicherheit macht es daher keine regelmäßigen Sicherungen, öffnet keine Clips in anderen Programmen, startet keine Programme für Skripte und verwendet in Administratorfenstern weder Ihre Skripte noch Ihre eigenen Tasten zum Einfügen."
 login-rights = "Um in Administratorfenster einzufügen, beenden Sie es und starten Sie es neu."
 declined = "Daher kann es nicht in Administratorfenster einfügen. Um das zu erlauben, beenden Sie es und starten Sie es neu."
 removable = "Beenden Sie Hoardling, bevor Sie ihn entfernen."

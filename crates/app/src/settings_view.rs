@@ -3072,7 +3072,10 @@ mod tests {
         for id in ["outside-programs", "programs", "outside-editor"] {
             assert_eq!(held(&on, normal, id), None, "{id}");
             let note = held(&on, admin, id).unwrap();
-            assert!(note.contains(label("edit-outside")), "{note}");
+            assert!(
+                note.contains("scripts") && note.contains(label("edit-outside")),
+                "{note}"
+            );
         }
         for id in ["scheduled-backup", "scripts", "app-keystrokes"] {
             assert_eq!(held(&on, normal, id), None, "{id}");

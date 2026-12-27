@@ -248,7 +248,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::settings;
     use std::fs;
 
     const PATIENCE: Duration = Duration::from_secs(20);
@@ -372,7 +371,7 @@ pub(crate) mod tests {
         fn with_program(dir: &Path, elevated: bool, outside_programs: bool) -> Arc<ScriptThread> {
             let settings = Settings {
                 outside_programs,
-                programs: vec![settings::Program {
+                programs: vec![crate::settings::Program {
                     name: "p".into(),
                     path: "/bin/sh".into(),
                     args: ["-c", "touch \"$0\"; tr a-z A-Z"]

@@ -4,16 +4,19 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::Write;
-use std::path::Path;
+use std::io::{self, Write};
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use changes::ChangeRows;
 use hoardling::edit_view::{Comparison, NoRows, Row, Rows, comparison};
+use hoardling::help::entry;
 use hoardling::lang::Lang;
-use hoardling::scripts::{Listed, Report, Said, Scripts, Switches, Use};
+use hoardling::scripts::{Listed, Ran, Report, Said, Scripts, Switches, Use};
+use hoardling_core::ClipId;
 use hoardling_core::compare::Change;
 use hoardling_core::script::{Outcome, ScriptClip};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
@@ -82,517 +85,142 @@ mod changes {
     include!("../src/screens/changes_desk.rs");
 }
 
-// What the feature task copies from here on: how the global is filled and what each callback does.
+include!("../src/screens/scripts_desk.rs");
 
+/// Stands in for the page, with clips in place of a store and the scripts on the thread of the test.
 struct App {
-    lang: Lang,
-    language: String,
+    desk: Desk,
     scripts: Scripts,
-    folder: std::path::PathBuf,
-    /// What the settings allow. The names of the scripts that are off are in `off`.
-    switches: Switches<'static>,
-    off: Vec<String>,
-    /// The clips of the store by their id, and which of them is selected.
-    clips: HashMap<u32, ScriptClip>,
-    selected: Option<u32>,
-    /// The selected clip has other formats than its text, and it is a picture.
+    folder: PathBuf,
+    /// The clips by their id, and which of them is selected.
+    clips: HashMap<i64, ScriptClip>,
+    selected: Option<i64>,
+    /// Of the selected clip, as in `Given`.
     formatted: bool,
     picture: bool,
-    /// The selected clip holds copied files.
     files: bool,
     /// The line that the store keeps of a clip without text, such as "Image 640x480".
-    previews: HashMap<u32, String>,
+    previews: HashMap<i64, String>,
     /// Deleted clips, which can be brought back.
-    deleted: Vec<(u32, ScriptClip)>,
-    /// How the last run of a script ended, what it told, and the file as it was then.
-    last: HashMap<String, Ended>,
-    /// The file of each script that is listed.
-    paths: HashMap<String, std::path::PathBuf>,
+    deleted: Vec<(i64, ScriptClip)>,
     /// The settings that a notice asked to open.
     opened: Vec<&'static str>,
-    /// The script thread has a run that it has not answered. With `slow` the test answers it.
-    running: Option<Run>,
+    /// The test gives the answer of a run.
     slow: bool,
-    /// A run that waits for a yes.
-    pending: Option<Pending>,
 }
 
-type Stamp = Option<(u64, std::time::SystemTime)>;
-
-#[derive(Clone)]
-struct Ended {
-    /// The key of the word on the row, empty if only `said` counts.
-    result: &'static str,
-    said: Option<Report>,
-    file: Stamp,
-}
-
-/// A script and what it was given.
-struct Run {
-    name: String,
-    id: u32,
-    given: ScriptClip,
-    formatted: bool,
-    picture: bool,
-    files: bool,
-}
-
-struct Pending {
-    run: Run,
-    /// `None` drops the clip.
-    becomes: Option<ScriptClip>,
-}
-
-fn stamp(path: Option<&std::path::PathBuf>) -> Stamp {
-    let file = std::fs::metadata(path?).ok()?;
-    Some((file.len(), file.modified().ok()?))
-}
-
-/// The longest text of a clip that the question shows.
-const SHOWN: usize = 4000;
-
-fn help(label: String, description: String) -> Help {
-    Help {
-        label: label.into(),
-        description: description.into(),
-        cost: "".into(),
+impl Deref for App {
+    type Target = Desk;
+    fn deref(&self) -> &Desk {
+        &self.desk
     }
 }
 
-fn words(lang: &Lang) -> ScriptWords {
-    let say = |key: &str| SharedString::from(lang.say(key, &[]));
-    ScriptWords {
-        list: say("scripts.list"),
-        empty: say("scripts.empty"),
-        off: say("scripts.off"),
-        run: say("scripts.run"),
-        edit: say("scripts.edit"),
-        now: say("scripts.now"),
-        after: say("scripts.after"),
-        change: say("scripts.change"),
-        switched_off: say("scripts.switched-off"),
+impl DerefMut for App {
+    fn deref_mut(&mut self) -> &mut Desk {
+        &mut self.desk
     }
 }
 
 impl App {
-    fn say(&self, key: &str) -> String {
-        self.lang.say(key, &[])
+    fn find(&mut self) -> Result<Vec<Found>, Said> {
+        find(&mut self.scripts, &self.desk.off)
     }
 
-    fn row(&mut self, listed: Listed) -> ScriptRow {
-        let programs = self.switches.outside_programs && !self.switches.elevated;
-        let (used, runs) = match listed.used {
-            Some(Use::Copy) => ("copy", "copy"),
-            Some(Use::Paste) => ("paste", "paste"),
-            Some(Use::Demand) if programs => ("demand", "demand-programs"),
-            Some(Use::Demand) => ("demand", "demand"),
-            None => ("unknown", "unknown"),
-        };
-        let problem = listed.problem.map(|fault| fault.sentence(&self.lang));
-        // An edited file is another script, so what the last run ended in says nothing of it.
-        let now = stamp(Some(&listed.path));
-        if self.last.get(&listed.name).is_some_and(|e| e.file != now) {
-            self.last.remove(&listed.name);
-        }
-        let ended = self.last.get(&listed.name);
-        let said = ended.and_then(|e| e.said.as_ref());
-        let said = said.map_or_else(String::new, |report| report.sentence(&self.lang));
-        let failed = ended.is_some_and(|e| e.result == "failed");
-        let mut result = ended.map(|e| e.result).unwrap_or_default();
-        if self.running.as_ref().is_some_and(|r| r.name == listed.name) {
-            result = "running";
-        }
-        let result = match result {
-            "" => String::new(),
-            key => self.say(&format!("scripts.result.{key}")),
-        };
-        let cannot_run = problem.is_some().then(|| self.say("scripts.cannot-run"));
-        self.paths.insert(listed.name.clone(), listed.path);
-        ScriptRow {
-            help: help(listed.name, self.say(&format!("scripts.runs.{runs}"))),
-            used: self.say(&format!("scripts.use.{used}")).into(),
-            state: cannot_run.clone().unwrap_or_default().into(),
-            result: result.into(),
-            wrong: cannot_run.is_some() || failed,
-            on: listed.on,
-            can_run: self.switches.scripts
-                && self.selected.is_some()
-                && listed.on
-                && problem.is_none()
-                && listed.used == Some(Use::Demand),
-            problem: problem.unwrap_or(said).into(),
-        }
-    }
-
-    fn rows(&mut self) -> Result<Vec<ScriptRow>, Said> {
-        let listed = self.scripts.list(&self.off)?;
-        Ok(listed.into_iter().map(|listed| self.row(listed)).collect())
-    }
-
-    fn clip_name(&self, id: u32, clip: &ScriptClip) -> String {
-        [&clip.title, &clip.text]
-            .into_iter()
-            .flatten()
-            .filter_map(|text| text.lines().find(|line| !line.trim().is_empty()))
-            .map(|line| line.chars().take(40).collect::<String>())
-            .next()
-            .or_else(|| self.previews.get(&id).cloned())
-            .unwrap_or_else(|| self.say("scripts.without-text"))
-    }
-
-    /// The line that names the selected clip.
-    fn selected_clip(&self) -> String {
-        let Some(clip) = self.selected.and_then(|id| self.clips.get(&id)) else {
-            return self.say("scripts.no-clip");
-        };
-        let name = self.clip_name(self.selected.unwrap_or_default(), clip);
-        self.lang.say("scripts.selected", &[("name", &name)])
-    }
-
-    /// What the settings and the process allow, in words.
-    fn notice(&self) -> String {
-        if !self.switches.scripts {
-            String::new()
-        } else if self.switches.elevated {
-            self.say("scripts.elevated")
-        } else if !self.switches.outside_programs {
-            self.say("scripts.no-programs")
-        } else {
-            String::new()
-        }
-    }
-}
-
-/// Changes the rows in place, so that the focus stays. The marked script keeps the mark.
-/// The line under the list is left with why the folder could not be read, or empty.
-fn refill(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
-    let list = frame.global::<ScriptList>();
-    let marked = model.row_data(list.get_current() as usize);
-    list.set_off(!app.switches.scripts);
-    list.set_notice(app.notice().into());
-    list.set_notice_opens(app.switches.scripts && !app.switches.elevated);
-    list.set_selected(app.selected_clip().into());
-    match app.rows() {
-        Ok(rows) => {
-            let current = marked.and_then(|marked| {
-                rows.iter()
-                    .position(|row| row.help.label == marked.help.label)
+    fn look(&mut self) {
+        let clip = |id: &i64| Some((*id, self.clips.get(id)?.clone()));
+        self.desk.given = self
+            .selected
+            .as_ref()
+            .and_then(clip)
+            .map(|(id, clip)| Given {
+                id: ClipId(id),
+                clip,
+                formatted: self.formatted,
+                picture: self.picture,
+                files: self.files,
+                preview: self.previews.get(&id).cloned(),
+                text_hidden: false,
             });
-            model.set_vec(rows);
-            list.set_current(current.map_or(0, |at| at as i32));
-            list.set_message("".into());
-        }
-        Err(why) => list.set_message(why.sentence(&app.lang).into()),
     }
 }
 
-fn shown(app: &App, text: Option<&str>) -> String {
-    let text = text.unwrap_or_default();
-    if text.is_empty() {
-        return app.say("scripts.nothing");
-    }
-    match text.char_indices().nth(SHOWN) {
-        Some((end, _)) => format!("{}\u{2026}", &text[..end]),
-        None => text.into(),
-    }
+fn refill(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
+    app.look();
+    let found = app.find();
+    app.desk.refill(&frame.global(), model, found);
 }
 
-/// What is said of two texts that have too many lines to compare.
-fn too_many(app: &App, old: &str, new: &str) -> String {
-    let (from, to) = (old.lines().count() as u64, new.lines().count() as u64);
-    if old.is_empty() {
-        app.lang.count("scripts.text-new-long", to, &[])
-    } else if new.is_empty() {
-        app.say("scripts.text-removed")
-    } else if from == to {
-        app.lang.count("scripts.too-many-same", to, &[])
-    } else if from == 1 {
-        app.lang.count("scripts.too-many-from-one", to, &[])
-    } else {
-        let from = app.lang.number(from);
-        app.lang
-            .count("scripts.too-many-lines", to, &[("from", &from)])
-    }
-}
-
-/// A line that differs is not shown from its start or to its end.
-fn cut_short(rows: &Rows) -> bool {
-    (0..rows.len()).any(|at| {
-        matches!(
-            rows.row(at, None),
-            Some(Row::Line { change, cut_start, cut_end, .. })
-                if change != Change::Same && (cut_start || cut_end)
-        )
-    })
-}
-
-/// Starts a script on a copy of the selected clip. One at a time.
 fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
-    let Some(id) = app.selected else { return };
-    let Some(given) = app.clips.get(&id).cloned() else {
-        return;
-    };
-    if app.running.is_some() {
-        return;
-    }
-    app.last.remove(name);
-    app.running = Some(Run {
-        name: name.into(),
-        id,
-        given,
-        formatted: app.formatted,
-        picture: app.picture,
-        files: app.files,
-    });
-    refill(frame, app, model);
-    if !app.slow {
+    app.look();
+    if app.begin(&frame.global(), model, name) && !app.slow {
         answer(frame, app, model);
     }
 }
 
-/// The screen was left, so neither an open question nor a run that has not answered is kept.
 fn leave(frame: &Frame, app: &mut App) {
-    app.running = None;
-    app.pending = None;
-    close_question(frame);
+    app.desk.leave(&frame.global());
 }
 
-fn close_question(frame: &Frame) {
-    let list = frame.global::<ScriptList>();
-    list.set_preview("".into());
-    list.set_changes(ModelRc::default());
-    list.set_lost(ModelRc::default());
-    list.set_says(ModelRc::default());
-    list.set_line_changes(ModelRc::default());
-    list.set_lines(ModelRc::default());
-}
-
-/// The answer of the script thread. Asks before anything changes.
 fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
-    let list = frame.global::<ScriptList>();
-    let Some(run) = app.running.take() else {
+    let Some(Run { name, given }) = &app.desk.running else {
         return;
     };
-    let name = run.name.clone();
     let programs = |_: &str, _: &str| Err("the program could not be started".to_string());
     let switches = Switches {
-        off: &app.off,
-        ..app.switches
+        off: &app.desk.off,
+        ..app.desk.switches
     };
+    let clip = given.clip.clone();
     let ran = app
         .scripts
-        .on_demand(&name, run.given.clone(), switches, &programs, &Instant::now);
-    let named = |app: &App, key: &str| app.lang.say(key, &[("name", &name)]);
-    let asked = app.clip_name(run.id, &run.given);
-    let asked = app.lang.say("scripts.asked", &[("name", &asked)]);
-    let mut changes = Vec::new();
-    let mut lines = None;
-    let mut lost = Vec::new();
-    let mut says = Vec::new();
-    let mut heading = String::new();
-    let mut apply = ("scripts.apply", "scripts.apply-text");
-    let mut drops = false;
-    let mut unseen = false;
-    // An error stands on the row, so the line under the list does not say it again.
-    let mut message = String::new();
-    let mut ended = None;
-    if ran.failed || ran.error.is_some() {
-        ended = Some("failed");
-    } else {
-        match ran.outcome {
-            Outcome::Skip => {
-                drops = true;
-                apply = ("scripts.apply-drop", "scripts.apply-drop-text");
-                heading = named(app, "scripts.would-drop");
-                app.pending = Some(Pending { run, becomes: None });
-            }
-            Outcome::Keep(mut changed) => {
-                let text = |clip: &ScriptClip| clip.text.clone().unwrap_or_default();
-                let (old, new) = (text(&run.given), text(&changed));
-                // No text and an empty one look the same here, and a picture must not become the
-                // second for it.
-                if old == new {
-                    changed.text = run.given.text.clone();
-                }
-                for (what, before, after) in [
-                    ("scripts.what-title", &run.given.title, &changed.title),
-                    ("scripts.what-group", &run.given.group, &changed.group),
-                ] {
-                    if before.as_deref().unwrap_or_default() != after.as_deref().unwrap_or_default()
-                    {
-                        let trimmed =
-                            |v: &Option<String>| v.as_deref().unwrap_or_default().trim().to_owned();
-                        if trimmed(before) == trimmed(after) {
-                            let values = [("what", app.say(what))];
-                            let values = [("what", values[0].1.as_str())];
-                            says.push(app.lang.say("scripts.blanks", &values));
-                        }
-                        changes.push(ScriptChange {
-                            what: app.say(what).into(),
-                            before: shown(app, before.as_deref()).into(),
-                            after: shown(app, after.as_deref()).into(),
-                        });
-                    }
-                }
-                if old != new {
-                    if run.picture {
-                        unseen = true;
-                        lost.push(app.say("scripts.picture-removed"));
-                    }
-                    // What is in a clip without text goes too, and that is not its formatting.
-                    let gone =
-                        run.files || run.formatted && run.given.text.is_none() && !run.picture;
-                    if gone {
-                        unseen = true;
-                        lost.push(app.say("scripts.files-removed"));
-                    }
-                    if new.is_empty() {
-                        unseen = true;
-                        lost.push(app.say("scripts.nothing-left"));
-                    } else if run.formatted && !run.picture && !gone {
-                        lost.push(app.say("scripts.formatting-lost"));
-                    }
-                    match comparison(Some(&old), Some(&new)) {
-                        Comparison::Rows(rows) => {
-                            if old.is_empty() {
-                                says.push(app.say("scripts.text-new"));
-                            } else if new.is_empty() {
-                                says.push(app.say("scripts.text-removed"));
-                            }
-                            if cut_short(&rows) {
-                                says.push(app.say("scripts.long-line"));
-                            }
-                            let rows =
-                                ChangeRows::new(rows, Arc::new(Lang::new(&app.language, &[])));
-                            says.extend(rows.note());
-                            lines = Some(rows);
-                        }
-                        // The texts differ, so no line shows it: the answer must not look safe.
-                        Comparison::NoRows(why) => {
-                            unseen = true;
-                            says.push(match why {
-                                NoRows::SameLines => app.say("scripts.line-endings"),
-                                NoRows::TooManyLines => too_many(app, &old, &new),
-                                why => why.sentence(&app.lang),
-                            });
-                        }
-                    }
-                }
-                for (what, before, after) in [
-                    ("scripts.title-removed", &run.given.title, &changed.title),
-                    ("scripts.group-removed", &run.given.group, &changed.group),
-                ] {
-                    let empty = |v: &Option<String>| v.as_deref().unwrap_or_default().is_empty();
-                    if !empty(before) && empty(after) {
-                        lost.push(app.say(what));
-                    }
-                }
-                if old == new && changes.is_empty() {
-                    message = named(app, "scripts.no-change");
-                    ended = Some("unchanged");
-                } else {
-                    heading = named(app, "scripts.would-change");
-                    app.pending = Some(Pending {
-                        run,
-                        becomes: Some(changed),
-                    });
-                }
-            }
-        }
-    }
-    if let Some(result) = ended {
-        let file = stamp(app.paths.get(&name));
-        let said = ran.error.clone();
-        app.last.insert(name.clone(), Ended { result, said, file });
-    }
-    refill(frame, app, model);
-    // A script whose file is gone has no row that could say what happened.
-    if let Some(report) = &ran.error
-        && !model.iter().any(|row| row.help.label == name.as_str())
-    {
-        message = report.sentence(&app.lang);
-    }
-    if !message.is_empty() {
-        list.set_message(message.into());
-    }
-    list.set_unseen(unseen);
-    list.set_asked(asked.into());
-    let lost: Vec<SharedString> = lost.into_iter().map(Into::into).collect();
-    list.set_lost(ModelRc::new(VecModel::from(lost)));
-    list.set_drops(drops);
-    list.set_apply_help(help(app.say(apply.0), app.say(apply.1)));
-    list.set_changes(ModelRc::new(VecModel::from(changes)));
-    let says: Vec<SharedString> = says.into_iter().map(Into::into).collect();
-    list.set_says(ModelRc::new(VecModel::from(says)));
-    let firsts = lines.as_ref().map(|rows| rows.firsts().to_vec());
-    list.set_line_changes(ModelRc::new(VecModel::from(firsts.unwrap_or_default())));
-    list.set_lines(lines.map_or_else(ModelRc::default, ModelRc::new));
-    list.set_preview(heading.into());
+        .on_demand(name, clip.clone(), switches, &programs, &Instant::now);
+    let compared = compare_texts(&clip, &ran);
+    let found = app.find();
+    app.desk
+        .answered(&frame.global(), model, ran, compared, found);
 }
 
 /// Answers the question. Only the clip that was asked about is changed, and only as it was then.
 fn finish(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, yes: bool) {
     let list = frame.global::<ScriptList>();
-    close_question(frame);
-    let Some(Pending { run, becomes }) = app.pending.take() else {
+    let Some(Pending { run, becomes }) = app.take_question(&list) else {
         return;
     };
-    let mut message = String::new();
+    let (id, given) = (run.given.id.0, run.given.clip);
+    let mut message = "";
     let result = if !yes {
         "kept"
-    } else if app.clips.get(&run.id) != Some(&run.given) {
-        message = app.say(if app.clips.contains_key(&run.id) {
-            "scripts.meanwhile"
-        } else {
-            "scripts.deleted-meanwhile"
-        });
+    } else if app.clips.get(&id) != Some(&given) {
+        message = match app.clips.contains_key(&id) {
+            true => "scripts.meanwhile",
+            false => "scripts.deleted-meanwhile",
+        };
         ""
     } else if let Some(clip) = becomes {
         // The other formats would no longer say what the text says.
-        if clip.text != run.given.text && app.selected == Some(run.id) {
+        if clip.text != given.text && app.selected == Some(id) {
             (app.formatted, app.picture, app.files) = (false, false, false);
         }
-        app.clips.insert(run.id, clip);
+        app.clips.insert(id, clip);
         "changed"
     } else {
-        app.clips.remove(&run.id);
-        app.deleted.push((run.id, run.given));
-        app.selected = app.selected.filter(|id| *id != run.id);
+        app.clips.remove(&id);
+        app.deleted.push((id, given));
+        app.selected = app.selected.filter(|selected| *selected != id);
         "dropped"
     };
-    let file = stamp(app.paths.get(&run.name));
-    let said = None;
-    app.last.insert(run.name, Ended { result, said, file });
-    refill(frame, app, model);
+    app.look();
+    let found = app.find();
+    app.ended(&list, model, &run.name, result, None, found);
     if !message.is_empty() {
-        list.set_message(message.into());
+        list.set_message(app.say(message).into());
     }
 }
-
-/// The script that the example button writes.
-const EXAMPLE: &str = r#"// use: demand
-// Leaves out the spaces and empty lines at the end.
-if clip.text != () && clip.text.bytes <= 65536 {
-    clip.text = replace(clip.text, "\\s+$", "");
-}
-"#;
 
 fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>>) {
     let list = frame.global::<ScriptList>();
-    {
-        let app = app.borrow();
-        let say = |key: &str| app.say(key);
-        list.set_words(words(&app.lang));
-        list.set_folder_help(help(say("scripts.folder"), say("scripts.folder-text")));
-        list.set_example_help(help(say("scripts.example"), say("scripts.example-text")));
-        list.set_lines_help(help(say("scripts.what-text"), String::new()));
-        list.set_discard_help(help(say("scripts.discard"), say("scripts.discard-text")));
-        let entry = hoardling::help::entry("scripts").unwrap();
-        list.set_switch_help(help(
-            app.lang.label(entry).into(),
-            app.lang.text(entry).into(),
-        ));
-    }
+    app.borrow().set_words(&list);
     list.set_rows(model.clone().into());
     refill(frame, &mut app.borrow_mut(), model);
 
@@ -622,11 +250,7 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
     list.on_add_example(move || {
         let mut app = a.borrow_mut();
-        let file = app.folder.join("trim.rhai");
-        // One that was saved a moment ago is not written over.
-        let written = std::fs::create_dir_all(&app.folder)
-            .and_then(|()| std::fs::File::create_new(file))
-            .and_then(|mut file| file.write_all(EXAMPLE.as_bytes()));
+        let written = add_example(&app.folder);
         let frame = weak.unwrap();
         refill(&frame, &mut app, &m);
         if let Err(error) = written {
@@ -691,18 +315,17 @@ impl Fixture {
             write(folder.path(), files);
         }
         let frame = Frame::new().unwrap();
+        let switches = Switches {
+            scripts: on,
+            outside_programs: false,
+            elevated: false,
+            off: &[],
+        };
+        let lang = Arc::new(Lang::new(language, &[]));
         let app = Rc::new(RefCell::new(App {
-            lang: Lang::new(language, &[]),
-            language: language.into(),
+            desk: Desk::new(lang, switches, Vec::new()),
             scripts: Scripts::new(folder.path()),
             folder: folder.path().join("scripts"),
-            switches: Switches {
-                scripts: on,
-                outside_programs: false,
-                elevated: false,
-                off: &[],
-            },
-            off: Vec::new(),
             clips: HashMap::from([(
                 1,
                 ScriptClip {
@@ -718,12 +341,8 @@ impl Fixture {
             files: false,
             previews: HashMap::new(),
             deleted: Vec::new(),
-            last: HashMap::new(),
-            paths: HashMap::new(),
-            running: None,
-            slow: false,
-            pending: None,
             opened: Vec::new(),
+            slow: false,
         }));
         let model = Rc::new(VecModel::default());
         connect(&frame, &app, &model);
@@ -732,9 +351,8 @@ impl Fixture {
         let log = asked.clone();
         let paths = app.clone();
         list.on_edit(move |name| {
-            let paths = &paths.borrow().paths;
-            let file = paths.get(name.as_str()).and_then(|path| path.file_name());
-            let file = file.unwrap_or_default().to_string_lossy();
+            let path = paths.borrow().path(&name).unwrap_or_default();
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
             log.borrow_mut().push(format!("edit {file}"))
         });
         let log = asked.clone();
@@ -1650,7 +1268,7 @@ fn counts_of_lines_read_as_sentences() {
             ],
         ),
     ] {
-        fixture.app.borrow_mut().lang = Lang::new(language, &[]);
+        fixture.app.borrow_mut().lang = Arc::new(Lang::new(language, &[]));
         let app = fixture.app.borrow();
         let many = "a\n".repeat(200_001);
         let same = "a\n".repeat(150_000);
@@ -1659,7 +1277,7 @@ fn counts_of_lines_read_as_sentences() {
             ("a", many.as_str(), said[1]),
             ("", many.as_str(), said[2]),
         ] {
-            let sentence = too_many(&app, old, new);
+            let sentence = app.too_many(old, new);
             assert!(sentence.contains(part), "{sentence}");
         }
     }

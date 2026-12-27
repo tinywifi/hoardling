@@ -130,11 +130,6 @@ const LATER: &[&str] = &[
     "buffer-paste",
     "encrypted-database",
     "change-password",
-    "scripts",
-    "script-log",
-    "run-script",
-    "outside-programs",
-    "programs",
     "sync",
     "pair",
     "unpair",
@@ -410,7 +405,7 @@ mod tests {
                 let _ = settings.set(id, true.into());
             }
         }
-        assert!(settings.sync && settings.scripts && settings.encrypted_database);
+        assert!(settings.sync && settings.encrypted_database);
         let state = State {
             elevated: true,
             lends_rights: true,
@@ -433,23 +428,16 @@ mod tests {
         }
         assert!(LATER.iter().all(|id| commands::find(id).is_none()));
         assert!(offered().all(|entry| !LATER.contains(&entry.id)));
-        for screen in [Screen::Scripts, Screen::Sync, Screen::Unlock] {
+        for screen in [Screen::Sync, Screen::Unlock] {
             assert!(screens::is_later(screen), "{screen:?}");
         }
-        assert!(is_later("run-script:tidy") && !is_later("pause"));
+        assert!(is_later("buffer-copy:2") && !is_later("run-script"));
     }
 
     #[test]
     fn no_description_names_what_a_later_version_brings() {
-        let english = ["sync", "script", "paired", "buffer", "command line", ".key"];
-        let german = [
-            "synchron",
-            "skript",
-            "gekoppelt",
-            "puffer",
-            "befehlszeile",
-            ".key",
-        ];
+        let english = ["sync", "paired", "buffer", "command line", ".key"];
+        let german = ["synchron", "gekoppelt", "puffer", "befehlszeile", ".key"];
         for (code, words) in [("en", english), ("de", german)] {
             let lang = Lang::new(code, &[]);
             for entry in offered() {
