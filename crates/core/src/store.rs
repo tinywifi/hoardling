@@ -67,7 +67,7 @@ pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
 const LOG_PAGES: u32 = 4096;
 const LOG_PAGES_IN_STEPS: u32 = 256;
 const LOCK_POLL: Duration = Duration::from_millis(2);
-const LOCK_POLLS: i32 = 1000;
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 // Index pages one step of `compact` writes. A step can go over, because FTS5
 // only stops between two trigrams.
 const MERGE_PAGES: i32 = 8;
@@ -1568,10 +1568,17 @@ impl Store {
 }
 
 // SQLite's own busy timeout sleeps up to 100 ms between tries, which can miss
-// the pauses between the steps of `compact` many times in a row.
+// the pauses between the steps of `compact` many times in a row. The end goes by
+// the clock, because on a busy Mac each of these sleeps can take ten times as long.
 fn wait_for_lock(tries: i32) -> bool {
+    thread_local! {
+        static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    if tries == 0 {
+        SINCE.set(Some(Instant::now()));
+    }
     std::thread::sleep(LOCK_POLL);
-    tries < LOCK_POLLS
+    SINCE.get().is_some_and(|since| since.elapsed() < LOCK_WAIT)
 }
 
 pub(crate) fn schema_version(conn: &Connection, migrations: &[&str]) -> Result<usize, Error> {
@@ -2526,6 +2533,14 @@ mod tests {
             matches!(err, Error::NewerSchema { found, supported: 1 } if found > 1),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_wait_for_a_lock_ends_by_the_clock_and_not_by_the_number_of_tries() {
+        assert!(wait_for_lock(0));
+        thread::sleep(LOCK_WAIT);
+        assert!(!wait_for_lock(1));
+        assert!(wait_for_lock(0), "the next wait begins anew");
     }
 
     #[test]
