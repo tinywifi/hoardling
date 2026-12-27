@@ -111,6 +111,22 @@ A file that does not say its use, because of a typo in the first line or because
 cannot be read as text, never runs. It is named in a message at a copy or paste, once
 until the files are read again. The other scripts run and their changes are kept.
 
+## With sync
+
+[Sync](sync.md) and scripts are turned on separately, and both are off at first.
+
+With "Send every copy", your other computers get a copy once it is saved here, with the changes of your
+scripts. A copy that a script drops is not sent. One that is kept unchanged because a script failed, took
+too long or waits for your yes is sent unchanged. So do not use a script for what must stay on this
+computer: put the app under "Never send from these apps".
+
+Scripts for copies do not run on a clip that arrives from another computer. Scripts for pastes do, when
+you paste it.
+
+The scripts themselves, your yes to them and the list of programs stay on this computer. Sync does not
+send files from the data folder, also if you copy them yourself. To use a script on another computer too,
+send its text, save it there as a file and say yes to it there.
+
 ## The clip
 
 The script has one variable, `clip`:

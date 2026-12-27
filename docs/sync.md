@@ -160,6 +160,12 @@ These are not sent by hand either:
 - A clip that is wiped after one paste.
 - A clip that was marked private and is still in the history because it could not be deleted yet.
 
+A copy is sent as it was saved, which is after the user's [scripts](scripts.md#with-sync) for copies.
+The rules for text are held against what the scripts have made of it. Until the scripts are done, the copy is
+not in the history, and only what is in the history can go. Some programs copy the same thing several
+times in a row. While a script still has a later one of these copies, the clip of the earlier ones is
+not sent either.
+
 The other machine can take a while before it gives the go ahead. If the clip is deleted by then, or
 a rule, a switch, a mark on the clip or a change of the history keeps it here now, sending stops. The
 other clips that were sent together with it still go. If only the picture beside a text is turned off
@@ -207,6 +213,8 @@ these functions away from the thread that draws the window.
   as an own one once the user has kept or pinned it, put it in a group, given it a hotkey, copied or
   imported the same thing, or made it with an edit or a tool.
 - Let a machine take back only what came from it, and only as said above.
+- Give a received clip to no script for copies. Save it, or delete it again, without waiting for copies
+  that a script still has, because the machine that takes a clip back waits for the answer.
 - Limit how many connections it handles at once, and let one that has not shown whose it
   is never keep a paired machine out.
 - Treat a received clip as untrusted. Nothing here is written to disk, and names of
@@ -246,7 +254,12 @@ Accepting files is off for a new machine, and sending them is on. When accepting
   `.website` or `.xnk`. Not every one of them is known to do this. The others are
   shortcuts or themes, which name other files in the same way.
 
-An archive that holds such a file is accepted, so unpacking one from an untrusted machine
+- Hoardling's own files are never sent: whatever is in its data folder, such as the scripts, the list of
+  those that the user has said yes to, the settings with the programs for scripts, and the private key.
+  Only the received files in there can go on to another machine. A second name for such a file, made with
+  a hard link, is not noticed.
+
+An archive that holds a file of a refused kind is accepted, so unpacking one from an untrusted machine
 is still a risk.
 
 ## What this does not protect against

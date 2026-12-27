@@ -155,6 +155,13 @@ others in the same network can see that your computer is listening, but cannot r
 computers do not find each other, look if the firewall lets Hoardling through. [How sync works](sync.md)
 has the details.
 
+## Scripts
+
+If you can write a few lines of code, a script can do on each copy or paste what no setting does, such as
+putting all links into one group. "Scripts" in the settings turns them on, and "Run a script" shows the
+folder for them and an example. A script does nothing until you have looked at it and said yes.
+[Scripts](scripts.md) says what they can do, and [what sync does with them](scripts.md#with-sync).
+
 ## Backups
 
 "Back up now" writes the whole history to a file that you choose. "Back up regularly" does it every
