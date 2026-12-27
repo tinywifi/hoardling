@@ -341,7 +341,7 @@ pub(crate) fn follow_settings(view: &Rc<View>) {
     match (is_on, run.state.get()) {
         (true, State::Off) => start(view),
         (false, State::Starting | State::Runs | State::Elevated | State::Broken) => stop(view),
-        _ => {}
+        _ => look_again(view),
     }
 }
 
@@ -1060,6 +1060,12 @@ impl SyncRun {
         (going.number == number).then(|| work(going))
     }
 
+    fn stop_going(&self, to: &PeerId, number: u64) {
+        self.going(to, number, |going| {
+            going.cancel.store(true, Ordering::Relaxed);
+        });
+    }
+
     fn drop_waiting(&self, to: &PeerId, is_meant: impl Fn(&Parcel) -> bool) -> u64 {
         let mut lines = self.lines.borrow_mut();
         let Some(line) = lines.get_mut(to) else {
@@ -1118,6 +1124,30 @@ fn look(view: &Rc<View>, to: PeerId, number: u64) {
         Box::new(move |view| set_out(view, to, number, found))
     });
     view.send(Job::Leave(clip, look));
+}
+
+/// The history or the rules have changed. A clip can wait for the other computer to answer for a
+/// while, and it does not go if it would not be sent any more. `sync_net` looks at the switches and at
+/// the apps that are never sent.
+pub(crate) fn look_again(view: &View) {
+    for (to, line) in view.sync.lines.borrow().iter() {
+        let going = line.going.as_ref();
+        let Some(going) = going.filter(|going| going.out.is_some()) else {
+            continue;
+        };
+        let (to, number, parcel) = (*to, going.number, going.parcel.clone());
+        let (clip, door) = (parcel.clip, view.sync.door.clone());
+        let look = Box::new(move |store: Option<&Store>| -> Call {
+            let found = store.and_then(|store| read(store, &parcel, &door.rules()).ok());
+            let goes = matches!(found, Some(Found::Clip(_)));
+            Box::new(move |view| {
+                if !goes {
+                    view.sync.stop_going(&to, number);
+                }
+            })
+        });
+        view.send(Job::Leave(clip, look));
+    }
 }
 
 enum Found {
@@ -1378,6 +1408,9 @@ pub(crate) fn history_closed() -> Call {
         let run = &view.sync;
         run.young.take();
         run.door.forget_arrived();
+        for going in run.lines.borrow().values().filter_map(|l| l.going.as_ref()) {
+            going.cancel.store(true, Ordering::Relaxed);
+        }
         keep_here(view, |_| true);
     })
 }
@@ -1487,6 +1520,7 @@ pub(crate) fn switch(
 pub(crate) fn forget(view: &Rc<View>, id: PeerId) {
     let run = &view.sync;
     let Some(peers) = run.peers() else { return };
+    // The thread of the clip sees by itself that the computer is gone, but only once it is.
     if let Some(going) = run.lines.borrow_mut().remove(&id).and_then(|l| l.going) {
         going.cancel.store(true, Ordering::Relaxed);
     }
@@ -1868,6 +1902,19 @@ mod tests {
         assert_eq!(footer(app), "");
     }
 
+    fn change_settings(app: &Hoardling, change: impl FnOnce(&mut Settings)) {
+        let mut settings = app.view.settings();
+        change(&mut settings);
+        app.view.change_settings(settings);
+    }
+
+    fn rule(pattern: &str) -> Vec<PatternRule> {
+        vec![PatternRule {
+            pattern: pattern.into(),
+            app: None,
+        }]
+    }
+
     fn in_store(app: &Hoardling, work: impl FnOnce(&mut Store) + Send + 'static) {
         app.view.send(Job::With(Box::new(move |store| {
             work(store);
@@ -1972,13 +2019,7 @@ mod tests {
         let app = on_with(&[]);
         let other = Other::of(&app, "Laptop", true);
         copy(&app, "my-secret");
-        app.view.change_settings(Settings {
-            skip_patterns: vec![PatternRule {
-                pattern: "secret".into(),
-                app: None,
-            }],
-            ..app.view.settings()
-        });
+        change_settings(&app, |s| s.skip_patterns = rule("secret"));
         app.copy("one");
         until(&app, "the copy there", || !other.texts().is_empty());
         assert_eq!(other.texts(), ["one"]);
@@ -2163,13 +2204,7 @@ mod tests {
     fn the_rules_hold_for_a_clip_that_comes_in() {
         let app = on_with(&["one"]);
         let other = Other::of(&app, "Laptop", false);
-        app.view.change_settings(Settings {
-            skip_patterns: vec![PatternRule {
-                pattern: "secret".into(),
-                app: None,
-            }],
-            ..app.view.settings()
-        });
+        change_settings(&app, |s| s.skip_patterns = rule("secret"));
         assert_eq!(other.send("my-secret", 1), Err(SendError::Refused));
         until(&app, "the notice", || !footer(&app).is_empty());
         let said = footer(&app);
@@ -2654,6 +2689,71 @@ mod tests {
                 let _ = back.shutdown(Shutdown::Both);
             });
         }
+    }
+
+    /// The other computer is slow to answer, and meanwhile something happens here.
+    fn goes_after(change: impl FnOnce(&Hoardling, &Other)) -> bool {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        let between = Between::new(&app, &other);
+        copy(&app, "secret");
+        let stream = between.socket.connection(&app);
+        change(&app, &other);
+        app.catch_up();
+        app.wait();
+        between.pass(stream, |_, _| {});
+        long_after(&app);
+        other.texts() == ["secret"]
+    }
+
+    #[test]
+    fn a_clip_that_waits_for_an_answer_goes_if_nothing_speaks_against_it() {
+        assert!(goes_after(|app, _| {
+            app.view.send(Job::Delete(vec![ClipId(1)]));
+            app.until("the other clip to go", |app| app.lines() == ["secret"]);
+            change_settings(app, |s| {
+                s.skip_patterns = rule("other");
+                s.never_send_apps = vec!["other.exe".into()];
+            });
+        }));
+    }
+
+    #[test]
+    fn a_clip_that_was_deleted_meanwhile_does_not_go() {
+        assert!(!goes_after(|app, _| {
+            app.select(0);
+            let id = app.view.marked().clips[0].id;
+            app.view.send(Job::Delete(vec![id]));
+            app.until("the clip to go", |app| app.lines() == ["one"]);
+        }));
+    }
+
+    #[test]
+    fn a_clip_of_a_history_that_was_closed_meanwhile_does_not_go() {
+        // There is a clip with the same number in the next one.
+        assert!(!goes_after(|app, _| change_history(app, &["next", "last"])));
+    }
+
+    #[test]
+    fn a_clip_that_a_new_rule_leaves_out_does_not_go() {
+        assert!(!goes_after(|app, _| {
+            change_settings(app, |s| s.skip_patterns = rule("secret"));
+        }));
+        assert!(!goes_after(|app, _| {
+            change_settings(app, |s| s.never_send_apps = vec!["notepad.exe".into()]);
+        }));
+    }
+
+    #[test]
+    fn a_clip_does_not_go_once_a_switch_for_it_is_off() {
+        assert!(!goes_after(|app, other| {
+            switch(&app.view, other.id, |all| all.every_copy = false);
+        }));
+        assert!(!goes_after(|app, other| {
+            switch(&app.view, other.id, |all| all.send.text = false);
+        }));
+        assert!(!goes_after(|app, _| turn(&app.view, false)));
+        assert!(!goes_after(|app, other| forget(&app.view, other.id)));
     }
 
     /// The last word of the receiver says that the clip has arrived.

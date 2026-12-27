@@ -8,6 +8,7 @@ use hoardling_sys::volume::NotPrivate;
 #[cfg(not(test))]
 pub(crate) use hoardling_sys::volume::lends_rights;
 use std::{
+    cell::Cell,
     collections::HashMap,
     ffi::OsStr,
     fmt::{self, Write as _},
@@ -281,21 +282,35 @@ fn deliver(
         }
     })?;
 
-    let stop = || cancelled() || peers.find(to).is_none();
+    // The other machine can take its time before it lets the clip in, so this is asked until the end.
+    let (first, clip) = (&machine.switches, &c);
+    let why_not = || {
+        let now = find().map(|machine| machine.switches)?;
+        if now != *first {
+            may_go(&now, kind, clip).map_err(SendError::NotAllowed)?;
+        }
+        Ok(())
+    };
+    let stop = || cancelled() || why_not().is_err();
+    let may_be_there = Cell::new(false);
     let sent = connect(machine.address, &stop).and_then(|mut wire| {
         let machine = find()?;
-        let formats = still_allowed(&machine.switches, kind, &c, formats);
+        let formats = still_allowed(&machine.switches, kind, clip, formats);
         let mut formats = formats.map_err(SendError::NotAllowed)?;
         // shortcut: a clip of a thousand files has no room for it and cannot be taken back. Raise
         // `MAX_FORMATS` if somebody needs that.
         if formats.len() < MAX_FORMATS {
-            formats.push(numbered(NUMBER, c.number));
+            formats.push(numbered(NUMBER, clip.number));
         }
         let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
+        may_be_there.set(wire.proved);
         sent.map_err(|e| wire.why(&e))
     });
     match sent {
-        Err(SendError::Cancelled) if !cancelled() => Err(SendError::NotAllowed(WhyNot::NotPaired)),
+        // Only this says for sure that nothing of the clip has left.
+        Err(SendError::Cancelled) if !cancelled() && !may_be_there.get() => {
+            Err(why_not().err().unwrap_or(SendError::Cancelled))
+        }
         sent => sent,
     }
 }
@@ -1886,7 +1901,38 @@ mod tests {
     #[test]
     fn removing_a_machine_ends_what_is_sent_to_it() {
         let result = end_half_way(|desk, to, _| desk.peers.remove(to));
-        assert_eq!(result, Err(SendError::NotAllowed(WhyNot::NotPaired)));
+        // By then nobody can say that nothing has arrived.
+        assert_eq!(result, Err(SendError::Cancelled));
+    }
+
+    #[test]
+    fn a_change_of_the_rules_ends_a_send_that_waits_for_an_answer() {
+        type Change = dyn Fn(&Machine, &PeerId);
+        let no_text = |desk: &Machine, to: &PeerId| {
+            send_kinds(desk, to, Kinds::default());
+        };
+        let never = |desk: &Machine, _: &PeerId| {
+            desk.peers.set_never_send(Some(&["notes.exe".to_string()]));
+        };
+        let forget = |desk: &Machine, to: &PeerId| desk.peers.remove(to);
+        let changes: [(&Change, WhyNot); 3] = [
+            (&no_text, WhyNot::Kind(Kind::Text)),
+            (&never, WhyNot::App),
+            (&forget, WhyNot::NotPaired),
+        ];
+        for (change, why) in changes {
+            let (desk, laptop) = (machine(), machine());
+            let silent = TcpListener::bind(here(0)).unwrap();
+            let to = desk.knows(&laptop, silent.local_addr().unwrap().port());
+            let told = desk.start_send(&to, text("hello"), Arc::default());
+            let _open = silent.accept().unwrap();
+            // It does not end by itself, nor for a change that lets the clip through.
+            desk.peers.set_never_send(Some(&["other.exe".to_string()]));
+            assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+            change(&desk, &to);
+            let result = told.recv_timeout(Duration::from_secs(1));
+            assert_eq!(result, Ok(Err(SendError::NotAllowed(why))));
+        }
     }
 
     #[test]

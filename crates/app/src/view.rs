@@ -1812,6 +1812,9 @@ impl View {
         if page.is_none() && news == News::Front {
             self.keys_changed();
         }
+        if news == News::Clips {
+            sync_run::look_again(self);
+        }
         if matches!(news, News::Clips | News::Hotkeys) {
             // After the list, which the person waits for.
             self.look_up_owners();
