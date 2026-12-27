@@ -304,4 +304,14 @@ pub trait Clipboard: Send {
     ) -> Result<Typed, Error>;
     /// Waits until no modifier key is held any more, and says whether that happened in time.
     fn wait_for_modifiers_up(&self, limit: Duration) -> bool;
+    /// As `keep::keep`.
+    fn keep(&self) -> Result<Option<keep::Whole>, Error>;
+    /// As `keep::put_back`.
+    fn put_back(&self, kept: &keep::Whole) -> Result<i64, Error>;
+    /// As `keep::same`.
+    fn same(&self, number: i64) -> bool;
+    /// As `keep::take`.
+    fn take(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<keep::Taken, Error>;
+    /// As `keep::copy_from`.
+    fn copy_from(&self, target: &Target, keys: &[Keystroke]) -> Result<keystroke::Copied, Error>;
 }

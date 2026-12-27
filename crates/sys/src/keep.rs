@@ -3,6 +3,7 @@
 //! other programs for some seconds.
 
 use crate::Copied;
+use std::any::Any;
 
 #[cfg(target_os = "macos")]
 pub use crate::macos::keep::{Kept, copy_from, keep, put_back, same, take, write, write_private};
@@ -12,6 +13,16 @@ pub use crate::windows::keep::{Kept, copy_from, keep, put_back, same, take, writ
 /// What is larger than this in all is not kept.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) const MAX_BYTES: usize = 128 << 20;
+
+/// What `Clipboard::keep` gives: `Kept` of this system, or what the fake clipboard has instead.
+pub struct Whole(pub(crate) Box<dyn Any + Send>);
+
+impl Whole {
+    pub(crate) fn as_kept<K: 'static>(&self) -> &K {
+        let kept = self.0.downcast_ref();
+        kept.expect("only goes back to the clipboard it came from")
+    }
+}
 
 /// What a program has just copied.
 #[derive(Debug)]

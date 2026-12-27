@@ -1,7 +1,8 @@
 use super::paste::{self, Target};
 use super::window::raise;
 use super::{autostart, choose, clipboard, keep, memory, place, win_v};
-use crate::keystroke::Keystroke;
+use crate::keep::{Taken, Whole};
+use crate::keystroke::{self, Keystroke};
 use crate::place::{Monitor, Native, Point, Rect};
 use crate::shell::Shell;
 use crate::type_text::{Typed, type_text};
@@ -218,5 +219,25 @@ impl Clipboard for System {
 
     fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
         paste::wait_for_modifiers_up(limit)
+    }
+
+    fn keep(&self) -> Result<Option<Whole>, Error> {
+        Ok(keep::keep()?.map(|kept| Whole(Box::new(kept))))
+    }
+
+    fn put_back(&self, kept: &Whole) -> Result<i64, Error> {
+        keep::put_back(kept.as_kept())
+    }
+
+    fn same(&self, number: i64) -> bool {
+        keep::same(number)
+    }
+
+    fn take(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
+        keep::take(want, with)
+    }
+
+    fn copy_from(&self, target: &Target, keys: &[Keystroke]) -> Result<keystroke::Copied, Error> {
+        keep::copy_from(target, keys)
     }
 }

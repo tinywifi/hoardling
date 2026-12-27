@@ -686,7 +686,8 @@ mod tests {
     use crate::settings::Settings;
     use hoardling_core::{App, Capture, ClipId, Origin};
     use hoardling_sys::fake::Fake;
-    use hoardling_sys::keystroke::Keystroke;
+    use hoardling_sys::keep::{Taken, Whole};
+    use hoardling_sys::keystroke::{self, Keystroke};
     use hoardling_sys::type_text::Typed;
     use hoardling_sys::{Copied, Fields, Platform};
     use std::path::Path;
@@ -1416,6 +1417,31 @@ mod tests {
 
         fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
             self.0.wait_for_modifiers_up(limit)
+        }
+
+        fn keep(&self) -> Result<Option<Whole>, Error> {
+            self.0.keep()
+        }
+
+        fn put_back(&self, kept: &Whole) -> Result<i64, Error> {
+            self.2(&self.0)?;
+            self.0.put_back(kept)
+        }
+
+        fn same(&self, number: i64) -> bool {
+            self.0.same(number)
+        }
+
+        fn take(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
+            self.0.take(want, with)
+        }
+
+        fn copy_from(
+            &self,
+            target: &Target,
+            keys: &[Keystroke],
+        ) -> Result<keystroke::Copied, Error> {
+            self.0.copy_from(target, keys)
         }
     }
 
