@@ -159,8 +159,8 @@ impl Listing<'_> {
             entry.control == Control::None
                 && entry.area != Area::CommandLine
                 && !entry.id.starts_with("buffer-")
-                // It stands for nine keys, one for each number.
-                && entry.id != "paste-row"
+                // The first stands for nine keys, one for each number, and the second is for the mouse.
+                && !["paste-row", "select-more"].contains(&entry.id)
         });
         let window = listed.clone().map(|entry| self.window_row(entry.id));
         let more = listed

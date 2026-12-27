@@ -19,6 +19,36 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| view.go(Screen::Clips, ""),
     },
     Command {
+        id: "filter-kind",
+        applies: always,
+        run: |view, _| view.start_filter("kind:"),
+    },
+    Command {
+        id: "filter-app",
+        applies: always,
+        run: |view, _| view.start_filter("app:"),
+    },
+    Command {
+        id: "filter-group",
+        applies: always,
+        run: |view, _| view.start_filter("in:"),
+    },
+    Command {
+        id: "filter-date",
+        applies: always,
+        run: |view, _| view.start_filter("since:"),
+    },
+    Command {
+        id: "filter-window",
+        applies: always,
+        run: |view, _| view.start_filter("window:"),
+    },
+    Command {
+        id: "filter-page",
+        applies: always,
+        run: |view, _| view.start_filter("page:"),
+    },
+    Command {
         id: "commands",
         applies: not_in_the_list,
         run: |view, here| view.go_with(Screen::Commands, Rc::new(Commands::on(here.clone()))),

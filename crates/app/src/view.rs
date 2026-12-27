@@ -2902,6 +2902,18 @@ impl View {
         self.go(Screen::Clips, "");
     }
 
+    /// Writes the beginning of a filter behind what is typed. Its value is still to come.
+    pub(crate) fn start_filter(self: &Rc<Self>, start: &str) {
+        let typed = self.search_text();
+        let typed = typed.strip_suffix(start).unwrap_or(&typed);
+        let gap = if typed.is_empty() || typed.ends_with(' ') {
+            ""
+        } else {
+            " "
+        };
+        self.search_clips(&format!("{typed}{gap}{start}"));
+    }
+
     fn on_search(self: &Rc<Self>) {
         if self.going.borrow().is_some() {
             return;

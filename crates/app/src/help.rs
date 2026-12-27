@@ -400,7 +400,7 @@ mod tests {
     use crate::palette::{Applies, Palette};
     use crate::settings::Settings;
     use crate::settings_view::{self, State};
-    use crate::{Screen, commands, screens};
+    use crate::{MainWindow, Screen, commands, screens, shape};
 
     #[test]
     fn nothing_leads_to_what_a_later_version_brings() {
@@ -441,18 +441,21 @@ mod tests {
         assert!(is_later("run-script:tidy") && !is_later("pause"));
     }
 
-    /// Those that move about in the list belong to the list. "Paste by number" is nine commands, and the
-    /// window closes itself.
+    /// Some of them the window does by itself. "Select several" is for the mouse and has no key.
     #[test]
     fn every_command_that_is_offered_can_be_run() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = MainWindow::new().unwrap();
         let idle = offered().filter(|entry| {
+            // It stands for nine commands.
+            let id = entry.id.replace("paste-row", "paste-row:1");
             entry.control == Control::None
-                && !matches!(entry.area, Area::CommandLine | Area::Moving | Area::Finding)
-                && !["paste-row", "close"].contains(&entry.id)
-                && commands::find(entry.id).is_none()
+                && entry.area != Area::CommandLine
+                && commands::find(&id).is_none()
+                && !shape::run(&window, &id)
         });
         let idle: Vec<_> = idle.map(|entry| entry.id).collect();
-        assert_eq!(idle, [""; 0]);
+        assert_eq!(idle, ["select-more"]);
     }
 
     #[test]
