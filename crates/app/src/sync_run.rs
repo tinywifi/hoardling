@@ -3044,8 +3044,12 @@ mod tests {
         }
         fill_buffer(&app, "secret", notepad);
         mark_with_a_new_number(&app, notepad);
+        // On a slow computer the later steps go out too. Each number is taken back on a connection of its
+        // own, so any of them can be the first.
         until(&app, "the news there", || {
-            other.back() == *other.numbers.borrow()
+            let mut back = other.back();
+            back.sort_unstable();
+            back == *other.numbers.borrow()
         });
         app.until("the clip to go", |app| app.lines().is_empty());
     }
