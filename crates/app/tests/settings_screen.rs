@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use desk::{App, HOTKEY, PATIENCE, capture};
@@ -1555,12 +1556,20 @@ fn a_number_that_finds_nobody_any_more_deletes_nothing() {
         let fixture = hoarder();
         fixture.is_slow.set(true);
         fixture.tab_to("max-clips", "");
+        // Otherwise the number is there before the page has been left.
+        let (go_on, may_go_on) = mpsc::channel::<()>();
+        fixture.app.view.send(Job::Read(Box::new(move |_| {
+            let _ = may_go_on.recv();
+            Box::new(|_| {})
+        })));
         fixture.enter(typed);
         wait(100);
         fixture.part(AccessibleRole::Text, UNCOUNTED);
         fixture.leave();
+        fixture.until(|| fixture.app.view.shown() != Screen::Settings);
         assert_eq!(fixture.settings().max_clips, Some(60));
         // One that deletes nothing needs no yes, so it counts from now on.
+        drop(go_on);
         fixture.arrive();
         assert_eq!(fixture.settings().max_clips, Some(limit));
         fixture.open_at("max-clips");
