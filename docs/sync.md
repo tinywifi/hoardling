@@ -149,8 +149,10 @@ list could not be read whole from the settings.
 A clip that came from another machine does not go on to the next one by itself. Nor does a copy whose
 program asked Windows to keep it out of its shared clipboard (`CanUploadToCloudClipboard` is 0).
 macOS has no such mark. A clip with an expiry time of its own does not go by itself either, because
-the other machine does not learn of that time and would keep the clip. All three can be sent by hand,
-and for the last one the user is asked first.
+the other machine does not learn of that time and would keep the clip. Nor does a copy on which one of
+the user's [scripts](scripts.md#with-sync) for copies failed or could not run, because it can still hold
+what the script was to take out. All four can be sent by hand, and for the one with an
+expiry time the user is asked first.
 
 These are not sent by hand either:
 

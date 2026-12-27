@@ -439,6 +439,9 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   drops what holds a certain word. Copy a text of each kind, and send one back from the
   other machine. **Expected:** the first arrives with the added word, the second does not
   arrive, and the one that comes back is not changed.
+- [ ] Change one of these scripts and copy a text before you say yes to it. **Expected:** it is saved
+  here and does not arrive, and the notice says both that the script did not run and that the clip was not
+  sent. After your yes the next copy arrives.
 - [ ] Pause recording on one machine and send it a text. **Expected:** it does not arrive, and the
   message on the other one names the pause as a possible cause.
 - [ ] Turn images and files off and copy a picture with text. **Expected:** no

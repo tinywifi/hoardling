@@ -116,9 +116,16 @@ until the files are read again. The other scripts run and their changes are kept
 [Sync](sync.md) and scripts are turned on separately, and both are off at first.
 
 With "Send every copy", your other computers get a copy once it is saved here, with the changes of your
-scripts. A copy that a script drops is not sent. One that is kept unchanged because a script failed, took
-too long or waits for your yes is sent unchanged. So do not use a script for what must stay on this
-computer: put the app under "Never send from these apps".
+scripts. A copy that a script drops is not sent.
+
+A copy is not sent by itself if a script for copies failed on it, could not be read, was not done in time
+or waits for your yes. It is kept here unchanged, so it can still hold what the script was to take out.
+The message about the script says that the clip was not sent. A script that waits for your yes is named only
+once, but no copy is sent until you say yes or switch the script off. You can still send such a clip with
+"Send to a computer". A file that does not say its use never runs, so it holds nothing back.
+
+Do not rely on a script for what must never leave this computer. Put the app under "Never send from these
+apps".
 
 Scripts for copies do not run on a clip that arrives from another computer. Scripts for pastes do, when
 you paste it.
