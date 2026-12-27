@@ -373,7 +373,7 @@ struct Turn<F> {
     taken: Cell<Option<Instant>>,
     /// When a copy was skipped last, and an app that can have made it.
     skipped: RefCell<Option<(Instant, Source)>>,
-    buffers: RefCell<Buffers<Whole>>,
+    buffers: RefCell<Buffers<Whole, Target>>,
     /// `Shared::histories` at the last order for a buffer.
     history: Cell<u64>,
     /// As `ours`, but only for what a buffer copy has moved out of the way and put back.
@@ -1470,8 +1470,13 @@ mod tests {
             self.0.same(number)
         }
 
-        fn take(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
-            self.0.take(want, with)
+        fn take(
+            &self,
+            target: &Target,
+            want: &dyn Fn(&Source) -> Wanted,
+            with: Fields,
+        ) -> Result<Taken, Error> {
+            self.0.take(target, want, with)
         }
 
         fn copy_from(

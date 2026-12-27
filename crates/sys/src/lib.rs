@@ -310,8 +310,14 @@ pub trait Clipboard: Send {
     fn put_back(&self, kept: &keep::Whole) -> Result<i64, Error>;
     /// As `keep::same`.
     fn same(&self, number: i64) -> bool;
-    /// As `keep::take`.
-    fn take(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<keep::Taken, Error>;
+    /// As `keep::take`, after this target was asked to copy. If a program has copied for it that it
+    /// has started, as an app with a page in it has the browser of Windows, this names the target's.
+    fn take(
+        &self,
+        target: &Target,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<keep::Taken, Error>;
     /// As `keep::copy_from`.
     fn copy_from(&self, target: &Target, keys: &[Keystroke]) -> Result<keystroke::Copied, Error>;
 }

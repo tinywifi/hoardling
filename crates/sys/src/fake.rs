@@ -77,6 +77,8 @@ struct State {
     /// What the app in front copies when it gets the keys for that, and whether it marks it as
     /// private.
     selected: Option<(Copy, bool)>,
+    /// A program that copies for the one in front.
+    helper: Option<String>,
     /// The apps that can have made a copy that is marked private.
     private: Vec<Source>,
     written: Vec<Format>,
@@ -176,6 +178,11 @@ impl Fake {
     /// The same for something that the app marks as private when it copies it.
     pub fn select_private(&self, capture: Capture, sources: Vec<Source>) {
         self.state().selected = Some(((capture, sources), true));
+    }
+
+    /// Stands in for an app in front that has started this program, and has it do the copying.
+    pub fn copies_through(&self, helper: &str) {
+        self.state().helper = Some(helper.into());
     }
 
     /// Stands in for changes that nobody has told us about.
@@ -750,12 +757,19 @@ impl Clipboard for Fake {
         number == 0 || number >= self.same_since() && number <= self.number()
     }
 
-    fn take(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<keep::Taken, Error> {
+    fn take(
+        &self,
+        target: &Target,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<keep::Taken, Error> {
         self.try_to("take")?;
         let state = self.state();
+        let number = state.number;
         let copied = state.copied.as_ref().map(|(_, sources)| sources);
         let source = copied.unwrap_or(&state.private).first().cloned();
         let is_empty = source.is_none() && state.written.is_empty();
+        let helper = state.helper.clone();
         drop(state);
         let is_wanted = Cell::new(false);
         let ask = |source: &Source| {
@@ -771,14 +785,29 @@ impl Clipboard for Fake {
             Err(NotSaved::Other(error)) => return Err(error),
         };
         // As `keep::Taken` says, it is spelled as in `app_of`.
-        let program = source.and_then(|source| {
+        let app = source.and_then(|source| {
+            if helper.is_some() && source.program == helper {
+                return self.app_of(target);
+            }
+            let Source { program, path, .. } = source;
+            Some(App { program, path })
+        });
+        let program = app.and_then(|app| {
             if cfg!(target_os = "macos") {
-                source.path
+                app.path
             } else {
-                source.program
+                app.program
             }
         });
-        Ok(keep::Taken { content, program })
+        let now = self.number();
+        if !self.same(number) {
+            return Err(Error::Busy);
+        }
+        Ok(keep::Taken {
+            content,
+            program,
+            number: now,
+        })
     }
 
     fn copy_from(&self, target: &Target, keys: &[Keystroke]) -> Result<keystroke::Copied, Error> {
@@ -1044,7 +1073,9 @@ mod tests {
     }
 
     fn take(fake: &Fake) -> keep::Taken {
-        fake.take(&|_| Wanted::All, Fields::default()).unwrap()
+        let target = Target::made_up(1);
+        fake.take(&target, &|_| Wanted::All, Fields::default())
+            .unwrap()
     }
 
     #[test]
@@ -1100,7 +1131,8 @@ mod tests {
         let refuse = |_: &Source| Wanted::Nothing {
             rule: "Mail".into(),
         };
-        let taken = fake.take(&refuse, Fields::default()).unwrap();
+        let target = Target::made_up(1);
+        let taken = fake.take(&target, &refuse, Fields::default()).unwrap();
         assert!(matches!(taken.content, Content::Private));
         fake.copy_private(capture(), vec![mail]);
         let taken = take(&fake);

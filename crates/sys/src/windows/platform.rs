@@ -233,8 +233,13 @@ impl Clipboard for System {
         keep::same(number)
     }
 
-    fn take(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
-        keep::take(want, with)
+    fn take(
+        &self,
+        target: &Target,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Taken, Error> {
+        keep::take_for(Some(target), want, with)
     }
 
     fn copy_from(&self, target: &Target, keys: &[Keystroke]) -> Result<keystroke::Copied, Error> {

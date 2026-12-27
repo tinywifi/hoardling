@@ -155,8 +155,22 @@ pub fn same(number: i64) -> bool {
 /// `Clipboard::read`. `Error::Busy` means that the clipboard is in use or
 /// has changed meanwhile, and an error of another kind that it cannot be read.
 pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
+    take_for(None, want, with)
+}
+
+/// `take` as `Clipboard` has it, after the program in this window was asked to copy.
+pub(super) fn take_for(
+    asked: Option<&Target>,
+    want: &dyn Fn(&Source) -> Wanted,
+    with: Fields,
+) -> Result<Taken, Error> {
     let number = sequence();
-    let program = look_at_copy(false).source(false).program;
+    let look = look_at_copy(false);
+    let has_helped = asked.filter(|target| look.is_by_helper_of(target));
+    let program = match has_helped.and_then(paste::app_of) {
+        Some(app) => app.program,
+        None => look.source(false).program,
+    };
     // Stays empty for a copy that is marked private.
     let is_wanted = Cell::new(None);
     let ask = |source: &Source| {
@@ -188,10 +202,16 @@ pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Err
         // What was wanted is there already, so this may fail.
         let _ = with_copy(number, rest, || Some(()));
     }
+    // What was delivered for this has raised it. Asked first, so that it is not that of a later copy.
+    let now = sequence();
     if !same(number.into()) {
         return Err(Error::Busy);
     }
-    Ok(Taken { content, program })
+    Ok(Taken {
+        content,
+        program,
+        number: now.into(),
+    })
 }
 
 /// Asks the program in this window to copy, and waits up to a second for something

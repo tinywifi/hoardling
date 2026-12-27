@@ -230,7 +230,13 @@ impl Clipboard for System {
         keep::same(number)
     }
 
-    fn take(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
+    // It names the app in front anyway, whichever process of it has copied.
+    fn take(
+        &self,
+        _: &Target,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Taken, Error> {
         keep::take(want, with)
     }
 
