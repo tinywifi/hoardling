@@ -2659,7 +2659,10 @@ pub(crate) fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io:
     for ending in endings {
         let (old, new) = (with_ending(from, ending), with_ending(to, ending));
         match rename(&old, &new) {
-            Ok(()) => moved.push((old, new)),
+            Ok(()) => {
+                moved.push((old, new));
+                lock::step(21);
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => {
                 for (old, new) in moved {
@@ -3270,6 +3273,78 @@ mod tests {
         }
     }
 
+    // The history that goes has a clip that is only in its log.
+    #[test]
+    fn a_crash_in_a_restore_loses_neither_history() {
+        let readable = a_finished_copy();
+        for (present, past) in [(false, false), (false, true), (true, true)] {
+            let place = tempfile::tempdir().unwrap();
+            let backup = place.path().join("backup.db");
+            let mut store = Store::open(&backup).unwrap().store;
+            store.add(&clip("in the backup")).unwrap();
+            if past {
+                assert!(store.encrypt("another").refused.is_none());
+            }
+            drop(store);
+            let dir = tempfile::tempdir().unwrap();
+            let before = after_a_crash(present);
+            let path = lay_out(&before, dir.path());
+            let mut keys = Vec::new();
+            if past {
+                keys.push(lock::unlock(&backup, "another").unwrap());
+            }
+            if present {
+                keys.push(lock::unlock(&path, PASSWORD).unwrap());
+                fs::write(with_ending(&path, ".new"), &readable).unwrap();
+            }
+            let unlock = keys.first().map(crate::Unlock::Key);
+            let steps = at_each_step(&path, || {
+                let _ = crate::restore(&backup, unlock, &path).unwrap();
+            });
+            let mut seen: Vec<u8> = steps.iter().map(|(step, _)| *step).collect();
+            seen.dedup();
+            assert_eq!(seen, [19, 18, 16, 17, 21, 20], "{present} {past}");
+
+            let open = |path: &Path| match Store::open(path) {
+                Err(Error::NeedsPassword { .. }) => {
+                    let fits = |key: &DbKey| lock::unlock_with_login(path, key.bytes()).ok();
+                    let key = keys.iter().find_map(fits).unwrap();
+                    Store::open_with(path, &key).unwrap().store
+                }
+                opened => opened.unwrap().store,
+            };
+            for (at, (step, files)) in steps.iter().enumerate() {
+                let what = format!("{present} {past} {at} {step}");
+                let dir = tempfile::tempdir().unwrap();
+                let path = lay_out(files, dir.path());
+                // The times tell which history a log belongs to.
+                for (name, bytes) in files {
+                    if before.values().any(|old| old == bytes) {
+                        let file = fs::File::options().write(true).open(dir.path().join(name));
+                        file.unwrap().set_modified(UNIX_EPOCH).unwrap();
+                    }
+                }
+                let mut clips = previews(&open(&path));
+                let left = files_in(dir.path());
+                assert!(!left.keys().any(|name| name.contains("restore")), "{what}");
+                if clips == ["in the backup"] {
+                    let is_kept = |name: &&String| {
+                        aside_name(Path::new(name)).is_some_and(|(_, why, _)| why == "kept")
+                    };
+                    let kept = left
+                        .keys()
+                        .find(is_kept)
+                        .unwrap_or_else(|| panic!("{what}"));
+                    clips = previews(&open(&dir.path().join(kept)));
+                    let copy = left.values().any(|file| *file == readable);
+                    assert_eq!(copy, present, "{what}");
+                }
+                assert_eq!(clips.len(), CLIPS, "{what}");
+                assert_eq!(clips[0], "only in the log", "{what}");
+            }
+        }
+    }
+
     // As `decrypt` leaves it.
     fn a_finished_copy() -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
@@ -3296,7 +3371,8 @@ mod tests {
             said => panic!("{what}: {said:?}"),
         };
         assert!(steps.iter().any(|(step, _)| *step == 17));
-        for (step, files) in steps {
+        // After the last one a new history can start.
+        for (step, files) in steps.into_iter().filter(|(step, _)| *step != 21) {
             let dir = tempfile::tempdir().unwrap();
             assert_named(&lay_out(&files, dir.path()), &format!("step {step}"));
         }
@@ -3328,7 +3404,7 @@ mod tests {
                     let said = Store::open(&path).err();
                     if anew {
                         assert!(said.is_some(), "{ending} {step}");
-                    } else {
+                    } else if step != 21 {
                         // It is still in its place, and nothing readable has taken that.
                         assert!(
                             matches!(said, Some(Error::NeedsPassword { .. })),

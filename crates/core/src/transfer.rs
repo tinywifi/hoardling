@@ -772,7 +772,9 @@ fn fetch(backup: &Path, unlock: Option<Unlock<'_>>, history: &Path) -> Result<()
     if key.is_some() {
         rename(&new_key, &with_ending(history, READY_KEY))?;
     }
+    lock::step(19);
     rename(&new, &with_ending(history, READY))?;
+    lock::step(18);
     lock::settle_folder(history);
     Ok(())
 }
@@ -843,6 +845,7 @@ pub(crate) fn finish(history: &Path) -> io::Result<()> {
         if key.try_exists()? {
             copy(&key, &with_ending(history, ".key"))?;
         }
+        lock::step(20);
         rename(&ready, history)?;
         lock::settle_folder(history);
     }
