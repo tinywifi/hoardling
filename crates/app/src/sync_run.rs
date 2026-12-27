@@ -2111,17 +2111,15 @@ mod tests {
     fn what_goes_into_a_copy_buffer_is_never_sent() {
         let app = on_with(&[]);
         let other = Other::of(&app, "Laptop", true);
-        let notepad = vec![desk::source("notepad.exe")];
-        app.fake.select(desk::capture("chosen"), notepad);
-        assert!(app.view.run("buffer-copy:1", false));
-        app.until("the keys", |app| app.fake.sent().len() == 1);
+        fill_buffer(&app, "chosen", "notepad.exe");
         assert!(app.view.run("buffer-paste:1", false));
         app.until("the paste", |app| app.fake.sent().len() == 2);
         assert_eq!(
             app.fake.sent()[1].clipboard,
             desk::capture("chosen").formats
         );
-        app.view.on_event(HOTKEY);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        open_again(&app);
         long_after(&app);
         // Nor by hand, for it is no clip.
         let send = format!("send-to:{}", other.id);
@@ -2144,6 +2142,56 @@ mod tests {
             app.fake.copy(desk::capture(text), vec![source]);
             app.view.on_event(hoardling_sys::Event::ClipboardChanged);
             app.until("the copy", |app| {
+        // Nor when the two find each other again.
+        app.view.sync.peers().unwrap().save(app.dir.path()).unwrap();
+        turn(&app.view, false);
+        turn_on(&app);
+        copy(&app, "one");
+        until(&app, "the copy there", || !other.texts().is_empty());
+        long_after(&app);
+        assert_eq!(other.texts(), ["one"]);
+    }
+
+    /// As the buffers know it: by its path on macOS.
+    fn program(name: &str) -> Source {
+        Source {
+            path: Some(name.into()),
+            ..desk::source(name)
+        }
+    }
+
+    /// The person selects this in a program and copies it into buffer 1.
+    fn fill_buffer(app: &Hoardling, text: &str, by: &str) {
+        app.fake.set_app(hoardling_core::App {
+            program: Some(by.into()),
+            path: Some(by.into()),
+        });
+        app.fake.select(desk::capture(text), vec![program(by)]);
+        assert!(app.view.run("buffer-copy:1", false));
+        app.until("the buffer", |app| buffers(app)[0] == text);
+        open_again(app);
+    }
+
+    /// After a command that has worked in the app behind the window.
+    fn open_again(app: &Hoardling) {
+        app.until("the window to close", |app| !app.view.is_open());
+        app.view.on_event(HOTKEY);
+        app.until("the window", |app| app.view.is_open());
+        app.catch_up();
+    }
+
+    /// The text in each of the three.
+    fn buffers(app: &Hoardling) -> [String; 3] {
+        let (tell, told) = mpsc::channel();
+        in_store(app, move |store| {
+            let held = [1, 2, 3].map(|slot| Capture {
+                formats: store.buffer(slot).unwrap(),
+                ..desk::capture("")
+            });
+            tell.send(held).unwrap();
+        });
+        let held = told.recv_timeout(PATIENCE).unwrap();
+        held.map(|held| held.text().unwrap_or_default().into())
                 app.lines().first().is_some_and(|line| line == text)
             });
         };
@@ -2920,6 +2968,88 @@ mod tests {
         let other = Other::of(&app, "Laptop", true);
         copy(&app, "secret");
         stays_here(&app, &other, "“a” did not run");
+    /// Before and after the buffer copy, what the scripts have is what is on the clipboard.
+    #[test]
+    fn a_copy_that_a_script_has_is_not_mixed_up_with_one_into_a_buffer() {
+        let app = on_with(&[]);
+        use_scripts(&app, &[("a.rhai", "// use: copy\nclip.text += \"!\";")]);
+        let other = Other::of(&app, "Laptop", true);
+        let held = hold_scripts(&app);
+        copy_unseen(&app, "one");
+        fill_buffer(&app, "chosen", "mail.exe");
+        copy_unseen(&app, "two");
+        drop(held);
+        until(&app, "the copies there", || other.texts().len() == 2);
+        long_after(&app);
+        assert_eq!(other.texts(), ["one!", "two!"]);
+        assert_eq!(app.lines(), ["two!", "one!"]);
+        assert_eq!(buffers(&app), ["chosen", "", ""]);
+    }
+
+    /// The copy still waits for a script, and since then something went into a buffer.
+    #[test]
+    fn a_late_mark_finds_the_copy_of_its_own_program() {
+        for (buffer_by, marked_by, goes) in [
+            ("mail.exe", "notepad.exe", false),
+            ("mail.exe", "mail.exe", true),
+            // It can be about either of the two then.
+            ("notepad.exe", "notepad.exe", false),
+        ] {
+            let app = on_with(&[]);
+            use_scripts(&app, &[("a.rhai", "// use: copy\n")]);
+            let other = Other::of(&app, "Laptop", true);
+            let held = hold_scripts(&app);
+            copy_step(&app, "one", program("notepad.exe"), 1, not_long_ago());
+            fill_buffer(&app, "chosen", buffer_by);
+            mark_with_a_new_number(&app, marked_by);
+            drop(held);
+            if goes {
+                until(&app, "the copy there", || !other.texts().is_empty());
+            }
+            app.wait();
+            long_after(&app);
+            let expected = if goes { vec!["one".into()] } else { nothing() };
+            assert_eq!(other.texts(), expected, "{buffer_by} {marked_by}");
+            assert_eq!(app.lines(), expected, "{buffer_by} {marked_by}");
+            if marked_by != buffer_by {
+                assert_eq!(buffers(&app)[0], "chosen");
+            }
+        }
+    }
+
+    /// For a copy that a mark still belongs to, however long this computer needs until then.
+    fn not_long_ago() -> Instant {
+        Instant::now() + Duration::from_secs(600)
+    }
+
+    /// The program writes its copy again with a mark, as on Windows.
+    fn mark_with_a_new_number(app: &Hoardling, by: &str) {
+        app.fake.mark_private(vec![program(by)]);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        app.wait();
+    }
+
+    #[test]
+    fn a_copy_that_went_out_is_taken_back_although_a_buffer_was_filled_since() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", true);
+        let (notepad, first) = ("notepad.exe", Instant::now());
+        copy_step(&app, "secret", program(notepad), 0, first);
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        until_all_ended(&app);
+        // The last step is not long ago, however long this computer needs until the mark.
+        for number in 1..=100 {
+            let at = first + number * Duration::from_millis(400);
+            copy_step(&app, "secret", program(notepad), number.into(), at);
+        }
+        fill_buffer(&app, "secret", notepad);
+        mark_with_a_new_number(&app, notepad);
+        until(&app, "the news there", || {
+            other.back() == *other.numbers.borrow()
+        });
+        app.until("the clip to go", |app| app.lines().is_empty());
+    }
+
         app.view.end_notice(Cause::Script);
         // It is named only once.
         copy(&app, "next");

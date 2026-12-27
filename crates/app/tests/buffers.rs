@@ -336,6 +336,8 @@ fn a_private_copy_goes_into_no_buffer() {
     app.selects("first");
     app.hotkey("buffer-copy:1");
     app.holds(1, "first");
+    // Right after it the mark could be about the copy before, which the same program has made.
+    thread::sleep(Duration::from_millis(600));
     let source = vec![source("notepad.exe")];
     app.fake.select_private(capture("hunter2"), source);
     app.sends("buffer-copy:1");

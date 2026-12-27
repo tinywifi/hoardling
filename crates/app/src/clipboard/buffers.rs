@@ -29,6 +29,8 @@ struct Glue<'a, F> {
     remarks: RefCell<Vec<String>>,
     /// The number of the last copy that was taken.
     taken: Cell<Option<i64>>,
+    /// The program may take its time to answer, and a mark was there before that.
+    began: Instant,
 }
 
 impl<F: Fn(Done)> Turn<F> {
@@ -133,6 +135,7 @@ impl<F: Fn(Done)> Turn<F> {
             keys,
             remarks: RefCell::default(),
             taken: Cell::default(),
+            began: Instant::now(),
         }
     }
 
@@ -228,6 +231,11 @@ impl<F: Fn(Done)> System for Glue<'_, F> {
         let is_marked = Cell::new(false);
         let want = |source: &Source| {
             is_marked.set(source.private);
+            if source.private {
+                // It can be about what the same program has copied right before, which the history has.
+                let marked = Job::MarkedPrivate(Box::new(source.clone()), self.began, None);
+                let _ = self.turn.jobs.send(marked);
+            }
             self.recording.rules().before_reading(source)
         };
         let with = Fields {
