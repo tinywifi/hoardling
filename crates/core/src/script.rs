@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -9,7 +10,10 @@ use rhai::packages::{
     ArithmeticPackage, BasicArrayPackage, BasicFnPackage, BasicIteratorPackage, BasicMapPackage,
     BasicMathPackage, BasicStringPackage, LogicPackage, MoreStringPackage, Package,
 };
-use rhai::{AST, Dynamic, Engine, EvalAltResult, ParseError, Position, Scope};
+use rhai::{
+    AST, Array, Dynamic, Engine, EvalAltResult, FnPtr, NativeCallContext, ParseError, Position,
+    Scope,
+};
 
 /// The stack for a thread that runs a script. Lists in lists are compared and written out by functions
 /// that call themselves. The limits below allow 10,000 lists and 10,000 maps in each other, of which each
@@ -231,6 +235,8 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
     engine.set_max_expr_depths(64, MAX_CALL_DEPTH);
     let replace_deadline = Arc::clone(&deadline);
     let run_deadline = Arc::clone(&deadline);
+    let sort_deadline = Arc::clone(&deadline);
+    let order_deadline = Arc::clone(&deadline);
     engine.on_progress(move |_ops| {
         let limit = *lock(&deadline);
         (Instant::now() >= limit).then(|| Dynamic::from(TIMEOUT_TOKEN))
@@ -263,10 +269,109 @@ fn build_engine(deadline: Arc<Mutex<Instant>>, calls: Arc<Mutex<Option<Calls>>>)
     engine.register_fn("replace", move |text: &str, pattern: &str, with: &str| {
         regex_replace(text, pattern, with, &replace_deadline)
     });
+    engine.register_fn("sort", move |list: &mut Array| {
+        sort(list, &sort_deadline, order_of)
+    });
+    engine.register_fn(
+        "sort",
+        move |context: NativeCallContext, list: &mut Array, function: FnPtr| {
+            sort(list, &order_deadline, |a, b| {
+                order_in(&function.call_raw(&context, None, [a.clone(), b.clone()])?)
+            })
+        },
+    );
+    take_out(&mut engine);
     engine.register_fn("run", move |name: &str, text: &str| {
         run_program(name, text, &run_deadline, &calls)
     });
     engine
+}
+
+/// Rhai's own functions that can end the program. A package cannot leave one out, so none of them is found here.
+fn take_out(engine: &mut Engine) {
+    fn not_found(name: &str) -> Result<(), Box<EvalAltResult>> {
+        Err(EvalAltResult::ErrorFunctionNotFound(name.to_owned(), Position::NONE).into())
+    }
+    for name in ["sort_by", "order", "order_by"] {
+        engine.register_fn(name, move |_: &mut Array, _: FnPtr| not_found(name));
+    }
+    for name in ["sort_desc", "order", "order_desc"] {
+        engine.register_fn(name, move |_: &mut Array| not_found(name));
+    }
+    engine.register_fn("sort", |_: &mut Array, _: &str| not_found("sort"));
+}
+
+/// A merge sort. Rust's own sorting panics if an order contradicts itself, and a panic ends the program.
+fn sort(
+    list: &mut Array,
+    deadline: &Mutex<Instant>,
+    order: impl Fn(&Dynamic, &Dynamic) -> Result<Ordering, Box<EvalAltResult>>,
+) -> Result<(), Box<EvalAltResult>> {
+    let mut places: Vec<usize> = (0..list.len()).collect();
+    let mut width = 1;
+    while width < places.len() {
+        let mut merged = Vec::with_capacity(places.len());
+        for both in places.chunks(2 * width) {
+            let (mut left, mut right) = both.split_at(width.min(both.len()));
+            while let ([first, left_rest @ ..], [second, right_rest @ ..]) = (left, right) {
+                check_time(deadline)?;
+                if order(&list[*first], &list[*second])?.is_gt() {
+                    merged.push(*second);
+                    right = right_rest;
+                } else {
+                    merged.push(*first);
+                    left = left_rest;
+                }
+            }
+            merged.extend(left.iter().chain(right));
+        }
+        places = merged;
+        width *= 2;
+    }
+    let sorted = places.into_iter().map(|at| std::mem::take(&mut list[at]));
+    *list = sorted.collect::<Vec<_>>();
+    Ok(())
+}
+
+/// NaN comes last.
+fn order_of(a: &Dynamic, b: &Dynamic) -> Result<Ordering, Box<EvalAltResult>> {
+    if let (Ok(a), Ok(b)) = (a.as_int(), b.as_int()) {
+        return Ok(a.cmp(&b));
+    }
+    if let (Ok(a), Ok(b)) = (a.as_float(), b.as_float()) {
+        return Ok(a
+            .partial_cmp(&b)
+            .unwrap_or_else(|| a.is_nan().cmp(&b.is_nan())));
+    }
+    if let (Ok(a), Ok(b)) = (a.as_immutable_string_ref(), b.as_immutable_string_ref()) {
+        return Ok(a.as_str().cmp(b.as_str()));
+    }
+    if let (Ok(a), Ok(b)) = (a.as_char(), b.as_char()) {
+        return Ok(a.cmp(&b));
+    }
+    Err(wrong_type("entries of one type that has an order", b))
+}
+
+/// What a function for `sort` says about two entries: below, at or above 0, or whether they stand right.
+fn order_in(answer: &Dynamic) -> Result<Ordering, Box<EvalAltResult>> {
+    if let Ok(number) = answer.as_int() {
+        return Ok(number.cmp(&0));
+    }
+    if let Ok(number) = answer.as_float() {
+        return Ok(number.partial_cmp(&0.0).unwrap_or(Ordering::Equal));
+    }
+    match answer.as_bool() {
+        Ok(true) => Ok(Ordering::Less),
+        Ok(false) => Ok(Ordering::Greater),
+        Err(_) => Err(wrong_type("number or bool", answer)),
+    }
+}
+
+fn check_time(deadline: &Mutex<Instant>) -> Result<(), Box<EvalAltResult>> {
+    if Instant::now() < *lock(deadline) {
+        return Ok(());
+    }
+    Err(EvalAltResult::ErrorTerminated(Dynamic::from(TIMEOUT_TOKEN), Position::NONE).into())
 }
 
 fn start_of(mut text: String, most_chars: usize) -> String {
@@ -287,16 +392,15 @@ fn from_dynamic(value: Dynamic) -> Result<Option<String>, Box<EvalAltResult>> {
     if value.is_unit() {
         return Ok(None);
     }
-    let found = value.type_name();
-    match value.into_string() {
-        Ok(s) => Ok(Some(s)),
-        Err(_) => Err(EvalAltResult::ErrorMismatchDataType(
-            "string".to_owned(),
-            found.to_owned(),
-            Position::NONE,
-        )
-        .into()),
+    if !value.is_string() {
+        return Err(wrong_type("string", &value));
     }
+    Ok(value.into_string().ok())
+}
+
+fn wrong_type(expected: &str, found: &Dynamic) -> Box<EvalAltResult> {
+    let found = found.type_name().to_owned();
+    EvalAltResult::ErrorMismatchDataType(expected.to_owned(), found, Position::NONE).into()
 }
 
 fn script_failure(message: impl Into<String>) -> Box<EvalAltResult> {
@@ -369,13 +473,7 @@ fn regex_replace(
     let mut last = 0;
     for caps in re.captures_iter(text) {
         let Some(whole) = caps.get(0) else { continue };
-        if Instant::now() >= *lock(deadline) {
-            return Err(EvalAltResult::ErrorTerminated(
-                Dynamic::from(TIMEOUT_TOKEN),
-                Position::NONE,
-            )
-            .into());
-        }
+        check_time(deadline)?;
         out.push_str(&text[last..whole.start()]);
         caps.expand(with, &mut out);
         last = whole.end();
@@ -882,6 +980,75 @@ mod tests {
         );
         let c = run_programs(&script, clip("a"), &|_, _| Err(String::new()));
         assert_eq!(c.text.map(|text| text.len()), Some(2401));
+    }
+
+    fn sorted(list: &str, sort: &str) -> String {
+        let script = format!("let l = {list}; l.{sort}; clip.text = `${{l}}`;");
+        kept(&script, clip("a")).text.unwrap()
+    }
+
+    #[test]
+    fn a_list_is_sorted_even_if_its_order_contradicts_itself() {
+        // Rust's own sorting panics at most of these, and that would end the program.
+        let list: Vec<_> = (1..=300).map(|i| (i * 7919 % 1009).to_string()).collect();
+        let list = format!("[{}]", list.join(", "));
+        for answer in [
+            "a < b",
+            "a != b",
+            "true",
+            "false",
+            "1",
+            "-1",
+            "(a * 7 + b * 3) % 5 - 2",
+            "if (a + b) % 3 == 0 { 0.0 / 0.0 } else { 1.5 - (a * b) % 4 }",
+        ] {
+            let twice = sorted(&list, &format!("sort(|a, b| {answer}); l.sort()"));
+            assert_eq!(twice, sorted(&list, "sort()"), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_list_is_sorted_by_its_values_or_by_a_function() {
+        for (list, sort, expected) in [
+            ("[3, 1, -2, 1]", "sort()", "[-2, 1, 1, 3]"),
+            ("[]", "sort()", "[]"),
+            ("[\"b\", \"B\", \"a\"]", "sort()", r#"["B", "a", "b"]"#),
+            ("['b', 'a']", "sort()", "[a, b]"),
+            (
+                "[2.5, 0.0 / 0.0, 1.0, -(0.0 / 0.0), -1.0]",
+                "sort(); l.truncate(3)",
+                "[-1.0, 1.0, 2.5]",
+            ),
+            ("[3, 1, 2]", "sort(|a, b| b - a)", "[3, 2, 1]"),
+            ("[0.3, 0.1, 0.2]", "sort(|a, b| a - b)", "[0.1, 0.2, 0.3]"),
+            ("[3, 1, 2]", "sort(|a, b| a <= b)", "[1, 2, 3]"),
+            // What is equal stays as it was.
+            (
+                "[\"bb\", \"a\", \"aa\", \"b\"]",
+                "sort(|a, b| a.len - b.len)",
+                r#"["a", "b", "bb", "aa"]"#,
+            ),
+        ] {
+            assert_eq!(sorted(list, sort), expected, "{list} {sort}");
+        }
+    }
+
+    #[test]
+    fn a_failed_sort_leaves_the_list_and_says_why() {
+        for (sort, why) in [
+            ("sort()", "Data type incorrect"),
+            ("sort(|a, b| ())", "Data type incorrect"),
+            ("sort(|a, b| parse_int(a) - b)", "Function not found"),
+            ("sort(\"max\")", "Function not found: sort"),
+        ] {
+            let script = format!(
+                "let l = [2, \"total\", 1];\ntry {{ l.{sort}; }} catch {{ }}\n\
+                 if l.len != 3 || l[1] != \"total\" {{ throw \"changed\"; }}\nl.{sort};"
+            );
+            let e = failure(&script, clip("a"));
+            assert_eq!(e.line, Some(4), "{sort}: {e}");
+            assert!(e.message.contains(why), "{sort}: {e}");
+        }
     }
 
     #[test]
