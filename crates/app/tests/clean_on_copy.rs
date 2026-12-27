@@ -183,10 +183,19 @@ fn until_written(app: &App, cleaned: &str) {
     });
 }
 
+fn writes(app: &App) -> usize {
+    let calls = app.fake.calls();
+    calls.iter().filter(|call| **call == "write").count()
+}
+
+fn pass(app: &App, ms: u64) {
+    let end = Instant::now() + Duration::from_millis(ms);
+    app.until("some time has passed", |_| Instant::now() > end);
+}
+
 /// Long enough for everything that comes after a copy.
 fn rest(app: &App) {
-    let end = Instant::now() + Duration::from_millis(1800);
-    app.until("some time has passed", |_| Instant::now() > end);
+    pass(app, 1800);
 }
 
 #[test]
@@ -361,11 +370,7 @@ fn a_private_copy_that_became_an_older_clip_leaves_nothing_in_it() {
     });
     app.mark("notepad.exe");
     app.until("it is gone", |app| clips(app)[0].original.is_none());
-    let left = Clip {
-        formats: vec![PLAIN.into()],
-        ..untouched(CLEAN)
-    };
-    assert_eq!(clips(&app), [left, untouched("another")]);
+    assert_eq!(clips(&app), [untouched(CLEAN), untouched("another")]);
 }
 
 #[test]
@@ -401,6 +406,73 @@ fn copies_that_become_the_same_text_are_one_clip_on_top() {
     app.until("it is on top", |app| texts(app)[0] == CLEAN);
     let kept = changed(CLEAN, &other);
     assert_eq!(clips(&app), [kept, untouched("another")]);
+}
+
+/// A clip from the version before, for example.
+#[test]
+fn a_kept_clip_keeps_its_formatting_when_a_copy_becomes_its_text() {
+    let mut store = Store::in_memory().unwrap();
+    store.add(&capture("Best regards\nAda")).unwrap();
+    let id = store.recent(1, None).unwrap()[0].id;
+    store.set_keep(&[id], true).unwrap();
+    let settings = Settings {
+        clean_line_ends: true,
+        ..sheet()
+    };
+    let app = App::with(store, settings);
+    app.copy("Best regards  \nAda");
+    app.until("the copy", |app| clips(app)[0].original.is_some());
+    let kept = Clip {
+        original: Some("Best regards  \nAda".into()),
+        ..untouched("Best regards\nAda")
+    };
+    assert_eq!(clips(&app), [kept]);
+}
+
+/// The person opens the link and copies it once more, from the address bar.
+#[test]
+fn the_original_outlives_a_later_copy_of_the_clean_text() {
+    let app = on(links());
+    app.copy(TRACKED);
+    until_saved(&app, 1);
+    app.copy("another");
+    until_saved(&app, 2);
+    app.copy(CLEAN);
+    app.until("it is on top", |app| texts(app)[0] == CLEAN);
+    let kept = Clip {
+        original: Some(TRACKED.into()),
+        ..untouched(CLEAN)
+    };
+    assert_eq!(clips(&app), [kept, untouched("another")]);
+}
+
+/// The version before saved the copy as it was, whatever the settings said.
+#[test]
+fn bringing_back_the_original_joins_the_clip_from_the_version_before() {
+    let mut store = Store::in_memory().unwrap();
+    store.add(&capture(TRACKED)).unwrap();
+    let app = App::with(store, links());
+    app.copy(TRACKED);
+    until_saved(&app, 2);
+    let joined = with(&app, |store| {
+        let id = store.recent(1, None).unwrap()[0].id;
+        store.restore_original(id).unwrap();
+        read(store)
+    });
+    assert_eq!(joined, [untouched(TRACKED)]);
+}
+
+#[test]
+fn no_newer_copy_is_lost_around_the_moment_of_the_write() {
+    let app = on(everywhere());
+    for n in 0..10 {
+        let newer = format!("newer {n}");
+        app.copy(&format!("{TRACKED}&n={n}"));
+        pass(&app, 480 + 4 * n);
+        app.copy(&newer);
+        app.until("the newer one", |app| texts(app)[0] == newer);
+    }
+    assert_eq!(clips(&app).len(), 20);
 }
 
 #[test]
@@ -481,7 +553,6 @@ fn the_answer_of_another_clipboard_manager_starts_no_loop() {
 
     // This one always puts the copy back as it was.
     let app = on(everywhere());
-    let writes = |app: &App| app.fake.calls().iter().filter(|c| **c == "write").count();
     app.copy(TRACKED);
     let end = Instant::now() + Duration::from_secs(8);
     let answered = Cell::new(0);

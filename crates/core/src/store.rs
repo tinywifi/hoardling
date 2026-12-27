@@ -16,6 +16,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // How much of a clip's text can be found, by the index and by the scans in
@@ -631,8 +632,8 @@ impl Store {
     }
 
     /// A clip that is already stored moves to the top, and one that was deleted
-    /// comes back. What is known about its origin is replaced by that of the new
-    /// copy.
+    /// comes back. What it holds and what is known about its origin are replaced by
+    /// those of the new copy, but an original beside a cleaned text stays.
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
         self.put(c, &c.hash(), &[], None)
     }
@@ -676,6 +677,9 @@ impl Store {
     /// Stores [`Capture::cleaned`] as the content of the clip and keeps the formats
     /// as copied beside it. Those are neither shown, searched nor pasted.
     ///
+    /// A clip that already has the cleaned text keeps what it holds, with its HTML
+    /// and RTF, and only the formats beside it are replaced.
+    ///
     /// Does the same as `add` if the capture is not text, or if the text did not
     /// change or nothing is left of it.
     pub fn add_cleaned(&mut self, copied: &Capture, cleaned: &str) -> Result<Added, Error> {
@@ -702,12 +706,10 @@ impl Store {
             for id in ids {
                 delete_content(tx, "formats WHERE original = 1 AND clip_id", id.0)?;
                 tx.prepare_cached(
-                    "UPDATE clips SET window_title = NULL, page_address = NULL,
-                        size = (SELECT COALESCE(SUM(length(data)), 0) FROM formats
-                                WHERE clip_id = ?1)
-                     WHERE id = ?1",
+                    "UPDATE clips SET window_title = NULL, page_address = NULL WHERE id = ?1",
                 )?
                 .execute([id.0])?;
+                correct_size(tx, id.0)?;
                 count_replaced(tx)?;
             }
             Ok(())
@@ -1664,7 +1666,6 @@ pub(crate) fn add_in(
     kind: Kind,
     preview: &str,
 ) -> rusqlite::Result<Added> {
-    let size = (total_size(&c.formats) + total_size(original)) as i64;
     let existing: Option<(i64, i64, bool)> = conn
         .prepare_cached("SELECT id, seq, deleted_at IS NOT NULL FROM clips WHERE hash = ?1")?
         .query_row([hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -1690,7 +1691,7 @@ pub(crate) fn add_in(
         Some((id, ..)) => {
             conn.prepare_cached(&format!(
                 "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK}, preview = ?4,
-                    source_app = ?5, size = ?6, window_title = ?7, page_address = ?8,
+                    source_app = ?5, window_title = ?6, page_address = ?7,
                     received_from = NULL
                  WHERE id = ?1"
             ))?
@@ -1700,21 +1701,37 @@ pub(crate) fn add_in(
                 c.at,
                 preview,
                 c.source_app,
-                size,
                 c.origin.window_title,
                 c.origin.page_address
             ])?;
-            // Only the image or the uri list of these goes into the hash, so the
-            // text beside it can differ between copies.
-            let beside = matches!(kind, Kind::Files | Kind::Image);
-            let same_text = !beside || has_text_of(conn, id, c)?;
-            delete_content(conn, "formats WHERE clip_id", id)?;
-            // The same file list again leaves nothing that is worth a clean-up.
-            if !same_text {
-                count_deleted(conn, 1)?;
-            } else if kind != Kind::Files {
+            if original.is_empty() {
+                // Only the image or the uri list of these goes into the hash, so the
+                // text beside it can differ between copies.
+                let beside = matches!(kind, Kind::Files | Kind::Image);
+                let same_text = !beside || has_text_of(conn, id, c)?;
+                delete_content(conn, "formats WHERE original = 0 AND clip_id", id)?;
+                add_formats(conn, id, &c.formats, false)?;
+                // The same file list again leaves nothing that is worth a clean-up.
+                if !same_text {
+                    count_deleted(conn, 1)?;
+                } else if kind != Kind::Files {
+                    count_replaced(conn)?;
+                }
+            } else {
+                // The text is the same, and `c` has nothing more than that but this mark.
+                if let Some(mark) = c.formats.iter().find(|f| f.keeps_here()) {
+                    conn.prepare_cached(
+                        "DELETE FROM formats
+                         WHERE clip_id = ?1 AND original = 0 AND name = ?2 COLLATE NOCASE",
+                    )?
+                    .execute(params![id, mark.name])?;
+                    add_formats(conn, id, slice::from_ref(mark), false)?;
+                }
+                delete_content(conn, "formats WHERE original = 1 AND clip_id", id)?;
+                add_formats(conn, id, original, true)?;
                 count_replaced(conn)?;
             }
+            correct_size(conn, id)?;
             id
         }
         None => {
@@ -1730,18 +1747,29 @@ pub(crate) fn add_in(
                 preview,
                 c.source_app,
                 c.at,
-                size,
+                (total_size(&c.formats) + total_size(original)) as i64,
                 c.origin.window_title,
                 c.origin.page_address,
                 from
             ])?;
-            conn.last_insert_rowid()
+            let id = conn.last_insert_rowid();
+            add_formats(conn, id, &c.formats, false)?;
+            add_formats(conn, id, original, true)?;
+            id
         }
     };
-    add_formats(conn, id, &c.formats, false)?;
-    add_formats(conn, id, original, true)?;
     index_clip(conn, id)?;
     Ok(added(ClipId(id)))
+}
+
+fn correct_size(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.prepare_cached(
+        "UPDATE clips SET size =
+            (SELECT COALESCE(SUM(length(data)), 0) FROM formats WHERE clip_id = ?1)
+         WHERE id = ?1",
+    )?
+    .execute([id])?;
+    Ok(())
 }
 
 // Whether the clip has the same text in the search index as `c` would have.
