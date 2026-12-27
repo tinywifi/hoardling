@@ -2276,6 +2276,23 @@ impl View {
         }
     }
 
+    /// It is open again. Its end had stopped the recording, which goes on unless the person had paused it.
+    pub(crate) fn on_history_back(&self) {
+        let is_paused = {
+            let mut held = self.held.borrow_mut();
+            if !mem::take(&mut held.closed) {
+                return;
+            }
+            held.paused
+        };
+        self.heard(health::Event::Saved);
+        self.end_notice(Cause::NotSaved);
+        self.end_notice(Cause::HistoryClosed);
+        if !is_paused {
+            self.pause(false);
+        }
+    }
+
     pub(crate) fn is_history_gone(&self) -> bool {
         let held = self.held.borrow();
         held.closed && !held.recovers

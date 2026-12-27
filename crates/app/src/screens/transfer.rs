@@ -200,13 +200,26 @@ impl Transfer {
         work: impl FnOnce(&Store) -> T + Send + 'static,
         then: impl FnOnce(&Rc<Transfer>, &Rc<View>, T) + Send + 'static,
     ) {
+        self.ask_for_restore(view, work, |page, view, found| match found {
+            Some(found) => then(page, view, found),
+            None => page.enter(view, Step::Home),
+        });
+    }
+
+    /// `then` gets `None` if the history is closed for good, which a restore can repair.
+    fn ask_for_restore<T: Send + 'static>(
+        &self,
+        view: &Rc<View>,
+        work: impl FnOnce(&Store) -> T + Send + 'static,
+        then: impl FnOnce(&Rc<Transfer>, &Rc<View>, Option<T>) + Send + 'static,
+    ) {
         let back = self.back_here(view);
         view.ask(self, work, move |view, _, found| {
             let Some(page) = back(view) else { return };
-            match found {
-                Some(found) => then(&page, view, found),
-                None => page.enter(view, Step::Home),
+            if found.is_none() && !view.is_history_gone() {
+                return page.enter(view, Step::Home);
             }
+            then(&page, view, found);
         });
     }
 
@@ -437,8 +450,8 @@ impl Transfer {
         self.choose(view, None, |page, view, path| {
             let file = path.clone();
             let ask = move |store: &Store| store.is_at(&file);
-            page.ask_history(view, ask, move |page, view, is_ours| {
-                if is_ours {
+            page.ask_for_restore(view, ask, move |page, view, is_ours| {
+                if is_ours == Some(true) {
                     return page.failed(view, Failure::OwnHistory);
                 }
                 let look = move || work::look_at_backup(&path);
@@ -465,7 +478,7 @@ impl Transfer {
 
     fn confirm(&self, view: &Rc<View>, file: BackupFile, is_other: bool) {
         let count = |store: &Store| store.clips().unwrap_or_default();
-        self.ask_history(view, count, move |page, view, present| {
+        self.ask_for_restore(view, count, move |page, view, present| {
             let lang = view.lang();
             let found = restore_list(&lang, vec![file.clone()], SystemTime::now());
             let Some(row) = found.rows.first() else {
@@ -595,7 +608,9 @@ impl Transfer {
                 if let Some(old) = old {
                     recovery::at_start(view, old, began);
                 }
-                if !is_open {
+                if is_open {
+                    view.on_history_back();
+                } else {
                     view.on_history_gone();
                 }
                 ended(view, serial, Some(lines));

@@ -377,6 +377,44 @@ fn restore_keeps_the_present_history() {
     assert_eq!(kept.clips().unwrap(), 2);
 }
 
+#[test]
+fn a_restore_brings_back_a_history_that_was_closed_for_good() {
+    let app = app_on(&["old"], Settings::default());
+    let folder = tempfile::tempdir().unwrap();
+    app.fake.choose(Some(folder.path().join("mine.db")));
+    begin(&app, TransferAction::BackupNow);
+    assert_eq!(outcome(&app), ["The backup was made."]);
+    with(&app, |data| data.invoke_back());
+    // As after work on the history that could not open it again.
+    app.view
+        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+    app.wait();
+    app.copy("lost");
+    app.until("the end of the recording", |app| app.view.is_paused());
+
+    begin(&app, TransferAction::Restore);
+    arrive(&app, TransferPage::Restore);
+    app.until("the folder was looked at", |app| {
+        with(app, |data| data.get_why()).contains("No backups were found")
+    });
+    with(&app, |data| data.invoke_other_file());
+    arrive(&app, TransferPage::Confirm);
+    let lines = said(&app);
+    assert!(lines[0].contains("mine.db"), "{lines:?}");
+    assert!(!lines.join(" ").contains("clip"), "{lines:?}");
+    let asked = with(&app, |data| data.get_asked());
+    with(&app, |data| data.invoke_restore(asked, "".into()));
+    let lines = outcome(&app);
+    assert!(
+        lines[0].starts_with("The history was restored."),
+        "{lines:?}"
+    );
+    app.until("the recording", |app| !app.view.is_paused());
+    assert_eq!(clips(&app), ["old"]);
+    app.copy("new");
+    app.until("the copy", |app| app.lines() == ["new", "old"]);
+}
+
 fn kept(dir: &Path) -> PathBuf {
     let files = fs::read_dir(dir).unwrap().map(|file| file.unwrap().path());
     let mut kept = files.filter(|path| {

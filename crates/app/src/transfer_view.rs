@@ -536,19 +536,21 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
     }
 }
 
-/// The question before a restore. `present` is the number of clips of the history now.
-pub fn restore_question(lang: &Lang, row: &BackupRow, present: u64) -> Vec<String> {
-    let present = lang.count("clips", present, &[]);
+/// The question before a restore. `present` is the number of clips of the history now, if it is open.
+pub fn restore_question(lang: &Lang, row: &BackupRow, present: Option<u64>) -> Vec<String> {
+    let present = present.map(|present| {
+        let clips = lang.count("clips", present, &[]);
+        lang.say("transfer.restore.present", &[("clips", &clips)])
+    });
     // `row.clips` says why there is no number, which is not one.
     let key = match row.file.clips {
         Some(_) => "transfer.restore.question",
         None => "transfer.restore.question-uncounted",
     };
-    vec![
-        lang.say(key, &[("age", &row.age), ("clips", &row.clips)]),
-        lang.say("transfer.restore.present", &[("clips", &present)]),
-        lang.say("transfer.restore.kept", &[]),
-    ]
+    let mut lines = vec![lang.say(key, &[("age", &row.age), ("clips", &row.clips)])];
+    lines.extend(present);
+    lines.push(lang.say("transfer.restore.kept", &[]));
+    lines
 }
 
 /// Whether a line of a list of files stays on this computer. What is not plainly local does not.
@@ -820,7 +822,7 @@ mod tests {
         let later = now + Duration::from_secs(60);
         assert_eq!(age(&de, later, now), "mit einem Zeitpunkt in der Zukunft");
         let list = restore_list(&en(), vec![backup(1, Some(3), later)], later);
-        let question = restore_question(&en(), &list.rows[0], 9).join(" ");
+        let question = restore_question(&en(), &list.rows[0], Some(9)).join(" ");
         assert!(
             question.contains("This replaces your history. The old one is kept beside it."),
             "{question}"
@@ -1248,7 +1250,7 @@ mod tests {
     fn restore_keeps_the_present_history() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
         let list = restore_list(&en(), vec![backup(48, Some(7), now)], now);
-        let question = restore_question(&en(), &list.rows[0], 9).join(" ");
+        let question = restore_question(&en(), &list.rows[0], Some(9)).join(" ");
         for part in ["2 days ago", "7 clips", "9 clips", "kept beside"] {
             assert!(question.contains(part), "{question}");
         }
