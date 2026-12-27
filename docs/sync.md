@@ -104,14 +104,20 @@ ends the connection. There is no way for it to ask for a clip, a file or a path.
 machine gets only the clips that someone chose to send to it.
 
 **Taken back.** A program can mark a copy as private a moment after it made it. Hoardling waits
-for that before it sends a new copy: 1.5 seconds on macOS, half a second on Windows. If a
+for that before it sends a new copy, also one that the user sends by hand: 1.5 seconds on macOS,
+half a second on Windows, both from the moment the copy is in the history. If a
 mark still comes later, the clip leaves the history, and every machine that it went to has to
 delete it too. For that, each clip has a format `hoardling:number` with it: eight bytes, the
 number of the clip in the history of the sender, little end first. To take it back, the sender
 opens a new connection and sends a clip that holds only `hoardling:take-back` with the same
 number. The receiver deletes the clip that it has from that machine under that number. A clip
-that it had before, from another machine or by a copy of its own user, stays. It remembers the
-numbers until it ends. A clip with 1,000 files has no room for the number and cannot be taken back.
+that it had before, from another machine or by a copy of its own user, stays, and so does one
+that the sender had sent before the copy that was marked. Both machines remember the numbers until
+sync is turned off, the history is closed or Hoardling ends. A clip with 1,000 files has no room for
+the number and cannot be taken back.
+
+A machine is asked once. If it does not answer, or sync has been turned off by then, the user is told
+which machines may still have the clip, and the message stays until it is dismissed.
 
 ## What stays here
 
@@ -123,7 +129,16 @@ used, nobody can tell if the clip comes from such an app. It is then not sent by
 the user hears of the doubt before sending it by hand. The same holds for every clip if the
 list could not be read whole from the settings.
 
-A clip that came from another machine does not go on to the next one by itself.
+A clip that came from another machine does not go on to the next one by itself. Nor does a copy whose
+program asked Windows to keep it out of its shared clipboard (`CanUploadToCloudClipboard` is 0).
+macOS has no such mark. Both kinds can be sent by hand.
+
+These are not sent by hand either:
+
+- A clip that a rule for recording would leave out by now, and every clip while the rules cannot be
+  used.
+- A clip that is wiped after one paste.
+- A clip that was marked private and is still in the history because it could not be deleted yet.
 
 ## Time limits
 

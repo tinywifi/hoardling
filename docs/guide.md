@@ -121,6 +121,30 @@ Two settings help when somebody looks at your screen or uses your computer after
 text" shows only titles or the first few letters, and "Clear the system clipboard" empties the
 clipboard some seconds after you copy or paste.
 
+## Sync
+
+Sync sends clips from one of your computers to another over your own network. It uses no server and
+no account, and the clips are encrypted on the way. Both computers have to be on, with Hoardling
+running.
+
+1. Turn on "Sync with your other computers" on both.
+2. Use "Pair a computer" on the first one. It shows a code of eight digits, addresses and a port.
+3. Use "Pair a computer" on the second one and type them in. A code works for one try only. If it
+   fails, take a new one.
+
+After that, "Send to a computer" sends the selected clips. Nothing else is sent unless you turn on
+"Send every copy" for a computer. "What is sent" and "What is accepted" set for each computer if
+text, pictures and files may pass. Files are not accepted until you allow them. Clips from apps under
+"Never send from these apps" are not sent at all, and what your rules leave out is neither sent nor
+accepted.
+
+Deleting a clip here does not delete it there. Only a copy that its app marks as private too late is
+taken back from the computers that got it, and Hoardling tells you if that did not work. "Forget a
+computer" ends the pairing, but the other computer keeps what it has received. While sync is on,
+others in the same network can see that your computer is listening, but cannot read the clips. If the
+computers do not find each other, look if the firewall lets Hoardling through. [How sync works](sync.md)
+has the details.
+
 ## Backups
 
 "Back up now" writes the whole history to a file that you choose. "Back up regularly" does it every
@@ -131,7 +155,7 @@ a folder on another drive if you can, because a backup on the same drive is lost
 but kept beside it.
 
 A backup holds your clips but not your settings. "Export settings" writes those to a file of their
-own. To take only some clips to another computer use "Export clips", and to use them in another
+own. To take only some clips along as a file use "Export clips", and to use them in another
 program use "Export as text or CSV". Exported files are not encrypted.
 
 If you delete something because nobody should see it, remember the backups that were made before.

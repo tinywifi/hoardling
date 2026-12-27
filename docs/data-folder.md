@@ -67,7 +67,8 @@ It looks at the folder at each start, before it reads anything from it:
 
 A symbolic link or a junction in place of the data folder is followed, and the folder it leads
 to is closed. If you change the link while Hoardling runs, it stays with the old folder until
-the next start. Links inside the data folder are kept, and what they lead to is not changed. A hard link is another name for the same file, so a file with
+the next start. Links inside the data folder are kept, and what they lead to is not changed. The
+file `sync.key` must not be one. A hard link is another name for the same file, so a file with
 a second name elsewhere is closed under both names.
 
 On a Mac, Hoardling sets the ordinary permissions. If you gave someone access with an access
@@ -76,8 +77,8 @@ list (`chmod +a`), it stays. `chmod -RN` with the path of the folder removes suc
 Permissions do not protect a drive that somebody takes away. Whoever is administrator on
 another computer can read your clips from an NTFS drive too.
 
-Two accounts cannot share one data folder. To take clips to another account or computer, use
-"Export clips".
+Two accounts cannot share one data folder. To have the same clips on two accounts or
+computers, use [sync](sync.md), or "Export clips" to take some along as a file.
 
 The empty file `hoardling.db.lock` beside the history keeps a second Hoardling away while a backup is
 restored. It stays there.

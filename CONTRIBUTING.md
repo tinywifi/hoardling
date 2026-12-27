@@ -97,7 +97,7 @@ What no test can see is in [Checks by hand](docs/manual-checks.md).
 | Crate | What is in it |
 |---|---|
 | `crates/core` | Clips, storage, search, groups, text tools, rules and the import from Ditto. It knows nothing about the system or the window. |
-| `crates/sync` | Groundwork for a [planned feature](README.md#size-and-speed). |
+| `crates/sync` | Pairing and the encrypted exchange between two computers. It opens no connections itself. |
 | `crates/sys` | Everything that asks the system: clipboard, hotkeys, pasting, tray, reading text in pictures. The trait `Platform` in `src/lib.rs` is implemented for Windows, for macOS and by the stand-in. |
 | `crates/ui` | The window, made with Slint. |
 | `crates/app` | The program `hoardling`: settings, commands, and what joins the others. |
