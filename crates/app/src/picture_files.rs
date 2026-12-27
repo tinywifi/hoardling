@@ -74,6 +74,11 @@ impl PictureFiles {
         let clip = picture(png);
         let mark = mark_of(&clip.hash());
         let png = &clip.formats[0].data;
+        if let Some(parent) = self.folder.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // First of all, since it refuses a link.
+        private_folder(&self.folder, &self.is_private)?;
         let same =
             |file: &&mut File| file.mark == mark && holds(&self.folder.join(&file.name), png);
         if let Some(file) = self.files.iter_mut().find(same) {
@@ -84,10 +89,6 @@ impl PictureFiles {
             let _ = set_time(&path, now);
             return Ok(path);
         }
-        if let Some(parent) = self.folder.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        private_folder(&self.folder, &self.is_private)?;
         let mut named = now;
         let (name, path, mut file) = loop {
             let name = name_of(&mark, named);
@@ -152,10 +153,23 @@ impl PictureFiles {
 
     /// For when nothing of the history may be left to read. A paste that is under way can find its file gone.
     pub fn remove_all(&mut self) {
+        for file in &mut self.files {
+            // One that cannot be removed now is due at every later look.
+            file.pasted = UNIX_EPOCH;
+        }
         self.remove(|_| true);
     }
 
+    /// Whether something else is in the place of our folder. What a link leads to is not ours.
+    fn is_replaced(&self) -> bool {
+        let found = self.folder.symlink_metadata();
+        found.is_ok_and(|found| !found.is_dir())
+    }
+
     fn remove(&mut self, mut goes: impl FnMut(&File) -> bool) {
+        if self.is_replaced() {
+            return;
+        }
         let before = self.files.len();
         let files = mem::take(&mut self.files).into_iter();
         let stays =
@@ -525,6 +539,33 @@ mod tests {
         assert_eq!(files.tidy(SystemTime::now(), |_| Some(false)), None);
         assert!(files.write(b"one".to_vec(), SystemTime::now()).is_err());
         assert_eq!(names(&theirs), [name]);
+    }
+
+    #[test]
+    fn a_folder_that_becomes_a_link_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pasted");
+        let theirs = dir.path().join("theirs");
+        let now = SystemTime::now() - DAY;
+        let mut files = PictureFiles::new(folder.clone());
+        let ours = files.write(b"one".to_vec(), now).unwrap();
+        let there = theirs.join(ours.file_name().unwrap());
+        fs::rename(&folder, &theirs).unwrap();
+        link(&theirs, &folder);
+
+        assert!(files.tidy(now, |_| Some(false)).is_some());
+        files.end(|_| Some(false));
+        files.remove_all();
+        assert!(there.exists(), "it is no file in our folder");
+        assert!(files.write(b"one".to_vec(), now).is_err());
+
+        // Once the folder is back, the clearing is made up for.
+        fs::remove_dir(&folder)
+            .or_else(|_| fs::remove_file(&folder))
+            .unwrap();
+        fs::rename(&theirs, &folder).unwrap();
+        assert_eq!(files.tidy(now, |_| Some(true)), None);
+        assert!(!folder.exists());
     }
 
     #[test]
