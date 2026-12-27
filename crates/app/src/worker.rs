@@ -1132,6 +1132,13 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
             }
             let added = add(store, &next.clip, &next.hash);
+            if next.hash != next.made.hash
+                && matches!(added, Ok(Added::Moved(_) | Added::Restored(_)))
+            {
+                // It is about the text before the change. If that turns out to be private, only a clip that
+                // is new goes for good.
+                (next.title, next.group) = (None, None);
+            }
             if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
                 self.unsaved.push_front(next);
@@ -1846,19 +1853,23 @@ mod tests {
 
     #[test]
     fn a_script_drops_changes_or_files_a_copy() {
-        let script = "// use: copy\nswitch clip.text {
+        let script = "// use: copy\nif clip.text == \"file\" {
+            clip.group = \"links\"; clip.title = \"a title\";
+        }
+        switch clip.text {
             \"drop\" => skip(),
             \"empty\" => clip.text = \"\",
-            \"file\" => { clip.group = \"links\"; clip.title = \"a title\"; clip.text = \"filed\"; }
+            \"change\" => clip.text = \"changed\",
         }";
         let mut history = Scripted::new(script, Pace::default());
         history.free = None;
-        for text in ["drop", "empty", "file", "kept"] {
+        for text in ["drop", "empty", "file", "change", "changed", "change"] {
             history.jobs.send(copy(text)).unwrap();
         }
+        // What is the same after a change is one clip.
         let rows = history.rows();
         assert_eq!(rows.len(), 2);
-        assert_eq!((&*rows[1].preview, &*rows[0].preview), ("filed", "kept"));
+        assert_eq!((&*rows[1].preview, &*rows[0].preview), ("file", "changed"));
         let said = history.messages();
         assert_eq!(said.len(), 1);
         assert!(said[0].contains("took all the text out"), "{said:?}");
@@ -1922,6 +1933,29 @@ mod tests {
             assert_eq!(row.preview, format!("the {}", group.name));
             assert_eq!(row.title.as_deref(), Some("a title"));
         }
+    }
+
+    #[test]
+    fn a_clip_that_was_there_shows_nothing_of_a_copy_that_a_script_made_into_it() {
+        let script = "// use: copy\nif clip.text == \"hunter2\" {
+            clip.title = clip.text; clip.group = clip.text; clip.text = \"***\";
+        }";
+        let mut history = Scripted::new(script, Pace::default());
+        history.free = None;
+        history.jobs.send(copy("***")).unwrap();
+        let Job::Capture(mut copied, recording, at) = copy("hunter2") else {
+            panic!("no copy");
+        };
+        copied.number = 5;
+        let private = Job::Capture(copied, recording, at);
+        history.jobs.send(private).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(next_of(&history.replies), Reply::Saved));
+        }
+        let mark = Job::MarkedPrivate(Box::default(), Instant::now(), Some(5));
+        history.jobs.send(mark).unwrap();
+        let row = history.rows().remove(0);
+        assert_eq!((row.title, row.group), (None, None));
     }
 
     #[test]
