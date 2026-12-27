@@ -1274,6 +1274,8 @@ fn rows_stay_between_two_clicks_with_control() {
         app.let_go(Key::Control);
         app.until("the new clip", |app| app.lines().len() == 4);
 
+        // Long enough for no double click.
+        mock_elapsed_time(Duration::from_secs(1));
         // The key comes up before the button.
         app.hold(Key::Control);
         app.send(WindowEvent::PointerPressed { position, button });

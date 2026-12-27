@@ -321,6 +321,8 @@ pub struct View {
     slips: Cell<bool>,
     /// The clip that Shift stretches the selection from.
     anchor: Cell<Option<ClipId>>,
+    /// As it was before the last click with Shift or Control.
+    before_held: RefCell<Option<Selection>>,
     /// The name of the program that gets the next paste.
     receiver: RefCell<Option<String>>,
     /// With the time that its preview tells and the search that is marked in it.
@@ -392,6 +394,12 @@ enum Search {
     UnderWay,
     Failed,
     Done,
+}
+
+struct Selection {
+    picked: Vec<ClipId>,
+    open: Option<ClipId>,
+    anchor: Option<ClipId>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -483,6 +491,7 @@ impl View {
             pictures,
             slips: Cell::default(),
             anchor: Cell::default(),
+            before_held: RefCell::default(),
             receiver: RefCell::default(),
             groups: groups::Shown::default(),
             history: Default::default(),
@@ -1427,6 +1436,10 @@ impl View {
         window
             .global::<Clips>()
             .on_clicked(move |index| view(&|view| view.on_clicked(index)));
+        let view = with.clone();
+        window
+            .global::<Clips>()
+            .on_held_twice(move |id| view(&|view| view.on_held_twice(&id)));
         let view = with.clone();
         window.on_preview_resized(move || view(&|view| view.on_resized()));
         let view = with.clone();
@@ -2704,6 +2717,12 @@ impl View {
                 (rows.picked(), open.map(|row| (row.kind, row.pinned)))
             };
             let before = clips();
+            self.before_held
+                .replace((held.shift || held.control).then(|| Selection {
+                    picked: rows.picked(),
+                    open: rows.id(rows.opened()),
+                    anchor: self.anchor.get(),
+                }));
             self.pick(&window, &rows, usize::try_from(index).unwrap_or(0), held);
             if clips() != before {
                 self.show_keys(&window);
@@ -2722,6 +2741,29 @@ impl View {
                 self.click_pasted.set(Some(Instant::now()));
                 self.run_on("paste", &self.row_at(index));
             }
+        }
+    }
+
+    /// Pastes the clip as with Shift+Enter. What the first half of the double click has picked is taken
+    /// back, since the person meant only this clip.
+    fn on_held_twice(self: &Rc<Self>, id: &str) {
+        let (Some(window), Some(rows)) = (self.window(), self.rows()) else {
+            return;
+        };
+        if let Some(before) = self.before_held.take() {
+            self.anchor.set(before.anchor);
+            rows.pick(before.picked);
+            if let Some(open) = before.open.and_then(|id| rows.position(id)) {
+                rows.open(open);
+                window.set_selected(open as i32);
+            }
+            self.show_picked(&window, &rows);
+            self.show_keys(&window);
+            self.preview();
+        }
+        let clip = id.parse().ok().and_then(|id| rows.position(ClipId(id)));
+        if let Some(at) = clip {
+            self.run_on("paste-plain", &self.row_at(at as i32));
         }
     }
 

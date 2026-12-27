@@ -471,6 +471,8 @@ fn only_a_person_moves_the_selection() {
         text: Key::Control.into(),
     });
     click(0);
+    // Long enough for no double click.
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
     click(0);
     fixture.send(WindowEvent::KeyReleased {
         text: Key::Control.into(),
@@ -2592,6 +2594,8 @@ fn clicks_with_control_only_mark() {
         assert_eq!(rows.row_data(index).unwrap().marked, marked);
         assert_eq!(fixture.window.get_selected(), selected as i32);
         assert_eq!(fixture.top_of(&label), top, "the list stays");
+        // Long enough for no double click.
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
     }
     fixture.key_up(Key::Control);
     assert_eq!(fixture.calls(), [], "nothing is pasted");

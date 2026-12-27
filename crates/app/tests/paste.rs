@@ -704,6 +704,54 @@ fn a_picture_that_cannot_be_written_is_not_pasted_and_the_reason_is_said() {
     }
 }
 
+#[test]
+fn a_double_click_with_shift_or_ctrl_pastes_the_path_in_every_look() {
+    for look in Look::ALL {
+        let all = [
+            (Key::Shift, ClickDoes::Select, DoubleClickDoes::Paste),
+            (Key::Control, ClickDoes::Paste, DoubleClickDoes::CopyOnly),
+        ];
+        for (key, once, twice) in all {
+            let what = format!("{look:?}, {once:?}, {twice:?}");
+            let settings = with(|s| {
+                s.look = look;
+                s.click_does = once;
+                s.double_click_does = twice;
+                s.stay_open = true;
+            });
+            let app = open(settings, &["one", "two"]);
+            app.copy_picture("a picture");
+            app.copy("three");
+            app.until("the copy", |app| app.lines().len() == 4);
+            pause();
+            app.pick(&[3, 2]);
+            let before = app.picked();
+            assert_eq!(before.len(), 2, "{what}");
+
+            // One click with it only picks.
+            app.hold(key);
+            app.click(0);
+            assert_eq!(app.picked().len(), 3, "{what}");
+            pause();
+            app.click(0);
+            if key == Key::Control {
+                assert_eq!(app.picked(), before, "{what}");
+            }
+            pause();
+            app.pastes_nothing();
+
+            let (before, open) = (app.picked(), app.selected_line());
+            app.click(1);
+            app.click(1);
+            app.release(key);
+            app.until(&what, |app| !app.pasted().is_empty());
+            app.pastes(&[&app.path_of("a picture")]);
+            assert_eq!(app.picked(), before, "{what}");
+            assert_eq!(app.selected_line(), open, "{what}");
+        }
+    }
+}
+
 const MOVED: &str = "Not pasted: another window was chosen meanwhile. Try again.";
 const CLOSED: &str = "Not pasted: the window of Hoardling was closed meanwhile. Try again.";
 const TOO_LATE: &str = "Not pasted: it took too long. Try again.";
