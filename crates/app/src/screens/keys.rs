@@ -166,6 +166,8 @@ impl Listing<'_> {
         let more = listed
             // These move about in the list of clips, or in what is typed there.
             .filter(|entry| !matches!(entry.area, Area::Moving | Area::Finding))
+            // Another app has no preview and no second clip for them.
+            .filter(|entry| !["image-zoom", "show-source", "compare"].contains(&entry.id))
             .filter(|entry| !commands.iter().any(|id| id == entry.id))
             .map(|entry| {
                 let target = Target::Command(entry.id.into());

@@ -380,7 +380,20 @@ fn no_row_is_for_a_key_that_would_never_do_anything() {
     let fixture = Fixture::new();
     let rows = fixture.rows();
     assert!(rows.iter().any(|row| row.id == "window/paste"));
-    assert!(rows.iter().all(|row| !row.id.ends_with("/paste-row")));
+    assert!(rows.iter().any(|row| row.id == "window/filter-kind"));
+    assert!(rows.iter().any(|row| row.id == "global/command/edit"));
+    for id in [
+        "window/paste-row",
+        "global/command/paste-row",
+        // For the mouse.
+        "window/select-more",
+        // These need the window, or two clips.
+        "global/command/image-zoom",
+        "global/command/show-source",
+        "global/command/compare",
+    ] {
+        assert!(rows.iter().all(|row| row.id != id), "{id}");
+    }
 }
 
 #[test]

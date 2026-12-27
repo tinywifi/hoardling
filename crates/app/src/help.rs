@@ -340,7 +340,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Window, "language", "Language", "Changes the language at once. Translations have not been checked by native speakers.", Control::Text),
     command(Area::Window, "settings", "Settings", "Opens the settings."),
     setting(Area::Hotkeys, "keys", "Keys in the window", "Changes the key for any command. A key that is already in use is pointed out.", Control::List),
-    setting(Area::Hotkeys, "command-hotkeys", "Hotkeys for commands", "Runs a command from any app without opening the window, for example a text tool on the newest clip.", Control::List),
+    setting(Area::Hotkeys, "command-hotkeys", "Hotkeys for commands", "Runs a command from any app, for example to paste the newest clip as plain text without opening the window. Most text tools open the window and show their result first.", Control::List),
     setting(Area::Hotkeys, "hotkeys-off-in", "Apps without hotkeys", "Turns Hoardling's hotkeys off while one of these apps is in front, so that a remote desktop gets the keys.", Control::List).not_measured(),
     setting(Area::Hotkeys, "win-v", "Open with Win+V", "Takes Win+V over from the Windows clipboard history, and gives it back when you turn this off (Windows only). Either change may work only after you sign in again.", Control::Switch).not_measured(),
     setting(Area::Scripts, "scripts", "Scripts", "Runs your scripts on copy, paste or request to change, name, file or skip clips, with no access to files or the network unless you let them start programs. If a script fails, the clip is kept unchanged.", Control::Switch).not_measured(),

@@ -977,7 +977,7 @@ label = "Tasten im Fenster"
 text = "Ändert die Taste eines beliebigen Befehls. Auf eine schon belegte Taste werden Sie hingewiesen."
 [help.command-hotkeys]
 label = "Tastenkürzel für Befehle"
-text = "Führt einen Befehl aus, egal in welcher App Sie gerade sind und ohne das Fenster zu öffnen, zum Beispiel ein Textwerkzeug für den neuesten Clip."
+text = "Führt einen Befehl aus, egal in welcher App Sie gerade sind, und fügt zum Beispiel den neuesten Clip als reinen Text ein, ohne das Fenster zu öffnen. Die meisten Textwerkzeuge öffnen das Fenster und zeigen zuerst ihr Ergebnis."
 [help.hotkeys-off-in]
 label = "Apps ohne Tastenkürzel"
 text = "Schaltet die Tastenkürzel von Hoardling aus, solange eine dieser Apps im Vordergrund ist, damit ein Remotedesktop die Tasten bekommt."

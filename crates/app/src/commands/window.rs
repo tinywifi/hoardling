@@ -74,12 +74,18 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         id: "image-zoom",
-        applies: one_image,
+        applies: |view, here| match &here.clips[..] {
+            [row] if row.kind == Kind::Image => in_the_window(view),
+            _ => Applies::No,
+        },
         run: |view, _| view.zoom(),
     },
     Command {
         id: "show-source",
-        applies: one_clip,
+        applies: |view, here| match here.clips[..] {
+            [_] => in_the_window(view),
+            _ => Applies::No,
+        },
         run: |view, here| view.show_source(here),
     },
     Command {
@@ -112,10 +118,12 @@ fn opens_a_preview(view: &View, here: &Here) -> Applies {
     }
 }
 
-fn one_image(_: &View, here: &Here) -> Applies {
-    match &here.clips[..] {
-        [row] if row.kind == Kind::Image => Applies::Yes,
-        _ => Applies::No,
+/// For what changes the preview. A hotkey can ask for it while there is none.
+fn in_the_window(view: &View) -> Applies {
+    if view.is_open() {
+        Applies::Yes
+    } else {
+        Applies::No
     }
 }
 
