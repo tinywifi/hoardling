@@ -1360,6 +1360,7 @@ own-history = "Diese Datei gehört zu dem Verlauf, der gerade offen ist. Wählen
 still-open = "Ein anderes Hoardling hat den Verlauf geöffnet. Schließen Sie es und versuchen Sie es erneut."
 not-closed = "Dies ist die Kopie eines Verlaufs, der in Benutzung war, und seine neuesten Clips liegen in einer zweiten Datei daneben. Übernehmen Sie seine Clips stattdessen mit „Hoardling-Datei importieren“."
 not-encrypted = "Diese Sicherung ist nicht verschlüsselt, Ihr Verlauf aber schon. Schalten Sie zum Wiederherstellen die Verschlüsselung aus."
+not-encrypted-closed = "Diese Sicherung ist nicht verschlüsselt, der alte Verlauf war es aber. Beginnen Sie zuerst einen neuen Verlauf und fügen Sie die Clips dieser Sicherung dann mit „Hoardling-Datei importieren“ hinzu."
 key-lost = "Die zugehörige Schlüsseldatei fehlt, lässt sich nicht lesen oder gehört zu einem anderen Verlauf. Sie heißt genauso, mit „.key“ dahinter, und muss im selben Ordner liegen."
 not-a-backup = "Diese Datei ist kein Verlauf von Hoardling und lässt sich nicht wiederherstellen. Wählen Sie eine Sicherung oder einen aufbewahrten Verlauf."
 deleted-text = "Was Sie gelöscht haben, ließ sich noch nicht aus dem Verlauf entfernen, deshalb wurde keine Sicherung erstellt. Versuchen Sie es in einigen Minuten erneut."

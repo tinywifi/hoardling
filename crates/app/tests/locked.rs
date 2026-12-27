@@ -1054,6 +1054,48 @@ fn a_regular_backup_is_chosen_from_the_list_and_opened_with_its_password() {
 }
 
 #[test]
+fn a_readable_backup_gives_its_clips_back_when_the_encrypted_history_is_gone() {
+    let backup = readable(&["one"]);
+    let backup = backup.path().join(HISTORY);
+    let dir = encrypted(&["one", "two"]);
+    fs::remove_file(dir.path().join(HISTORY)).unwrap();
+    let app = start(dir);
+    app.opens();
+    app.comes_to(UnlockPage::Locked);
+    app.page(|data| data.invoke_choose_backup());
+    app.transfers(TransferPage::Restore);
+    app.until("the folder was looked at", |app| {
+        app.transfer(|data| data.get_why()) != app.say("transfer.screen.looking")
+    });
+    app.fake.choose(Some(backup.clone()));
+    app.transfer(|data| data.invoke_other_file());
+    app.transfers(TransferPage::Confirm);
+    let asked = app.transfer(|data| data.get_asked());
+    app.transfer(|data| data.invoke_restore(asked, "".into()));
+    app.arrives(Screen::Transfer);
+    app.until("the end", |app| {
+        app.transfer(|data| data.get_page()) == TransferPage::Message
+    });
+    let said = app.said();
+    let way_out = app.say("transfer.fail.not-encrypted-closed");
+    assert!(said.starts_with(&way_out), "{said}");
+
+    // The key file is still there, so the new one has the same password.
+    app.goes_to(UnlockPage::Locked);
+    app.enter(PASSWORD);
+    app.arrives(Screen::Clips);
+    app.view.go(Screen::Transfer, "");
+    app.transfers(TransferPage::Home);
+    app.transfer(|data| data.invoke_open(TransferAction::ImportFile));
+    app.transfers(TransferPage::Ask);
+    app.transfer(|data| data.invoke_yes());
+    app.outcome();
+    app.view.go(Screen::Clips, "");
+    app.lists(&["one"]);
+    assert!(!is_readable(&app.history()));
+}
+
+#[test]
 fn a_file_with_a_password_is_imported_once_that_is_typed() {
     let theirs = encrypted(&["theirs"]);
     let app = start(readable(&["mine"]));

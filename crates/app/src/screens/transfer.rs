@@ -601,6 +601,7 @@ impl Transfer {
             let password = password.as_ref().map(|password| password.as_str());
             let done = work::restore(&backup, password, &lock.history);
             let is_done = done.failed.is_none();
+            let is_readable = matches!(done.failed, Some(Failure::NotEncrypted));
             let mut lines = Vec::new();
             let kept = done.kept.map(|kept| {
                 let name = kept.file_name().unwrap_or_default();
@@ -623,6 +624,10 @@ impl Transfer {
                 old_key = mem::replace(&mut key, lock::unlock(&lock.history, password).ok());
             }
             let mut went = lock.reopen_restored(vault, key, KEEP_TRYING);
+            if is_readable && !went.is_open {
+                // Nobody can turn the encryption off any more.
+                lines[0] = lang.say("transfer.fail.not-encrypted-closed", &[]);
+            }
             if is_done && password.is_some() {
                 went.opened_by = Some(OpenedBy::Password);
             }
