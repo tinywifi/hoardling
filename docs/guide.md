@@ -104,9 +104,10 @@ them do that. Copy a password from yours once, and look if it shows up. If it do
 add the app to "Apps to leave out".
 
 There are more rules of this kind. "Windows to leave out" goes by the title of the window, "Web
-pages to leave out" by the address of the page, and "Text to leave out" by the text itself, for
-example for card numbers. "Only these apps" turns it around and records nothing from any other app.
-With "Test the rules" you see what your rules would do with the selected clip.
+pages to leave out" by the address of the page, and "Text to leave out" by the text itself. For
+that one there are ready-made rules, for example for card numbers, access keys and Discord tokens.
+None of them is on until you add it. "Only these apps" turns it around and records nothing from any
+other app. With "Test the rules" you see what your rules would do with the selected clip.
 
 The rules have limits. A page is recognised only if the browser says which page a copy came from.
 Patterns look only at the first 256 KB of the plain text. A copy that arrives from your phone or
