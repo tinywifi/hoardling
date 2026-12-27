@@ -376,7 +376,11 @@ fn a_rule_that_could_not_clean_a_buffer_copy_in_time_is_told() {
     app.selects(&long);
     app.hotkey("buffer-copy:1");
     app.holds(1, &long);
-    app.says("A copy was saved as it was");
+    // The window is closed, so the system shows it and the window does not say it again.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    app.until("the notice", |_| {
+        hoardling_sys::notice::last().contains("A copy was saved as it was")
+    });
 }
 
 /// Nothing can be told apart then, so not even the keys are sent.
