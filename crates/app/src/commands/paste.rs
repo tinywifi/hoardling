@@ -12,7 +12,7 @@ use crate::screens::commands::answer;
 use crate::startup::ElevatedPastes;
 use crate::view::{View, post};
 use crate::worker::Job;
-use hoardling_core::{ClipId, Error, Kind, Store};
+use hoardling_core::{ClipId, Error, Kind, Row, Store};
 use hoardling_sys::{Target, open};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -91,7 +91,7 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         id: "paste-paths",
-        applies: some_file,
+        applies: some_path,
         run: |view, here| send_now(view, ids(here), What::Paths),
     },
     Command {
@@ -180,6 +180,16 @@ fn some_file(_: &View, here: &Here) -> Applies {
     match here.clips.iter().any(|row| row.kind == Kind::Files) {
         true => Applies::Yes,
         false => Applies::No,
+    }
+}
+
+/// A picture goes as the path of a file with it.
+fn some_path(_: &View, here: &Here) -> Applies {
+    let has_path = |row: &Row| matches!(row.kind, Kind::Files | Kind::Image);
+    match &here.clips[..] {
+        [] => Applies::No,
+        clips if clips.iter().any(has_path) => Applies::Yes,
+        _ => Applies::Because("paste.no-path-chosen"),
     }
 }
 

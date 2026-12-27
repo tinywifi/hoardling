@@ -1,7 +1,7 @@
 //! What happens between "paste this" and the finished paste. Everything that takes a `System` waits
 //! for other programs, so it belongs on the thread that owns the clipboard.
 
-use crate::settings::Settings;
+use crate::settings::{EnterDoes, Settings};
 use hoardling_core::template::{self, MAX_FILLED, TooLarge, Values};
 use hoardling_core::transform::Transform;
 use hoardling_core::{App, AppList, Capture, ClipId, Format, Kind, Origin};
@@ -13,11 +13,12 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use std::{fmt, iter};
+use std::{fmt, iter, mem};
 
 const TEXT: &str = "text/plain";
 const HTML: &str = "text/html";
 const FILES: &str = "text/uri-list";
+const PNG: &str = "image/png";
 
 const USUAL_KEYS: &str = if cfg!(target_os = "macos") {
     "Cmd+V"
@@ -299,8 +300,32 @@ pub enum Form {
 pub fn form_of(kind: Kind, plain: bool, settings: &Settings) -> Form {
     match kind {
         Kind::Text if plain != settings.plain_by_default => Form::PlainText,
-        Kind::Files if plain => Form::Paths,
+        Kind::Files | Kind::Image if plain => Form::Paths,
         _ => Form::AsCopied,
+    }
+}
+
+/// Takes the picture out of a clip that is nothing else. Where paths are pasted, that of a file with it
+/// stands for the clip.
+pub fn take_picture(clip: &mut Vec<Format>) -> Option<Vec<u8>> {
+    let whole = Capture {
+        formats: mem::take(clip),
+        source_app: None,
+        at: 0,
+        origin: Origin::default(),
+    };
+    let is_picture = whole.kind() == Kind::Image;
+    *clip = whole.formats;
+    let at = clip.iter().position(|format| format.name == PNG)?;
+    is_picture.then(|| clip.swap_remove(at).data)
+}
+
+/// What Enter does with the chosen clips. A picture stays one where Enter pastes plain text, or the list
+/// would have no key any more that pastes the picture itself.
+pub fn enter_for(does: EnterDoes, only_pictures: bool) -> EnterDoes {
+    match does {
+        EnterDoes::PastePlain if only_pictures => EnterDoes::Paste,
+        does => does,
     }
 }
 
@@ -819,7 +844,6 @@ pub(crate) fn text_of(clip: &[Format]) -> Option<&str> {
 mod tests {
     use super::*;
 
-    const PNG: &str = "image/png";
     // Not `LINE_END`, so that a wrong value there is noticed.
     const BREAK: &str = if cfg!(windows) { "\r\n" } else { "\n" };
     const NOW: Values = Values {
@@ -887,18 +911,49 @@ mod tests {
 
     #[test]
     fn images_have_nothing_to_strip() {
-        for formats in [
-            &[(PNG, "picture")][..],
-            &[(PNG, "picture"), (TEXT, " \n")],
-            &[("win:Shapes", "shape")],
+        for (formats, plain) in [
+            (&[(PNG, "picture")][..], false),
+            (&[(PNG, "picture"), (TEXT, " \n")], false),
+            (&[("win:Shapes", "shape")], false),
+            (&[("win:Shapes", "shape")], true),
         ] {
             let copied = clip(formats);
             for settings in [Settings::default(), swapped()] {
-                for plain in [false, true] {
-                    let chosen = as_chosen(copied.clone(), plain, &settings);
-                    assert_eq!(chosen.formats, copied);
-                }
+                let chosen = as_chosen(copied.clone(), plain, &settings);
+                assert_eq!(chosen.formats, copied);
             }
+        }
+    }
+
+    #[test]
+    fn only_a_clip_that_is_nothing_but_a_picture_gives_one() {
+        for (formats, picture) in [
+            (
+                &[(HTML, "<img src=a>"), (PNG, "picture")][..],
+                Some("picture"),
+            ),
+            (&[(PNG, "picture"), (TEXT, " \n")], Some("picture")),
+            (&[(PNG, "picture"), (TEXT, "words")], None),
+            (&[(PNG, "picture"), (FILES, "file:///a.png")], None),
+            (&[("win:Shapes", "shape")], None),
+            (&[], None),
+        ] {
+            let mut copied = clip(formats);
+            let taken = take_picture(&mut copied);
+            assert_eq!(taken.as_deref(), picture.map(str::as_bytes), "{formats:?}");
+            if picture.is_none() {
+                assert_eq!(copied, clip(formats));
+            }
+        }
+    }
+
+    #[test]
+    fn enter_as_plain_text_leaves_pictures_as_they_are() {
+        use EnterDoes::{CopyOnly, Paste, PasteEnter, PastePlain};
+        assert_eq!(enter_for(PastePlain, true), Paste);
+        assert_eq!(enter_for(PastePlain, false), PastePlain);
+        for does in [Paste, PasteEnter, CopyOnly] {
+            assert_eq!(enter_for(does, true), does);
         }
     }
 
@@ -925,8 +980,8 @@ mod tests {
             (Kind::Text, swapped(), PlainText, AsCopied),
             (Kind::Files, Settings::default(), AsCopied, Paths),
             (Kind::Files, swapped(), AsCopied, Paths),
-            (Kind::Image, Settings::default(), AsCopied, AsCopied),
-            (Kind::Image, swapped(), AsCopied, AsCopied),
+            (Kind::Image, Settings::default(), AsCopied, Paths),
+            (Kind::Image, swapped(), AsCopied, Paths),
             (Kind::Other, swapped(), AsCopied, AsCopied),
         ] {
             assert_eq!(form_of(kind, false, &settings), normal, "{kind:?}");

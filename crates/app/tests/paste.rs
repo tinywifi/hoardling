@@ -4,15 +4,19 @@ mod desk;
 
 use desk::*;
 use hoardling::commands::Here;
-use hoardling::settings::{ClickDoes, DoubleClickDoes, EnterDoes, Settings};
+use hoardling::settings::{ClickDoes, DoubleClickDoes, EnterDoes, Look, Settings};
 use hoardling::worker::Job;
-use hoardling::{Commands, Frame, Screen, help};
+use hoardling::{Clips, Commands, Frame, Screen, help};
 use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::keystroke::Keystroke;
+use hoardling_sys::volume::{Access, Links, access};
 use hoardling_sys::{Blocked, Event, Platform};
 use i_slint_backend_testing::{AccessibleRole, ElementQuery, mock_elapsed_time};
+use slint::language::KeyboardModifiers;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, Global};
+use slint::{ComponentHandle, Global, Model, SharedString};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::Duration;
@@ -124,6 +128,50 @@ impl App {
             window.window().dispatch_event(event);
         }
         settle();
+    }
+
+    /// A picture without any text, on top and marked.
+    fn copy_picture(&self, png: &str) {
+        let clips = self.lines().len();
+        let picture = Capture {
+            formats: vec![format("image/png", png)],
+            ..capture("")
+        };
+        self.fake.copy(picture, vec![source("paint.exe")]);
+        self.view.on_event(Event::ClipboardChanged);
+        self.until("the picture", |app| app.lines().len() == clips + 1);
+        self.window().set_selected(0);
+        pause();
+    }
+
+    /// The files that were made of pictures, the oldest first.
+    fn files(&self) -> Vec<PathBuf> {
+        let folder = fs::read_dir(self.dir.path().join("pasted"));
+        let files = folder.into_iter().flatten().map(|file| file.unwrap());
+        let mut files: Vec<_> = files.map(|file| file.path()).collect();
+        files.sort_by_key(|file| file.metadata().unwrap().modified().unwrap());
+        files
+    }
+
+    /// The path of the file with this picture.
+    fn path_of(&self, png: &str) -> String {
+        let is_it = |file: &PathBuf| fs::read(file).unwrap() == png.as_bytes();
+        let file = self.files().into_iter().find(is_it).expect("its file");
+        file.to_str().unwrap().into()
+    }
+
+    /// As with Ctrl and clicks on these rows, in this order.
+    fn pick(&self, rows: &[i32]) {
+        let mut held = KeyboardModifiers::default();
+        for row in rows {
+            Clips::get(&self.window()).invoke_pick(*row, held);
+            held.control = true;
+        }
+    }
+
+    fn picked(&self) -> Vec<SharedString> {
+        let picked = Clips::get(&self.window()).get_picked();
+        picked.iter().map(|row| row.id).collect()
     }
 
     /// A question has taken the place of the clips.
@@ -568,8 +616,91 @@ fn files_are_pasted_as_paths_and_names() {
 
     app.open_again(2);
     let text = app.here(&["one"]);
-    for id in ["paste-paths", "paste-names", "open-folder"] {
+    for id in ["paste-names", "open-folder"] {
         assert!(!app.view.run_on(id, &text), "{id}");
+    }
+}
+
+#[test]
+fn a_picture_is_pasted_as_the_path_of_a_file_with_it() {
+    let app = open(Settings::default(), &["one"]);
+    app.copy_picture("a picture");
+    let mut pasted = Vec::new();
+    for _ in 0..2 {
+        app.hold(Key::Shift);
+        app.press(Key::Return);
+        app.until("the path", |app| app.pasted().len() > pasted.len());
+        pasted.push(app.path_of("a picture"));
+        // The path is no copy of the person.
+        app.open_again(2);
+        app.release(Key::Shift);
+        app.window().set_selected(0);
+    }
+    app.pastes(&[&pasted[0], &pasted[0]]);
+    let [file] = &app.files()[..] else {
+        panic!("the same picture has several files");
+    };
+    // It often goes into a terminal.
+    let ours = file.strip_prefix(app.dir.path()).unwrap();
+    let ours = ours.to_str().unwrap();
+    assert!(!ours.contains(char::is_whitespace), "{ours}");
+    assert!(ours.ends_with(".png"), "{ours}");
+    for path in [file, file.parent().unwrap()] {
+        assert_eq!(access(path, Links::Refuse).unwrap(), Access::Private);
+    }
+
+    app.window().set_selected(0);
+    app.press(Key::Return);
+    app.until("the picture", |app| app.fake.sent().len() == 3);
+    assert_eq!(app.fake.written(), [format("image/png", "a picture")]);
+}
+
+#[test]
+fn paste_paths_takes_pictures_and_files_in_the_order_they_were_picked() {
+    let app = open(Settings::default(), &["one"]);
+    app.copy_picture("first");
+    app.copy_picture("second");
+    let files = Capture {
+        formats: vec![format("text/uri-list", "file:///home/c.txt")],
+        ..capture("")
+    };
+    app.fake.copy(files, vec![source("files.exe")]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.until("the file", |app| app.lines().len() == 4);
+    pause();
+    app.pick(&[2, 0, 1]);
+    // On macOS Slint says Control for Cmd.
+    app.hold(Key::Control);
+    app.press(Key::Return);
+    app.until("the paths", |app| !app.pasted().is_empty());
+    let paths = [
+        app.path_of("first"),
+        "/home/c.txt".into(),
+        app.path_of("second"),
+    ];
+    let line_end = if cfg!(windows) { "\r\n" } else { "\n" };
+    app.pastes(&[&paths.join(line_end)]);
+
+    app.open_again(4);
+    app.release(Key::Control);
+    let text = app.here(&["one"]);
+    assert!(app.view.run_on("paste-paths", &text));
+    app.says("no files and no picture");
+    app.wait();
+    assert_eq!(app.pasted().len(), 1);
+}
+
+#[test]
+fn a_picture_that_cannot_be_written_is_not_pasted_and_the_reason_is_said() {
+    for id in ["paste-plain", "paste-paths"] {
+        let app = open(Settings::default(), &[]);
+        app.copy_picture("a picture");
+        fs::write(app.dir.path().join("pasted"), "in the way").unwrap();
+        assert!(app.view.run_on(id, &app.view.marked()));
+        app.says("Not pasted: the picture could not be written to a file");
+        app.pastes_nothing();
+        let there = fs::read_to_string(app.dir.path().join("pasted"));
+        assert_eq!(there.unwrap(), "in the way");
     }
 }
 

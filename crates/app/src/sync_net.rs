@@ -796,7 +796,7 @@ fn is_device(name: &str) -> bool {
     number.is_some_and(|n| n.chars().count() == 1 && n.contains(|c| "0123456789¹²³".contains(c)))
 }
 
-fn to_uri(path: &Path) -> String {
+pub(crate) fn to_uri(path: &Path) -> String {
     #[cfg(unix)]
     let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
     #[cfg(not(unix))]

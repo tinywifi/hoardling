@@ -4,6 +4,7 @@ use crate::health::NotSaved;
 use crate::listing::{Head, Listing, Rest, Sought, Wanted, list};
 use crate::log;
 use crate::notice_queue::Cause;
+use crate::picture_files::PictureFiles;
 use crate::preview::{Picture, Preview, hidden_line};
 use crate::recording::{Judged, Recording};
 use crate::script_thread::{Asked, ScriptThread, told};
@@ -21,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{io, mem};
 
 /// The worker tidies up after this long without a job.
@@ -101,6 +102,13 @@ pub enum Job {
         id: ClipId,
         to: Sender<Result<Stored, String>>,
     },
+    /// The same thread waits for a file with this PNG, whose path it pastes.
+    PictureFile {
+        png: Vec<u8>,
+        to: Sender<io::Result<PathBuf>>,
+    },
+    /// Where those files go. Sent once, before the first of them.
+    PictureFolder(PathBuf),
     /// These were pasted or typed, in this order.
     Used(Vec<ClipId>),
     /// A clip that goes after one paste was pasted.
@@ -255,6 +263,7 @@ fn spawn_with(
         settings: settings.clone(),
         scripts: None,
         collects: None,
+        picture_files: None,
         quits: false,
     };
     let (jobs, queue) = mpsc::channel();
@@ -327,6 +336,7 @@ struct Worker<F> {
     scripts: Option<Arc<ScriptThread>>,
     /// New copies go into this group. It is kept by id, because two groups can have one path.
     collects: Option<GroupId>,
+    picture_files: Option<PictureFiles>,
     /// See `Job::Quitting`.
     quits: bool,
 }
@@ -434,17 +444,14 @@ impl<F: Fn(Reply)> Worker<F> {
                 if self.catch_up(waits) {
                     continue;
                 }
-                let mut due = self.due();
-                if !held.is_empty() {
-                    let look = Instant::now() + LOOK_AGAIN;
-                    due = Some(due.map_or(look, |at| at.min(look)));
-                }
-                match next(queue, due) {
+                let look = (!held.is_empty()).then(|| Instant::now() + LOOK_AGAIN);
+                let other = self.tidy_picture_files().into_iter().chain(look).min();
+                match next(queue, self.due().into_iter().chain(other).min()) {
                     Ok(job) => waiting.push_back(job),
                     Err(RecvTimeoutError::Timeout) if self.store.is_none() => {}
-                    // It only looked after a job that is held.
+                    // It only looked after a job that is held or after the files of pictures.
                     Err(RecvTimeoutError::Timeout)
-                        if !held.is_empty() && self.due().is_none_or(|at| at > Instant::now()) => {}
+                        if other.is_some() && self.due().is_none_or(|at| at > Instant::now()) => {}
                     Err(RecvTimeoutError::Timeout) => match self.try_at {
                         Some(at) if at <= Instant::now() => self.save(),
                         _ => self.tidy_up(),
@@ -494,6 +501,9 @@ impl<F: Fn(Reply)> Worker<F> {
         self.save_the_rest();
         if self.quits && self.settings.clear_on_quit {
             self.clear_the_history();
+        }
+        if let Some(files) = &mut self.picture_files {
+            files.end(|mark| self.store.as_ref()?.holds_hash(mark).ok());
         }
         drop(self.store);
         // Such as the next step of longer work, which did not know of the end.
@@ -549,6 +559,13 @@ impl<F: Fn(Reply)> Worker<F> {
         self.store.as_ref()?;
         let tidy_at = self.tidy.due().map(|(_, at)| at);
         self.try_at.into_iter().chain(tidy_at).min()
+    }
+
+    /// Gives when to look again.
+    fn tidy_picture_files(&mut self) -> Option<Instant> {
+        let holds = |mark: &[u8]| self.store.as_ref()?.holds_hash(mark).ok();
+        let files = self.picture_files.as_mut()?;
+        Some(Instant::now() + files.tidy(SystemTime::now(), holds)?)
     }
 
     fn go_on_with(&mut self, mut store: Store) {
@@ -759,8 +776,21 @@ impl<F: Fn(Reply)> Worker<F> {
                 let _ = to.send(self.read(id));
                 Ok(())
             }
+            Job::PictureFile { png, to } => {
+                let files = self.picture_files.as_mut();
+                let written = files.map(|files| files.write(png, SystemTime::now()));
+                let _ = to.send(written.unwrap_or_else(|| Err(io::ErrorKind::NotFound.into())));
+                Ok(())
+            }
+            Job::PictureFolder(folder) => {
+                self.picture_files = Some(PictureFiles::new(folder));
+                Ok(())
+            }
             Job::Used(ids) => self.move_up(&ids),
             Job::Pasted(wipe) => {
+                if let Some(files) = &mut self.picture_files {
+                    files.wiped(&wipe.hash);
+                }
                 self.pasted.push(wipe);
                 self.save();
                 Ok(())
@@ -1324,6 +1354,9 @@ impl<F: Fn(Reply)> Worker<F> {
     fn clear_the_history(&mut self) {
         let Some(store) = &mut self.store else { return };
         let until = Instant::now() + CLEAR_WITHIN;
+        if let Some(files) = &mut self.picture_files {
+            files.remove_all();
+        }
         match store.clear_for_good() {
             Ok(_) => {}
             Err(e @ Error::Io(_)) => {
@@ -2606,6 +2639,150 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(20), "still there");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn picture(png: &str) -> Capture {
+        Capture {
+            formats: vec![Format {
+                name: "image/png".into(),
+                data: png.into(),
+            }],
+            source_app: None,
+            at: now_ms(),
+            origin: Origin::default(),
+        }
+    }
+
+    /// A history with these pictures, and what tells that it is closed.
+    fn painted(dir: &Path, pictures: &[&str], settings: &Settings) -> (Sender<Job>, Receiver<()>) {
+        let mut store = Store::open(&dir.join("clips.db")).unwrap().store;
+        for png in pictures {
+            store.add(&picture(png)).unwrap();
+        }
+        let (stopped, end) = mpsc::channel();
+        let reply = move |reply| {
+            if matches!(reply, Reply::Stopped) {
+                let _ = stopped.send(());
+            }
+        };
+        let jobs = spawn(store, settings, reply).unwrap();
+        jobs.send(Job::PictureFolder(dir.join("pasted"))).unwrap();
+        (jobs, end)
+    }
+
+    fn file_of(jobs: &Sender<Job>, png: &str) -> PathBuf {
+        let (to, path) = mpsc::channel();
+        jobs.send(Job::PictureFile {
+            png: png.into(),
+            to,
+        })
+        .unwrap();
+        let path = path.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), png.as_bytes());
+        path
+    }
+
+    fn until_gone(path: &Path) {
+        let start = Instant::now();
+        while path.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20), "still there");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_file_of_a_picture_goes_when_its_clip_is_gone_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let (jobs, _end) = painted(dir.path(), &["one", "two"], &Settings::default());
+        let [one, two] = ["one", "two"].map(|png| file_of(&jobs, png));
+        jobs.send(Job::Delete(vec![ClipId(1)])).unwrap();
+        for _ in 0..2 {
+            with(&jobs, |_| ());
+            // The worker was at rest in between.
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(one.exists(), "an undo can bring the clip back");
+        with(&jobs, |store| store.delete_now(&[ClipId(1)]).unwrap());
+        until_gone(&one);
+        assert!(two.exists());
+    }
+
+    #[test]
+    fn the_file_of_a_picture_goes_when_its_copy_turns_out_to_be_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let (jobs, _end) = painted(dir.path(), &[], &Settings::default());
+        let Job::Capture(mut copied, recording, at) = copy("") else {
+            panic!("no copy");
+        };
+        copied.capture = picture("one");
+        copied.number = 5;
+        jobs.send(Job::Capture(copied, recording, at)).unwrap();
+        let file = file_of(&jobs, "one");
+        with(&jobs, |_| ());
+        thread::sleep(Duration::from_millis(50));
+        assert!(file.exists());
+        let mark = Job::MarkedPrivate(Box::default(), Instant::now(), Some(5));
+        jobs.send(mark).unwrap();
+        until_gone(&file);
+    }
+
+    #[test]
+    fn a_clip_that_goes_with_its_paste_leaves_its_file_for_the_program_until_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let (jobs, end) = painted(dir.path(), &["one", "two"], &Settings::default());
+        with(&jobs, |store| {
+            store.set_wipe_after_paste(&[ClipId(1)], true).unwrap()
+        });
+        let [one, two] = ["one", "two"].map(|png| file_of(&jobs, png));
+        let (to, stored) = mpsc::channel();
+        jobs.send(Job::Fetch { id: ClipId(1), to }).unwrap();
+        let stored = stored.recv_timeout(Duration::from_secs(20)).unwrap();
+        let wipe = stored.unwrap().wipe.expect("it goes with its paste");
+        jobs.send(Job::Pasted(wipe)).unwrap();
+        for _ in 0..2 {
+            assert!(!with(&jobs, |store| store.holds(ClipId(1)).unwrap()));
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(one.exists(), "the program may not have read it yet");
+        jobs.send(Job::Quitting).unwrap();
+        jobs.send(Job::Stop).unwrap();
+        end.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!one.exists());
+        assert!(two.exists());
+    }
+
+    #[test]
+    fn a_start_removes_the_files_that_are_old_or_have_no_clip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = PictureFiles::new(dir.path().join("pasted"));
+        let now = SystemTime::now();
+        let [new, old, gone] =
+            ["new", "old", "gone"].map(|png| files.write(png.into(), now).unwrap());
+        let long_ago = now - Duration::from_secs(8 * 24 * 60 * 60);
+        let file = std::fs::File::options().write(true).open(&old).unwrap();
+        file.set_modified(long_ago).unwrap();
+        drop(file);
+        let (_jobs, _end) = painted(dir.path(), &["new", "old"], &Settings::default());
+        until_gone(&old);
+        until_gone(&gone);
+        assert!(new.exists());
+    }
+
+    #[test]
+    fn a_history_that_is_cleared_at_the_end_leaves_no_file_of_a_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            clear_on_quit: true,
+            ..Settings::default()
+        };
+        let (jobs, end) = painted(dir.path(), &["one"], &settings);
+        with(&jobs, |store| store.set_keep(&[ClipId(1)], true).unwrap());
+        let file = file_of(&jobs, "one");
+        jobs.send(Job::Quitting).unwrap();
+        jobs.send(Job::Stop).unwrap();
+        end.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!file.exists());
+        assert!(!dir.path().join("pasted").exists());
     }
 
     // The clock went back by some seconds between the delete and its purge.

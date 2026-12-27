@@ -5,11 +5,12 @@ use crate::instance::Answer;
 use crate::lang::Lang;
 use crate::paste_run::{
     self, Filled, JoinError, Outcome, Queue, System, Then, Typing, Why, as_chosen, fill, questions,
-    takes_clipboard, text_of,
+    take_picture, takes_clipboard, text_of,
 };
 use crate::script_thread::{ScriptThread, told};
 use crate::scripts::{Report, Said, Use};
 use crate::settings::Settings;
+use crate::sync_net::to_uri;
 use crate::view::only_copied;
 use crate::worker::{Job, Wipe, now_ms};
 use hoardling_core::script::{self, ScriptClip};
@@ -19,12 +20,12 @@ use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Fields, Pasted, Target, utc_offset_minutes};
 use std::cell::{Cell, RefCell};
-use std::mem;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{io, mem};
 
 /// How often a wait or the typing looks for a copy that the person has made meanwhile.
 const LOOK: Duration = Duration::from_millis(50);
@@ -267,7 +268,8 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 self.paste_together(joined, &target)
             }
             What::Paths => {
-                let clips = self.order.clips.iter().map(|id| self.formats(*id));
+                let clips = self.order.clips.iter();
+                let clips = clips.map(|id| self.with_file(self.formats(*id)?));
                 self.paste_together(paste_run::file_paths(clips)?, &target)
             }
             What::Names => {
@@ -305,7 +307,10 @@ impl<F: Fn(Done)> Desk<'_, F> {
             let mut pasted = at;
             let is_only = clips.len() == 1;
             let one = self.filled(*id, &self.order.answers).and_then(|filled| {
-                let filled = filled.map_err(|why| self.told(why))?;
+                let mut filled = filled.map_err(|why| self.told(why))?;
+                if plain {
+                    filled.formats = self.with_file(filled.formats)?;
+                }
                 let chosen = as_chosen(filled.formats, plain, &self.order.settings);
                 left_out += chosen.left_out;
                 cursor_stays = is_only && !enter && filled.cursor_stays;
@@ -585,18 +590,45 @@ impl<F: Fn(Done)> Desk<'_, F> {
     }
 
     fn stored(&self, id: ClipId) -> Result<Stored, Done> {
+        let stored = self.ask(|to| Job::Fetch { id, to })?;
+        let mut clip = stored.map_err(|why| self.not_done(&why))?;
+        self.marked.borrow_mut().extend(clip.wipe.take());
+        Ok(clip)
+    }
+
+    fn ask<T>(&self, job: impl FnOnce(mpsc::Sender<T>) -> Job) -> Result<T, Done> {
         let (to, answer) = mpsc::channel();
-        let _ = self.turn.jobs.send(Job::Fetch { id, to });
+        let _ = self.turn.jobs.send(job(to));
         let now = Instant::now();
         let until = self.until.get().unwrap_or(now + LATEST);
-        match answer.recv_timeout(until.saturating_duration_since(now)) {
-            Ok(Ok(mut clip)) => {
-                self.marked.borrow_mut().extend(clip.wipe.take());
-                Ok(clip)
+        let answer = answer.recv_timeout(until.saturating_duration_since(now));
+        answer.map_err(|_| self.given_up("late"))
+    }
+
+    /// In place of a picture the address of a file with it, for a paste of paths.
+    fn with_file(&self, mut clip: Vec<Format>) -> Result<Vec<Format>, Done> {
+        let Some(png) = take_picture(&mut clip) else {
+            return Ok(clip);
+        };
+        let path = self.ask(|to| Job::PictureFile { png, to })?;
+        let path = path.map_err(|e| self.not_done(&self.no_file(&e)))?;
+        Ok(vec![Format {
+            name: "text/uri-list".into(),
+            data: to_uri(&path).into(),
+        }])
+    }
+
+    fn no_file(&self, e: &io::Error) -> String {
+        let key = match e.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "no-room",
+            io::ErrorKind::Unsupported => "not-private",
+            // Only the kind: the error itself can name a file.
+            kind => {
+                let reason = io::Error::from(kind).to_string();
+                return self.say("why.no-file", &[("reason", &reason)]);
             }
-            Ok(Err(why)) => Err(self.not_done(&why)),
-            Err(_) => Err(self.given_up("late")),
-        }
+        };
+        self.order.why(key)
     }
 
     /// What `{=clipboard}` stands for. Our own copy cannot be read back, and after a template it is

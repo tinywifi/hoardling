@@ -21,6 +21,8 @@ use crate::notice_queue::{Cause, Notice};
 use crate::notice_view::{self, NoticeView};
 use crate::opening::{self, Desk};
 use crate::palette::{Applies, MOST_RECENT};
+use crate::paste_run::enter_for;
+use crate::picture_files;
 use crate::pictures::Pictures;
 use crate::preview::{Content, Picture, Preview, Size};
 use crate::recording::Recording;
@@ -431,6 +433,7 @@ impl View {
         let scripts = Arc::new(ScriptThread::new(dir, elevated()));
         scripts.allow(&loaded.settings);
         let _ = jobs.send(Job::Scripts(scripts.clone()));
+        let _ = jobs.send(Job::PictureFolder(picture_files::folder(dir)));
         let done = move |done| post(Box::new(move |view| view.on_clipboard(done)));
         let clipboard = clipboard::spawn(platform.clipboard(), recording, jobs.clone(), done)?;
         let pictures = Rc::new(Pictures::new(jobs.clone()));
@@ -3307,7 +3310,12 @@ impl View {
         let command = self.in_window.borrow().clone();
         match command.as_ref().map(|(id, _)| id.as_str()) {
             _ if plain => self.run_on("paste-plain", &self.marked()),
-            Some("paste") => self.run_on(enter_does.name(), &self.marked()),
+            Some("paste") => {
+                let marked = self.marked();
+                let mut clips = marked.clips.iter();
+                let only_pictures = clips.len() > 0 && clips.all(|row| row.kind == Kind::Image);
+                self.run_on(enter_for(enter_does, only_pictures).name(), &marked)
+            }
             // The window can stay open, and then the first half of a double click has pasted already.
             None if self
                 .click_pasted

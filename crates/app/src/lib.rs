@@ -35,6 +35,7 @@ pub mod opening;
 pub mod palette;
 pub mod paste_run;
 pub mod peers;
+pub mod picture_files;
 pub mod pictures;
 pub mod preview;
 pub mod programs;
