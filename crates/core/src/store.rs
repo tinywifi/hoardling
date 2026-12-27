@@ -905,11 +905,12 @@ impl Store {
         Ok(format_set(&self.conn, id, false)?)
     }
 
-    /// The lists of files in all other clips, also in those that an undo can bring back.
+    /// The lists of files in all other clips, also in those that an undo can bring back, and in the buffers.
     pub fn other_file_lists(&self, id: ClipId) -> Result<Vec<Vec<u8>>, Error> {
-        let mut lists = self
-            .conn
-            .prepare("SELECT data FROM formats WHERE name = 'text/uri-list' AND clip_id != ?1")?;
+        let mut lists = self.conn.prepare(
+            "SELECT data FROM formats WHERE name = 'text/uri-list' AND clip_id != ?1
+                 UNION ALL SELECT data FROM buffers WHERE name = 'text/uri-list'",
+        )?;
         let lists = lists.query_map([id.0], |r| r.get(0))?;
         Ok(lists.collect::<Result<_, _>>()?)
     }

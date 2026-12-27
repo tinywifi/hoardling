@@ -596,8 +596,8 @@ impl ReceivedFile {
     }
 }
 
-/// Whether another clip has one of these files, for example because the person copied it from the
-/// folder.
+/// Whether another clip or a buffer has one of these files, for example because the person copied it
+/// from the folder.
 fn is_in_another(store: &Store, id: ClipId, files: &[ReceivedFile]) -> Result<bool, Error> {
     if files.is_empty() {
         return Ok(false);
@@ -611,6 +611,26 @@ fn is_in_another(store: &Store, id: ClipId, files: &[ReceivedFile]) -> Result<bo
             .iter()
             .any(|ReceivedFile(file, _)| is_same(file, &other))
     }))
+}
+
+/// Whether the person has copied the same thing into a buffer.
+fn is_in_a_buffer(store: &Store, hash: &[u8; 32]) -> Result<bool, Error> {
+    for slot in 1..=3 {
+        if has_hash(store.buffer(slot)?, hash) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn has_hash(formats: Vec<Format>, hash: &[u8; 32]) -> bool {
+    let clip = Capture {
+        formats,
+        source_app: None,
+        at: 0,
+        origin: Origin::default(),
+    };
+    clip.hash() == *hash
 }
 
 fn hash_of(file: &Path) -> Option<blake3::Hash> {
@@ -852,11 +872,11 @@ impl Arrived {
     }
 
     /// Whether nothing is left here of what came with this number. What the person has made of it
-    /// since is theirs, and of a number that is not known nobody can say it.
+    /// since is theirs, also in a buffer, and of a number that is not known nobody can say it.
     fn delete(&self, store: &mut Store) -> Result<bool, Error> {
         let it = self.number.and_then(|n| self.door.arrived(self.from, n));
         let Some(it) = it else { return Ok(false) };
-        match it.added {
+        let is_gone = match it.added {
             Added::New(id) => {
                 if !it.files.iter().all(ReceivedFile::is_as_it_came)
                     || is_in_another(store, id, &it.files)?
@@ -868,33 +888,28 @@ impl Arrived {
                 for ReceivedFile(path, _) in &it.files {
                     all_gone &= fs::remove_file(path).is_ok();
                 }
-                Ok(all_gone)
+                all_gone
             }
             // The person had deleted it before, and an undo still finds it.
-            Added::Restored(id) => {
-                let Some(row) = store.row(id)? else {
-                    return Ok(true);
-                };
-                let is_own =
-                    row.keep || row.pin.is_some() || row.group.is_some() || row.title.is_some();
-                let now = Capture {
-                    formats: store.formats(id)?,
-                    source_app: None,
-                    at: 0,
-                    origin: Origin::default(),
-                };
-                let is_as_it_came = !is_own
-                    && row.hotkey.is_none()
-                    && row.used_at == it.used_at
-                    && now.hash() == it.hash;
-                if is_as_it_came {
-                    store.delete(&[id])?;
+            Added::Restored(id) => match store.row(id)? {
+                None => true,
+                Some(row) => {
+                    let is_own =
+                        row.keep || row.pin.is_some() || row.group.is_some() || row.title.is_some();
+                    let is_as_it_came = !is_own
+                        && row.hotkey.is_none()
+                        && row.used_at == it.used_at
+                        && has_hash(store.formats(id)?, &it.hash);
+                    if is_as_it_came {
+                        store.delete(&[id])?;
+                    }
+                    is_as_it_came
                 }
-                Ok(is_as_it_came)
-            }
+            },
             // It was here before, so it has brought nothing.
-            Added::Moved(_) | Added::TooLarge => Ok(true),
-        }
+            Added::Moved(_) | Added::TooLarge => return Ok(true),
+        };
+        Ok(is_gone && !is_in_a_buffer(store, &it.hash)?)
     }
 
     /// It could not be saved, or not deleted.
@@ -2127,21 +2142,6 @@ mod tests {
         long_after(&app);
         assert_eq!(other.texts(), nothing());
         assert_eq!(app.lines(), nothing());
-    }
-
-    #[test]
-    fn a_copy_from_an_app_that_is_never_sent_stays() {
-        let app = on_with(&[]);
-        let settings = Settings {
-            never_send_apps: vec!["private.exe".into()],
-            ..app.view.settings()
-        };
-        app.view.change_settings(settings);
-        let other = Other::of(&app, "Laptop", true);
-        let copy = |text: &str, source: Source| {
-            app.fake.copy(desk::capture(text), vec![source]);
-            app.view.on_event(hoardling_sys::Event::ClipboardChanged);
-            app.until("the copy", |app| {
         // Nor when the two find each other again.
         app.view.sync.peers().unwrap().save(app.dir.path()).unwrap();
         turn(&app.view, false);
@@ -2192,6 +2192,21 @@ mod tests {
         });
         let held = told.recv_timeout(PATIENCE).unwrap();
         held.map(|held| held.text().unwrap_or_default().into())
+    }
+
+    #[test]
+    fn a_copy_from_an_app_that_is_never_sent_stays() {
+        let app = on_with(&[]);
+        let settings = Settings {
+            never_send_apps: vec!["private.exe".into()],
+            ..app.view.settings()
+        };
+        app.view.change_settings(settings);
+        let other = Other::of(&app, "Laptop", true);
+        let copy = |text: &str, source: Source| {
+            app.fake.copy(desk::capture(text), vec![source]);
+            app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+            app.until("the copy", |app| {
                 app.lines().first().is_some_and(|line| line == text)
             });
         };
@@ -2528,9 +2543,15 @@ mod tests {
         assert!(!same.exists());
     }
 
-    /// The person has copied one of them from the folder.
+    /// The person has copied one of them from the folder, as a clip or into a buffer.
     #[test]
-    fn a_received_file_that_another_clip_names_stays_with_its_clip() {
+    fn a_received_file_that_something_else_names_stays_with_its_clip() {
+        for is_in_buffer in [false, true] {
+            keeps_a_file_that_is_also(is_in_buffer);
+        }
+    }
+
+    fn keeps_a_file_that_is_also(is_in_buffer: bool) {
         let app = on_with(&[]);
         let other = Other::of(&app, "Laptop", false);
         let clip = |files: &[PathBuf]| {
@@ -2549,6 +2570,9 @@ mod tests {
         let file = app.dir.path().join(RECEIVED).join("a.txt");
         let own = clip(std::slice::from_ref(&file));
         in_store(&app, move |store| {
+            if is_in_buffer {
+                return store.set_buffer(2, &own.formats).unwrap();
+            }
             let Added::New(id) = store.add(&own).unwrap() else {
                 panic!("it was there before");
             };
@@ -2658,6 +2682,42 @@ mod tests {
         until(&app, "the clean-up", || {
             app.lines() == ["three", "two", "mine"]
         });
+    }
+
+    /// What the person has put into a buffer is theirs. The other computer has to hear that it is still here.
+    #[test]
+    fn a_clip_that_is_in_a_copy_buffer_too_goes_only_from_the_history() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        for (number, text) in [(1, "private"), (2, "fine")] {
+            assert_eq!(other.send(text, number), Ok(()));
+        }
+        until(&app, "the clips", || app.lines().len() == 3);
+        fill_buffer(&app, "private", "notepad.exe");
+        assert_eq!(other.take_back(1), Err(SendError::Refused));
+        assert_eq!(other.take_back(2), Ok(()));
+        until(&app, "the clips to go", || app.lines() == ["one"]);
+        assert_eq!(buffers(&app), ["private", "", ""]);
+    }
+
+    #[test]
+    fn a_clip_from_another_computer_goes_into_no_copy_buffer() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", false);
+        // Nothing is selected, so an answer is still waited for.
+        assert!(app.view.run("buffer-copy:1", false));
+        app.until("the keys", |app| app.fake.sent().len() == 1);
+        assert_eq!(other.send("theirs", 1), Ok(()));
+        app.wait();
+        app.view.open();
+        until(&app, "the clip", || app.lines() == ["theirs", "one"]);
+        assert_eq!(buffers(&app), [""; 3]);
+        fill_buffer(&app, "chosen", "notepad.exe");
+        assert_eq!(other.send("more", 2), Ok(()));
+        until(&app, "one more", || {
+            app.lines() == ["more", "theirs", "one"]
+        });
+        assert_eq!(buffers(&app), ["chosen", "", ""]);
     }
 
     #[test]
@@ -2908,66 +2968,6 @@ mod tests {
         assert_eq!(footer(&app), "");
     }
 
-    const NOT_SENT: &str = "was not sent to your other computers";
-
-    /// The person hears `why` and that the clip was not sent, and it is not.
-    fn stays_here(app: &Hoardling, other: &Other, why: &str) {
-        until(app, "the notice", || footer(app).contains(NOT_SENT));
-        let said = footer(app);
-        assert!(said.contains(why), "{said}");
-        long_after(app);
-        assert_eq!(other.texts(), nothing());
-    }
-
-    #[test]
-    fn a_copy_on_which_a_script_failed_goes_only_by_hand() {
-        let app = on_with(&[]);
-        let script = "// use: copy\nif clip.text == \"secret\" { clip.text = tidy(clip.text); }";
-        use_scripts(&app, &[("a.rhai", script)]);
-        let other = Other::of(&app, "Laptop", true);
-        copy(&app, "secret");
-        stays_here(&app, &other, "“a” failed at line 2");
-        copy(&app, "fine");
-        until(&app, "the next copy there", || other.texts() == ["fine"]);
-        app.select(1);
-        let command = format!("send-to:{}", other.id);
-        assert!(app.view.run_on(&command, &app.view.marked()));
-        until(&app, "the clip there", || {
-            other.texts() == ["fine", "secret"]
-        });
-    }
-
-    #[test]
-    fn a_copy_on_which_a_script_ran_into_a_limit_stays_here() {
-        let app = on_with(&[]);
-        use_scripts(&app, &[("a.rhai", "// use: copy\nloop { }")]);
-        let other = Other::of(&app, "Laptop", true);
-        copy(&app, "secret");
-        stays_here(&app, &other, "limit");
-    }
-
-    #[test]
-    fn a_copy_that_is_saved_before_its_script_is_done_stays_here() {
-        let app = on_with(&[]);
-        use_scripts(&app, &[("a.rhai", "// use: copy\nclip.text = \"\";")]);
-        let other = Other::of(&app, "Laptop", true);
-        let _held = hold_scripts(&app);
-        copy_unseen(&app, "secret");
-        // Too much waits now.
-        copy_unseen(&app, &"b".repeat(worker::MOST_UNSAVED));
-        app.until("the copy", |app| app.lines() == ["secret"]);
-        stays_here(&app, &other, "gave no answer");
-    }
-
-    #[test]
-    fn copies_stay_here_while_a_script_waits_for_a_yes() {
-        let app = on_with(&[]);
-        use_scripts(&app, &[]);
-        let file = app.dir.path().join("scripts/a.rhai");
-        fs::write(file, "// use: copy\n").unwrap();
-        let other = Other::of(&app, "Laptop", true);
-        copy(&app, "secret");
-        stays_here(&app, &other, "“a” did not run");
     /// Before and after the buffer copy, what the scripts have is what is on the clipboard.
     #[test]
     fn a_copy_that_a_script_has_is_not_mixed_up_with_one_into_a_buffer() {
@@ -3050,6 +3050,66 @@ mod tests {
         app.until("the clip to go", |app| app.lines().is_empty());
     }
 
+    const NOT_SENT: &str = "was not sent to your other computers";
+
+    /// The person hears `why` and that the clip was not sent, and it is not.
+    fn stays_here(app: &Hoardling, other: &Other, why: &str) {
+        until(app, "the notice", || footer(app).contains(NOT_SENT));
+        let said = footer(app);
+        assert!(said.contains(why), "{said}");
+        long_after(app);
+        assert_eq!(other.texts(), nothing());
+    }
+
+    #[test]
+    fn a_copy_on_which_a_script_failed_goes_only_by_hand() {
+        let app = on_with(&[]);
+        let script = "// use: copy\nif clip.text == \"secret\" { clip.text = tidy(clip.text); }";
+        use_scripts(&app, &[("a.rhai", script)]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        stays_here(&app, &other, "“a” failed at line 2");
+        copy(&app, "fine");
+        until(&app, "the next copy there", || other.texts() == ["fine"]);
+        app.select(1);
+        let command = format!("send-to:{}", other.id);
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        until(&app, "the clip there", || {
+            other.texts() == ["fine", "secret"]
+        });
+    }
+
+    #[test]
+    fn a_copy_on_which_a_script_ran_into_a_limit_stays_here() {
+        let app = on_with(&[]);
+        use_scripts(&app, &[("a.rhai", "// use: copy\nloop { }")]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        stays_here(&app, &other, "limit");
+    }
+
+    #[test]
+    fn a_copy_that_is_saved_before_its_script_is_done_stays_here() {
+        let app = on_with(&[]);
+        use_scripts(&app, &[("a.rhai", "// use: copy\nclip.text = \"\";")]);
+        let other = Other::of(&app, "Laptop", true);
+        let _held = hold_scripts(&app);
+        copy_unseen(&app, "secret");
+        // Too much waits now.
+        copy_unseen(&app, &"b".repeat(worker::MOST_UNSAVED));
+        app.until("the copy", |app| app.lines() == ["secret"]);
+        stays_here(&app, &other, "gave no answer");
+    }
+
+    #[test]
+    fn copies_stay_here_while_a_script_waits_for_a_yes() {
+        let app = on_with(&[]);
+        use_scripts(&app, &[]);
+        let file = app.dir.path().join("scripts/a.rhai");
+        fs::write(file, "// use: copy\n").unwrap();
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        stays_here(&app, &other, "“a” did not run");
         app.view.end_notice(Cause::Script);
         // It is named only once.
         copy(&app, "next");

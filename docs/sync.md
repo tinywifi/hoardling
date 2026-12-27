@@ -120,13 +120,17 @@ The receiver deletes what came from that machine under that number, but only if 
 - It came within the last 10 minutes. Since then sync was not turned off there, and the history was
   not closed.
 - The clip is as it came, and so are its files. No other clip there names one of these files, not
-  even a deleted one that an undo can bring back.
+  even a deleted one that an undo can bring back, and no copy buffer does.
 - The user there has not copied or imported the same thing since, and no edit and no tool has ended
   in it. The clip was not kept, pinned, put in a group or given a hotkey or a title.
 - No other machine has sent the same clip since.
 
 Otherwise it refuses. A clip that was there before the sender sent the same one stays, because
 nothing has come with that number.
+
+If the user there has put the same thing into a copy buffer, the clip is deleted, but the buffer keeps
+what the user has copied into it. The receiver then answers as if it had refused, because the machine
+still has it.
 
 A machine is asked once, and again only while it has no place for one more connection, for at most
 15 seconds. If it refuses or does not answer, or if sync has been turned off by then, the user is told
@@ -162,6 +166,9 @@ These are not sent by hand either:
   cannot be looked at again.
 - A clip that is wiped after one paste.
 - A clip that was marked private and is still in the history because it could not be deleted yet.
+
+What is in a copy buffer is not a clip. It is never sent, neither by itself nor by hand, and nothing that
+arrives goes into a buffer.
 
 A copy is sent as it was saved, which is after the user's [scripts](scripts.md#with-sync) for copies.
 The rules for text are held against what the scripts have made of it. Until the scripts are done, the copy is
