@@ -44,7 +44,7 @@ use crate::{
 use hoardling_core::{ClipId, Group, GroupId, Kind, Row, Store};
 use hoardling_sys::autostart;
 use hoardling_sys::language::ui_languages;
-use hoardling_sys::place::{Native, Rect};
+use hoardling_sys::place::{self, Logical, Native, Rect};
 use hoardling_sys::session_end::End;
 use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, Target, double_click_time, front, notice, session_end,
@@ -1186,7 +1186,7 @@ impl View {
     }
 
     /// Puts the window back in the middle at its normal size, now or when it opens the next time.
-    pub(crate) fn reset_place(self: &Rc<Self>) {
+    pub(crate) fn reset_place(&self) {
         let window = self.window();
         if let Some(window) = &window {
             close_preview_beside(window);
@@ -1195,12 +1195,14 @@ impl View {
         let look = themes::look_name(settings.look);
         self.desk.reset(&*self.platform, window.as_ref(), look);
         self.write_place();
-        // Not before the window tells its new size.
-        self.later(|view| view.follow_history());
+        if let Some(window) = &window {
+            let scale = window.global::<Theme>().get_scale().into();
+            self.follow_history(window, opening::normal(look, scale));
+        }
     }
 
-    fn follow_history(&self) {
-        if let Some(size) = self.window().and_then(|w| shape::follow_history(&w)) {
+    fn follow_history(&self, window: &MainWindow, now: place::Size<Logical>) {
+        if let Some(size) = shape::follow_history(window, now) {
             self.desk.resized(size);
         }
     }
@@ -2230,7 +2232,9 @@ impl View {
         match reply {
             Reply::Rows { ticket, listing } => {
                 self.on_rows(ticket, listing);
-                self.follow_history();
+                if let Some(window) = self.window() {
+                    self.follow_history(&window, shape::now(&window));
+                }
             }
             Reply::Heads { ticket, .. } if ticket != self.ticket.get() => {}
             Reply::Heads { from, heads, .. } => {
