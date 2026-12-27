@@ -993,6 +993,38 @@ fn a_new_history_that_may_not_begin_yet_is_said_and_can_be_tried_again() {
     app.until("the other one", |app| app.lines() == ["one"]);
 }
 
+const RUNNING: &str =
+    "The clips of the old history are being copied into this one. You can go on working.";
+
+#[test]
+fn what_already_runs_is_said_at_a_second_click() {
+    let old = Old::new();
+    old.add(&["one"]);
+    old.set_aside_at(old.now());
+    let app = old.start();
+    app.see();
+    for _ in 0..2 {
+        app.view.tell(Cause::Done, "Something else.");
+        app.click("Get my clips back");
+        assert_eq!(app.notice(), RUNNING);
+    }
+
+    let old = Old::new();
+    old.add(&["one"]);
+    sql(
+        &old.path,
+        "INSERT INTO meta (key, value) VALUES ('damaged', 1)",
+    );
+    let app = old.start();
+    app.see();
+    app.until("the news", |app| app.points() == ["damaged-in-use"]);
+    for _ in 0..2 {
+        app.view.tell(Cause::Done, "Something else.");
+        app.click("Begin a new history");
+        assert_eq!(app.notice(), RUNNING);
+    }
+}
+
 #[test]
 fn a_new_history_after_one_that_was_gone_records_again() {
     let old = Old::new();
