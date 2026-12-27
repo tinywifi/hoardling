@@ -220,6 +220,36 @@ fn a_sentence_waits_while_a_button_is_down() {
 }
 
 #[test]
+fn a_button_that_comes_up_on_another_clip_picks_nothing() {
+    for look in Look::ALL {
+        let app = open(look, &["one", "two", "three"]);
+        let window = app.window();
+        let rows = Rc::new(window.get_rows().iter().collect::<VecModel<_>>());
+        window.set_rows(ModelRc::from(rows.clone()));
+        settle();
+        let of_the_last = |row: &ElementHandle| row.accessible_item_index() == Some(2);
+        let row = app.rows().into_iter().find(of_the_last).unwrap();
+        let (at, size) = (row.absolute_position(), row.size());
+        let position = LogicalPosition::new(at.x + 60.0, at.y + size.height / 2.0);
+        let button = PointerEventButton::Left;
+        for changes in [true, false] {
+            app.send(WindowEvent::PointerMoved { position });
+            app.send(WindowEvent::PointerPressed { position, button });
+            if changes {
+                let other = ClipRow {
+                    id: "another".into(),
+                    ..rows.row_data(2).unwrap()
+                };
+                rows.set_row_data(2, other);
+            }
+            app.send(WindowEvent::PointerReleased { position, button });
+            let expected = if changes { 0 } else { 2 };
+            assert_eq!(window.get_selected(), expected, "{look:?}, {changes}");
+        }
+    }
+}
+
+#[test]
 fn a_question_takes_every_key() {
     for look in Look::ALL {
         let app = open(look, &["one", "two", "three"]);
@@ -1049,10 +1079,10 @@ fn a_digit_never_pastes_a_clip_under_a_sentence() {
         "Copied, but the system did not bring that window to the front, so paste it yourself.";
     for (look, size, least) in SIZES {
         for size in [size, least] {
-            for at in [0, 5, 8] {
+            for (from, at) in [(11, 0), (11, 5), (11, 8), (0, 5), (0, 8)] {
                 let app = twelve(look, size);
-                // Far away, so that the row is built because it is chosen.
-                app.select(11);
+                // Far away, so that the row is built because it is chosen. It is at the edge it came from.
+                app.select(from);
                 app.select(at);
                 app.view.tell(Cause::SettingsProblem, long);
                 settle();
