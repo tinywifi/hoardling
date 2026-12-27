@@ -182,7 +182,7 @@ impl DbKey {
     /// Has to be the first thing that happens on the connection. Also reads the first page,
     /// because a key that does not fit would otherwise look like damage later on.
     pub fn apply(&self, conn: &Connection) -> Result<(), LockError> {
-        let start = start_of_file(conn)?;
+        let start = read_file(conn, 0, 16)?;
         let in_log = match conn.path() {
             Some(db) if start == [0; 16] => start_in_log(Path::new(db)),
             _ => None,
@@ -246,7 +246,8 @@ fn sqlite_error(code: i32) -> LockError {
 #[must_use]
 pub enum Found {
     /// A readable history, or neither a history nor a key. No key is needed, also not for a new
-    /// history.
+    /// history. It is also a file that nobody can read and that has no key file, which
+    /// `Store::open` does not touch: `NotPlain`.
     Plain,
     Encrypted,
     /// A key file, but the history is gone or its beginning is damaged. A backup can be put in its
@@ -266,6 +267,20 @@ fn is_plain(db: &Path) -> io::Result<bool> {
     Ok(header(db)? == Some(PLAIN_HEADER))
 }
 
+// A readable history with a damaged beginning passes for an encrypted one as well. If there is no
+// key file, the second page tells: in a readable history it is a list of small numbers and mostly
+// zeros, and in an encrypted one each byte is there about 16 times, never as often as this.
+fn looks_encrypted(db: &Path) -> io::Result<bool> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(db, flags).map_err(io::Error::other)?;
+    let page = read_file(&conn, 4096, 4096)?;
+    let mut times = [0; 256];
+    for byte in &page {
+        times[usize::from(*byte)] += 1;
+    }
+    Ok(page.len() == 4096 && times.iter().all(|times| *times <= 64))
+}
+
 fn header(db: &Path) -> io::Result<Option<[u8; 16]>> {
     Ok(start_of(db)?.try_into().ok())
 }
@@ -278,7 +293,7 @@ fn header(db: &Path) -> io::Result<Option<[u8; 16]>> {
 pub(crate) fn start_of(db: &Path) -> io::Result<Vec<u8>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let start = match Connection::open_with_flags(db, flags) {
-        Ok(conn) => start_of_file(&conn)?,
+        Ok(conn) => read_file(&conn, 0, 16)?,
         Err(e) => {
             return match fs::metadata(db) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -385,8 +400,9 @@ unsafe fn file_of(conn: &Connection) -> Option<(*mut ffi::sqlite3_file, &ffi::sq
     }
 }
 
-fn start_of_file(conn: &Connection) -> io::Result<Vec<u8>> {
-    let mut start = [0u8; 16];
+// Less than `len` if the file ends before.
+fn read_file(conn: &Connection, from: i64, len: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0u8; len];
     let mut size = 0;
     // The file belongs to the connection, which is open longer than this function runs.
     let code = unsafe {
@@ -399,7 +415,7 @@ fn start_of_file(conn: &Connection) -> io::Result<Vec<u8>> {
                     ..
                 },
             )) => match size_of(file, &mut size) {
-                ffi::SQLITE_OK => read(file, start.as_mut_ptr().cast(), start.len() as i32, 0),
+                ffi::SQLITE_OK => read(file, bytes.as_mut_ptr().cast(), len as i32, from),
                 failed => failed,
             },
             _ => ffi::SQLITE_MISUSE,
@@ -407,7 +423,8 @@ fn start_of_file(conn: &Connection) -> io::Result<Vec<u8>> {
     };
     match code {
         ffi::SQLITE_OK | ffi::SQLITE_IOERR_SHORT_READ => {
-            Ok(start[..start.len().min(size.max(0) as usize)].to_vec())
+            bytes.truncate((size - from).max(0) as usize);
+            Ok(bytes)
         }
         _ => Err(io::Error::other(ffi::Error::new(code))),
     }
@@ -699,9 +716,10 @@ pub(crate) fn clean_up_alone(db: &Path) -> Result<Found, LockError> {
     // First, because an `.old` can be the history. A backup must not take its place.
     finish_or_undo(db)?;
     crate::transfer::finish(db)?;
-    let found = if is_encrypted(db)? {
+    let has_key = beside(db, ".key").try_exists()?;
+    let found = if is_encrypted(db)? && (has_key || looks_encrypted(db)?) {
         Found::Encrypted
-    } else if !is_plain(db)? && beside(db, ".key").try_exists()? {
+    } else if !is_plain(db)? && has_key {
         set_aside_with_key(db, "damaged")?;
         // An encryption that was cut short has left it, and it can be all that is left.
         let new = beside(db, ".new");

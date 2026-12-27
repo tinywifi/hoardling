@@ -159,6 +159,44 @@ fn a_restore_that_ended_early_does_not_cost_an_unfinished_copy() {
     assert_eq!(opened.plain_copy.as_ref(), left.first());
 }
 
+#[test]
+fn a_readable_history_with_a_spoiled_beginning_is_not_called_encrypted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = put(dir.path(), "clips.db", mine(), false);
+    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.write_all(&[0xa5; 4096]).unwrap();
+    drop(file);
+    let said = Store::open(&path).err();
+    assert!(matches!(said, Some(Error::NotPlain)), "{said:?}");
+
+    // So a readable backup can take its place.
+    let from = tempfile::tempdir().unwrap();
+    let from = put(from.path(), "backup.db", backup(), false);
+    let spoiled = fs::read(&path).unwrap();
+    let kept = restore(&from, None, &path).unwrap().unwrap();
+    assert!(fs::read(kept).unwrap() == spoiled);
+    assert_eq!(texts(&Store::open(&path).unwrap().store), wanted("backup"));
+}
+
+// Its beginning looks the same, and the person can still bring the key file back.
+#[test]
+fn an_encrypted_history_without_its_key_file_is_called_encrypted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = put(dir.path(), "clips.db", mine(), true);
+    fs::remove_file(path.with_extension("db.key")).unwrap();
+    let said = Store::open(&path).err();
+    assert!(
+        matches!(
+            said,
+            Some(Error::NeedsPassword {
+                found: Found::Encrypted,
+                ..
+            })
+        ),
+        "{said:?}"
+    );
+}
+
 // "Turn encryption on" was cut short once its copy was complete, and then the history was lost.
 #[test]
 fn an_encrypted_copy_that_is_all_that_is_left_gives_its_clips_back() {

@@ -547,11 +547,11 @@ impl Store {
     ///
     /// A damaged history is set aside and a new one is started. If the file is
     /// missing or empty and a log is still there, that is renamed to
-    /// `<name>.left-<ms>` with its ending and never used. A file that starts
-    /// neither like a plain SQLite file nor like an encrypted one is not touched,
-    /// and neither is anything beside it: that is [`Error::NotPlain`], and
-    /// [`Store::set_aside`] is there for a person who wants to start with an empty
-    /// history.
+    /// `<name>.left-<ms>` with its ending and never used. A file that does not
+    /// start like a plain SQLite file is not touched, and neither is anything beside
+    /// it. Without a key file, and if it does not look encrypted either, that is
+    /// [`Error::NotPlain`], and [`Store::set_aside`] is there for a person who wants
+    /// to start with an empty history.
     ///
     /// `recovered_from` is a history that was set aside and may still hold clips
     /// that are not in this one: a damaged one, or any that a
@@ -771,7 +771,9 @@ impl Store {
         // Another Hoardling can have changed the encryption since. That is no damage.
         match (found, self.conn.key()) {
             (Found::Encrypted, None) => return Err(needs_password()),
-            (Found::Plain, Some(_)) if has_content(path) => {
+            (Found::Plain, Some(_))
+                if has_content(path) && is_plain(path).map_err(LockError::from)? =>
+            {
                 return Err(Error::NotEncrypted {
                     recovered_from: last_damaged(path).map_err(LockError::from)?,
                 });
@@ -3635,6 +3637,23 @@ mod tests {
         file.seek(SeekFrom::Start((page - 1) * 4096)).unwrap();
         file.write_all(&[0xa5; 4096]).unwrap();
         store
+    }
+
+    // The store still has the key, and must not be told that anybody can read this.
+    #[test]
+    fn a_history_whose_key_file_is_lost_while_it_is_closed_is_never_called_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = with_a_damaged_page(dir.path());
+        let path = dir.path().join("clips.db");
+        store.conn.close();
+        fs::remove_file(with_ending(&path, ".key")).unwrap();
+        // Without its second page nothing but the key tells that it is encrypted.
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(4096)).unwrap();
+        file.write_all(&[0; 4096]).unwrap();
+        drop(file);
+        store.open_again().unwrap();
+        assert_eq!(previews(&store).len(), CLIPS - 1);
     }
 
     // Within a step nobody waits for a lock, and the log is copied sooner.
