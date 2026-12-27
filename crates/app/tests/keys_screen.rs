@@ -5,8 +5,8 @@ mod desk;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use desk::{App, HOTKEY, PATIENCE, capture};
@@ -1206,6 +1206,47 @@ fn a_new_hotkey_works_at_once_and_after_the_next_start() {
     fixture.record("F7", false, false, false);
     fixture.release();
     assert_eq!(on_disk(&fixture).keys.chord("preview"), "F7");
+}
+
+#[test]
+fn a_command_with_a_new_hotkey_keeps_its_place_in_the_settings() {
+    let fixture = Fixture::new();
+    fixture.go_to("global/command/pause");
+    fixture.press(Key::Return);
+    fixture.record("F9", true, false, true);
+    fixture.release();
+    let expected = [
+        hotkey("pause", "Ctrl+Shift+F9"),
+        hotkey("text-upper", "Ctrl+Shift+F1"),
+        hotkey("text-trim", "Ctrl+Shift+F2"),
+    ];
+    assert_eq!(on_disk(&fixture).command_hotkeys, expected);
+}
+
+#[test]
+fn an_answer_from_before_a_new_hotkey_does_not_take_it_back() {
+    let fixture = Fixture::new();
+    fixture.go_to(&fixture.clip_row());
+    fixture.press(Key::Return);
+    fixture.record("F9", true, false, true);
+    // The history has answered, and nobody has heard it yet.
+    let view = &fixture.app.view;
+    view.follow(News::Clips);
+    let (tell, answered) = mpsc::channel();
+    view.send(Job::Read(Box::new(move |_| {
+        tell.send(()).unwrap();
+        Box::new(|_| {})
+    })));
+    answered.recv().unwrap();
+    view.on_release("F9");
+    let has_it = || fixture.registered().contains(&"Ctrl+Shift+F9".into());
+    assert!(has_it());
+    while let Ok(call) = fixture.app.calls.try_recv() {
+        call(view);
+        assert!(has_it());
+    }
+    fixture.settle();
+    assert!(has_it());
 }
 
 #[test]
