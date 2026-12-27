@@ -4,8 +4,8 @@ mod desk;
 
 use desk::{App, HOTKEY, capture, settle};
 use hoardling::{
-    Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Rules, Screen, TextTools,
-    Transfer, TransferPage,
+    Clips, Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Menu, Rules, Screen,
+    TextTools, Transfer, TransferPage,
     commands::Here,
     notice_queue::Cause,
     settings::{Look, Settings},
@@ -21,17 +21,17 @@ use slint::{ComponentHandle, Model, PhysicalSize};
 use std::path::Path;
 use std::pin::Pin;
 
-fn check(item: ItemRc, scroll: bool, height: f32, errors: &mut Vec<String>) {
+fn check(item: ItemRc, scroll: bool, window: PhysicalSize, errors: &mut Vec<String>) {
     if !item.is_visible() {
         return;
     }
     let rect = item.geometry();
     let at = item.map_to_window(rect.origin);
     let w = rect.size.width;
-    if !scroll && (at.y < -1. || at.y + rect.size.height > height + 1.) {
+    if !scroll && (at.y < -1. || at.y + rect.size.height > window.height as f32 + 1.) {
         errors.push(format!("y {} + {}", at.y, rect.size.height));
     }
-    if w > 0. && (at.x < -1. || at.x + w > 381.) {
+    if w > 0. && (at.x < -1. || at.x + w > window.width as f32 + 1.) {
         errors.push(format!("outside {} + {}", at.x, w));
     }
     let mut check_text = |text: Pin<&dyn RenderString>| {
@@ -63,7 +63,7 @@ fn check(item: ItemRc, scroll: bool, height: f32, errors: &mut Vec<String>) {
     let mut child = item.first_child();
     while let Some(c) = child {
         child = c.next_sibling();
-        check(c, scroll, height, errors);
+        check(c, scroll, window, errors);
     }
 }
 
@@ -278,7 +278,13 @@ fn narrow_pages_fit() {
                     if h != 370 && pictures.is_none() {
                         continue;
                     }
-                    screen.set_size(PhysicalSize::new(380, h));
+                    // With room on the monitor, a preview opens beside the menu and makes it wider.
+                    let panel = match window.global::<Clips>().get_preview_beside() {
+                        true => window.global::<Menu>().get_panel() as u32,
+                        false => 0,
+                    };
+                    let size = PhysicalSize::new(380 + panel, h);
+                    screen.set_size(size);
                     clip_screens::wait(2);
                     let title = format!("{look:?}-{lang}-{h}-{name}");
                     if let Some(dir) = &pictures {
@@ -288,7 +294,7 @@ fn narrow_pages_fit() {
                     check(
                         ItemRc::new_root(WindowInner::from_pub(window.window()).component()),
                         false,
-                        h as f32,
+                        size,
                         &mut errors,
                     );
                     if !errors.is_empty() {
