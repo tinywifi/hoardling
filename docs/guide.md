@@ -19,7 +19,8 @@ opens with the newest clip first. Choose one with the arrow keys and press Enter
 into the app you came from. Escape closes the window without pasting.
 
 - Shift+Enter pastes only the text, without fonts, colours and links. If the clip is a picture, it
-  pastes the path of a file with it, for apps that do not take pictures, such as a terminal.
+  pastes the path of a file with it, for apps that do not take pictures, such as a terminal. If your
+  user name has a space in it, a terminal needs quotes around that path.
 - Ctrl+Enter pastes the paths of copied files and of pictures, one per line.
 - Shift or Ctrl held during a double-click pastes that clip as with Shift+Enter.
 - Ctrl+1 to Ctrl+9 paste one of the first nine clips at once.

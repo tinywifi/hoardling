@@ -154,11 +154,15 @@ folder of its own. Only your account can open that folder.
 | Installed on macOS | `~/Library/Caches/cc.tinywifi.hoardling/pasted` |
 | Portable, or with `HOARDLING_DATA` set | `pasted`, in the data folder |
 
-The file goes when its clip is deleted for good or the history is cleared, and at the latest 7
-days after you last pasted it. If the clip is one that goes after one paste, the file stays for an
-hour or until you quit Hoardling, so that the other app can read it. Files are only removed while
-Hoardling runs, so copy a picture to another place if you want to keep it. On a drive that cannot
-keep files private no such file is written, and Hoardling tells you.
+The file goes when its clip is gone for good, when you clear the history, and at the latest 7 days
+after you last pasted it. If the clip is one that goes after one paste, the file stays for an hour,
+so that the other app can read it, unless you clear the history or quit Hoardling before that. Files
+are only removed while Hoardling runs.
+
+A file that you change, for example in a picture editor, is yours: Hoardling leaves it there, and
+pasting the same picture again makes a new file. Only uninstalling Hoardling together with your clips
+removes the whole folder. On a drive that cannot keep files private no such file is written, and
+Hoardling tells you.
 
 ## Files you export
 
