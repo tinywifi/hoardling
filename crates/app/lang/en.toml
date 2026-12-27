@@ -190,7 +190,7 @@ last = "Where it was last"
 
 [say.choice.open-on]
 newest = "The newest clip"
-last = "The clip or group you used last"
+last = "The clip you used last"
 
 [say.choice.enter-does]
 paste = "Paste"
@@ -451,10 +451,6 @@ other = "ms"
 [say.unit.megabytes]
 one = "MB"
 other = "MB"
-
-[say.unit.percent]
-one = "%"
-other = "%"
 
 [say.unit.lines]
 one = "line"
@@ -2168,6 +2164,7 @@ kept-first-on = "Kept clips are listed first."
 kept-first-off = "Kept clips are listed in their usual place."
 expiry-never = "Never"
 expires-now = "Expires now"
+goes-after-paste = "Goes after one paste"
 time-empty = "Type a time, such as “3 days” or “2 h”."
 time-unknown = "That is not a time. Type a whole number and a unit, such as “3 days” or “2 h”."
 time-m = "“m” can mean minutes or months. Type “min” for minutes, or use days or weeks."

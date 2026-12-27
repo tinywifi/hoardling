@@ -377,3 +377,100 @@ fn a_clip_that_is_gone_when_its_question_is_answered_is_said_to_be_gone() {
     says(&app, "That clip is not in the history any more.");
     lists(&app, &["one"]);
 }
+
+#[test]
+fn a_key_for_a_filter_writes_its_beginning_behind_what_is_typed() {
+    let mut settings = Settings::default();
+    settings.keys.bind("filter-kind", Some("F6")).unwrap();
+    let app = open(settings, &["one", "two"]);
+    let typed = |app: &App| app.window().get_query();
+    app.press(Key::F6);
+    assert_eq!(typed(&app), "kind:");
+    app.type_text("text tw");
+    lists(&app, &["two"]);
+    app.press(Key::F6);
+    assert_eq!(typed(&app), "kind:text tw kind:");
+    app.press(Key::F6);
+    assert_eq!(typed(&app), "kind:text tw kind:");
+
+    // From another screen it leads back to the search.
+    app.view.go(Screen::Status, "");
+    app.until("the status", |app| app.view.shown() == Screen::Status);
+    pause();
+    app.press(Key::F6);
+    app.until("the clips", |app| app.view.shown() == Screen::Clips);
+    assert_eq!(typed(&app), "kind:text tw kind:");
+}
+
+#[test]
+fn every_filter_is_in_the_command_list_and_goes_on_in_the_search_field() {
+    let app = open(Settings::default(), &["one"]);
+    for (name, start) in [
+        ("filter by kind", "kind:"),
+        ("filter by app", "app:"),
+        ("filter by group", "in:"),
+        ("filter by date", "since:"),
+        ("filter by window", "window:"),
+        ("filter by web", "page:"),
+    ] {
+        app.type_text(&format!(">{name}"));
+        app.until("the command list", |app| {
+            app.view.shown() == Screen::Commands
+        });
+        pause();
+        app.press(Key::Return);
+        app.until(name, |app| app.view.shown() == Screen::Clips);
+        app.type_text("x");
+        assert_eq!(app.window().get_query(), format!("{start}x"));
+        app.press(Key::Escape);
+        assert_eq!(app.window().get_query(), "");
+    }
+}
+
+#[test]
+fn a_key_that_does_not_fit_the_clip_says_so() {
+    let mut settings = Settings::default();
+    settings.keys.bind("paste-paths", Some("F6")).unwrap();
+    let app = open(settings, &["one", "two"]);
+    let nothing = "There is nothing for “Paste file paths” to do right now.";
+    app.press(Key::F6);
+    assert_eq!(app.window().get_notice(), nothing);
+    app.type_text("o");
+    assert_eq!(app.window().get_notice(), "");
+    // Before the rows of the search are there.
+    app.hold("n");
+    app.hold(Key::F6);
+    says(&app, nothing);
+
+    // A screen has keys of its own.
+    app.view.go(Screen::Status, "");
+    app.until("the status", |app| app.view.shown() == Screen::Status);
+    pause();
+    app.press(Key::F6);
+    assert_eq!(app.window().get_notice(), "");
+}
+
+#[test]
+fn the_preview_says_when_a_clip_goes_by_itself() {
+    let app = open(desk::sheet(), &["one", "two"]);
+    let ends = |app: &App| app.window().get_preview().ends;
+    app.until("the preview", |app| {
+        app.window().get_preview().text == "two"
+    });
+    assert_eq!(ends(&app), "");
+    run(&app, "wipe-after-paste");
+    app.until("the mark", |app| ends(app) == "Goes after one paste");
+    by_list(&app, "expire at");
+    app.type_text("3 days");
+    pause();
+    app.press(Key::Return);
+    let both = "Expires in 3 days   ·   Goes after one paste";
+    app.until("both", |app| ends(app) == both);
+    run(&app, "wipe-after-paste");
+    app.until("the time", |app| ends(app) == "Expires in 3 days");
+    app.select(1);
+    app.until("the other clip", |app| {
+        app.window().get_preview().text == "one"
+    });
+    assert_eq!(ends(&app), "");
+}

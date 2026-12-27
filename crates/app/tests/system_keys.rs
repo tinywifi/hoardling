@@ -2,12 +2,12 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, capture};
+use desk::{App, HOTKEY, capture, format};
 use hoardling::settings::{CommandHotkey, Settings};
 use hoardling::view::Call;
 use hoardling::worker::Job;
 use hoardling::{Clips, Screen};
-use hoardling_core::{Added, ClipId, GroupId, HotkeyTarget, Store};
+use hoardling_core::{Added, Capture, ClipId, GroupId, HotkeyTarget, Store};
 use hoardling_sys::Event;
 use slint::ComponentHandle;
 use std::collections::BTreeMap;
@@ -219,6 +219,58 @@ fn a_command_that_has_nothing_to_do_says_so() {
     press(&app, "Ctrl+Alt+F3");
     app.wait();
     assert_eq!(said(&app), "There is nothing for “Paste” to do right now.");
+}
+
+#[test]
+fn the_hotkey_of_a_command_with_a_page_opens_the_window_on_it() {
+    for (id, screen) in [
+        ("edit", Screen::Editor),
+        ("find-replace", Screen::Editor),
+        ("qr-code", Screen::Qr),
+    ] {
+        let app = ready(with_commands(&[(id, "Ctrl+Alt+F3")]));
+        press(&app, "Ctrl+Alt+F3");
+        app.until(id, |app| app.view.is_open() && app.view.shown() == screen);
+    }
+}
+
+#[test]
+fn the_hotkey_of_the_counts_tells_them_without_the_window() {
+    let app = ready(with_commands(&[("counts", "Ctrl+Alt+F3")]));
+    press(&app, "Ctrl+Alt+F3");
+    // The clip is looked up, and then its text.
+    app.catch_up();
+    app.catch_up();
+    assert!(!app.view.is_open());
+    #[cfg(not(any(windows, target_os = "macos")))]
+    assert_eq!(
+        hoardling_sys::notice::last(),
+        "10 characters, 2 words, 1 line, 10 bytes"
+    );
+}
+
+#[test]
+fn a_hotkey_for_what_needs_the_window_or_two_clips_says_that_there_is_nothing_to_do() {
+    for (id, name) in [
+        ("image-zoom", "Zoom"),
+        ("show-source", "Show HTML source"),
+        ("compare", "Compare two clips"),
+    ] {
+        let mut store = history();
+        if id == "image-zoom" {
+            let picture = Capture {
+                formats: vec![format("image/png", "no picture")],
+                ..capture("")
+            };
+            store.add(&picture).unwrap();
+        }
+        let app = App::with(store, with_commands(&[(id, "Ctrl+Alt+F3")]));
+        app.until("the hotkeys", |app| held(app).len() > 2);
+        press(&app, "Ctrl+Alt+F3");
+        app.catch_up();
+        let nothing = format!("There is nothing for “{name}” to do right now.");
+        assert_eq!(said(&app), nothing);
+    }
 }
 
 #[test]

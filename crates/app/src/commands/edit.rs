@@ -55,7 +55,7 @@ pub(super) const COMMANDS: &[Command] = &[
         applies: one_text,
         run: |view, here| {
             with_text(view, here, |view, text| {
-                view.tell(Cause::Done, &counts_line(&text, &view.lang()));
+                view.remark(&counts_line(&text, &view.lang()));
             });
         },
     },
@@ -149,17 +149,19 @@ fn text(store: &Store, clip: ClipId) -> Result<Option<String>, Error> {
     Ok(text.map(|format| into_text(format.data)))
 }
 
-/// Reads what a command needs of its clips, and goes on if the person is still at the list. `None` says
-/// that a clip is gone.
+/// Reads what a command needs of its clips, and goes on if the person is still at the list, or came with
+/// a hotkey while the window was closed. `None` says that a clip is gone.
 fn look_up<T: Send + 'static>(
     view: &View,
     work: impl FnOnce(&Store) -> Result<Option<T>, Error> + Send + 'static,
     then: impl FnOnce(&Rc<View>, T) + Send + 'static,
 ) {
+    let was_open = view.is_open();
     view.send(Job::Read(Box::new(move |store| {
         let found = store.map(work);
         Box::new(move |view| match found {
-            _ if !view.is_open() || view.shown() != Screen::Clips => {}
+            _ if was_open && !view.is_open() => {}
+            _ if view.is_open() && view.shown() != Screen::Clips => {}
             Some(Ok(Some(found))) => then(view, found),
             Some(Ok(None)) => view.tell(Cause::NotDone, GONE),
             Some(Err(e)) => view.tell(Cause::NotDone, &sentence(&e.to_string())),

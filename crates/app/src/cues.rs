@@ -49,7 +49,7 @@ pub fn hints(
         }
         _ => translated(id, &lang.say(&format!("do.{does}"), &[]), keys, lang),
     });
-    let mut hints: Vec<KeyHint> = actions.filter(|hint| !hint.key.is_empty()).collect();
+    let mut hints: Vec<KeyHint> = actions.collect();
 
     // These keys are not in the table of keys, so nobody can change them.
     let way = |id: &str, key: String| {
@@ -490,6 +490,20 @@ mod tests {
         assert_eq!(says("en", Some("Outlook")), "Paste into Outlook");
         assert_eq!(says("de", Some("Outlook")), "In Outlook einfügen");
         assert_eq!(says("en", None), "Paste");
+    }
+
+    #[test]
+    fn an_action_stays_when_its_key_is_taken_away() {
+        let mut settings = Settings::default();
+        settings.keys.bind("keep", None).unwrap();
+        let row = ClipRow {
+            kind: PreviewKind::Prose,
+            ..ClipRow::default()
+        };
+        let lang = Lang::new("en", &[]);
+        let hints = hints(&[row], false, LookName::Menu, &settings, &lang);
+        let keep = hints.iter().find(|hint| hint.id == "keep").unwrap();
+        assert_eq!((keep.key.as_str(), keep.action.as_str()), ("", "Keep"));
     }
 
     #[test]

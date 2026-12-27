@@ -83,6 +83,8 @@ export struct PreviewData {
     kind: PreviewKind,
     source: string,
     detail: string,
+    // When the clip goes by itself. Empty for one that stays.
+    ends: string,
     // "Match 3 of 8".
     position: string,
     text: string,
@@ -798,9 +800,22 @@ export component Preview inherits Rectangle {
         }
     }
 
+    ends := VerticalLayout {
+        x: 0;
+        y: root.body-only ? 0px : Theme.row;
+        width: root.measure;
+        height: self.preferred-height;
+        if !root.data.ends.is-empty: QuietLabel {
+            color: root.quiet;
+            wrap: word-wrap;
+            text: root.data.ends;
+            changed text => { }
+        }
+    }
+
     body := Rectangle {
         // The first line sits level with the second row of the list.
-        y: root.body-only ? 0px : Theme.row + 4px;
+        y: (root.body-only ? 0px : Theme.row + 4px) + (ends.height > 0px ? ends.height + 4px : 0px);
         height: parent.height - self.y;
 
         // Slint keeps the layout of a text for as long as the element exists, shown or not.

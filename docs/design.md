@@ -1,5 +1,7 @@
 # Hoardling design
 
+This is the plan. The [guide](guide.md) says what the released version does.
+
 Hoardling is a clipboard history manager for Windows (x64 and ARM64) and macOS
 (Intel and Apple silicon). It should cover what a heavy Ditto user relies on, use
 less memory at idle than SparkClip, and have an interface of its own.

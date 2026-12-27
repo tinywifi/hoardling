@@ -1,6 +1,6 @@
 # The data folder
 
-The data folder holds your clips, settings and themes. The settings can
+The data folder holds your clips and settings. The settings can
 start programs. So whoever can read the folder can read your clips, and whoever can write
 there can run programs as you. The history is not encrypted.
 

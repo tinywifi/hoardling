@@ -1924,9 +1924,9 @@ fn what_is_refused_keeps_the_page_and_moves_nothing_under_a_click() {
         let y = page.y + 3.0 + step as f32 * 6.0;
         // In the middle of a description, where a click changes nothing.
         let at = |label: &str| area(&fixture.part(AccessibleRole::Spinbox, label)).y;
-        let below = at("Preview size, %");
+        let below = at("Preview size");
         fixture.click(page.x + 200.0, y);
-        moved += usize::from(at("Preview size, %") != below);
+        moved += usize::from(at("Preview size") != below);
         fixture.click(page.x + 60.0, y);
         let after = fixture.settings();
         assert!(after == before, "{y}");
