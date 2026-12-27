@@ -2746,6 +2746,28 @@ fn an_encrypted_backup_is_taken_if_no_more_than_its_search_index_is_damaged() {
     }
 }
 
+// After the first page that cannot be read SQLite counts all the pages behind it as damaged too.
+#[test]
+fn a_long_encrypted_backup_is_taken_if_no_more_than_its_search_index_is_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let mut store = open(&path);
+    for i in 1000..1060 {
+        let long: String = (0..60).map(|part| filler(i * 1000 + part)).collect();
+        store.add(&text(&long, i)).unwrap();
+    }
+    drop(store);
+    let whole = fs::read(&path).unwrap();
+    let leaves = &pages(&path, "leaf")["clip_text_data"];
+    assert!(leaves.len() > 100, "{}", leaves.len());
+    for page in [leaves[0], leaves[leaves.len() / 2], *leaves.last().unwrap()] {
+        fs::write(&path, &whole).unwrap();
+        damage(&path, page);
+        let checked = check_backup(&path, Some(&key(&path)));
+        assert_eq!(checked.unwrap() as i64, CLIPS + 60, "page {page}");
+    }
+}
+
 #[test]
 fn an_import_goes_on_in_an_encrypted_history_with_a_damaged_search_index() {
     let dir = tempfile::tempdir().unwrap();

@@ -551,7 +551,10 @@ pub(crate) fn vet(open: impl Fn() -> Result<Connection, Error>) -> Result<(), Er
         let found = check.query_map([], |r| r.get(0))?;
         Ok(found.collect::<Result<_, _>>()?)
     };
-    let only_in_index = match past(is_damage, check(""))? {
+    // It gives up after a hundred faults if it is not told otherwise. In an encrypted history
+    // all pages behind one that cannot be read count as faults, and it has to get past them
+    // for the error below.
+    let only_in_index = match past(is_damage, check("(1000000)"))? {
         Some(found) if found == ["ok"] => true,
         Some(found) => {
             let in_index = check("(clip_text)")?;
