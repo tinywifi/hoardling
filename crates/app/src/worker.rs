@@ -1131,6 +1131,13 @@ impl<F: Fn(Reply)> Worker<F> {
                     continue;
                 }
             }
+            // The program can still mark this copy as private. The clip would go then, but not its group.
+            let settled = next.made.at + SETTLED;
+            if waits_for_scripts && next.group.is_some() && Instant::now() < settled {
+                self.try_at = Some(settled);
+                self.unsaved.push_front(next);
+                break;
+            }
             let added = add(store, &next.clip, &next.hash);
             if next.hash != next.made.hash
                 && matches!(added, Ok(Added::Moved(_) | Added::Restored(_)))
@@ -1962,6 +1969,26 @@ mod tests {
         history.jobs.send(mark).unwrap();
         let row = history.rows().remove(0);
         assert_eq!((row.title, row.group), (None, None));
+    }
+
+    #[test]
+    fn nothing_of_a_copy_that_turns_out_to_be_private_stays_as_a_group() {
+        let mut history = Scripted::new("// use: copy\nclip.group = clip.text;", Pace::default());
+        history.free = None;
+        let Job::Capture(mut copied, recording, at) = copy("hunter2") else {
+            panic!("no copy");
+        };
+        copied.number = 5;
+        let private = Job::Capture(copied, recording, at);
+        history.jobs.send(private).unwrap();
+        // The script has answered, and the program marks its copy half a second later.
+        thread::sleep(MARK_WAIT);
+        let mark = Job::MarkedPrivate(Box::default(), Instant::now(), Some(5));
+        history.jobs.send(mark).unwrap();
+        assert!(history.rows().is_empty());
+        let groups = history.store().groups().unwrap();
+        let names: Vec<_> = groups.iter().map(|group| &*group.name).collect();
+        assert_eq!(names, [""; 0]);
     }
 
     #[test]
