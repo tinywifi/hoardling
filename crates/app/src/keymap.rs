@@ -249,7 +249,13 @@ pub fn readable(chord: &str) -> String {
         "Escape" => "Esc",
         "PageUp" => "Page Up",
         "PageDown" => "Page Down",
-        "Enter" if MAC => "Return",
+        "Enter" | "Return" => {
+            if MAC {
+                "Return"
+            } else {
+                "Enter"
+            }
+        }
         "Delete" if MAC => "Fn+Delete",
         _ => key,
     };
@@ -947,6 +953,7 @@ mod tests {
         let mac = cfg!(target_os = "macos");
         for (chord, windows, macos) in [
             ("Shift+Enter", "Shift+Enter", "Shift+Return"),
+            ("Shift+Return", "Shift+Enter", "Shift+Return"),
             ("Delete", "Delete", "Fn+Delete"),
             ("Escape", "Esc", "Esc"),
             ("Alt+PageUp", "Alt+Page Up", "Option+Page Up"),

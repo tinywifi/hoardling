@@ -62,7 +62,7 @@ fn said(app: &App) -> Vec<String> {
 fn footer(app: &App) -> Vec<String> {
     let keys = app.window().get_keys();
     keys.iter()
-        .map(|key| format!("{} {}", key.key, key.action))
+        .map(|key| format!("{} {}", key.key, key.action).replace("Return", "Enter"))
         .collect()
 }
 
