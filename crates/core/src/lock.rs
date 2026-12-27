@@ -269,7 +269,7 @@ fn is_plain(db: &Path) -> io::Result<bool> {
 
 // A readable history with a damaged beginning passes for an encrypted one as well. If there is no
 // key file, the second page tells: in a readable history it is a list of small numbers and mostly
-// zeros, and in an encrypted one each byte is there about 16 times, never as often as this.
+// zeros, and in an encrypted one each byte is there about 16 times, far from the limit here.
 fn looks_encrypted(db: &Path) -> io::Result<bool> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(db, flags).map_err(io::Error::other)?;
@@ -716,10 +716,10 @@ pub(crate) fn clean_up_alone(db: &Path) -> Result<Found, LockError> {
     // First, because an `.old` can be the history. A backup must not take its place.
     finish_or_undo(db)?;
     crate::transfer::finish(db)?;
-    let has_key = beside(db, ".key").try_exists()?;
-    let found = if is_encrypted(db)? && (has_key || looks_encrypted(db)?) {
+    let has_key = || beside(db, ".key").try_exists();
+    let found = if is_encrypted(db)? && (has_key()? || looks_encrypted(db)?) {
         Found::Encrypted
-    } else if !is_plain(db)? && has_key {
+    } else if !is_plain(db)? && has_key()? {
         set_aside_with_key(db, "damaged")?;
         // An encryption that was cut short has left it, and it can be all that is left.
         let new = beside(db, ".new");
