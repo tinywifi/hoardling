@@ -7,7 +7,7 @@ use crate::paste_run::{
     takes_clipboard, text_of,
 };
 use crate::script_thread::{ScriptThread, told};
-use crate::scripts::Use;
+use crate::scripts::{Report, Said, Use};
 use crate::settings::Settings;
 use crate::view::only_copied;
 use crate::worker::{Job, Wipe, now_ms};
@@ -28,8 +28,11 @@ use std::time::{Duration, Instant};
 /// How often a wait or the typing looks for a copy that the person has made meanwhile.
 const LOOK: Duration = Duration::from_millis(50);
 
-/// So long a paste waits for the scripts, which can be at work on many copies before it.
-const SCRIPTS_WITHIN: Duration = Duration::from_secs(15);
+/// So long a paste waits for the scripts. After that the person may be somewhere else in the same window,
+/// and nobody could see that.
+const SCRIPTS_WITHIN: Duration = Duration::from_secs(5);
+/// Then the person is told what the paste waits for.
+const SCRIPTS_TOLD: Duration = Duration::from_secs(1);
 
 /// What the person wants, as it was at the moment of the command.
 #[derive(Clone)]
@@ -126,6 +129,10 @@ struct Desk<'a, F> {
     over: Cell<Option<&'static str>>,
     /// A clip has arrived, so the person may be typing there by now.
     has_arrived: Cell<bool>,
+    /// How long the scripts have taken since the command or the last clip that has arrived.
+    scripts_took: Cell<Duration>,
+    /// The person knows that a script is still at work.
+    is_told: Cell<bool>,
     /// The text of the clipboard that goes into what is written next.
     clipboard: RefCell<Option<String>>,
     /// Those that go once they were pasted, and were not yet.
@@ -145,6 +152,8 @@ impl<F: Fn(Done)> Turn<F> {
             until: Cell::new(Some(from + LATEST)),
             over: Cell::default(),
             has_arrived: Cell::default(),
+            scripts_took: Cell::default(),
+            is_told: Cell::default(),
             clipboard: RefCell::default(),
             marked: RefCell::default(),
         };
@@ -303,6 +312,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 return Err(self.after(&how_far.unwrap_or_default(), done));
             }
             self.until.set(None);
+            self.scripts_took.set(Duration::ZERO);
             target.is_in_front_now();
         }
         if cursor_stays {
@@ -471,7 +481,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
             text: before.clone(),
             ..about
         });
-        let (start, number) = (Instant::now(), self.turn.clipboard.number());
+        let (start, before_it) = (Instant::now(), self.scripts_took.get());
         let ran = loop {
             if let Some(ran) = asked.answer(LOOK) {
                 break ran;
@@ -479,16 +489,20 @@ impl<F: Fn(Done)> Desk<'_, F> {
             self.turn.read_what_nobody_has(false);
             // Only the scripts have taken so long, not the person.
             let until = self.until.take();
-            let over = self.is_over();
+            let over = self.is_over().or_else(|| self.is_replaced());
             self.until.set(until);
-            let is_replaced = self.turn.clipboard.number() != number;
-            let is_late = start.elapsed() >= SCRIPTS_WITHIN;
-            let over = over.or(is_replaced.then_some("replaced"));
+            let took = before_it + start.elapsed();
+            let is_late = took >= SCRIPTS_WITHIN;
             if let Some(why) = over.or(is_late.then_some("scripts-late")) {
                 return Err(self.given_up(why));
             }
+            if took >= SCRIPTS_TOLD && !self.is_told.replace(true) {
+                let still = Report(vec![Said::StillAtWork]);
+                (self.turn.done)(Done::Then(told(still)));
+            }
         };
         let took = start.elapsed();
+        self.scripts_took.set(before_it + took);
         self.until.set(self.until.get().map(|until| until + took));
         if let Some(report) = ran.error {
             (self.turn.done)(Done::Then(told(report)));
@@ -1989,11 +2003,57 @@ mod tests {
             let thread = Thread::new(vec![text("one")]);
             let busy = busy(&scripts);
             thread.begin(scripted(PASTE, &[1], &scripts));
-            thread::sleep(3 * LOOK);
             goes_on(&thread);
             assert_eq!(thread.said(), [format!("Not pasted: {why}")]);
             drop(busy);
             assert!(thread.sent().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_paste_that_waits_for_a_script_says_so_and_ends_after_five_seconds() {
+        assert_eq!(SCRIPTS_WITHIN, Duration::from_secs(5));
+        let (_dir, scripts) = scripts(&[MARKS]);
+        let thread = Thread::new(vec![text("one")]);
+        let next = || thread.done.recv_timeout(PATIENCE).expect("an answer");
+        let busy = busy(&scripts);
+        let start = Instant::now();
+        thread.begin(scripted(PASTE, &[1], &scripts));
+        assert!(matches!(next(), Done::Then(_)));
+        assert!(start.elapsed() >= SCRIPTS_TOLD);
+        let Done::Failed(said, chosen) = next() else {
+            panic!("it was said twice");
+        };
+        assert_eq!(said, LATE);
+        // Our window would take the keyboard from what the person does by now.
+        assert!(!chosen.here);
+        assert!(start.elapsed() >= SCRIPTS_WITHIN);
+        assert!(start.elapsed() < 2 * SCRIPTS_WITHIN);
+
+        // What the script says after that brings nothing back.
+        drop(busy);
+        let asked = scripts.on_paste(ScriptClip::default());
+        assert!(asked.answer(PATIENCE).is_some());
+        assert!(thread.said().is_empty());
+        assert!(thread.sent().is_empty() && thread.fake.written().is_empty());
+    }
+
+    const LATE: &str = "Not pasted: your scripts take too long. Try again.";
+
+    #[test]
+    fn the_time_for_the_scripts_begins_again_only_once_a_clip_has_arrived() {
+        let slow = |_: &mut crate::scripts::Scripts| thread::sleep(SCRIPTS_WITHIN * 3 / 5);
+        for (what, said) in [(PASTE, "pasted"), (What::Joined, LATE)] {
+            let (_dir, scripts) = scripts(&[MARKS]);
+            let thread = Thread::new(vec![text("one"), text("two")]);
+            let then = scripts.clone();
+            // Before the question about the first clip and before the one about the second.
+            let twice = move |all: &mut crate::scripts::Scripts| {
+                slow(all);
+                then.give(slow).unwrap();
+            };
+            scripts.give(twice).unwrap();
+            assert_eq!(thread.carry_out(scripted(what, &[1, 2], &scripts)), [said]);
         }
     }
 }

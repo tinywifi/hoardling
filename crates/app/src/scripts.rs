@@ -113,6 +113,8 @@ pub enum Said {
     NoAnswer,
     /// A script took all the text out of a copy.
     Emptied,
+    /// A paste waits for a script.
+    StillAtWork,
 }
 
 /// What a run has to tell, for the log and the person. It never holds clip text.
@@ -225,6 +227,7 @@ impl Said {
             Said::Left => say("left", &[]),
             Said::NoAnswer => say("no-answer", &[]),
             Said::Emptied => say("emptied", &[]),
+            Said::StillAtWork => say("still-at-work", &[]),
         }
     }
 }
@@ -1456,6 +1459,7 @@ mod tests {
             Said::Left,
             Said::NoAnswer,
             Said::Emptied,
+            Said::StillAtWork,
         ];
         // A new reason does not compile here until it has been put in a list above.
         for fault in &faults {
@@ -1506,7 +1510,8 @@ mod tests {
                 | Said::Failed { .. }
                 | Said::Left
                 | Said::NoAnswer
-                | Said::Emptied => {}
+                | Said::Emptied
+                | Said::StillAtWork => {}
             }
         }
         let german = Lang::new("de", &[]);

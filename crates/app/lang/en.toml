@@ -1066,6 +1066,7 @@ failed-at = "Script “{name}” failed at line {line}: {why}."
 left = "The clip was left unchanged."
 no-answer = "The scripts gave no answer."
 emptied = "A script took all the text out of the last copy, so it was not saved."
+still-at-work = "A script is still at work on what you paste."
 
 [say.editor]
 text = "Text of the clip"
