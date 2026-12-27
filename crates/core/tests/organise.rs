@@ -1140,7 +1140,7 @@ fn a_received_clip_tells_who_sent_it_until_it_is_copied_here() {
 #[test]
 fn a_received_clip_can_be_taken_back_only_as_it_came() {
     type Change = fn(&mut Store, ClipId);
-    let changes: [(&str, bool, Change); 9] = [
+    let changes: [(&str, bool, Change); 13] = [
         ("nothing", true, |_, _| {}),
         ("used", true, |s, id| s.touch(id, NOW + 1).unwrap()),
         ("deleted", true, |s, id| {
@@ -1160,6 +1160,20 @@ fn a_received_clip_can_be_taken_back_only_as_it_came() {
         }),
         ("pinned", false, |s, id| {
             s.set_pin(&[id], Some(Pin::Top)).unwrap();
+        }),
+        ("named", false, |s, id| {
+            s.set_title(id, Some("Door code")).unwrap();
+        }),
+        ("named and deleted", true, |s, id| {
+            s.set_title(id, Some("Door code")).unwrap();
+            s.delete(&[id]).unwrap();
+        }),
+        ("an own one became the same", false, |s, _| {
+            let own = add(s, "mine");
+            s.set_text(own, "theirs").unwrap();
+        }),
+        ("made here too", false, |s, _| {
+            s.add_made(&text("theirs")).unwrap();
         }),
         ("rewritten and deleted", false, |s, id| {
             s.set_text(id, "my own words").unwrap();

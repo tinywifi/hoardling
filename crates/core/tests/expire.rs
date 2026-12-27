@@ -258,11 +258,14 @@ fn a_received_clip_that_is_kept_or_copied_here_is_an_own_one() {
     store.set_keep(&[kept], true).unwrap();
     receive(&mut store, "copied", 2);
     store.add(&text("copied", 3)).unwrap();
+    receive(&mut store, "merged", 4);
+    let own = add(&mut store, "draft", 5);
+    store.set_text(own, "merged").unwrap();
     for i in 0..3 {
         receive(&mut store, &format!("r{i}"), 10 + i);
     }
     expire_all(&mut store, &rule(Some(2), None), 0);
-    assert_eq!(previews(&store), ["r2", "copied", "kept"]);
+    assert_eq!(previews(&store), ["r2", "merged", "copied", "kept"]);
 }
 
 #[test]

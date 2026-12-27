@@ -418,7 +418,7 @@ impl Intake<'_> {
         }
         conn.prepare_cached(
             "UPDATE clips SET used_at = ?2, created_at = MIN(created_at, ?3), keep = MAX(keep, ?4),
-                group_id = ?5, title = COALESCE(title, ?6), deleted_at = NULL,
+                group_id = ?5, title = COALESCE(title, ?6), deleted_at = NULL, received_from = NULL,
                 seq = COALESCE(?7, seq)
              WHERE id = ?1",
         )?

@@ -662,7 +662,8 @@ impl Store {
     }
 
     /// Stores a text that a tool made. A clip with this text keeps all it has and
-    /// only moves to the top, or comes back if it was deleted.
+    /// only moves to the top, or comes back if it was deleted. If another computer
+    /// sent it, it counts as made here from now on.
     pub fn add_made(&mut self, c: &Capture) -> Result<Added, Error> {
         let hash = c.hash();
         let known = self
@@ -955,15 +956,15 @@ impl Store {
     }
 
     /// Takes a clip out for good that `add_received` has stored as a new one from `from`, but only
-    /// if it is still as it came: with the content of this hash, and nothing protects it from the
-    /// limits. One that is deleted and waits for an undo goes too. Returns whether the clip is gone
-    /// by now.
+    /// if it is still as it came: with the content of this hash and without a title, and nothing
+    /// protects it from the limits. One that is deleted and waits for an undo goes too. Returns
+    /// whether the clip is gone by now.
     pub fn take_back(&mut self, id: ClipId, hash: &[u8; 32], from: &str) -> Result<bool, Error> {
         let is_gone = self.write(|tx| {
             let as_it_came: Option<bool> = tx
                 .prepare_cached(&format!(
                     "SELECT hash = ?2 AND received_from IS ?3
-                         AND (deleted_at IS NOT NULL OR ({UNPROTECTED}))
+                         AND (deleted_at IS NOT NULL OR ({UNPROTECTED} AND title IS NULL))
                      FROM clips WHERE id = ?1"
                 ))?
                 .query_row(params![id.0, hash, from], |r| r.get(0))
@@ -1686,9 +1687,11 @@ pub(crate) fn add_in(
     let id = match existing {
         Some((id, ..)) if from.is_some() => {
             conn.prepare_cached(&format!(
-                "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK} WHERE id = ?1"
+                "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK},
+                    received_from = CASE WHEN ?4 THEN NULL ELSE received_from END
+                 WHERE id = ?1"
             ))?
-            .execute(params![id, seq, c.at])?;
+            .execute(params![id, seq, c.at, from == Some("")])?;
             index_clip(conn, id)?;
             return Ok(added(ClipId(id)));
         }
