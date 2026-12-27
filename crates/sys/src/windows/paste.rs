@@ -439,14 +439,22 @@ fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-// The last two hold the hidden tray icons, in Windows 10 and 11.
+// What is in front only for a moment, so that the app used last is meant.
 fn is_taskbar_class(class: &str) -> bool {
     matches!(
         class,
         "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
+            // The hidden tray icons, in Windows 10 and 11.
             | "NotifyIconOverflowWindow"
             | "TopLevelWindowForOverflowXamlIsland"
+            // The Start menu and the search. Apps from the Store have a frame of another class.
+            | "Windows.UI.Core.CoreWindow"
+            // Alt+Tab in Windows 11, in Windows 10 and before.
+            | "XamlExplorerHostIslandWindow"
+            | "MultitaskingViewFrame"
+            | "TaskSwitcherWnd"
+            | "ForegroundStaging"
     )
 }
 
@@ -1337,7 +1345,11 @@ mod tests {
         assert!(is_shell_class("Shell_TrayWnd"));
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
         assert!(is_shell_class("TopLevelWindowForOverflowXamlIsland"));
+        assert!(is_shell_class("Windows.UI.Core.CoreWindow"));
+        assert!(is_shell_class("XamlExplorerHostIslandWindow"));
         assert!(!is_shell_class("Notepad"));
+        // The frame of an app from the Store.
+        assert!(!is_shell_class("ApplicationFrameWindow"));
     }
 
     #[test]
