@@ -1751,6 +1751,7 @@ mod tests {
     use crate::desk::{self, App as Hoardling, HOTKEY, PATIENCE};
     use crate::palette::Applies;
     use crate::peers::Kinds;
+    use crate::scripts::Scripts;
     use crate::settings::PatternRule;
     use crate::sync_net::to_uri;
     use crate::{Clips, Condition, MainWindow, Screen, SyncField, SyncPage, SyncSwitch, Syncing};
@@ -2628,6 +2629,104 @@ mod tests {
         let found = ask(Command::Search("two".into()));
         assert_eq!(found.lines().next(), theirs);
         assert!(!all.contains("Laptop"), "{all}");
+    }
+
+    /// Turns the scripts on, with these files and a yes to each.
+    fn use_scripts(app: &Hoardling, files: &[(&str, &str)]) {
+        let folder = app.dir.path().join("scripts");
+        fs::create_dir(&folder).unwrap();
+        for (name, text) in files {
+            fs::write(folder.join(name), text).unwrap();
+        }
+        desk::say_yes(app.dir.path());
+        change_settings(app, |settings| settings.scripts = true);
+    }
+
+    /// Until what it gives is dropped, a script is at work on every copy.
+    fn hold_scripts(app: &Hoardling) -> Sender<()> {
+        let (go_on, waits) = mpsc::channel();
+        let hold = move |_: &mut Scripts| {
+            let _ = waits.recv();
+        };
+        app.view.scripts.give(hold).unwrap();
+        go_on
+    }
+
+    /// Copies something that does not have to come into the list.
+    fn copy_unseen(app: &Hoardling, text: &str) {
+        let reads = app.fake.reads();
+        let source = desk::source("notepad.exe");
+        app.fake.copy(desk::capture(text), vec![source]);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        app.until("the copy", |app| app.fake.reads() > reads);
+        app.catch_up();
+    }
+
+    #[test]
+    fn other_computers_get_a_copy_as_its_scripts_left_it() {
+        let app = on_with(&[]);
+        let script = "// use: copy\nif clip.text == \"left out\" { skip(); }\nclip.text += \"!\";";
+        use_scripts(&app, &[("a.rhai", script)]);
+        // Of the text before the scripts it says nothing.
+        change_settings(&app, |settings| settings.skip_patterns = rule("two!"));
+        let other = Other::of(&app, "Laptop", true);
+        let held = hold_scripts(&app);
+        for text in ["one", "left out", "two", "three"] {
+            copy_unseen(&app, text);
+        }
+        long_after(&app);
+        assert_eq!(other.texts(), nothing());
+        drop(held);
+        until(&app, "the copies there", || other.texts().len() == 2);
+        // What the command line adds goes to no script and to no other computer.
+        assert_eq!(app.answer(Command::Add("four".into())), Ok(Vec::new()));
+        long_after(&app);
+        assert_eq!(other.texts(), ["one!", "three!"]);
+        assert_eq!(app.lines(), ["four", "three!", "two!", "one!"]);
+    }
+
+    #[test]
+    fn a_clip_from_another_computer_runs_only_the_scripts_for_pastes_and_waits_for_none() {
+        let app = on_with(&[]);
+        let scripts = [
+            ("a.rhai", "// use: copy\nclip.text += \"!\";"),
+            ("b.rhai", "// use: paste\nclip.text += \"?\";"),
+        ];
+        use_scripts(&app, &scripts);
+        let other = Other::of(&app, "Laptop", false);
+        let held = hold_scripts(&app);
+        copy_unseen(&app, "here");
+        assert_eq!(other.send("private", 1), Ok(()));
+        app.until("the clip", |app| app.lines() == ["private"]);
+        assert_eq!(other.take_back(1), Ok(()));
+        assert_eq!(other.send("there", 2), Ok(()));
+        app.until("the next clip", |app| app.lines() == ["there"]);
+        drop(held);
+        app.until("the copy", |app| app.lines() == ["here!", "there"]);
+        app.select(1);
+        let there = app.view.marked().clips[0].id;
+        assert_eq!(app.answer(Command::Paste(there)), Ok(Vec::new()));
+        app.until("the paste", |app| !app.fake.sent().is_empty());
+        let sent = &app.fake.sent()[0].clipboard;
+        let text = sent.iter().find(|format| format.name == "text/plain");
+        assert_eq!(text.unwrap().data, b"there?");
+    }
+
+    /// It is saved later than others, and only then it can go.
+    #[test]
+    fn a_copy_with_a_group_from_a_script_goes_later_and_is_still_taken_back() {
+        let app = on_with(&["one"]);
+        use_scripts(&app, &[("a.rhai", "// use: copy\nclip.group = \"links\";")]);
+        let other = Other::of(&app, "Laptop", true);
+        let start = Instant::now();
+        copy_unseen(&app, "secret");
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        assert!(start.elapsed() > Duration::from_millis(1500));
+        let number = other.numbers.borrow()[0];
+        mark_the_last(&app);
+        until(&app, "the news there", || other.back() == [number]);
+        app.until("the clip to go", |app| app.lines() == ["one"]);
+        assert_eq!(footer(&app), "");
     }
 
     /// The mark that a program adds to its last copy, however long after it.
