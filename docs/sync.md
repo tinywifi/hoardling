@@ -151,7 +151,8 @@ program asked Windows to keep it out of its shared clipboard (`CanUploadToCloudC
 macOS has no such mark. A clip with an expiry time of its own does not go by itself either, because
 the other machine does not learn of that time and would keep the clip. Nor does a copy on which one of
 the user's [scripts](scripts.md#with-sync) for copies failed or could not run, because it can still hold
-what the script was to take out. All four can be sent by hand, and for the one with an
+what the script was to take out. The same holds for a copy that a [rule for cleaning](cleaning.md#limits)
+could not finish. All of these can be sent by hand, and for the one with an
 expiry time the user is asked first.
 
 These are not sent by hand either:

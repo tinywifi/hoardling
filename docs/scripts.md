@@ -122,7 +122,8 @@ A copy is not sent by itself if a script for copies failed on it, could not be r
 or waits for your yes. It is kept here unchanged, so it can still hold what the script was to take out.
 The message about the script says that the clip was not sent. A script that waits for your yes is named only
 once, but no copy is sent until you say yes or switch the script off. You can still send such a clip with
-"Send to a computer". A file that does not say its use never runs, so it holds nothing back.
+"Send to a computer". A file that does not say its use never runs, so it holds nothing back. A copy that a
+[rule for cleaning](cleaning.md#limits) could not finish stays here in the same way.
 
 Do not rely on a script for what must never leave this computer. Put the app under "Never send from these
 apps".
