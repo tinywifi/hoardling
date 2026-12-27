@@ -3668,7 +3668,7 @@ mod tests {
     // damaged page the two numbers can be the same by chance.
     #[test]
     fn a_text_that_changes_while_the_index_is_filled_is_not_put_back() {
-        // A step ends after 5 ms, so on a busy machine the damage can have a step of its own.
+        // A step ends after 5 ms, so on a busy machine the first clip can have one of its own.
         for changes_before in 0..4 {
             let mut tries = (0..20).map(|_| change_while_filled(changes_before));
             assert!(tries.any(|in_one_step| in_one_step), "{changes_before}");
@@ -3676,11 +3676,15 @@ mod tests {
 
         fn change_while_filled(changes_before: i64) -> bool {
             let dir = tempfile::tempdir().unwrap();
-            let store = with_a_damaged_page(dir.path());
+            let mut store = with_a_damaged_page(dir.path());
             let path = dir.path().join("clips.db");
             let mut other = Store::open_with(&path, store.conn.key().unwrap())
                 .unwrap()
                 .store;
+            // The first step reads clip 6 and then meets the damage.
+            let order = "UPDATE clips SET seq = 100 WHERE id = 1;
+                         UPDATE clips SET seq = 101 WHERE id = 6";
+            store.conn.raw().execute_batch(order).unwrap();
             store.reset_index().unwrap();
             for i in 0..changes_before {
                 other.touch(ClipId(6), 100 + i).unwrap();
@@ -3698,14 +3702,14 @@ mod tests {
                     }
                 }
             }));
-            let mut in_one_step = false;
+            let mut in_one_step = None;
             while let Some(from) = store.meta(REINDEX_KEY).unwrap() {
                 if from == INDEX_FILLED {
                     break;
                 }
                 let opened = store.conn.times_opened();
                 store.refill_index(from).unwrap();
-                in_one_step |= from > 5 && store.conn.times_opened() > opened;
+                in_one_step.get_or_insert(store.conn.times_opened() > opened);
             }
             lock::MEANWHILE.set(Box::new(|_| {}));
             let found = |text: &str| {
@@ -3715,7 +3719,7 @@ mod tests {
             };
             let hits: [i64; 2] = [found("xxx"), found("another")];
             assert_eq!(hits, [3, CLIPS as i64 - 5], "{changes_before}");
-            in_one_step
+            in_one_step.unwrap()
         }
     }
 
