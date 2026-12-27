@@ -48,6 +48,7 @@ struct Allowed {
 /// A question to the scripts about one clip. Once it is dropped, no program gets the clip any more.
 pub struct Asked {
     ran: Receiver<Ran>,
+    scripts: Arc<ScriptThread>,
     _wanted: Arc<()>,
 }
 
@@ -57,23 +58,30 @@ impl Asked {
         match self.ran.recv_timeout(within) {
             Ok(ran) => Some(ran),
             Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => Some(no_answer()),
+            Err(RecvTimeoutError::Disconnected) => Some(self.no_answer()),
         }
+    }
+
+    /// For whoever does not wait any longer. The clip stays as it is, which is not the one in here.
+    pub fn no_answer(&self) -> Ran {
+        let error = Report(vec![Said::NoAnswer, Said::Left]);
+        self.keep(&error);
+        Ran {
+            outcome: Outcome::Keep(ScriptClip::default()),
+            error: Some(error),
+            failed: true,
+        }
+    }
+
+    /// See `ScriptThread::keep`.
+    pub fn keep(&self, report: &Report) {
+        self.scripts.keep(report);
     }
 }
 
 /// Tells the person what a run had to say.
 pub(crate) fn told(report: Report) -> Call {
     Box::new(move |view| view.tell(Cause::Script, &report.sentence(&view.lang())))
-}
-
-/// The clip stays as it is, which is not the one in here.
-pub fn no_answer() -> Ran {
-    Ran {
-        outcome: Outcome::Keep(ScriptClip::default()),
-        error: Some(Report(vec![Said::NoAnswer, Said::Left])),
-        failed: true,
-    }
 }
 
 impl ScriptThread {
@@ -133,6 +141,7 @@ impl ScriptThread {
         });
         Asked {
             ran,
+            scripts: self.clone(),
             _wanted: wanted,
         }
     }
@@ -353,6 +362,7 @@ pub(crate) mod tests {
         for _ in 0..2 {
             let asked = made.on_copy(clip("a"), Instant::now());
             assert_eq!(text(asked.answer(PATIENCE).unwrap()), "a!");
+            drop(asked);
             let start = Instant::now();
             // The thread holds the other one, and with it the engine.
             while is_running(&made) || Arc::strong_count(&made) > 1 {
@@ -384,7 +394,7 @@ pub(crate) mod tests {
         let asked = made.on_copy(clip("a"), Instant::now());
         let ran = asked.answer(PATIENCE).unwrap();
         // Whichever of the two came first.
-        assert!(ran == no_answer() || text(ran) == "a!");
+        assert!(!ran.failed && text(ran) == "a!" || !made.messages().is_empty());
         let asked = made.on_copy(clip("a"), Instant::now());
         assert_eq!(text(asked.answer(PATIENCE).unwrap()), "a!");
     }

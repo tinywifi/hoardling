@@ -6,7 +6,7 @@ use crate::log;
 use crate::notice_queue::Cause;
 use crate::preview::{Picture, Preview, hidden_line};
 use crate::recording::{Judged, Recording};
-use crate::script_thread::{Asked, ScriptThread, no_answer, told};
+use crate::script_thread::{Asked, ScriptThread, told};
 use crate::scripts::{Ran, Report, Said, Use};
 use crate::settings::{Settings, replace_private};
 use crate::tidy::{self, Chore, Tidy};
@@ -384,7 +384,7 @@ struct Unsaved {
 impl Unsaved {
     /// Goes by what the scripts said. `false` when it is not to be saved.
     fn hear(&mut self, ran: Ran) -> (bool, Option<Report>) {
-        self.asked = None;
+        let asked = self.asked.take();
         let clip = match ran.outcome {
             Outcome::Skip => return (false, ran.error),
             Outcome::Keep(_) if ran.failed => return (true, ran.error),
@@ -395,7 +395,13 @@ impl Unsaved {
         // A picture or files are not given up for a text that was not there.
         if !before.is_empty() && text != before {
             if text.is_empty() {
-                return (false, Some(Report(vec![Said::Emptied])));
+                let emptied = Report(vec![Said::Emptied]);
+                if let Some(asked) = asked {
+                    asked.keep(&emptied);
+                }
+                let mut said = ran.error.unwrap_or_else(|| Report(Vec::new()));
+                said.0.extend(emptied.0);
+                return (false, Some(said));
             }
             self.clip.formats = vec![Format {
                 name: "text/plain".into(),
@@ -1098,7 +1104,8 @@ impl<F: Fn(Reply)> Worker<F> {
             if let Some(asked) = &next.asked {
                 let now = Instant::now();
                 let ran = asked.answer(Duration::ZERO);
-                let Some(ran) = ran.or_else(|| (now >= next.try_until).then(no_answer)) else {
+                let given_up = || (now >= next.try_until).then(|| asked.no_answer());
+                let Some(ran) = ran.or_else(given_up) else {
                     self.try_at = Some(now + LOOK_AGAIN);
                     self.unsaved.push_front(next);
                     break;
@@ -1256,16 +1263,16 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         let until = Instant::now() + SCRIPTS_WITHIN;
         for mut next in mem::take(&mut self.unsaved) {
-            if let Some(asked) = &next.asked {
-                let ran = asked.answer(until.saturating_duration_since(Instant::now()));
-                let ran = ran.unwrap_or_else(|| {
-                    let early = "Hoardling ended before the scripts had answered, so a copy was saved as it was";
-                    log::note("scripts", early);
-                    no_answer()
-                });
-                if !next.hear(ran).0 {
-                    continue;
-                }
+            let left = until.saturating_duration_since(Instant::now());
+            let ran = next.asked.as_ref().map(|asked| asked.answer(left));
+            if let Some(None) = ran {
+                let early = "Hoardling ended before the scripts had answered, so a copy was saved as it was";
+                log::note("scripts", early);
+            }
+            if let Some(ran) = ran.flatten()
+                && !next.hear(ran).0
+            {
+                continue;
             }
             let saved = match &mut self.store {
                 Some(store) => store
@@ -1844,6 +1851,9 @@ mod tests {
         let rows = history.rows();
         assert_eq!(rows.len(), 2);
         assert_eq!((&*rows[1].preview, &*rows[0].preview), ("filed", "kept"));
+        let said = history.messages();
+        assert_eq!(said.len(), 1);
+        assert!(said[0].contains("took all the text out"), "{said:?}");
         assert_eq!(rows[1].title.as_deref(), Some("a title"));
         let id = rows[1].id;
         let (to, group) = mpsc::channel();
@@ -1861,7 +1871,7 @@ mod tests {
         let rows = history.rows();
         assert_eq!((rows[0].id, rows[0].title.as_deref()), (id, Some("mine")));
         assert!(rows[0].group.is_some());
-        assert!(history.messages().is_empty());
+        assert_eq!(history.messages(), said);
     }
 
     #[test]
@@ -1992,6 +2002,8 @@ mod tests {
         let next = || history.replies.recv_timeout(Duration::from_secs(20));
         assert!(matches!(next(), Ok(Reply::Then(_))));
         assert!(matches!(next(), Ok(Reply::Saved)));
+        let said = history.messages();
+        assert!(said[0].contains("gave no answer"), "{said:?}");
 
         // Hoardling ends while they are at work.
         let history = Scripted::new(script, Pace::default());
