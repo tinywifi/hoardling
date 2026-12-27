@@ -64,6 +64,7 @@ pub enum Event {
     Hotkey(u32),
     TrayOpen,
     TrayPause,
+    TrayLock,
     TrayQuit,
 }
 
@@ -191,6 +192,10 @@ pub trait Platform {
     fn set_skipping(&self, text: Option<&str>) -> Result<(), Error>;
     /// Open, pause and quit in the menu of the tray.
     fn set_tray_words(&self, _words: [&str; 3]) {}
+    /// The entry that locks the history, under this name. `None` takes it out of the menu.
+    fn set_tray_lock(&self, _words: Option<&str>) -> Result<(), Error> {
+        Ok(())
+    }
     fn set_autostart(&self, on: bool) -> Result<(), Error>;
     /// The hotkeys work without the icon too.
     fn set_tray_visible(&self, on: bool) -> Result<(), Error>;

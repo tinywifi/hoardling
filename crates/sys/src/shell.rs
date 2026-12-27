@@ -53,11 +53,15 @@ thread_local! {
 
 static CLAIMED: AtomicBool = AtomicBool::new(false);
 
+/// The place of the entry that locks.
+const BEHIND_PAUSE: usize = 2;
+
 struct Router {
     on_event: Rc<dyn Fn(Event)>,
     hotkeys: Rc<RefCell<BTreeMap<u32, Key>>>,
     open: MenuId,
     pause: MenuId,
+    lock: MenuId,
     quit: MenuId,
 }
 
@@ -92,7 +96,10 @@ pub struct Shell {
     tray: TrayIcon,
     pause_item: CheckMenuItem,
     skipping: Cell<bool>,
+    menu: Menu,
     open_item: MenuItem,
+    /// Only in the menu while there is something to lock.
+    lock_item: MenuItem,
     quit_item: MenuItem,
     _claim: Claim,
 }
@@ -116,10 +123,11 @@ impl Shell {
 
         let open = MenuItem::new("Open", true, None);
         let pause_item = CheckMenuItem::new("Pause recording", true, false, None);
+        let lock = MenuItem::new("Lock", true, None);
         let quit = MenuItem::new("Quit", true, None);
         let menu = Menu::with_items(&[&open, &pause_item, &PredefinedMenuItem::separator(), &quit])
             .map_err(os_error)?;
-        let tray = build_tray(menu)?;
+        let tray = build_tray(menu.clone())?;
 
         ROUTER.with(|router| {
             *router.borrow_mut() = Some(Router {
@@ -127,6 +135,7 @@ impl Shell {
                 hotkeys: hotkeys.clone(),
                 open: open.id().clone(),
                 pause: pause_item.id().clone(),
+                lock: lock.id().clone(),
                 quit: quit.id().clone(),
             });
         });
@@ -136,7 +145,9 @@ impl Shell {
             tray,
             pause_item,
             skipping: Cell::default(),
+            menu,
             open_item: open,
+            lock_item: lock,
             quit_item: quit,
             _claim: claim,
         })
@@ -161,6 +172,26 @@ impl Shell {
         self.open_item.set_text(open);
         self.pause_item.set_text(pause);
         self.quit_item.set_text(quit);
+    }
+
+    /// Puts the entry that locks into the menu under this name, or takes it out.
+    pub fn set_lock(&self, words: Option<&str>) -> Result<(), Error> {
+        if let Some(words) = words {
+            self.lock_item.set_text(words);
+        }
+        let place = self
+            .menu
+            .items()
+            .iter()
+            .position(|item| item.id() == self.lock_item.id());
+        match (words, place) {
+            (Some(_), None) => self
+                .menu
+                .insert(&self.lock_item, BEHIND_PAUSE)
+                .map_err(os_error),
+            (None, Some(_)) => self.menu.remove(&self.lock_item).map_err(os_error),
+            _ => Ok(()),
+        }
     }
 
     fn draw_icon(&self, paused: bool) -> Result<(), Error> {
@@ -313,6 +344,8 @@ fn on_menu(event: MenuEvent) {
             Some(Event::TrayOpen)
         } else if *id == router.pause {
             Some(Event::TrayPause)
+        } else if *id == router.lock {
+            Some(Event::TrayLock)
         } else if *id == router.quit {
             Some(Event::TrayQuit)
         } else {
@@ -684,6 +717,7 @@ pub(crate) mod tests {
                 [
                     router.open.clone(),
                     router.pause.clone(),
+                    router.lock.clone(),
                     router.quit.clone(),
                 ]
             });
@@ -695,8 +729,31 @@ pub(crate) mod tests {
             });
             assert_eq!(
                 *seen.borrow(),
-                vec![Event::TrayOpen, Event::TrayPause, Event::TrayQuit]
+                vec![
+                    Event::TrayOpen,
+                    Event::TrayPause,
+                    Event::TrayLock,
+                    Event::TrayQuit
+                ]
             );
+        }
+
+        #[test]
+        fn the_menu_has_the_lock_only_while_there_is_something_to_lock() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            let entries = || shell.menu.items().len();
+            assert_eq!(entries(), 4);
+            for _ in 0..2 {
+                shell.set_lock(Some("Lock it")).unwrap();
+                assert_eq!(entries(), 5);
+                assert_eq!(shell.menu.items()[2].id(), shell.lock_item.id());
+                assert_eq!(shell.lock_item.text(), "Lock it");
+            }
+            for _ in 0..2 {
+                shell.set_lock(None).unwrap();
+                assert_eq!(entries(), 4);
+            }
         }
 
         #[test]

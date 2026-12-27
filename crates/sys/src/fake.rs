@@ -69,6 +69,7 @@ struct State {
     /// What we wrote last has the marks of a private copy.
     is_marked: bool,
     tray_words: Vec<String>,
+    tray_lock: Option<String>,
     number: i64,
     /// The number after our own last write.
     own: Option<i64>,
@@ -310,6 +311,10 @@ impl Fake {
         self.state().tray_words.clone()
     }
 
+    pub fn tray_lock(&self) -> Option<String> {
+        self.state().tray_lock.clone()
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -411,6 +416,11 @@ impl Platform for Fake {
 
     fn set_tray_words(&self, words: [&str; 3]) {
         self.state().tray_words = words.map(String::from).to_vec();
+    }
+
+    fn set_tray_lock(&self, words: Option<&str>) -> Result<(), Error> {
+        self.state().tray_lock = words.map(String::from);
+        Ok(())
     }
 
     fn set_paused(&self, on: bool) -> Result<(), Error> {

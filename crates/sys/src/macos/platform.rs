@@ -125,6 +125,10 @@ impl Platform for Mac {
         self.shell.set_words(words);
     }
 
+    fn set_tray_lock(&self, words: Option<&str>) -> Result<(), Error> {
+        self.shell.set_lock(words)
+    }
+
     fn set_autostart(&self, on: bool) -> Result<(), Error> {
         autostart::set(on)
     }
