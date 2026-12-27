@@ -1,5 +1,5 @@
 use crate::before_update;
-use crate::expire::Picked;
+use crate::expire::{Picked, UNPROTECTED};
 use crate::limit::retry;
 use crate::lock::{LockError, delete_readable_copies};
 use crate::search::{HEAD_BYTES, StopAt, one_i, read_head, searched_texts};
@@ -936,6 +936,29 @@ impl Store {
             self.ignore(self.release_pages(FREE_PAGES_PER_DELETE));
         }
         Ok(removed)
+    }
+
+    /// Takes a clip out for good that `add_received` has stored as a new one from `from`, but only
+    /// if it is still as it came: with the content of this hash, and nothing protects it from the
+    /// limits. One that is deleted and waits for an undo goes too. Returns whether the clip is gone
+    /// by now.
+    pub fn take_back(&mut self, id: ClipId, hash: &[u8; 32], from: &str) -> Result<bool, Error> {
+        let is_gone = self.write(|tx| {
+            let as_it_came: Option<bool> = tx
+                .prepare_cached(&format!(
+                    "SELECT hash = ?2 AND received_from IS ?3
+                         AND (deleted_at IS NOT NULL OR ({UNPROTECTED}))
+                     FROM clips WHERE id = ?1"
+                ))?
+                .query_row(params![id.0, hash, from], |r| r.get(0))
+                .optional()?;
+            if as_it_came == Some(true) {
+                delete_in(tx, &[id])?;
+            }
+            Ok(as_it_came != Some(false))
+        })?;
+        self.ignore(self.release_pages(FREE_PAGES_PER_DELETE));
+        Ok(is_gone)
     }
 
     /// Like `delete_now`, but fails at once while another program writes, as `try_add` does.
