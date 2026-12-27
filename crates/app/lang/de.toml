@@ -2219,6 +2219,7 @@ hint = "Wählen Sie ein Werkzeug aus, um zu sehen, was es aus diesem Text macht.
 empty = "Dieser Clip enthält keinen Text, der sich bearbeiten lässt."
 original = "wie kopiert"
 result = "das Ergebnis"
+no-clip = "Es gibt noch keinen Clip mit Text. Kopieren Sie einen Text, und stellen Sie dann hier die Schritte zusammen."
 steps = "die Schritte"
 same = "unverändert"
 start = "nur der Anfang wird angezeigt"

@@ -2620,8 +2620,16 @@ impl View {
     /// The clips that a command for the list works on, in the order they were picked. None while a screen
     /// is in front of them.
     pub fn marked(&self) -> Here {
-        let list = self.window().filter(|_| self.shown() == Screen::Clips);
-        let clips = list.zip(self.rows()).map(|(window, rows)| {
+        if self.shown() == Screen::Clips {
+            self.marked_behind()
+        } else {
+            Here::default()
+        }
+    }
+
+    /// The same behind any screen.
+    pub(crate) fn marked_behind(&self) -> Here {
+        let clips = self.window().zip(self.rows()).map(|(window, rows)| {
             let picked = rows.picked();
             if picked.is_empty() {
                 return rows.get(selected(&window)).into_iter().collect();

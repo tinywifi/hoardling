@@ -128,7 +128,7 @@ fn one_text(_: &View, here: &Here) -> Applies {
     }
 }
 
-fn has_text(row: &Row) -> bool {
+pub(crate) fn has_text(row: &Row) -> bool {
     !matches!(row.kind, Kind::Image | Kind::Files)
 }
 
