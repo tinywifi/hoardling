@@ -26,6 +26,7 @@ const PASTE: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl+V"
 };
+const LINE_END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 fn with(change: impl FnOnce(&mut Settings)) -> Settings {
     let mut settings = Settings::default();
@@ -132,14 +133,19 @@ impl App {
 
     /// A picture without any text, on top and marked.
     fn copy_picture(&self, png: &str) {
+        self.copy_only(format("image/png", png));
+    }
+
+    /// A clip with nothing else in it, on top and marked.
+    fn copy_only(&self, format: Format) {
         let clips = self.lines().len();
-        let picture = Capture {
-            formats: vec![format("image/png", png)],
+        let copied = Capture {
+            formats: vec![format],
             ..capture("")
         };
-        self.fake.copy(picture, vec![source("paint.exe")]);
+        self.fake.copy(copied, vec![source("paint.exe")]);
         self.view.on_event(Event::ClipboardChanged);
-        self.until("the picture", |app| app.lines().len() == clips + 1);
+        self.until("the copy", |app| app.lines().len() == clips + 1);
         self.window().set_selected(0);
         pause();
     }
@@ -678,8 +684,7 @@ fn paste_paths_takes_pictures_and_files_in_the_order_they_were_picked() {
         "/home/c.txt".into(),
         app.path_of("second"),
     ];
-    let line_end = if cfg!(windows) { "\r\n" } else { "\n" };
-    app.pastes(&[&paths.join(line_end)]);
+    app.pastes(&[&paths.join(LINE_END)]);
 
     app.open_again(4);
     app.release(Key::Control);
@@ -688,6 +693,48 @@ fn paste_paths_takes_pictures_and_files_in_the_order_they_were_picked() {
     app.says("no files and no picture");
     app.wait();
     assert_eq!(app.pasted().len(), 1);
+}
+
+#[test]
+fn two_pictures_with_shift_enter_give_two_lines() {
+    let app = open(Settings::default(), &["one"]);
+    app.copy_picture("first");
+    app.copy_picture("second");
+    app.pick(&[1, 0]);
+    app.hold(Key::Shift);
+    app.press(Key::Return);
+    app.until("both paths", |app| app.pasted().len() == 2);
+    let second = format!("{LINE_END}{}", app.path_of("second"));
+    app.pastes(&[&app.path_of("first"), &second]);
+}
+
+#[test]
+fn a_file_and_a_picture_with_shift_enter_give_two_lines() {
+    let app = open(Settings::default(), &["one"]);
+    app.copy_only(format("text/uri-list", "file:///home/c.txt"));
+    app.copy_picture("a picture");
+    app.pick(&[1, 0]);
+    app.hold(Key::Shift);
+    app.press(Key::Return);
+    app.until("both paths", |app| app.pasted().len() == 2);
+    let picture = format!("{LINE_END}{}", app.path_of("a picture"));
+    app.pastes(&["/home/c.txt", &picture]);
+}
+
+#[test]
+fn a_text_beside_a_text_or_a_path_gets_no_line_break() {
+    let app = open(Settings::default(), &["one", "two"]);
+    app.copy_picture("a picture");
+    app.pick(&[2, 1, 0]);
+    app.hold(Key::Shift);
+    app.press(Key::Return);
+    app.until("all three", |app| app.pasted().len() == 3);
+    app.pastes(&["one", "two", &app.path_of("a picture")]);
+
+    app.open_again(3);
+    app.release(Key::Shift);
+    app.run("paste-plain", &["two", "one"]);
+    app.pastes(&["one", "two", &app.path_of("a picture"), "two", "one"]);
 }
 
 #[test]

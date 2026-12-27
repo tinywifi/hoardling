@@ -74,7 +74,8 @@ Two commands do the opposite. "Expire at a set time" removes a clip at a time th
 
 Hold Shift and press the up or down arrow to select more than one clip. You can then paste, move
 or delete them together. "Paste joined" pastes them as one text. "Separator for joined clips" says
-what goes between them, such as a line break or a comma.
+what goes between them, such as a line break or a comma. Files and pictures that you paste together
+with Shift+Enter give one path per line.
 
 To fill in a form, paste them one after another instead. First give "Paste the next clip" a key
 under "Hotkeys for commands", since you need it while another app is in front. Then select the

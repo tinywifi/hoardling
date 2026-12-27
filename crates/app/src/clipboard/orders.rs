@@ -286,6 +286,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 let all = paste_run::Combined {
                     formats: scripted.map_err(|why| self.told(why))?.formats,
                     left_out: 0,
+                    are_paths: false,
                 };
                 self.paste_together(all, &target)
             }
@@ -303,6 +304,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let clips = &self.order.clips;
         let mut left_out = 0;
         let mut cursor_stays = false;
+        let mut after_paths = false;
         for (at, id) in clips.iter().enumerate() {
             let mut pasted = at;
             let is_only = clips.len() == 1;
@@ -311,7 +313,11 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 if plain {
                     filled.formats = self.with_file(filled.formats)?;
                 }
-                let chosen = as_chosen(filled.formats, plain, &self.order.settings);
+                let mut chosen = as_chosen(filled.formats, plain, &self.order.settings);
+                if after_paths && chosen.are_paths {
+                    chosen.on_a_new_line();
+                }
+                after_paths = chosen.are_paths;
                 left_out += chosen.left_out;
                 cursor_stays = is_only && !enter && filled.cursor_stays;
                 let then = Then {

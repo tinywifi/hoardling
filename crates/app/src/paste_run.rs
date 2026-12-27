@@ -351,6 +351,7 @@ pub fn as_chosen(clip: Vec<Format>, plain: bool, settings: &Settings) -> Combine
     Combined {
         formats: clip.formats,
         left_out: 0,
+        are_paths: false,
     }
 }
 
@@ -359,6 +360,17 @@ pub struct Combined {
     /// Empty when nothing could be used.
     pub formats: Vec<Format>,
     pub left_out: usize,
+    /// Only paths or names of files, one per line.
+    pub are_paths: bool,
+}
+
+impl Combined {
+    /// For paths that are pasted directly behind others.
+    pub fn on_a_new_line(&mut self) {
+        for format in &mut self.formats {
+            format.data.splice(..0, LINE_END.bytes());
+        }
+    }
 }
 
 /// Why clips could not be joined. Nothing may be pasted then.
@@ -421,7 +433,11 @@ pub fn join<E>(
     let html = html.filter(|_| !text.is_empty());
     let mut formats = only_text(text);
     formats.extend(html.map(|html| format(HTML, html)));
-    Ok(Combined { formats, left_out })
+    Ok(Combined {
+        formats,
+        left_out,
+        are_paths: false,
+    })
 }
 
 fn markup(separator: &str) -> String {
@@ -664,6 +680,7 @@ fn file_lines<E>(
     Ok(Combined {
         formats: only_text(text),
         left_out,
+        are_paths: true,
     })
 }
 
