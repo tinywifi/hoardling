@@ -814,6 +814,9 @@ impl<F: Fn(Reply)> Worker<F> {
                 let call = work(store);
                 if store.take_cleared() {
                     self.unsaved.clear();
+                    if let Some(files) = &mut self.picture_files {
+                        files.remove_all();
+                    }
                 }
                 // It does not say what it did.
                 self.look_for_deleted();
@@ -2749,6 +2752,33 @@ mod tests {
         end.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(!one.exists());
         assert!(two.exists());
+    }
+
+    #[test]
+    fn clearing_the_history_removes_the_files_of_all_pictures_at_once() {
+        for for_good in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let pictures = ["one", "two", "three"];
+            let (jobs, _end) = painted(dir.path(), &pictures, &Settings::default());
+            with(&jobs, |store| {
+                store.set_wipe_after_paste(&[ClipId(1)], true).unwrap();
+                store.set_keep(&[ClipId(2)], true).unwrap();
+            });
+            let [one, two, three] = pictures.map(|png| file_of(&jobs, png));
+            let (to, stored) = mpsc::channel();
+            jobs.send(Job::Fetch { id: ClipId(1), to }).unwrap();
+            let stored = stored.recv_timeout(Duration::from_secs(20)).unwrap();
+            let wipe = stored.unwrap().wipe.expect("it goes with its paste");
+            jobs.send(Job::Pasted(wipe)).unwrap();
+            std::fs::write(&three, "an hour of drawing").unwrap();
+            with(&jobs, move |store| match for_good {
+                true => store.clear_for_good().unwrap(),
+                false => store.clear_history().unwrap(),
+            });
+            with(&jobs, |_| ());
+            assert!(!one.exists() && !two.exists());
+            assert!(three.exists(), "somebody has changed it");
+        }
     }
 
     #[test]
