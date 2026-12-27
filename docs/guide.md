@@ -117,10 +117,41 @@ For a short while, "Pause recording" stops everything until you turn it off, and
 copy" leaves out one copy within the next minute. During a pause, clips that your other computers
 send are refused too.
 
-The history is not encrypted. Anybody who can open your account or take your drive can read it.
 Two settings help when somebody looks at your screen or uses your computer after you. "Hide clip
 text" shows only titles or the first few letters, and "Clear the system clipboard" empties the
 clipboard some seconds after you copy or paste.
+
+## Lock the history with a password
+
+The history is not encrypted at first. Anybody who can open your account or take your drive can read
+it. "Encrypt the history" in the settings protects it with a password. Hoardling then asks for that at
+each start. "Lock the history now" locks it in between. You find that in the command list and in the menu
+of the tray icon, and "Hotkeys for commands" gives it a key. Sleep does not lock the history.
+
+While the history is locked, nothing is recorded. What you copy during that time does not come into the
+history later either. Scripts do not run, your other computers can send nothing, and regular backups
+wait. Commands such as `hoardling list` say that it is locked and end with the exit code 3. A clip that
+does not exist gives the exit code 1.
+
+**Nobody can open the history without its password, and that includes us.** Write the password down and
+keep it in a safe place. The small file `hoardling.db.key` beside the history is just as important.
+Without it the password opens nothing. So take both files along when you copy the history by hand. "Back
+up now" does that by itself.
+
+Two settings open the history without the password. Both are off until you turn one of them on, and the
+password goes on working:
+
+- "Unlock at login" opens it at the start, because you are signed in to this computer.
+- "Touch ID or Windows Hello" asks for your finger, your face or your PIN.
+
+If you add a finger on a Mac or set up a new PIN in Windows, the second one stops working. Type the
+password then, and turn it on again.
+
+Encryption covers the history and the backups that are made after you have turned it on. These stay
+readable: older backups, exports, your settings, files that another computer has sent you, and histories
+that were set aside before. When you turn it on, Hoardling offers to delete the readable backups in the
+folder of the regular ones. A readable backup cannot be restored in place of an encrypted history. Turn the
+encryption off first, or add the clips of the backup with "Import a Hoardling file".
 
 ## Sync
 

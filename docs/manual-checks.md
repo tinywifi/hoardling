@@ -151,6 +151,28 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Sign in to the same account in a second session (remote desktop) and start
   Hoardling there. **Expected:** it says that it already runs in another session.
 
+## First: the locked history
+
+Do this with a data folder that you do not need any more.
+
+- [ ] Copy something, then turn on "Encrypt the history" with a made-up password. Open the data
+  folder. **Expected:** the page says that the history is encrypted, `hoardling.db.key` is there, and a
+  text editor finds none of your copies in any file of the folder.
+- [ ] Choose "Lock the history now" in the menu of the tray icon. Copy something. Put the computer to
+  sleep and wake it. **Expected:** a notice says once that nothing is recorded, and the window asks
+  for the password. After the right password the clips are there, without the copy from meanwhile.
+- [ ] Unlock it, put the computer to sleep and wake it. **Expected:** the history is still open.
+- [ ] Turn on "Unlock at login" and restart the computer. **Expected:** the clips are there, and nobody
+  asks for a password. "Lock the history now" still asks for it.
+- [ ] Turn on "Touch ID or Windows Hello". **Expected:** Windows asks three times, each time in front of
+  Hoardling, and the switch is on after that. "Unlock at login" is off.
+- [ ] Lock the history and open the window. **Expected:** Windows asks by itself. Press Cancel: the field for
+  the password is there and works. Lock it again and use the finger, the face or the PIN: the clips are
+  there.
+- [ ] Do the last check once with "Stay above other windows" on, once as administrator and once over remote
+  desktop. **Expected:** the question is never behind the window of Hoardling. Where Windows cannot ask, the
+  password opens the history.
+
 ## First: elevated mode, Win+V, the installer again
 
 - [ ] In a normal administrator account, the elevated mode switch can be turned
@@ -335,6 +357,28 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   **Expected:** it still starts at the next login, or says that it cannot.
 - [ ] Follow the steps to delete the app in the release notes. **Expected:**
   nothing is left that starts or holds clips.
+
+## First: the locked history
+
+Do this with a data folder that you do not need any more.
+
+- [ ] Copy something, then turn on "Encrypt the history" with a made-up password. Open the data
+  folder. **Expected:** the page says that the history is encrypted, `hoardling.db.key` is there, and a
+  text editor finds none of your copies in any file of the folder.
+- [ ] Choose "Lock the history now" in the menu of the tray icon. Copy something. Put the computer to
+  sleep and wake it. **Expected:** a notice says once that nothing is recorded, and the window asks
+  for the password. After the right password the clips are there, without the copy from meanwhile.
+- [ ] Unlock it, put the computer to sleep and wake it. **Expected:** the history is still open.
+- [ ] Turn on "Unlock at login" and restart the computer. **Expected:** the clips are there, and nobody
+  asks for a password. "Lock the history now" still asks for it.
+- [ ] Turn on "Touch ID or Windows Hello". **Expected:** the Mac asks once, says that Hoardling is trying to
+  open your clipboard history, and offers no password of the Mac.
+- [ ] Lock the history and open the window. **Expected:** the Mac asks by itself. Press Cancel: the field
+  for the password is there and works. Lock it again and use the finger: the clips are there.
+- [ ] Add a finger in the system settings and lock the history again. **Expected:** the finger does not open it
+  any more, Hoardling says so, and the password does. Turn the switch on again and remove the
+  new finger.
+- [ ] Close the lid with an outside screen and open the window. **Expected:** the password opens the history.
 
 ## The rest: screen, keys and looks
 

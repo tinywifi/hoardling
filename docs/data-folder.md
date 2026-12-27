@@ -2,7 +2,7 @@
 
 The data folder holds your clips, settings and themes. The settings can
 start programs. So whoever can read the folder can read your clips, and whoever can write
-there can run programs as you. The history is not encrypted.
+there can run programs as you. The history is not encrypted unless you turn on "Encrypt the history".
 
 | Copy | Data folder |
 | --- | --- |
@@ -85,7 +85,17 @@ it has received in `received`. Whoever has a copy of the folder, as in a backup 
 lost stick, can pose as this computer to the paired ones until you use "Forget a computer" there.
 
 The empty file `hoardling.db.lock` beside the history keeps a second Hoardling away while a backup is
-restored. It stays there.
+restored or the encryption changes. It stays there.
+
+An encrypted history needs the file `hoardling.db.key` beside it. That holds the key of the history, which
+only your password opens, and your login, Touch ID or Windows Hello if you have turned one of them on.
+Those three work on this computer alone, so on another one you need the password. If the key file is lost,
+nobody can open the history again. While Hoardling still has it open, it says so and offers to
+turn the encryption off, which saves the clips. If the file comes back, for example from the trash, all is
+as before.
+
+The line `encrypted_database` in the settings file changes nothing. If the history is encrypted follows
+from the history itself.
 
 If you have encrypted the history, turn the encryption off before you go back to an older Hoardling:
 0.1 cannot open an encrypted history.

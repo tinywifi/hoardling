@@ -114,8 +114,8 @@ have an expiry time of its own, or be marked to be wiped after one paste, and bo
 of those win over "keep". History can be cleared when Hoardling quits.
 
 An encrypted history is a SQLCipher file with a random key. `<history>.key` beside
-it holds that key, wrapped with the password, and with the login as well if that is
-switched on. A new password rewrites only this small file, and those beside it that
+it holds that key, wrapped with the password, and with the login or with Touch ID or Windows
+Hello as well if one of them is switched on. A new password rewrites only this small file, and those beside it that
 have the same key: of a copy from before an update, and of a history that was set
 aside. Turning encryption on or off writes a second history, checks it and swaps it
 in, so a crash or a full disk leaves the old one in place. The readable file is then
@@ -125,6 +125,14 @@ can still hold parts of them. So can the free space of the disk, because SQLite
 deletes its log without overwriting it. Older files stay readable as they are:
 histories that were set aside (`*.damaged-*`, `*.kept-*`, `*.left-*`), backups and
 exports.
+
+Locking closes the history and drops its key. What a page has not saved yet is saved
+first. Then rows, previews, pictures and undo go from memory, the reading of pictures stops, and
+the clipboard is not read until the history is open again. A copy from that time could be the
+password itself. A clip that is open in another program is taken over a last time, and
+its file goes. A text that could not be saved, for example because it is too large, stays in memory and
+comes back with its clip. Sync refuses clips, and the command line answers with an exit code of
+its own. Nothing locks if nobody could open the history again, because the key file is gone.
 
 A change that was cut short can leave a readable copy. It stays until the key has
 opened the history, because until then it can be the last one that anybody can read.
