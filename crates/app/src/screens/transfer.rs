@@ -6,6 +6,7 @@ use crate::backup_plan::Trouble;
 use crate::backups::count_removed;
 use crate::data_folder::HISTORY;
 use crate::help::{self, Cost};
+use crate::keymap::readable;
 use crate::lang::Lang;
 use crate::notice_queue::Cause;
 use crate::settings::{Every, KindLimits, ScheduledBackup, Settings};
@@ -514,6 +515,7 @@ impl Transfer {
         };
         if let Some(window) = shown(view) {
             self.draw(view, &window);
+            view.keys_changed();
         }
         let (lang, most) = (view.lang(), max_clip_bytes(&view.settings()));
         self.reopen(view, move |history, _| {
@@ -645,6 +647,7 @@ impl Transfer {
         self.stop.borrow().store(true, Ordering::SeqCst);
         if let Some(window) = shown(view) {
             self.draw_running(&view.lang(), &window);
+            view.keys_changed();
         }
     }
 
@@ -957,8 +960,37 @@ impl Page for Transfer {
         data.set_page(TransferPage::Home);
     }
 
-    fn keys(&self, _: &View, _: &MainWindow) -> Vec<KeyHint> {
-        Vec::new()
+    fn keys(&self, view: &View, _: &MainWindow) -> Vec<KeyHint> {
+        let lang = view.lang();
+        let hint = |key: &str, does: &str| KeyHint {
+            key: key.into(),
+            action: lang.say(does, &[]).into(),
+            ..KeyHint::default()
+        };
+        let enter = |does| hint(&readable("Enter"), does);
+        let arrows = |keys| hint(keys, "settings.key.choose");
+        let tab = hint("Tab", "status.next");
+        match &*self.step.borrow() {
+            Step::Home => vec![enter("settings.key.open"), tab],
+            Step::Offer | Step::Ask(_) => vec![enter("settings.key.choose"), tab],
+            Step::Running(running) if running.stopping => Vec::new(),
+            Step::Running(_) => vec![enter("transfer.screen.cancel")],
+            Step::Message(_) => vec![enter("transfer.screen.done")],
+            Step::Export { .. } | Step::Regular => vec![arrows("\u{2190}\u{2192}"), tab],
+            Step::Restore(None) => Vec::new(),
+            Step::Restore(Some(found)) if found.lines.is_empty() => {
+                vec![enter("settings.key.choose"), tab]
+            }
+            Step::Restore(Some(_)) => {
+                vec![
+                    arrows("\u{2191}\u{2193}"),
+                    enter("transfer.screen.choose"),
+                    tab,
+                ]
+            }
+            Step::Confirm { restoring, .. } if *restoring => Vec::new(),
+            Step::Confirm { .. } => vec![enter("settings.key.choose"), tab],
+        }
     }
 
     fn escape(&self, window: &MainWindow) -> bool {
