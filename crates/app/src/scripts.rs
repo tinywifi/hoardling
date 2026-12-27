@@ -1241,7 +1241,7 @@ mod tests {
 
     #[test]
     fn examples_in_the_docs_run() {
-        let docs = include_str!("scripts-doc.md").replace("\r\n", "\n");
+        let docs = include_str!("../../../docs/scripts.md").replace("\r\n", "\n");
         let (_, examples) = docs.split_once("\n## Examples\n").unwrap();
         let examples: Vec<&str> = examples
             .split("```rust\n")

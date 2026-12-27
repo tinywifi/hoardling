@@ -42,6 +42,12 @@ once per field. [The guide](docs/guide.md#several-clips-at-once) also covers joi
 If the times are only on a photo of the poster, turn on “Read text in images” and choose “Read text in this image”.
 The words become a separate clip you can search.
 
+## Your own scripts
+
+A small script can change, file or leave out a clip when you copy it, paste it or ask for it.
+Scripts are off until you turn them on. They cannot reach files or the network, unless you let them
+start programs from a list that you make. [How to write one](docs/scripts.md)
+
 ## Coming from Ditto
 
 Type `>import from ditto` in the search box. Hoardling reads a copy of the database.
@@ -84,7 +90,7 @@ page of their own.
 
 The release build still needs a full [test by hand](docs/manual-checks.md) on Windows and macOS.
 
-Planned for later releases, and not part of this one: sync between computers, scripts, a history
+Planned for later releases, and not part of this one: sync between computers, a history
 locked with a password, Touch ID or Windows Hello, copy buffers, and more control from the command line.
 
 ## Build from source
