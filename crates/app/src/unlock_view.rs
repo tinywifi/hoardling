@@ -815,7 +815,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
             let mut lines: Vec<_> = refused.into_iter().collect();
             match opened_by {
                 _ if facts.password_damaged => lines.push(say("change.password-damaged")),
-                OpenedBy::Password => {}
+                OpenedBy::Password => lines.push(say("change.forgotten")),
                 OpenedBy::Login => lines.push(say("change.login-is-enough")),
                 OpenedBy::Reader => lines.push(say("change.presence-is-enough")),
             }
@@ -830,8 +830,11 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
                 lines.push(say("change.presence-is-enough"));
             }
             lines.push(say("off.about"));
-            if opened_by == OpenedBy::Login && !facts.password_damaged {
-                lines.push(say("off.login"));
+            match opened_by {
+                _ if facts.password_damaged => {}
+                OpenedBy::Password => lines.push(say("change.forgotten")),
+                OpenedBy::Login => lines.push(say("off.login")),
+                OpenedBy::Reader => {}
             }
             lines
         }
@@ -2088,6 +2091,32 @@ mod tests {
             assert_eq!((on.old_needed, off.old_needed), (false, true));
             let asks = |view: &View| view.lines[0].contains("asks for you once more");
             assert!(asks(&on) && !asks(&off), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn whoever_forgot_the_present_password_reads_how_the_clips_are_kept() {
+        for (lang, export) in [("en", "Export your clips"), ("de", "Exportieren Sie")] {
+            let lang = Lang::new(lang, &[]);
+            let button = view(&lang, State::Locked, &facts()).forgot.label;
+            for state in [State::Change, State::Off] {
+                let ways = |facts: &Facts| {
+                    let lines = view(&lang, state, facts).lines;
+                    let is_way = |line: &&String| line.contains(export) && line.contains(&button);
+                    lines.iter().filter(is_way).count()
+                };
+                assert_eq!(ways(&facts()), 1, "{state:?}: {button}");
+                // The login and the reader need no password for this.
+                for opened_by in [OpenedBy::Login, OpenedBy::Reader] {
+                    let facts = Facts {
+                        opened_by,
+                        reader: Some(Reader::TouchId),
+                        reader_on: opened_by == OpenedBy::Reader,
+                        ..facts()
+                    };
+                    assert_eq!(ways(&facts), 0, "{state:?} {opened_by:?}");
+                }
+            }
         }
     }
 

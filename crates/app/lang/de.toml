@@ -2081,6 +2081,7 @@ copy = "Clips kopieren"
 [say.unlock.change]
 old = "Jetziges Passwort"
 new = "Neues Passwort"
+forgotten = "Vergessen? Exportieren Sie jetzt Ihre Clips. Sperren Sie dann den Verlauf, und mit „Passwort vergessen“ beginnen Sie einen neuen."
 login-is-enough = "Ihre Anmeldung hat den Verlauf geöffnet, deshalb können Sie ohne das jetzige Passwort ein neues festlegen."
 presence-is-enough = "{name} hat den Verlauf geöffnet und fragt noch einmal nach Ihnen. Das jetzige Passwort ist nicht nötig."
 password-damaged = "Das Passwort in der Schlüsseldatei {file} ist beschädigt, deshalb wird nicht nach dem jetzigen gefragt."

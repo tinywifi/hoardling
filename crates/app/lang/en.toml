@@ -1417,6 +1417,7 @@ copy = "Copy the clips"
 [say.unlock.change]
 old = "Present password"
 new = "New password"
+forgotten = "Forgotten it? Export your clips now. Then lock the history, and “I forgot the password” starts a new one."
 login-is-enough = "Your login opened the history, so you can set a new password without the present one."
 presence-is-enough = "{name} opened the history and asks for you once more. The present password is not needed."
 password-damaged = "The password in the key file {file} is damaged, so the present one is not asked for."
