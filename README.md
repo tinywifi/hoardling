@@ -92,7 +92,7 @@ page of their own.
 The release build still needs a full [test by hand](docs/manual-checks.md) on Windows and macOS.
 
 Planned for later releases, and not part of this one: a history locked with a password, Touch ID or
-Windows Hello, copy buffers, and more control from the command line.
+Windows Hello, and more control from the command line.
 
 ## Build from source
 

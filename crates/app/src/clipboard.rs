@@ -1,16 +1,20 @@
+mod buffers;
 mod orders;
 
 pub use orders::{Line, Order, Stored, What};
 
+use crate::buffers::Buffers;
+use crate::log;
 use crate::recording::Recording;
 use crate::view::Call;
 use crate::worker::{Job, MARK_WAIT};
 use hoardling_core::{Format, Source, Wanted};
+use hoardling_sys::keep::Whole;
 use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target, may_be_same_program};
 use std::cell::{Cell, RefCell};
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use std::{io, thread};
@@ -26,6 +30,9 @@ const LONG: Duration = Duration::from_secs(1);
 
 // After this long the person has gone on to something else.
 const LATEST: Duration = Duration::from_secs(2);
+
+/// How often a wait or the typing looks for a copy that was made meanwhile.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// When a clip was chosen, and whether that was in our window, which hides for it.
 #[derive(Debug, Clone, Copy)]
@@ -332,6 +339,9 @@ pub fn spawn(
         taken: Cell::default(),
         incomplete: Cell::default(),
         skipped: RefCell::default(),
+        buffers: RefCell::default(),
+        history: Cell::default(),
+        moved: Cell::default(),
     };
     thread::Builder::new()
         .name("clipboard".into())
@@ -363,13 +373,18 @@ struct Turn<F> {
     taken: Cell<Option<Instant>>,
     /// When a copy was skipped last, and an app that can have made it.
     skipped: RefCell<Option<(Instant, Source)>>,
+    buffers: RefCell<Buffers<Whole, Target>>,
+    /// `Shared::histories` at the last order for a buffer.
+    history: Cell<u64>,
+    /// As `ours`, but only for what a buffer copy has moved out of the way and put back.
+    moved: Cell<(i64, i64)>,
 }
 
 impl<F: Fn(Done)> Turn<F> {
     fn run(self, queue: &Receiver<Request>) {
         // What was there before us is not ours to record.
         self.looked_at.set(self.clipboard.number());
-        for request in queue {
+        while let Some(request) = self.next(queue) {
             match request {
                 Request::Read(pauses) => {
                     self.settle();
@@ -382,6 +397,7 @@ impl<F: Fn(Done)> Turn<F> {
                     (self.done)(done);
                 }
                 Request::Forget => {
+                    self.forget_buffers();
                     self.text.take();
                 }
                 Request::Write(text) => {
@@ -403,11 +419,26 @@ impl<F: Fn(Done)> Turn<F> {
                 Request::Clear(number) => self.clear(number),
                 Request::Stop(main_waits) => {
                     self.read_what_nobody_has(main_waits);
+                    if let Err(why) = self.end_buffers() {
+                        // Nobody can be told any more.
+                        log::note("clipboard", why);
+                    }
                     break;
                 }
             }
         }
         let _ = self.jobs.send(Job::Stop);
+    }
+
+    /// An app that answers late does so in a pause too, when nobody tells us of a change.
+    fn next(&self, queue: &Receiver<Request>) -> Option<Request> {
+        while self.waits_for_answer() {
+            match queue.recv_timeout(LOOK) {
+                Err(RecvTimeoutError::Timeout) => self.is_of_buffers(),
+                request => return request.ok(),
+            };
+        }
+        queue.recv().ok()
     }
 
     fn settle(&self) {
@@ -419,6 +450,9 @@ impl<F: Fn(Done)> Turn<F> {
 
     /// `pauses` is `Shared::pauses` when the read was asked for.
     fn read(&self, pauses: u64, main_waits: bool) {
+        if self.is_of_buffers() {
+            return self.no_copy(self.clipboard.number(), None);
+        }
         let change = self.clipboard.number();
         if self.stays_left_out() || self.is_only_delivered() {
             return self.no_copy(change, None);
@@ -606,7 +640,10 @@ impl<F: Fn(Done)> Turn<F> {
     }
 
     fn clear(&self, number: i64) {
+        // The answer of an app can stand where it was.
+        self.is_of_buffers();
         self.let_take();
+        let number = self.number_now(number);
         // The pause can have begun while this waited.
         if self.shared.pauses.load(Ordering::SeqCst) % 2 == 1 {
             if self.is_there(number) {
@@ -620,6 +657,7 @@ impl<F: Fn(Done)> Turn<F> {
                 let change = self.clipboard.number();
                 self.keep_ours(before, change);
                 self.looked_at.set(change);
+                self.has_written();
                 self.text.replace(Some(String::new()));
                 (self.done)(Done::NoCopy {
                     change,
@@ -686,7 +724,8 @@ mod tests {
     use crate::settings::Settings;
     use hoardling_core::{App, Capture, ClipId, Origin};
     use hoardling_sys::fake::Fake;
-    use hoardling_sys::keystroke::Keystroke;
+    use hoardling_sys::keep::{Taken, Whole};
+    use hoardling_sys::keystroke::{self, Keystroke};
     use hoardling_sys::type_text::Typed;
     use hoardling_sys::{Copied, Fields, Platform};
     use std::path::Path;
@@ -1416,6 +1455,36 @@ mod tests {
 
         fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
             self.0.wait_for_modifiers_up(limit)
+        }
+
+        fn keep(&self) -> Result<Option<Whole>, Error> {
+            self.0.keep()
+        }
+
+        fn put_back(&self, kept: &Whole) -> Result<i64, Error> {
+            self.2(&self.0)?;
+            self.0.put_back(kept)
+        }
+
+        fn same(&self, number: i64) -> bool {
+            self.0.same(number)
+        }
+
+        fn take(
+            &self,
+            target: &Target,
+            want: &dyn Fn(&Source) -> Wanted,
+            with: Fields,
+        ) -> Result<Taken, Error> {
+            self.0.take(target, want, with)
+        }
+
+        fn copy_from(
+            &self,
+            target: &Target,
+            keys: &[Keystroke],
+        ) -> Result<keystroke::Copied, Error> {
+            self.0.copy_from(target, keys)
         }
     }
 

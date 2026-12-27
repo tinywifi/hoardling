@@ -1,11 +1,14 @@
 //! What the thread of the clipboard does for a command that pastes, copies or types clips.
 
-use super::{Aim, Chosen, Done, LATEST, Turn, lock};
+use super::{Aim, Chosen, Done, LATEST, LOOK, Turn, lock};
+use crate::buffers::{Front, blocked};
+use crate::help;
 use crate::instance::Answer;
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::paste_run::{
-    self, Filled, JoinError, Outcome, Queue, System, Then, Typing, Why, as_chosen, fill, questions,
-    takes_clipboard, text_of,
+    self, Filled, JoinError, MODIFIERS_HELD, Outcome, Queue, System, Then, Typing, Why, as_chosen,
+    fill, questions, takes_clipboard, text_of,
 };
 use crate::script_thread::{ScriptThread, told};
 use crate::scripts::{Report, Said, Use};
@@ -14,7 +17,7 @@ use crate::view::only_copied;
 use crate::worker::{Job, Wipe, now_ms};
 use hoardling_core::script::{self, ScriptClip};
 use hoardling_core::template::{MAX_FILLED, Values};
-use hoardling_core::{ClipId, Format, Source, Wanted};
+use hoardling_core::{App, ClipId, Format, Source, Wanted};
 use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Fields, Pasted, Target, utc_offset_minutes};
@@ -25,9 +28,6 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-
-/// How often a wait or the typing looks for a copy that the person has made meanwhile.
-const LOOK: Duration = Duration::from_millis(50);
 
 /// So long a paste waits for the scripts. After that the person may be somewhere else in the same window,
 /// and nobody could see that.
@@ -67,6 +67,10 @@ pub enum What {
     Names,
     /// A text that is no clip.
     Text(String),
+    /// What is selected in the app goes into this buffer.
+    CopyTo(u8),
+    /// What this buffer holds.
+    PasteFrom(u8),
     /// The next one of a line.
     Next(Arc<Mutex<Line>>),
     /// One clip, as keystrokes.
@@ -79,7 +83,7 @@ impl Order {
     /// Says that nothing came of it.
     pub fn not_done(&self, why: &str) -> String {
         let key = match self.what {
-            What::Copy => "not-copied",
+            What::Copy | What::CopyTo(_) => "not-copied",
             What::Type { .. } => "not-typed",
             _ => "not-pasted",
         };
@@ -209,6 +213,7 @@ impl<F: Fn(Done)> Turn<F> {
             (text.len() <= MAX_FILLED).then(|| text.to_string())
         });
         self.text.replace(text);
+        self.has_written();
         Ok(())
     }
 
@@ -244,10 +249,14 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let app = window
             .as_ref()
             .and_then(|window| self.turn.clipboard.app_of(window));
+        let app = app.unwrap_or_default();
+        if let What::CopyTo(slot) = self.order.what {
+            return self.copy_to_buffer(slot, &app);
+        }
         let target = paste_run::Target::new(
             window,
             !self.aim.here,
-            &app.unwrap_or_default(),
+            &app,
             &self.order.settings,
             self.order.own_keys,
         );
@@ -274,19 +283,17 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 let clips = self.order.clips.iter().map(|id| self.formats(*id));
                 self.paste_together(paste_run::file_names(clips)?, &target)
             }
-            What::Text(text) => {
-                let text = Filled {
-                    formats: plain(text.clone()),
-                    left: 0,
-                    cursor_stays: false,
-                };
-                let scripted = self.through_scripts(text, ScriptClip::default())?;
-                let all = paste_run::Combined {
-                    formats: scripted.map_err(|why| self.told(why))?.formats,
-                    left_out: 0,
-                };
-                self.paste_together(all, &target)
+            What::Text(text) => self.paste_no_clip(plain(text.clone()), &target),
+            What::PasteFrom(slot) => {
+                let held = self.turn.buffer_contents(*slot, self.aim.history);
+                let (formats, notice) = held.map_err(|why| self.told(why.into()))?;
+                if let Some(notice) = notice {
+                    self.remark(notice.into());
+                }
+                self.paste_no_clip(formats, &target)
             }
+            // Done before.
+            What::CopyTo(_) => Ok(self.pasted(0)),
             What::Next(line) => self.paste_next(&mut lock(line), &target),
             What::Type { agreed } => self.type_out(*agreed, &target),
         }
@@ -345,6 +352,77 @@ impl<F: Fn(Done)> Desk<'_, F> {
         // Nobody knows which of them were left out.
         self.judge(outcome, &self.order.clips, all.left_out == 0)?;
         Ok(self.pasted(all.left_out))
+    }
+
+    fn paste_no_clip(
+        &self,
+        formats: Vec<Format>,
+        target: &paste_run::Target<Target>,
+    ) -> Result<Done, Done> {
+        let filled = Filled {
+            formats,
+            left: 0,
+            cursor_stays: false,
+        };
+        let scripted = self.through_scripts(filled, ScriptClip::default())?;
+        let all = paste_run::Combined {
+            formats: scripted.map_err(|why| self.told(why))?.formats,
+            left_out: 0,
+        };
+        self.paste_together(all, target)
+    }
+
+    fn copy_to_buffer(&self, slot: u8, app: &App) -> Result<Done, Done> {
+        let clipboard = &self.turn.clipboard;
+        let settings = &self.order.settings;
+        if lock(&self.turn.shared.recording).is_paused() {
+            return Err(self.not_done(&self.order.why("rules")));
+        }
+        let Some(keys) = paste_run::copy_keys(app, settings, self.order.own_keys) else {
+            let setting = help::entry("app-keystrokes").map_or("", |e| self.order.lang.label(e));
+            let why = self.say("why.no-copy-keys", &[("setting", setting)]);
+            return Err(self.not_done(&why));
+        };
+        let keys = keys.map_err(|e| self.not_done(&e.to_string()))?;
+        let front = match self.aim.target.clone() {
+            Some(window) => {
+                if self.aim.here {
+                    let forward = clipboard.bring_forward(&window);
+                    forward.map_err(|why| self.not_copied(blocked(why)))?;
+                    self.turn
+                        .pause(Duration::from_millis(settings.paste_delay.into()));
+                }
+                // The next tap of the hotkey would type over what is selected, see `sys::windows::paste`.
+                if !clipboard.wait_for_modifiers_up(MODIFIERS_HELD) {
+                    return Err(self.not_done(&self.order.why("keys-held")));
+                }
+                // The waits are long enough for a command somewhere else.
+                if let Some(why) = self.is_over() {
+                    return Err(self.given_up(why));
+                }
+                Front::Window(window)
+            }
+            None if self.aim.here => Front::Hoardling,
+            None => Front::Nowhere,
+        };
+        let history = self.aim.history;
+        let copied = self.turn.copy_to_buffer(slot, front, keys, history);
+        for remark in copied.map_err(|why| self.not_copied(why))? {
+            self.remark(remark);
+        }
+        // An older notice that something did not work is over now, as after a paste.
+        Ok(Done::Then(Box::new(|view| {
+            view.end_notice(Cause::NotPasted);
+        })))
+    }
+
+    /// `why` is a sentence of the buffers.
+    fn not_copied(&self, why: &str) -> Done {
+        let permission = Blocked::NeedsPermission;
+        if why == blocked(permission) {
+            return Done::Blocked(permission, why.into(), self.chosen());
+        }
+        self.told(why.into())
     }
 
     fn paste_next(

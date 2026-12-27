@@ -133,6 +133,17 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Press the paste key with an administrator window in front, with elevated
   mode off. **Expected:** the clip is on the clipboard and Hoardling says to press
   Ctrl+V.
+- [ ] Give keys to "Copy to buffer 1" and "Paste from buffer 1". Copy a word, select another one in
+  Notepad, the browser, the word processor and an app that shows pages with WebView2, such as Teams
+  or the new Outlook, and press the first key in each. **Expected:** Ctrl+V still pastes the first
+  word, the second key pastes the other one, and only the first is in the list.
+- [ ] Press the first key and then Ctrl+C with another selection in the same app, as fast as you can.
+  **Expected:** the copy is on the clipboard and in the list.
+- [ ] Run `ping -t localhost` in Windows Terminal and in a console window, and press the first key with
+  nothing selected. **Expected:** it goes on, and Hoardling says that nothing was copied. Then select
+  a few lines and press it again. **Expected:** the lines are in the buffer.
+  **Known:** a console window that another program has opened, such as Python, gets Ctrl+C, which
+  ends that program.
 
 ## First: keys, sleep and nothing lost
 
@@ -342,6 +353,12 @@ Do this with a data folder that you do not need any more.
   refusal; Escape stops it; a change of app stops it.
 - [ ] Turn on one input source per document, have a Japanese input method in the
   target, and type a clip. **Expected:** refused before the first key.
+- [ ] Give keys to "Copy to buffer 1" and "Paste from buffer 1". Copy a word, select another one in
+  TextEdit, Safari, the word processor and Terminal, and press the first key in each. **Expected:**
+  Cmd+V still pastes the first word, the second key pastes the other one, and only the first is in
+  the list.
+- [ ] Press the first key and then Cmd+C with another selection in the same app, as fast as you can.
+  **Expected:** the copy is on the clipboard and in the list.
 
 ## First: sleep, login and nothing lost
 

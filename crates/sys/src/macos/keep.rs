@@ -198,7 +198,11 @@ pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Err
     if clipboard::change_count() != number {
         return Err(Error::Busy);
     }
-    Ok(Taken { content, program })
+    Ok(Taken {
+        content,
+        program,
+        number: number as i64,
+    })
 }
 
 /// Asks this app to copy, and waits up to a second for something new that can be

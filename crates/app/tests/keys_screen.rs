@@ -384,6 +384,41 @@ fn no_row_is_for_a_key_that_would_never_do_anything() {
 }
 
 #[test]
+fn each_buffer_has_its_own_rows_and_takes_keys() {
+    let fixture = Fixture::new();
+    let mut rows = fixture.rows();
+    rows.retain(|row| row.id.contains("buffer-"));
+    let mut expected = Vec::new();
+    for place in ["global/command", "window"] {
+        for (id, name) in [
+            ("buffer-copy", "Copy to buffer"),
+            ("buffer-paste", "Paste from buffer"),
+        ] {
+            for n in 1..=3 {
+                expected.push((format!("{place}/{id}:{n}"), format!("{name} {n}")));
+            }
+        }
+    }
+    let shown = rows.iter().map(|row| {
+        assert_eq!(row.key, "", "{}", row.id);
+        (row.id.to_string(), row.help.label.to_string())
+    });
+    assert_eq!(shown.collect::<Vec<_>>(), expected);
+
+    fixture.go_to("window/buffer-copy:2");
+    fixture.press(Key::Return);
+    fixture.record("F8", false, false, false);
+    fixture.release();
+    assert_eq!(fixture.settings().keys.command("F8"), Some("buffer-copy:2"));
+    fixture.go_to("global/command/buffer-paste:3");
+    fixture.press(Key::Return);
+    fixture.record("F8", true, false, true);
+    fixture.release();
+    let hotkeys = fixture.settings().command_hotkeys;
+    assert!(hotkeys.contains(&hotkey("buffer-paste:3", "Ctrl+Shift+F8")));
+}
+
+#[test]
 fn the_keyboard_records_removes_and_goes_back() {
     let fixture = Fixture::new();
     fixture.press(Key::DownArrow);

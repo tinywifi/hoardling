@@ -3,6 +3,7 @@
 //! other programs for some seconds.
 
 use crate::Copied;
+use std::any::Any;
 
 #[cfg(target_os = "macos")]
 pub use crate::macos::keep::{Kept, copy_from, keep, put_back, same, take, write, write_private};
@@ -12,6 +13,16 @@ pub use crate::windows::keep::{Kept, copy_from, keep, put_back, same, take, writ
 /// What is larger than this in all is not kept.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) const MAX_BYTES: usize = 128 << 20;
+
+/// What `Clipboard::keep` gives: `Kept` of this system, or what the fake clipboard has instead.
+pub struct Whole(pub(crate) Box<dyn Any + Send>);
+
+impl Whole {
+    pub(crate) fn as_kept<K: 'static>(&self) -> &K {
+        let kept = self.0.downcast_ref();
+        kept.expect("only goes back to the clipboard it came from")
+    }
+}
 
 /// What a program has just copied.
 #[derive(Debug)]
@@ -24,6 +35,8 @@ pub struct Taken {
     /// that copied has closed by now, and on macOS always, unless the copy names its
     /// app.
     pub program: Option<String>,
+    /// The number of the clipboard with this on it. Another copy can have come since.
+    pub number: i64,
 }
 
 #[derive(Debug)]
@@ -36,6 +49,28 @@ pub enum Content {
     Nothing,
     /// Something that was wanted is over `Fields::max_bytes`.
     TooLarge,
+}
+
+/// Whether `app` has started `process`, directly or through others. The number of a program that has
+/// ended is given out again, so a parent that is younger than its child is another program by now.
+#[cfg(any(windows, test))]
+pub(crate) fn has_started(
+    app: u32,
+    process: u32,
+    parent_of: impl Fn(u32) -> Option<u32>,
+    start_of: impl Fn(u32) -> Option<u64>,
+) -> bool {
+    const MOST_STEPS: usize = 8;
+    let first = start_of(process).map(|start| (process, start));
+    let up = |(child, start): &(u32, u64)| {
+        let parent = parent_of(*child)?;
+        // Both can have the same time, for the clock goes in steps.
+        let older = start_of(parent).filter(|older| older <= start)?;
+        Some((parent, older))
+    };
+    let chain = std::iter::successors(first, up);
+    let mut parents = chain.skip(1).take(MOST_STEPS);
+    parents.any(|(parent, _)| parent == app)
 }
 
 /// What to do with one format of the clipboard to be able to put it back.
@@ -324,5 +359,50 @@ pub(crate) mod named {
             }
             assert!(!is_promised_file("public.file-url"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_started;
+
+    /// Number, parent and start of each: the shell, an app, its browser, a part of that, and another
+    /// app.
+    const RUNNING: [(u32, u32, u64); 5] = [
+        (10, 1, 100),
+        (20, 10, 200),
+        (30, 20, 300),
+        (40, 30, 300),
+        (50, 10, 250),
+    ];
+
+    fn is_from(app: u32, process: u32, running: &[(u32, u32, u64)]) -> bool {
+        let find = |number| running.iter().find(move |(n, ..)| *n == number);
+        let parent_of = |number| find(number).map(|(_, parent, _)| *parent);
+        let start_of = |number| find(number).map(|(.., start)| *start);
+        has_started(app, process, parent_of, start_of)
+    }
+
+    #[test]
+    fn what_an_app_has_started_comes_from_it_at_any_depth() {
+        assert!(is_from(20, 30, &RUNNING) && is_from(20, 40, &RUNNING));
+        assert!(!is_from(20, 50, &RUNNING) && !is_from(50, 40, &RUNNING));
+        assert!(!is_from(30, 20, &RUNNING) && !is_from(20, 20, &RUNNING));
+        assert!(!is_from(20, 60, &RUNNING) && !is_from(1, 20, &RUNNING));
+    }
+
+    #[test]
+    fn a_number_that_was_given_out_again_is_no_parent() {
+        let mut running = RUNNING;
+        // The one that had started 30 is gone, and this app came later.
+        running[1].2 = 301;
+        assert!(!is_from(20, 30, &running) && !is_from(20, 40, &running));
+        // Neither is what stands above such a one.
+        assert!(!is_from(10, 40, &running) && is_from(10, 20, &running));
+    }
+
+    #[test]
+    fn parents_in_a_circle_come_to_an_end() {
+        assert!(!is_from(3, 1, &[(1, 2, 5), (2, 1, 5)]));
     }
 }

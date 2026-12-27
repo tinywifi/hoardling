@@ -1283,7 +1283,7 @@ mod tests {
                 },
                 // Nothing of this version, so the key stays with the other apps.
                 CommandHotkey {
-                    command: "buffer-copy:2".into(),
+                    command: "change-password".into(),
                     keys: "Ctrl+3".into(),
                 },
             ],

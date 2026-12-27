@@ -2061,6 +2061,30 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_into_a_copy_buffer_is_never_sent() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", true);
+        let notepad = vec![desk::source("notepad.exe")];
+        app.fake.select(desk::capture("chosen"), notepad);
+        assert!(app.view.run("buffer-copy:1", false));
+        app.until("the keys", |app| app.fake.sent().len() == 1);
+        assert!(app.view.run("buffer-paste:1", false));
+        app.until("the paste", |app| app.fake.sent().len() == 2);
+        assert_eq!(
+            app.fake.sent()[1].clipboard,
+            desk::capture("chosen").formats
+        );
+        app.view.on_event(HOTKEY);
+        long_after(&app);
+        // Nor by hand, for it is no clip.
+        let send = format!("send-to:{}", other.id);
+        assert!(!app.view.run_on(&send, &app.view.marked()));
+        long_after(&app);
+        assert_eq!(other.texts(), nothing());
+        assert_eq!(app.lines(), nothing());
+    }
+
+    #[test]
     fn a_copy_from_an_app_that_is_never_sent_stays() {
         let app = on_with(&[]);
         let settings = Settings {

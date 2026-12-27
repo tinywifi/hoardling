@@ -1,9 +1,10 @@
 use super::owner;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
 use crate::type_text::wait_until_up;
-use crate::{Blocked, Error, Pasted};
+use crate::{Blocked, Error, Pasted, keep};
 use hoardling_core::App;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -14,6 +15,9 @@ use windows::Win32::Security::{
     TOKEN_QUERY, TokenIntegrityLevel,
 };
 use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSequenceNumber};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes,
     OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -238,6 +242,15 @@ impl Target {
         Target::capture(self.handle()).as_ref() != Some(self) || counts_as_administrator(level)
     }
 
+    /// Whether the program in this window has started that process, directly or through others.
+    pub(super) fn has_started(&self, process: u32) -> bool {
+        // Everything that the person opens is started by the shell.
+        // SAFETY: plain query.
+        let shell = owner::process_of(unsafe { GetShellWindow() });
+        let app = owner::process_of(self.handle()).filter(|app| Some(*app) != shell);
+        app.is_some_and(|app| has_started(app, process))
+    }
+
     /// One that no window has, for the fake platform.
     pub(crate) fn made_up(number: u32) -> Target {
         Target {
@@ -399,6 +412,33 @@ fn may_be_typed_into(target: &Target, own_pid: u32) -> Result<(), Blocked> {
         return Err(Blocked::ElevatedTarget);
     }
     Ok(())
+}
+
+fn has_started(app: u32, process: u32) -> bool {
+    let parents = parents().unwrap_or_default();
+    let parent_of = |pid| parents.get(&pid).copied();
+    keep::has_started(app, process, parent_of, process_start)
+}
+
+/// The parent of every process that is running.
+fn parents() -> windows::core::Result<HashMap<u32, u32>> {
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut parents = HashMap::new();
+    // SAFETY: the entry says how large it is and outlives the calls, and the handle is closed before
+    // returning.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?;
+        let mut next = Process32FirstW(all, &mut entry);
+        while next.is_ok() {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            next = Process32NextW(all, &mut entry);
+        }
+        let _ = CloseHandle(all);
+    }
+    Ok(parents)
 }
 
 fn process_start(pid: u32) -> Option<u64> {
@@ -779,8 +819,11 @@ mod tests {
     use crate::windows::clipboard::{self, CF_UNICODETEXT, set_data};
     use hoardling_core::Wanted;
     use std::cell::RefCell;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+    use windows::Win32::System::Threading::CREATE_SUSPENDED;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         EnableWindow, GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL,
         VK_E, VK_OEM_1, VK_SHIFT, VK_V,
@@ -1370,6 +1413,22 @@ mod tests {
         close(hwnd);
         assert_eq!(open, crate::windows::elevate::is_elevated());
         assert!(target.is_administrator());
+    }
+
+    #[test]
+    fn a_process_comes_from_the_program_that_started_it() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .creation_flags(CREATE_SUSPENDED.0)
+            .spawn()
+            .unwrap();
+        let (own, other) = (std::process::id(), child.id());
+        let asked = Instant::now();
+        let is_ours = has_started(own, other);
+        println!("asked for {:?}", asked.elapsed());
+        let found = [is_ours, has_started(other, own), has_started(own, own)];
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(found, [true, false, false]);
     }
 
     #[test]

@@ -378,7 +378,11 @@ fn wipe_happens_after_sleep() {
     // The timers stand still meanwhile.
     thread::sleep(SECOND);
     app.view.on_woke();
-    app.until("the clearing", is_emptied);
+    // `until` would let them go on, and after a second of theirs they do the same.
+    while !is_emptied(&app) {
+        let call = app.calls.recv_timeout(PATIENCE).expect("the clearing");
+        call(&app.view);
+    }
 }
 
 const SKIPS: &str = "The next copy is left out, if it comes within a minute.";

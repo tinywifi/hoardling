@@ -1,11 +1,11 @@
 //! What happens between "paste this" and the finished paste. Everything that takes a `System` waits
 //! for other programs, so it belongs on the thread that owns the clipboard.
 
-use crate::settings::Settings;
+use crate::settings::{AppKeystrokes, Settings};
 use hoardling_core::template::{self, MAX_FILLED, TooLarge, Values};
 use hoardling_core::transform::Transform;
 use hoardling_core::{App, AppList, Capture, ClipId, Format, Kind, Origin};
-use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
+use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS, Suggestion};
 use hoardling_sys::type_text::{Typed, time_for};
 use hoardling_sys::{Blocked, Error, Pasted};
 use std::collections::VecDeque;
@@ -24,13 +24,18 @@ const USUAL_KEYS: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl+V"
 };
+const USUAL_COPY_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd+C"
+} else {
+    "Ctrl+C"
+};
 // Some Windows programs show a lone line feed as nothing at all.
 const LINE_END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 // The system only tells that the keys were sent. The program takes the clip from the clipboard a
 // moment later, and until then nothing may replace the clip or move the cursor.
 const TAKING: Duration = Duration::from_millis(100);
-const MODIFIERS_HELD: Duration = Duration::from_secs(1);
+pub const MODIFIERS_HELD: Duration = Duration::from_secs(1);
 const MOST_LEFT: usize = 500;
 const TYPED_UNASKED: Duration = Duration::from_secs(30);
 // Browsers stop nesting elements at some depth and put the rest side by side.
@@ -122,15 +127,47 @@ fn paste_keys(
     settings: &Settings,
     own_keys: bool,
 ) -> Result<Vec<Keystroke>, ParseError> {
-    let is_for = |entry: &str| AppList::new(&[entry.to_string()]).0.has(app);
-    let mut entries = settings.app_keystrokes.iter().filter(|_| own_keys);
     // Someone who only set the keys for copying still wants the suggested ones for pasting.
-    let entry = entries.find(|entry| !entry.paste.is_empty() && is_for(&entry.app));
-    if let Some(entry) = entry {
-        return entry.paste.iter().map(|k| Keystroke::parse(k)).collect();
-    }
-    let known = SUGGESTIONS.iter().find(|known| is_for(known.app));
-    Keystroke::parse(known.map_or(USUAL_KEYS, |known| known.paste)).map(|keys| vec![keys])
+    let set = own_keys.then(|| set_keys(app, settings, |entry| &entry.paste));
+    set.flatten()
+        .unwrap_or_else(|| one_key(suggestion(app).map_or(USUAL_KEYS, |known| known.paste)))
+}
+
+/// The keys with which this app copies what is selected. `None` for one that copies it without a key:
+/// the usual one would end the program that runs in it.
+pub fn copy_keys(
+    app: &App,
+    settings: &Settings,
+    own_keys: bool,
+) -> Option<Result<Vec<Keystroke>, ParseError>> {
+    let set = own_keys.then(|| set_keys(app, settings, |entry| &entry.copy));
+    set.flatten().or_else(|| {
+        let keys = suggestion(app).map_or(Some(USUAL_COPY_KEYS), |known| known.copy);
+        keys.map(one_key)
+    })
+}
+
+/// What the person has set for this app.
+fn set_keys(
+    app: &App,
+    settings: &Settings,
+    keys: fn(&AppKeystrokes) -> &Vec<String>,
+) -> Option<Result<Vec<Keystroke>, ParseError>> {
+    let mut entries = settings.app_keystrokes.iter();
+    let entry = entries.find(|entry| !keys(entry).is_empty() && is_for(&entry.app, app))?;
+    Some(keys(entry).iter().map(|k| Keystroke::parse(k)).collect())
+}
+
+fn suggestion(app: &App) -> Option<&'static Suggestion> {
+    SUGGESTIONS.iter().find(|known| is_for(known.app, app))
+}
+
+fn is_for(entry: &str, app: &App) -> bool {
+    AppList::new(&[entry.to_string()]).0.has(app)
+}
+
+fn one_key(keys: &str) -> Result<Vec<Keystroke>, ParseError> {
+    Keystroke::parse(keys).map(|keys| vec![keys])
 }
 
 /// Keys to send after the paste.
@@ -1606,6 +1643,32 @@ mod desktop_tests {
             (&notepad, with_keys(NOTEPAD, &[]), usual),
         ] {
             assert_eq!(pressed_in(app, &settings), keys(expected));
+        }
+    }
+
+    #[test]
+    fn a_copy_uses_the_keys_of_the_app_or_none_at_all() {
+        let notepad = app(NOTEPAD, r"C:\Windows\notepad.exe");
+        let putty = app("PuTTY.exe", r"C:\Program Files\PuTTY\PuTTY.exe");
+        let moba = app("MobaXterm.exe", r"C:\Program Files\MobaXterm\MobaXterm.exe");
+        let mut set = with_keys("mobaxterm.exe", &[]);
+        set.app_keystrokes[0].copy = vec!["Ctrl+Insert".into()];
+        let standard = Settings::default();
+        for (app, settings, own_keys, expected) in [
+            (&notepad, &standard, true, Some(USUAL_COPY_KEYS)),
+            // Those for pasting say nothing about copying.
+            (
+                &putty,
+                &with_keys("putty.exe", &["F5"]),
+                true,
+                Some("Ctrl+Insert"),
+            ),
+            (&moba, &standard, true, None),
+            (&moba, &set, true, Some("Ctrl+Insert")),
+            (&moba, &set, false, None),
+        ] {
+            let used = copy_keys(app, settings, own_keys).map(Result::unwrap);
+            assert_eq!(used, expected.map(|expected| keys(&[expected])));
         }
     }
 
