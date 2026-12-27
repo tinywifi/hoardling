@@ -6,7 +6,8 @@ use crate::lang::Lang;
 use crate::preview::beginning;
 use crate::rules_view::{Compiled, Outcome, combine, compile, list_id};
 use crate::settings::Loaded;
-use hoardling_core::{App, Capture, Source};
+use crate::worker::max_clip_bytes;
+use hoardling_core::{App, Capture, Origin, Seen, Source};
 use hoardling_sys::{Copied, Fields, TooLarge};
 use std::sync::Arc;
 
@@ -20,11 +21,27 @@ pub struct Recording {
     fields: Fields,
     lang: Arc<Lang>,
     hides_text: bool,
+    records_origin: bool,
+    /// Whether a cleaned text goes on the system clipboard, too.
+    everywhere: bool,
+    /// The most that a clip may have.
+    max_clip_bytes: u64,
+}
+
+/// What the rules make of a copy that is saved.
+#[derive(Default)]
+pub struct Treated {
+    /// The text that takes the place of the one that was copied, which is kept beside it.
+    pub cleaned: Option<String>,
+    /// That text is for the system clipboard, too.
+    pub everywhere: bool,
+    /// The path of the group that a rule names.
+    pub group: Option<Vec<String>>,
 }
 
 pub enum Judged {
     /// With what to say once it is saved.
-    Save(Capture, Vec<String>),
+    Save(Capture, Vec<String>, Treated),
     /// With the reason, if there is something to say.
     LeftOut(Option<String>),
 }
@@ -32,10 +49,10 @@ pub enum Judged {
 impl Recording {
     pub fn new(loaded: &Loaded, lang: Arc<Lang>) -> Recording {
         let rules = compile(loaded, &lang);
+        let records_origin = loaded.settings.record_origin;
         let fields = Fields {
-            // shortcut: `record-origin` asks for both as well, once the store has a place for them.
-            title: rules.rules.needs_title(),
-            address: rules.rules.needs_address(),
+            title: rules.rules.needs_title() || records_origin,
+            address: rules.rules.needs_address() || records_origin,
             judged: rules.has_patterns(),
             max_bytes: (loaded.settings.max_clip_mb as usize) << 20,
             private: false,
@@ -45,6 +62,9 @@ impl Recording {
             fields,
             lang,
             hides_text: loaded.settings.hide_text,
+            records_origin,
+            everywhere: loaded.settings.clean_clipboard,
+            max_clip_bytes: max_clip_bytes(&loaded.settings),
         }
     }
 
@@ -116,13 +136,14 @@ impl Recording {
         outcomes.extend(others);
         let why = |key, rule: &str| Judged::LeftOut(Some(self.because(key, rule)));
         match combine(outcomes) {
-            // shortcut: `group` and `cleaned` wait for a store that can keep them.
             Outcome::Save {
-                capture,
+                mut capture,
                 partly,
+                group,
+                mut cleaned,
                 clean_stopped,
-                ..
             } => {
+                capture.origin = self.origin(&copied.source);
                 let mut remarks = self.without(&copied.too_large);
                 if partly {
                     remarks.push(self.lang.say("copy.partly", &[]));
@@ -131,12 +152,40 @@ impl Recording {
                     let place = self.place(list, at);
                     remarks.push(self.lang.say("copy.not-cleaned", &[("place", &place)]));
                 }
-                Judged::Save(capture, remarks)
+                // The copy itself is worth more than what a rule makes of it.
+                let is_too_large = |text: &mut String| {
+                    size(&capture) + size(&capture.cleaned(text)) > self.max_clip_bytes
+                };
+                if cleaned.take_if(is_too_large).is_some() {
+                    let limit = (self.max_clip_bytes >> 20).to_string();
+                    remarks.push(
+                        self.lang
+                            .say("copy.too-large-to-clean", &[("limit", &limit)]),
+                    );
+                }
+                let treated = Treated {
+                    everywhere: self.everywhere && cleaned.is_some(),
+                    cleaned,
+                    group,
+                };
+                Judged::Save(capture, remarks, treated)
             }
             Outcome::LeftOut { rule } => why("copy.left-out", &rule),
             Outcome::Stopped { rule } => why("copy.slow", &rule),
             Outcome::Unreadable { rule } => why("copy.unreadable", &rule),
             Outcome::Paused | Outcome::Empty | Outcome::TooLong => Judged::LeftOut(None),
+        }
+    }
+
+    /// What is stored of where a copy was made.
+    fn origin(&self, source: &Source) -> Origin {
+        let known = |seen: &Seen| match seen {
+            Seen::Text(text) if self.records_origin => Some(text.clone()),
+            _ => None,
+        };
+        Origin {
+            window_title: known(&source.window_title),
+            page_address: known(&source.page_address),
         }
     }
 
@@ -195,11 +244,15 @@ impl Recording {
     }
 }
 
+fn size(capture: &Capture) -> u64 {
+    capture.formats.iter().map(|f| f.data.len() as u64).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::{PatternRule, Settings};
-    use hoardling_core::{Format, Origin};
+    use hoardling_core::Format;
     use std::path::Path;
 
     fn recording(settings: Settings) -> Recording {
@@ -258,7 +311,7 @@ mod tests {
             assert_eq!(why, "A copy was left out by the rule \"secret\".");
         }
         let saved = judge("a secret", ["Mail", "Notes"]);
-        let Judged::Save(capture, remarks) = saved else {
+        let Judged::Save(capture, remarks, _) = saved else {
             panic!("it is left out");
         };
         assert_eq!(capture.formats.len(), 2);
@@ -295,7 +348,7 @@ mod tests {
                 })
                 .collect();
             match recording.judge(copied) {
-                Judged::Save(_, remarks) => remarks,
+                Judged::Save(_, remarks, _) => remarks,
                 Judged::LeftOut(_) => panic!("it is left out"),
             }
         };

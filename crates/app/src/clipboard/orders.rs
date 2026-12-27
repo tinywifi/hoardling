@@ -158,11 +158,18 @@ impl<F: Fn(Done)> Turn<F> {
         };
         // That can hold a private copy, also one that is only marked in a moment.
         self.write(formats, clipboard.is_some(), is_wanted)?;
+        self.wrote(before.get(), formats, clipboard);
+        Ok(())
+    }
+
+    /// Follows every write of a clip. `before` is what `same_since` said right before it, and
+    /// `clipboard` as in `put`.
+    pub(super) fn wrote(&self, before: i64, formats: &[Format], clipboard: Option<String>) {
         // Taken before the question, or a copy made in between would never be read.
         let change = self.clipboard.number();
         if self.clipboard.holds_own_copy() {
             self.looked_at.set(change);
-            self.keep_ours(before.get(), change);
+            self.keep_ours(before, change);
             (self.done)(Done::NoCopy {
                 change,
                 own: true,
@@ -175,7 +182,6 @@ impl<F: Fn(Done)> Turn<F> {
             (text.len() <= MAX_FILLED).then(|| text.to_string())
         });
         self.text.replace(text);
-        Ok(())
     }
 
     /// Waits until the program has had its time to take the clip before, if that is still there.

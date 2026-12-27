@@ -1356,6 +1356,53 @@ fn same_copy_cleaned_twice_is_one_clip() {
 }
 
 #[test]
+fn a_cleaned_clip_still_stays_off_other_devices() {
+    let mut store = Store::in_memory().unwrap();
+    let mut copied = rich_link();
+    let mark = Format {
+        name: "win:CanUploadToCloudClipboard".into(),
+        data: vec![0; 4],
+    };
+    copied.formats.push(mark.clone());
+    let Added::New(id) = store.try_add_cleaned(&copied, CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    let formats = store.formats(id).unwrap();
+    assert_eq!(formats, [format("text/plain", CLEAN), mark]);
+    // It is the same clip as one without the mark.
+    assert_eq!(store.add(&text(CLEAN)).unwrap(), Added::Moved(id));
+}
+
+#[test]
+fn a_private_copy_is_taken_out_of_a_clip_that_was_there_before() {
+    let mut store = Store::in_memory().unwrap();
+    let first = add(&mut store, CLEAN);
+    let deleted = add(&mut store, "deleted");
+    let other = store.add_cleaned(&text("other  "), "other").unwrap();
+    let Added::New(other) = other else {
+        panic!("not new")
+    };
+    let secret = from_page("deleted  ", "Vault", "https://a.b/");
+    store.add_cleaned(&secret, "deleted").unwrap();
+    store.delete(&[deleted]).unwrap();
+    store.add_cleaned(&rich_link(), CLEAN).unwrap();
+
+    let gone = ClipId(999);
+    store.try_forget_copy(&[first, deleted, gone]).unwrap();
+    store.undo_delete().unwrap();
+    for (id, text) in [(first, CLEAN), (deleted, "deleted")] {
+        assert_eq!(store.formats(id).unwrap(), [format("text/plain", text)]);
+        assert!(store.original(id).unwrap().is_empty());
+        let details = store.details(id).unwrap().unwrap();
+        assert!(!details.has_original);
+        assert_eq!(details.origin, Origin::default());
+        assert_eq!(row(&store, id).size, text.len() as u64);
+        assert_eq!(find(&store, text), [text]);
+    }
+    assert_eq!(store.original(other).unwrap(), text("other  ").formats);
+}
+
+#[test]
 fn an_edit_leaves_no_original_behind() {
     let mut store = Store::in_memory().unwrap();
     let Added::New(id) = store.add_cleaned(&rich_link(), CLEAN).unwrap() else {

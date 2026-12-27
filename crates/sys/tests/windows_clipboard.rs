@@ -1467,6 +1467,36 @@ fn only_the_copy_with_that_number_is_cleared() {
 }
 
 #[test]
+fn only_the_copy_with_that_number_is_written_over() {
+    let _turn = serial();
+    let cleaned = [text_format("cleaned")];
+    raw_set(&[(CF_UNICODETEXT, utf16z("one"))]);
+    let one = read().unwrap().unwrap().number;
+    raw_set(&[(CF_UNICODETEXT, utf16z("two"))]);
+    for number in [one, 0, -1, i64::MAX] {
+        assert!(
+            !clipboard::write_over(number, &cleaned).unwrap(),
+            "{number}"
+        );
+    }
+    assert_eq!(read_capture().text(), Some("two"));
+
+    // Its program marks it after that.
+    let copied = read().unwrap().unwrap().number;
+    let mark = format_id("ExcludeClipboardContentFromMonitorProcessing");
+    raw_set(&[(CF_UNICODETEXT, utf16z("two")), (mark, vec![0; 4])]);
+    assert!(!clipboard::write_over(copied, &cleaned).unwrap());
+    assert!(!clipboard::holds_own_copy());
+
+    raw_set(&[(CF_UNICODETEXT, utf16z("three")), (CF_TEXT, vec![b'3', 0])]);
+    let three = read().unwrap().unwrap().number;
+    assert!(clipboard::write_over(three, &cleaned).unwrap());
+    assert!(clipboard::holds_own_copy());
+    assert_eq!(raw_data(CF_UNICODETEXT), Some(utf16z("cleaned")));
+    assert!(!clipboard::write_over(three, &cleaned).unwrap());
+}
+
+#[test]
 fn empty_clipboard_reads_as_none() {
     let _turn = serial();
     raw_set(&[]);

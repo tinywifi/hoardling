@@ -62,7 +62,8 @@ and for long texts that begin alike.
 Groups are for clips that belong together. Make one with "New group" and fill it with "Move to a
 group". A group can hold other groups. While you work on one thing, "Group for new clips" puts
 everything you copy into its group until you turn that off. "File clips into groups" does it by
-rules, for example for all that comes from one app.
+rules, for example for all that comes from one app. A rule that fits goes before the group for
+new clips, makes its group if there is none, and leaves a clip alone that is in a group already.
 
 Two commands do the opposite. "Expire at a set time" removes a clip at a time that you pick, and
 "Wipe after one paste" removes it once Hoardling has pasted it. Neither can be undone.
@@ -94,8 +95,9 @@ When you paste it, Hoardling asks for the name and fills in the date.
 
 Hoardling can clean what you copy before it stores it, for example with "Remove trackers on copy",
 which takes the parts out of a web address that only follow you around. This is off until you turn
-it on. "Bring back the original" returns a clip to what it was. [Cleaning copied text](cleaning.md)
-says what exactly is removed.
+it on. "Bring back the original" returns a clip to what it was. Other apps paste the copy as it was,
+unless you turn on "Use cleaned text everywhere". [Cleaning copied text](cleaning.md) says what
+exactly is removed.
 
 ## What is not recorded
 

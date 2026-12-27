@@ -469,6 +469,39 @@ fn only_the_copy_with_that_number_is_cleared() {
 }
 
 #[test]
+fn only_the_copy_with_that_number_is_written_over() {
+    let _guard = lock();
+    let cleaned = [Format {
+        name: "text/plain".into(),
+        data: b"cleaned".to_vec(),
+    }];
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"one")]]);
+    let one = read().expect("read").expect("a capture").number;
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"two")]]);
+    assert!(!clipboard::write_over(one, &cleaned).expect("write"));
+    assert_eq!(read_capture().text(), Some("two"));
+
+    let two = read().expect("read").expect("a capture").number;
+    assert!(clipboard::write_over(two, &cleaned).expect("write"));
+    assert!(clipboard::holds_own_copy());
+    assert_eq!(
+        clipboard::text(100).expect("read").as_deref(),
+        Some("cleaned")
+    );
+    assert!(!clipboard::write_over(two, &cleaned).expect("write"));
+
+    // A mark that its app adds later does not raise the number.
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"three")]]);
+    let three = read().expect("read").expect("a capture").number;
+    let mark = NSString::from_str("org.nspasteboard.ConcealedType");
+    let pb = NSPasteboard::generalPasteboard();
+    assert!(pb.setData_forType(Some(&NSData::new()), &mark));
+    assert_eq!(clipboard::change_number(), three);
+    assert!(!clipboard::write_over(three, &cleaned).expect("write"));
+    assert!(!clipboard::holds_own_copy());
+}
+
+#[test]
 fn written_formats_use_pasteboard_types() {
     let _guard = lock();
     let formats = [

@@ -5,7 +5,7 @@ use hoardling::log;
 use hoardling::notice_queue::Cause;
 use hoardling::preview::Content;
 use hoardling::recording::Recording;
-use hoardling::settings::{KindLimits, Settings};
+use hoardling::settings::{CleanReplace, FileRule, KindLimits, Settings};
 use hoardling::worker::{self, Job, Reply};
 use hoardling_core::{
     Added, Capture, ClipId, Format, HotkeyTarget, Kind, Origin, Rescue, Row, Source, Store,
@@ -100,7 +100,12 @@ fn by(program: &str) -> Source {
 
 /// With all the programs that can have made it, and when it was read.
 fn copy_by(programs: &[&str], formats: &[(&str, &[u8])], at: Instant) -> Job {
-    let loaded = Settings::load(Path::new("no such folder"));
+    copy_with(Settings::default(), programs, formats, at)
+}
+
+fn copy_with(settings: Settings, programs: &[&str], formats: &[(&str, &[u8])], at: Instant) -> Job {
+    let mut loaded = Settings::load(Path::new("no such folder"));
+    loaded.settings = settings;
     let recording = Recording::new(&loaded, Arc::new(Lang::new("en", &[])));
     let copied = Copied {
         capture: capture(formats),
@@ -470,6 +475,44 @@ fn the_end_waits_a_moment_for_a_locked_history() {
     assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
 }
 
+#[test]
+fn a_copy_that_waits_for_a_locked_history_is_cleaned_and_filed_all_the_same() {
+    let settings = Settings {
+        clean_line_ends: true,
+        file_rules: vec![FileRule {
+            app: Some("Mail".into()),
+            pattern: None,
+            group: vec!["Letters".into()],
+        }],
+        ..Settings::default()
+    };
+    for ends in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let worker = Worker::with(Store::open(&path).unwrap().store, &settings);
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let formats = [("text/plain", &b"a  "[..])];
+        let copy = copy_with(settings.clone(), &["Mail"], &formats, Instant::now());
+        worker.send(copy);
+        if ends {
+            worker.send(Job::Stop);
+        }
+        thread::sleep(Duration::from_millis(500));
+        other.execute_batch("COMMIT").unwrap();
+        if !ends {
+            assert!(matches!(worker.next(), Reply::Saved));
+            worker.send(Job::Stop);
+        }
+        assert!(matches!(worker.next(), Reply::Stopped));
+        let store = Store::open(&path).unwrap().store;
+        let row = store.recent(9, None).unwrap().remove(0);
+        assert_eq!(store.formats(row.id).unwrap()[0].data, b"a");
+        assert_eq!(store.original(row.id).unwrap()[0].data, b"a  ");
+        assert_eq!(row.group, Some(store.groups().unwrap()[0].id));
+    }
+}
+
 fn marked_by(program: &str, at: Instant) -> Job {
     let source = Source {
         private: true,
@@ -673,6 +716,47 @@ fn text_that_turns_out_to_be_private_leaves_the_file_at_once() {
     assert!(matches!(worker.next(), Reply::Changed));
     wait_until_gone(dir.path());
     assert_eq!(worker.lines(""), ["one"]);
+}
+
+#[test]
+fn what_a_private_copy_left_in_an_older_clip_leaves_the_file_at_once() {
+    let settings = Settings {
+        clean_replace: vec![CleanReplace {
+            pattern: SECRET.into(),
+            replace: "one".into(),
+            app: None,
+        }],
+        ..Settings::default()
+    };
+    for ends in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let worker = Worker::with(Store::open(&path).unwrap().store, &settings);
+        worker.store(&[("text/plain", b"one")]);
+        let start = Instant::now() + Duration::from_secs(1);
+        let formats = [("text/plain", SECRET.as_bytes())];
+        worker.send(copy_with(settings.clone(), &["Vault"], &formats, start));
+        assert!(matches!(worker.next(), Reply::Saved));
+        assert!(holds_secret(dir.path()));
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        worker.send(marked_by("Vault", start));
+        if ends {
+            worker.send(Job::Stop);
+        }
+        thread::sleep(Duration::from_millis(500));
+        other.execute_batch("COMMIT").unwrap();
+        if ends {
+            assert!(matches!(worker.next(), Reply::Stopped));
+            // The next start finishes the clean-up.
+            let _worker = Worker::with(Store::open(&path).unwrap().store, &settings);
+            wait_until_gone(dir.path());
+        } else {
+            assert!(matches!(worker.next(), Reply::Changed));
+            wait_until_gone(dir.path());
+            assert_eq!(worker.lines(""), ["one"]);
+        }
+    }
 }
 
 #[test]

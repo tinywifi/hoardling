@@ -183,6 +183,10 @@ impl Clipboard for System {
         clipboard::clear_if_unchanged(number)
     }
 
+    fn write_over(&self, number: i64, formats: &[Format]) -> Result<bool, Error> {
+        clipboard::write_over(number, formats)
+    }
+
     fn holds_own_copy(&self) -> bool {
         clipboard::holds_own_copy()
     }
