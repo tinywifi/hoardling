@@ -179,6 +179,19 @@ fn the_end_does_not_wait_for_the_window_to_rest() {
     app.until("the file", is_written);
 }
 
+/// The computer shuts down, or an installer closes the program.
+#[test]
+fn a_place_is_kept_if_the_session_ends_at_once() {
+    for end in [View::finish, View::make_way_at_once] {
+        let app = app(at(OpenAt::Last));
+        app.view.on_event(HOTKEY);
+        drag(&app, 50.0, 60.0, 900.0, 600.0);
+        end(&app.view);
+        let file = fs::read_to_string(app.dir.path().join(FILE));
+        assert_eq!(file.unwrap_or_default(), "50 60 900 600 main\n");
+    }
+}
+
 #[test]
 fn a_paste_that_fails_brings_the_window_back_to_where_it_was() {
     let app = app(at(OpenAt::Caret));

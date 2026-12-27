@@ -2045,6 +2045,8 @@ impl View {
     pub fn make_way_at_once(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.end_pages();
+        // Nothing waits until the window has come to rest.
+        self.write_place();
         self.images.cancel_reading();
         self.clipboard.stop(true);
         let mut ended = self.ended.recv_timeout(FINISH_WAIT);
