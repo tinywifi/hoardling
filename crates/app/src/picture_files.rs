@@ -6,7 +6,7 @@ use crate::images::suggested_name;
 use crate::peers::private_folder;
 use hoardling_core::{Capture, Format, Origin};
 use hoardling_sys::utc_offset_minutes;
-use hoardling_sys::volume::create_private_file;
+use hoardling_sys::volume::{NotPrivate, create_private_file};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -71,15 +71,7 @@ impl PictureFiles {
 
     /// The file with this picture. One that is there already is used again.
     pub fn write(&mut self, png: Vec<u8>, now: SystemTime) -> io::Result<PathBuf> {
-        let clip = Capture {
-            formats: vec![Format {
-                name: "image/png".into(),
-                data: png,
-            }],
-            source_app: None,
-            at: 0,
-            origin: Origin::default(),
-        };
+        let clip = picture(png);
         let mark = mark_of(&clip.hash());
         let png = &clip.formats[0].data;
         let same =
@@ -89,17 +81,25 @@ impl PictureFiles {
             file.pasted = now;
             file.wiped = false;
             // For the next start. Without it the file goes earlier.
-            let open = fs::File::options().write(true).open(&path);
-            let _ = open.and_then(|open| open.set_modified(now));
+            let _ = set_time(&path, now);
             return Ok(path);
         }
         if let Some(parent) = self.folder.parent() {
             fs::create_dir_all(parent)?;
         }
         private_folder(&self.folder, &self.is_private)?;
-        let name = name_of(&mark, now);
-        let path = self.folder.join(&name);
-        let mut file = create_private_file(&path)?;
+        let mut named = now;
+        let (name, path, mut file) = loop {
+            let name = name_of(&mark, named);
+            let path = self.folder.join(&name);
+            match create_private_file(&path) {
+                // Somebody has changed the picture in it.
+                Err(NotPrivate::Os(e)) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    named += Duration::from_secs(1);
+                }
+                made => break (name, path, made?),
+            }
+        };
         let written = file.write_all(png);
         drop(file);
         if let Err(e) = written {
@@ -158,7 +158,8 @@ impl PictureFiles {
     fn remove(&mut self, mut goes: impl FnMut(&File) -> bool) {
         let before = self.files.len();
         let files = mem::take(&mut self.files).into_iter();
-        let stays = |file: &File| !goes(file) || !is_removed(&self.folder.join(&file.name));
+        let stays =
+            |file: &File| !goes(file) || !is_removed(&self.folder.join(&file.name), &file.mark);
         self.files = files.filter(stays).collect();
         if self.files.is_empty() && before > 0 {
             external::remove_empty(&self.folder);
@@ -166,14 +167,32 @@ impl PictureFiles {
     }
 }
 
-/// `false` if it is still there.
-fn is_removed(path: &Path) -> bool {
-    match path.symlink_metadata() {
-        Ok(found) if found.is_file() => fs::remove_file(path).is_ok(),
-        // Something else has taken its name, and that is not ours.
-        Ok(_) => true,
+/// `false` if it is still there and ours. What somebody has changed stays and is not ours any more.
+fn is_removed(path: &Path, mark: &Mark) -> bool {
+    let stamp = || -> io::Result<_> {
+        let found = path.symlink_metadata()?;
+        Ok((found.len(), found.modified()?))
+    };
+    let before = stamp();
+    match is_unchanged(path, mark) {
+        // Somebody can have saved while it was read.
+        Ok(true) => {
+            matches!((before, stamp()), (Ok(before), Ok(now)) if before == now)
+                && fs::remove_file(path).is_ok()
+        }
+        Ok(false) => true,
         Err(e) => e.kind() == io::ErrorKind::NotFound,
     }
+}
+
+/// Whether it is a file, and no link to one, with the picture that its name stands for.
+fn is_unchanged(path: &Path, mark: &Mark) -> io::Result<bool> {
+    let is_file = path.symlink_metadata()?.is_file();
+    Ok(is_file && mark_of(&picture(fs::read(path)?).hash()) == *mark)
+}
+
+fn set_time(path: &Path, at: SystemTime) -> io::Result<()> {
+    fs::File::options().write(true).open(path)?.set_modified(at)
 }
 
 fn find(folder: &Path, now: SystemTime) -> Vec<File> {
@@ -202,6 +221,18 @@ fn holds(path: &Path, bytes: &[u8]) -> bool {
     path.symlink_metadata()
         .is_ok_and(|found| found.is_file() && found.len() == bytes.len() as u64)
         && fs::read(path).is_ok_and(|found| found == bytes)
+}
+
+fn picture(png: Vec<u8>) -> Capture {
+    Capture {
+        formats: vec![Format {
+            name: "image/png".into(),
+            data: png,
+        }],
+        source_app: None,
+        at: 0,
+        origin: Origin::default(),
+    }
 }
 
 fn mark_of(hash: &[u8; 32]) -> Mark {
@@ -247,17 +278,7 @@ mod tests {
     }
 
     fn hash(png: &[u8]) -> [u8; 32] {
-        let formats = vec![Format {
-            name: "image/png".into(),
-            data: png.to_vec(),
-        }];
-        let clip = Capture {
-            formats,
-            source_app: None,
-            at: 0,
-            origin: Origin::default(),
-        };
-        clip.hash()
+        picture(png.to_vec()).hash()
     }
 
     #[test]
@@ -425,6 +446,70 @@ mod tests {
         fs::remove_dir(&ours).unwrap();
         assert_eq!(names(&folder), before);
         assert!(theirs.is_dir() && linked.symlink_metadata().is_ok());
+    }
+
+    // "Save" in a picture editor goes to the path that was pasted.
+    #[test]
+    fn a_file_that_somebody_has_changed_stays_for_good() {
+        let hour = 60 * MINUTE;
+        let clean_ups: [fn(&mut PictureFiles, SystemTime); 6] = [
+            |files, now| assert_eq!(files.tidy(now, |_| Some(false)), None),
+            |files, now| assert_eq!(files.tidy(now + 8 * DAY, |_| Some(true)), None),
+            |files, now| {
+                files.wiped(&hash(b"one"));
+                assert_eq!(files.tidy(now + 60 * MINUTE, |_| None), None);
+            },
+            |files, _| files.end(|_| Some(false)),
+            |files, _| {
+                files.wiped(&hash(b"one"));
+                files.end(|_| Some(true));
+            },
+            |files, _| files.remove_all(),
+        ];
+        // The last one is as long as the picture, and its time is put back.
+        for (saved, puts_time_back) in [("an hour of drawing", false), ("", false), ("six", true)] {
+            for clean_up in clean_ups {
+                for is_next_run in [false, true] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let folder = dir.path().join("pasted");
+                    let now = SystemTime::now() - 30 * DAY;
+                    let mut files = PictureFiles::new(folder.clone());
+                    let theirs = files.write(b"one".to_vec(), now - hour).unwrap();
+                    set_time(&theirs, now - hour).unwrap();
+                    fs::write(&theirs, saved).unwrap();
+                    let time = if puts_time_back { hour } else { MINUTE };
+                    set_time(&theirs, now - time).unwrap();
+                    if is_next_run {
+                        files = PictureFiles::new(folder.clone());
+                    }
+                    clean_up(&mut files, now);
+                    assert_eq!(fs::read_to_string(&theirs).unwrap(), saved);
+                    assert!(files.files.is_empty(), "it is not ours any more");
+
+                    let ours = files.write(b"one".to_vec(), now).unwrap();
+                    files.remove_all();
+                    assert!(!ours.exists());
+                    assert_eq!(fs::read_to_string(&theirs).unwrap(), saved);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_file_keeps_its_name_when_the_picture_is_pasted_again_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = PictureFiles::new(dir.path().join("pasted"));
+        let now = SystemTime::now() - DAY;
+        let mut all = Vec::new();
+        for n in 0..3 {
+            let next = files.write(b"one".to_vec(), now).unwrap();
+            assert_eq!(fs::read(&next).unwrap(), b"one");
+            fs::write(&next, format!("change {n}")).unwrap();
+            all.push(next);
+        }
+        for (n, path) in all.iter().enumerate() {
+            assert_eq!(fs::read_to_string(path).unwrap(), format!("change {n}"));
+        }
     }
 
     #[test]
