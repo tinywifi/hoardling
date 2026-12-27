@@ -1349,3 +1349,24 @@ fn row_details_are_not_separate_screen_reader_stops() {
         }
     }
 }
+
+#[test]
+fn inset_ends_its_list_after_a_whole_tall_row() {
+    let app = open(Look::Inset, &["one"]);
+    let window = app.window();
+    window.global::<Clips>().set_lines(3);
+    window.set_rows(ModelRc::new(VecModel::from(vec![ClipRow::default(); 40])));
+    for width in [380., 900.] {
+        app.resize_to([width, 560.]);
+        settle();
+        let list = app.list();
+        let bottom = list.absolute_position().y + list.size().height;
+        let end = app
+            .rows()
+            .iter()
+            .map(|r| r.absolute_position().y + r.size().height)
+            .filter(|y| *y <= bottom + 0.5)
+            .fold(0., f32::max);
+        assert!((bottom - end).abs() <= 6.5, "{end} of {bottom}");
+    }
+}
