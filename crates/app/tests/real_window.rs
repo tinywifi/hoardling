@@ -58,6 +58,8 @@ mod real {
         println!("test it_opens_again_where_the_person_has_put_it ... ok");
         flags_survive_a_content_change(&view).await;
         println!("test flags_survive_a_content_change ... ok");
+        a_reset_menu_is_as_low_as_its_one_sentence(&view).await;
+        println!("test a_reset_menu_is_as_low_as_its_one_sentence ... ok");
     }
 
     /// What the system is asked before each opening.
@@ -224,6 +226,23 @@ mod real {
         change(|settings| settings.on_top = false);
         rest().await;
         check_flags(&window, false, "not on top");
+        view.close();
+        rest().await;
+    }
+
+    /// The history is empty, and the system says only later which size the window has now.
+    async fn a_reset_menu_is_as_low_as_its_one_sentence(view: &Rc<View>) {
+        let mut settings = view.settings();
+        settings.look = Look::Menu;
+        view.change_settings(settings);
+        assert!(view.run("reset-place", false));
+        let window = open(view).await;
+        let [.., low] = rect(&window);
+        assert!(low < 300.0, "nothing to test, it is {low} high");
+        assert!(view.run("reset-place", false));
+        rest().await;
+        let [.., now] = rect(&window);
+        assert!((now - low).abs() <= 1.0, "it is {now} high and not {low}");
         view.close();
     }
 

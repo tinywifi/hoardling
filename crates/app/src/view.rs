@@ -1167,7 +1167,7 @@ impl View {
     }
 
     /// Puts the window back in the middle at its normal size, now or when it opens the next time.
-    pub(crate) fn reset_place(&self) {
+    pub(crate) fn reset_place(self: &Rc<Self>) {
         let window = self.window();
         if let Some(window) = &window {
             close_preview_beside(window);
@@ -1176,6 +1176,14 @@ impl View {
         let look = themes::look_name(settings.look);
         self.desk.reset(&*self.platform, window.as_ref(), look);
         self.write_place();
+        // Not before the window tells its new size.
+        self.later(|view| view.follow_history());
+    }
+
+    fn follow_history(&self) {
+        if let Some(size) = self.window().and_then(|w| shape::follow_history(&w)) {
+            self.desk.resized(size);
+        }
     }
 
     /// For the next paste, and its name for the window.
@@ -2199,9 +2207,7 @@ impl View {
         match reply {
             Reply::Rows { ticket, listing } => {
                 self.on_rows(ticket, listing);
-                if let Some(size) = self.window().and_then(|w| shape::follow_history(&w)) {
-                    self.desk.resized(size);
-                }
+                self.follow_history();
             }
             Reply::Heads { ticket, .. } if ticket != self.ticket.get() => {}
             Reply::Heads { from, heads, .. } => {

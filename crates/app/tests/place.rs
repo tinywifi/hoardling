@@ -281,6 +281,24 @@ fn reset_puts_the_window_in_the_middle_and_forgets_its_place() {
     assert_eq!(place(&app), middle);
 }
 
+#[test]
+fn reset_leaves_the_menu_of_an_empty_history_as_low_as_it_was() {
+    let app = app(Settings {
+        look: Look::Menu,
+        ..at(OpenAt::Last)
+    });
+    app.view.on_event(HOTKEY);
+    app.until("the low menu", |app| size_of(&app.window()).1 < 460);
+    let low = size_of(&app.window());
+    assert!(app.view.run("reset-place", false));
+    assert_eq!(size_of(&app.window()).1, 460);
+    app.until("it to be low again", |app| size_of(&app.window()) == low);
+    drag(&app, 50.0, 60.0, low.0.into(), low.1.into());
+    app.view.close();
+    app.view.on_event(HOTKEY);
+    assert_eq!(place(&app).height, 460.0, "nobody has chosen the low one");
+}
+
 /// The program was started with a double click there.
 #[test]
 fn the_first_start_fits_on_the_screen_at_every_step_and_leaves_no_size_behind() {
