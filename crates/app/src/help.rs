@@ -129,8 +129,6 @@ pub fn entry(id: &str) -> Option<&'static Entry> {
 const LATER: &[&str] = &[
     "buffer-copy",
     "buffer-paste",
-    "encrypted-database",
-    "change-password",
     "history-size",
     "cli-export",
     "cli-import",
@@ -296,6 +294,8 @@ pub const ALL: &[Entry] = &[
     setting(Area::Privacy, "hide-text", "Hide clip text", "Shows titles or only the first few characters in the list and the preview. Useful when you share your screen.", Control::Switch),
     setting(Area::Privacy, "clear-clipboard-after", "Clear the system clipboard", "Empties the system clipboard some seconds after a copy or paste, recorded or not, unless another copy followed. It does nothing while recording is paused, and the history stays.", Control::Number { min: 1, max: 3600, zero_means_none: true }),
     setting(Area::Privacy, "encrypted-database", "Encrypt the history", "Protects the history file with a password, asked for at start unless your login unlocks it, and records nothing until then. If you forget the password or lose the .key file beside the history, it is gone for good; exports, earlier backups and histories that were set aside stay readable without the password.", Control::Switch).not_measured(),
+    setting(Area::Privacy, "login-unlock", "Unlock at login", "Opens the encrypted history at start without asking, because you are signed in to this computer. Anyone who gets into your account can then read it, and unlocking with Touch ID or Windows Hello is turned off.", Control::Switch),
+    setting(Area::Privacy, "presence-unlock", "Touch ID or Windows Hello", "Unlocks the encrypted history with your fingerprint, face or PIN instead of the password, which still works. Unlocking at login is turned off.", Control::Switch),
     command(Area::Privacy, "change-password", "Change the password", "Sets a new password. Anyone who has the old password and an earlier copy of Hoardling's files can still open the history."),
     command(Area::Privacy, "lock-history", "Lock the history now", "Closes the encrypted history until you unlock it again, and records nothing until then. Copying and pasting in other apps still works."),
     setting(Area::Window, "hotkey", "Hotkey for the window", "Opens Hoardling from any app.", Control::Key),
@@ -391,7 +391,6 @@ mod tests {
                 let _ = settings.set(id, true.into());
             }
         }
-        assert!(settings.encrypted_database);
         let state = State {
             elevated: true,
             lends_rights: true,
@@ -439,14 +438,11 @@ mod tests {
 
     #[test]
     fn no_description_names_what_a_later_version_brings() {
-        let english = ["buffer", ".key"];
-        let german = ["puffer", ".key"];
-        for (code, words) in [("en", english), ("de", german)] {
+        for (code, word) in [("en", "buffer"), ("de", "puffer")] {
             let lang = Lang::new(code, &[]);
             for entry in offered() {
                 let said = format!("{} {}", lang.label(entry), lang.text(entry)).to_lowercase();
-                let named = words.iter().find(|word| said.contains(**word));
-                assert_eq!(named, None, "{code} {}", entry.id);
+                assert!(!said.contains(word), "{code} {}", entry.id);
             }
         }
     }

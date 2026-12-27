@@ -795,10 +795,8 @@ impl LockWork {
 
     fn opened(&self, store: &Store, beside: Beside) -> Went {
         Went {
-            is_open: true,
-            has_key: store.key().is_some(),
             beside: Some(beside),
-            ..Went::default()
+            ..self.on(store, None)
         }
     }
 
@@ -824,7 +822,7 @@ impl LockWork {
             page,
             known: match page {
                 Some(state) => self.in_key_file(store.key(), state),
-                None => Known::default(),
+                None => self.ways(),
             },
             is_open: true,
             has_key: store.key().is_some(),
@@ -849,7 +847,6 @@ impl LockWork {
 
     fn in_key_file(&self, key: Option<&DbKey>, state: State) -> Known {
         let history = &self.history;
-        let has = |line| matches!(line, Ok(Some(_)));
         // Then there is more to say than that its password is damaged.
         let is_lost = matches!(state, State::KeyLost | State::Shut(_))
             || key.is_some_and(|key| home(history, key) != State::Home);
@@ -859,12 +856,20 @@ impl LockWork {
         );
         Known {
             password_damaged: !is_lost && is_damaged,
-            login_on: has(lock::login_blob(history)),
-            reader_on: has(lock::presence_blob(history)),
             damaged: match state {
                 State::On | State::Readable => damaged(history),
                 _ => Vec::new(),
             },
+            ..self.ways()
+        }
+    }
+
+    /// What opens the history beside its password. Without a key file nothing does.
+    fn ways(&self) -> Known {
+        let has = |line| matches!(line, Ok(Some(_)));
+        Known {
+            login_on: has(lock::login_blob(&self.history)),
+            reader_on: has(lock::presence_blob(&self.history)),
             ..Known::default()
         }
     }

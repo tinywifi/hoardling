@@ -600,6 +600,12 @@ fn faults(view: &View) -> Vec<Fault> {
             },
         });
     }
+    // The history itself says so, whatever stands in the settings file.
+    faults.extend(view.lock.ways().map(|(id, on)| Fault {
+        id,
+        on: Some(on),
+        sentence: String::new(),
+    }));
     #[cfg(windows)]
     if settings.elevated_mode {
         use crate::startup::elevation;

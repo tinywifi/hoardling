@@ -44,14 +44,20 @@ fn unmeasured_cost_is_said_plainly() {
     assert_eq!(entry("paste").map(|e| e.cost), Some(Cost::None));
 }
 
-// These are kept with each paired machine, not in the settings file.
-const PER_MACHINE: [&str; 3] = ["peer-send", "peer-receive", "sync-every-copy"];
+// These are kept with each paired machine or with the encrypted history, not in the settings file.
+const KEPT_ELSEWHERE: [&str; 5] = [
+    "peer-send",
+    "peer-receive",
+    "sync-every-copy",
+    "login-unlock",
+    "presence-unlock",
+];
 
 #[test]
 fn every_control_has_a_setting() {
     let settings = Settings::default();
     for e in ALL {
-        let stored = e.control != Control::None && !PER_MACHINE.contains(&e.id);
+        let stored = e.control != Control::None && !KEPT_ELSEWHERE.contains(&e.id);
         assert_eq!(settings.get(e.id).is_some(), stored, "{}", e.id);
     }
 }
@@ -113,7 +119,7 @@ fn controls_match_what_a_setting_accepts() {
                 assert!(!accepts((-1).into()), "{}", e.id);
                 assert_eq!(accepts(0.into()), zero_means_none || min == 0, "{}", e.id);
             }
-            Control::Switch if !PER_MACHINE.contains(&e.id) => {
+            Control::Switch if !KEPT_ELSEWHERE.contains(&e.id) => {
                 assert!(accepts(true.into()) && !accepts("yes".into()), "{}", e.id);
             }
             _ => {}

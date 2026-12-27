@@ -34,6 +34,9 @@ pub struct LockRun {
     shown: RefCell<Option<Shown>>,
     /// The history is open, and it has a key.
     is_encrypted: Cell<bool>,
+    /// Whether the login and the reader open it, as the key file said last.
+    login_on: Cell<bool>,
+    reader_on: Cell<bool>,
     /// A click is on its way to the history, and no other one may overtake it.
     at_work: Cell<bool>,
     opened_by: Cell<OpenedBy>,
@@ -87,6 +90,8 @@ impl Default for LockRun {
             keeper: RefCell::new(Arc::new(System)),
             shown: RefCell::default(),
             is_encrypted: Cell::default(),
+            login_on: Cell::default(),
+            reader_on: Cell::default(),
             at_work: Cell::default(),
             opened_by: Cell::new(OpenedBy::Password),
             questions: RefCell::default(),
@@ -128,6 +133,16 @@ impl LockRun {
     /// The history is open and encrypted.
     pub fn is_encrypted(&self) -> bool {
         self.is_encrypted.get()
+    }
+
+    /// How the settings stand that are kept with the history.
+    pub(crate) fn ways(&self) -> [(&'static str, bool); 3] {
+        let is_encrypted = self.is_encrypted.get() || self.waits_for_password();
+        [
+            ("encrypted-database", is_encrypted),
+            ("login-unlock", is_encrypted && self.login_on.get()),
+            ("presence-unlock", is_encrypted && self.reader_on.get()),
+        ]
     }
 
     pub(crate) fn is_at_work(&self) -> bool {
@@ -232,6 +247,8 @@ pub fn came(view: &Rc<View>, went: Went, began: SystemTime) {
     }
     let was_closed = view.no_history.get();
     lock.is_encrypted.set(went.has_key);
+    lock.login_on.set(went.known.login_on);
+    lock.reader_on.set(went.known.reader_on);
     match went.is_open {
         true => view.on_history_back(),
         false => view.stay_closed(),

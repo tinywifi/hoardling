@@ -907,6 +907,12 @@ text = "Leert die Zwischenablage des Systems einige Sekunden nach dem Kopieren o
 [help.encrypted-database]
 label = "Verlauf verschlüsseln"
 text = "Schützt die Verlaufsdatei mit einem Passwort, das beim Start abgefragt wird, sofern Ihre Anmeldung sie nicht entsperrt; bis dahin wird nichts aufgezeichnet. Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, ist er endgültig verloren; Exporte, frühere Sicherungen und beiseitegelegte Verläufe bleiben ohne Passwort lesbar."
+[help.login-unlock]
+label = "Bei der Anmeldung entsperren"
+text = "Öffnet den verschlüsselten Verlauf beim Start ohne Nachfrage, weil Sie an diesem Computer angemeldet sind. Wer in Ihr Konto gelangt, kann ihn dann lesen, und das Entsperren mit Touch ID oder Windows Hello wird ausgeschaltet."
+[help.presence-unlock]
+label = "Touch ID oder Windows Hello"
+text = "Entsperrt den verschlüsselten Verlauf mit Fingerabdruck, Gesicht oder PIN statt mit dem Passwort, das weiterhin gilt. Das Entsperren bei der Anmeldung wird ausgeschaltet."
 [help.change-password]
 label = "Passwort ändern"
 text = "Legt ein neues Passwort fest. Wer das alte Passwort und eine frühere Kopie der Dateien von Hoardling hat, kann den Verlauf weiterhin öffnen."

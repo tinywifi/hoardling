@@ -57,7 +57,13 @@ const LAYOUT: Layout = &[
             ),
             (
                 "protection",
-                &["hide-text", "clear-clipboard-after", "encrypted-database"],
+                &[
+                    "hide-text",
+                    "clear-clipboard-after",
+                    "encrypted-database",
+                    "login-unlock",
+                    "presence-unlock",
+                ],
             ),
         ],
     ),
@@ -550,8 +556,8 @@ fn screen(id: &str) -> Option<&'static str> {
         // One path of group names, which a list would invite to read as several groups.
         "active-group" => Some("groups"),
         "keys" | "command-hotkeys" | "app-keystrokes" => Some("keys"),
-        // Needs a password first.
-        "encrypted-database" => Some("encryption"),
+        // Needs a password first. What unlocks the history is kept in its key file, not in the settings.
+        "encrypted-database" | "login-unlock" | "presence-unlock" => Some("encryption"),
         // What goes to a machine is kept with that machine, not in the settings.
         "peer-send" | "peer-receive" | "sync-every-copy" => Some("machines"),
         _ => None,
@@ -697,11 +703,12 @@ fn add(id: &str, lang: &Lang) -> String {
 /// A few words about a setting that has a screen of its own.
 fn set_there(settings: &Settings, state: State, id: &str, lang: &Lang) -> String {
     let value = settings.get(id);
+    let is_known = state.faults.iter().any(|it| it.id == id && it.on.is_some());
+    if is_known || matches!(value, Some(Value::Boolean(_))) {
+        let on = stands(settings, state, id);
+        return lang.say(if on { "settings.on" } else { "settings.off" }, &[]);
+    }
     let count = match (&value, Settings::default().get(id)) {
-        (Some(Value::Boolean(_)), _) => {
-            let on = stands(settings, state, id);
-            return lang.say(if on { "settings.on" } else { "settings.off" }, &[]);
-        }
         (Some(Value::Array(list)), _) => list.len(),
         // All keys are in there, also those that nobody changed.
         (Some(Value::InlineTable(keys)), Some(Value::InlineTable(usual))) => {
@@ -2794,6 +2801,8 @@ mod tests {
             ("command-hotkeys", "keys"),
             ("app-keystrokes", "keys"),
             ("encrypted-database", "encryption"),
+            ("login-unlock", "encryption"),
+            ("presence-unlock", "encryption"),
             ("peer-send", "machines"),
             ("peer-receive", "machines"),
             ("sync-every-copy", "machines"),

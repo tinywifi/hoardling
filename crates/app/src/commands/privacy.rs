@@ -1,6 +1,7 @@
 //! What keeps a copy out of the history, takes it from there again or hides it.
 
 use super::{Command, Here, always};
+use crate::Screen;
 use crate::lock_run;
 use crate::notice_queue::Cause;
 use crate::palette::Applies;
@@ -27,13 +28,22 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         id: "lock-history",
-        applies: |view, _| match view.lock.is_encrypted() && !view.no_history.get() {
-            true => Applies::Yes,
-            false => Applies::No,
-        },
+        applies: |view, _| if_encrypted(view),
         run: |view, _| lock_run::lock(view),
     },
+    Command {
+        id: "change-password",
+        applies: |view, _| if_encrypted(view),
+        run: |view, _| view.go_and_back(Screen::Unlock, "change-password", ""),
+    },
 ];
+
+fn if_encrypted(view: &View) -> Applies {
+    match view.lock.is_encrypted() && !view.no_history.get() {
+        true => Applies::Yes,
+        false => Applies::No,
+    }
+}
 
 fn switch_hiding(view: &Rc<View>) {
     let mut settings = view.settings();
