@@ -2942,7 +2942,8 @@ mod tests {
     #[test]
     fn a_first_step_that_went_out_is_taken_back_while_a_script_has_the_later_ones() {
         for before in [&["one"][..], &["secret", "one"]] {
-            let app = on_with(before);
+            let app = Hoardling::open_on_old(before);
+            turn_on(&app);
             use_scripts(&app, &[("a.rhai", "// use: copy\n")]);
             let other = Other::of(&app, "Laptop", true);
             let (program, first) = (desk::source("notepad.exe"), Instant::now());
