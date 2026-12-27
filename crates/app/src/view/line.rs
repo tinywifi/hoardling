@@ -2,7 +2,7 @@
 
 use super::{Call, View};
 use crate::cli::Command;
-use crate::cli_output;
+use crate::cli_output::{self, LOCKED};
 use crate::clipboard::What;
 use crate::commands::paste;
 use crate::instance::Answer;
@@ -31,7 +31,7 @@ impl View {
     ) {
         // A read of a closed history would also be told of in the window.
         if self.no_history.get() {
-            let _ = tell.send(Err(NOT_OPEN.into()));
+            let _ = tell.send(Err(self.why_closed().into()));
             return;
         }
         let hides = self.loaded.borrow().settings.hide_text;
@@ -65,10 +65,20 @@ impl View {
         }
     }
 
+    pub(super) fn why_closed(&self) -> &'static str {
+        match self.lock.waits_for_password() {
+            true => LOCKED,
+            false => NOT_OPEN,
+        }
+    }
+
     /// Answers from the thread of the history.
     fn answer(&self, tell: Sender<Answer>, look: impl FnOnce(&Store) -> Answer + Send + 'static) {
         self.send(Job::Read(Box::new(move |store| {
-            let _ = tell.send(store.map_or_else(|| Err(NOT_OPEN.into()), look));
+            let Some(store) = store else {
+                return closed(tell);
+            };
+            let _ = tell.send(look(store));
             Box::new(|_| {})
         })));
     }
@@ -78,9 +88,12 @@ impl View {
         // comes too late is refused.
         let aim = self.aim();
         self.send(Job::Read(Box::new(move |store| {
+            let Some(store) = store else {
+                return closed(tell);
+            };
             let row = store
-                .ok_or_else(|| NOT_OPEN.to_string())
-                .and_then(|store| store.row(id).map_err(|e| e.to_string()))
+                .row(id)
+                .map_err(|e| e.to_string())
                 .and_then(|row| row.ok_or_else(|| format!("there is no clip {}", id.0)));
             let why = match row {
                 // Its questions can only be answered in the window.
@@ -115,13 +128,15 @@ impl View {
                 }
             })
         }));
-        self.send(Job::OrElse(
-            Box::new(add),
-            Box::new(move |_| {
-                let _ = refused.send(Err(NOT_OPEN.into()));
-            }),
-        ));
+        self.send(Job::OrElse(Box::new(add), closed(refused)));
     }
+}
+
+/// The history was closed after the command was taken.
+fn closed(tell: Sender<Answer>) -> Call {
+    Box::new(move |view| {
+        let _ = tell.send(Err(view.why_closed().into()));
+    })
 }
 
 /// As a tool of the window makes a clip.

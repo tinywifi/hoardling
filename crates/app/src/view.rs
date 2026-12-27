@@ -1,5 +1,6 @@
 use crate::backups::{self, Backups};
 use crate::cli::Command;
+use crate::cli_output;
 use crate::clipboard::{self, Aim, Chosen, Done, Order, Requests, is_late};
 use crate::commands::paste::{Pastes, copy_and_stay, takes_found};
 use crate::commands::{self, Here};
@@ -168,7 +169,9 @@ pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
                 view.pause(false);
                 // Behind the call that ends the pause.
                 (view.post)(Box::new(move |view| {
-                    let _ = tell.send(if view.is_paused() {
+                    let _ = tell.send(if view.lock.waits_for_password() {
+                        Err(cli_output::LOCKED.into())
+                    } else if view.is_paused() {
                         Err("Hoardling still records nothing, and its window says why".into())
                     } else {
                         Ok(Vec::new())

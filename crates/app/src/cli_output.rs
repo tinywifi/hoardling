@@ -6,6 +6,11 @@ use std::io::{self, Write};
 // Enough to tell clips apart, and it keeps a line on one screen row or two.
 const FIRST_WORDS: usize = 80;
 
+/// The answer while the history waits for its password. A script can tell it from a clip that is not
+/// there by the exit code.
+pub const LOCKED: &str = "the history is locked. Unlock it in the window of Hoardling first";
+const LOCKED_CODE: u8 = 3;
+
 /// One line for each clip: id, age, kind and first words, with a tab between.
 /// `now` is Unix time in milliseconds.
 pub fn list(rows: &[Row], now: i64) -> Vec<u8> {
@@ -79,7 +84,7 @@ pub fn report(answer: Answer, terminal: bool, out: &mut impl Write, err: &mut im
     };
     // Nothing is left to tell if even this cannot be written.
     let _ = writeln!(err, "{failed}");
-    1
+    if failed == LOCKED { LOCKED_CODE } else { 1 }
 }
 
 fn write_escaped(text: &str, out: &mut impl Write) -> io::Result<()> {

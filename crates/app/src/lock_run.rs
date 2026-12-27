@@ -112,6 +112,15 @@ impl LockRun {
         self.state() == Some(State::Locked)
     }
 
+    /// The history is there and waits for its password, whatever else the page asks at the moment.
+    pub(crate) fn waits_for_password(&self) -> bool {
+        let shown = self.shown.borrow();
+        let is_it = |state| state == Some(State::Locked);
+        shown
+            .as_ref()
+            .is_some_and(|shown| is_it(Some(shown.state)) || is_it(shown.from))
+    }
+
     /// The history is open and encrypted.
     pub fn is_encrypted(&self) -> bool {
         self.is_encrypted.get()
