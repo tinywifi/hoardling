@@ -728,7 +728,7 @@ fn unread_formats_are_never_requested() {
 
     let rule = String::new();
     let (asked, copied) = read(Wanted::Nothing { rule }, true);
-    assert_eq!(asked, []);
+    assert!(asked.is_empty(), "{asked:?}");
     assert!(copied.is_none());
 
     let (asked, copied) = read(chosen(&["text/plain"], &[]), false);
@@ -854,7 +854,7 @@ fn slow_owner_does_not_block_the_next_copy() {
         longest = longest.max(opening.elapsed());
         thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(owner.asked(), []);
+    assert!(owner.asked().is_empty());
     assert!(longest < Duration::from_millis(300), "took {longest:?}");
     // It is asked once it answers again.
     assert_eq!(reader.join().unwrap().text(), Some("slow"));

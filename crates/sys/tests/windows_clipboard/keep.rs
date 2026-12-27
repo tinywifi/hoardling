@@ -533,7 +533,7 @@ fn what_was_taken_says_why_there_is_no_content() {
 
     let (asked, content) = take(&[text.clone(), (private, vec![1])], Wanted::All);
     assert!(matches!(content, Content::Private), "{content:?}");
-    assert_eq!(asked, []);
+    assert!(asked.is_empty(), "{asked:?}");
     let (asked, content) = take(std::slice::from_ref(&text), nothing);
     assert!(matches!(content, Content::Private), "{content:?}");
     assert_eq!(asked, [CF_UNICODETEXT]);
