@@ -74,18 +74,18 @@ Measured on 27 December 2026 on a GitHub runner with Windows Server 2025. Lower 
 
 | | Hoardling | Ditto 3.25.113.0 | SparkClip 0.2.0 |
 |---|---|---|---|
-| Plain text copied until recorded | 3.0 ms | 106.6 ms | 2.0 ms |
-| Plain picture copied until recorded | 10.0 ms | 117.3 ms | 14.5 ms |
-| Window, first opening | 22.09 ms | 59.84 ms | 6.77 ms |
-| Window, next openings | 2.30 ms | 2.01 ms | 3.62 ms |
-| Memory after the start | 2.88 MB | 2.24 MB | 2.90 MB |
-| Memory with the window open | 12.70 MB | 11.68 MB | 14.34 MB |
-| Memory 65 s after closing the window | 1.13 MB | 11.17 MB | 13.16 MB |
-| Program on disk | 22.68 MB | 12.95 MB | 12.47 MB |
+| Plain text copied until recorded | 3.0 ms | 107.0 ms | 1.2 ms |
+| Plain picture copied until recorded | 9.8 ms | 117.9 ms | 13.5 ms |
+| Window, first opening | 22.40 ms | 54.76 ms | 7.03 ms |
+| Window, next openings | 2.54 ms | 2.02 ms | 3.91 ms |
+| Memory after the start | 2.90 MB | 2.23 MB | 2.90 MB |
+| Memory with the window open | 13.01 MB | 11.63 MB | 14.25 MB |
+| Memory 65 s after closing the window | 1.07 MB | 11.15 MB | 12.97 MB |
+| Program on disk | 22.70 MB | 12.95 MB | 12.47 MB |
 
 These are medians, except for the size on disk. Memory is the private working set. SparkClip also
 needs less processor time for a text, and is much sooner with text that a program only promises
-through OLE (2.0 ms against 53.8 ms). [All figures and the method](docs/performance.md) are on a
+through OLE (3.0 ms against 54.2 ms). [All figures and the method](docs/performance.md) are on a
 page of their own.
 
 The release build still needs a full [test by hand](docs/manual-checks.md) on Windows and macOS.

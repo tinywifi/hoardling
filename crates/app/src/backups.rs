@@ -2,7 +2,7 @@
 
 use crate::backup_plan::{BackupPlan, COPY_FILE, Ran, Step, Trouble};
 use crate::notice_queue::Cause;
-use crate::screens::transfer;
+use crate::screens::{status::Status, transfer};
 use crate::settings::{Every, ScheduledBackup};
 use crate::transfer_view::BackupFile;
 use crate::transfer_work::{backups_in, check, newest};
@@ -171,6 +171,7 @@ fn done(view: &Rc<View>, ran: Ran, files: Option<Vec<BackupFile>>) {
     let backups = &view.backups;
     backups.at_work.set(false);
     let lang = view.lang();
+    let is_made = matches!(ran.step, Step::Made { .. });
     let (is_well, tell) = match ran.step {
         Step::Made { tell, .. } => (true, tell),
         Step::Off | Step::Waiting => (true, None),
@@ -195,6 +196,9 @@ fn done(view: &Rc<View>, ran: Ran, files: Option<Vec<BackupFile>>) {
     }
     look_for_foreign(view);
     view.show_status();
+    if let Some(page) = view.find_page::<Status>(|_| true).filter(|_| is_made) {
+        page.look_at_backup(view);
+    }
     transfer::refresh(view);
     match ran.again_in {
         Some(after) => again(view, after),

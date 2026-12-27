@@ -47,6 +47,7 @@ pub struct Lasting {
     questions: RefCell<Vec<Question>>,
     /// The numbers for them are on their way.
     counting: Cell<bool>,
+    limit_refusal: Cell<i32>,
     /// Runs as long as a new question waits for its number before it is shown.
     waits: Timer,
     /// The person has heard of the limits that came with the settings file.
@@ -116,6 +117,13 @@ fn counted(view: &Rc<View>, found: Vec<Counted>) {
         drop(questions);
         if let Some(settings) = taken {
             view.change_settings(settings);
+            // A click that submitted this limit can continue only when no question remains.
+            if lasting.questions.borrow().is_empty()
+                && let Some(window) = view.window()
+            {
+                let screen = window.global::<crate::Settings>();
+                screen.set_accepted_limit(lasting.limit_refusal.take());
+            }
         }
     }
     count(view);
@@ -292,6 +300,10 @@ impl Settings {
             }
             Ok(None) => {
                 let lasting = &view.settings_screen;
+                // The number that submitted this question calls refuse after we return.
+                lasting
+                    .limit_refusal
+                    .set(window.global::<crate::Settings>().get_refusals() + 1);
                 if !lasting.counting.get() {
                     let view = Rc::downgrade(view);
                     lasting.waits.start(TimerMode::SingleShot, COUNTS, move || {

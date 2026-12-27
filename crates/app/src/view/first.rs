@@ -451,9 +451,7 @@ fn take_normal_size(v: &Rc<View>) {
     let normal = crate::opening::normal(look, w.global::<Theme>().get_scale().into());
     w.window().set_size(logical(normal));
     v.desk.dressed(&*v.platform, &w, normal);
-    if let Some(low) = crate::shape::follow_history(&w) {
-        v.desk.resized(low);
-    }
+    v.follow_history(&w, normal);
 }
 
 impl Setup {

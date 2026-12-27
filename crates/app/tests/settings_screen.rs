@@ -2939,3 +2939,17 @@ fn narrow_settings_fit_every_section() {
         }
     }
 }
+
+#[test]
+fn one_click_changes_section_after_a_harmless_limit_is_counted() {
+    let f = hoarder();
+    f.tab_to("max-clips", "");
+    f.type_text("55");
+    f.is_slow.set(true);
+    f.click_on(AccessibleRole::ListItem, "Privacy");
+    assert_eq!(f.section(), "history");
+    f.arrive();
+    f.settle();
+    assert_eq!(f.settings().max_clips, Some(55));
+    assert_eq!(f.section(), "privacy");
+}

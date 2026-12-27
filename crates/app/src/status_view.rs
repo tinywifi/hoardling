@@ -56,6 +56,8 @@ pub struct Known {
     pub removable: bool,
     /// The folder of this copy has the file `portable`.
     pub portable: bool,
+    /// What `startup::is_from_scoop` says.
+    pub scoop: bool,
     /// The number of clips and the bytes of the file. `None` until they were counted.
     pub history: Option<Result<(u64, u64), ()>>,
     pub sync: bool,
@@ -64,6 +66,8 @@ pub struct Known {
     /// What `Reach::faults` says now.
     pub sync_faults: Vec<sync_view::Fault>,
     pub looks_for_updates: bool,
+    /// Whether this build has a key for updates. Without one nothing is said about them.
+    pub can_look: bool,
     /// The version in `Checked::Newer`.
     pub newer: Option<String>,
     pub checked: Option<Checked>,
@@ -581,6 +585,7 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
     let newer = known.newer.as_deref().unwrap_or_default();
     let compared = match &known.checked {
         // The download is the setup, which would put a second copy beside this one.
+        _ if !newer.is_empty() && known.scoop => "version-newer-scoop",
         _ if !newer.is_empty() && known.portable => "version-newer-portable",
         _ if !newer.is_empty() => "version-newer",
         // An answer from before it was switched off grows old.
@@ -596,9 +601,13 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
         ("newer", newer),
         ("setting", setting(lang, "update-check")),
     ];
+    let version = match known.can_look {
+        true => value(compared, &values),
+        false => env!("CARGO_PKG_VERSION").into(),
+    };
     facts.push(Fact {
         act: (compared == "version-newer").then_some(Act::Download),
-        ..fact("version", value(compared, &values))
+        ..fact("version", version)
     });
     facts
 }
@@ -757,11 +766,13 @@ mod tests {
             ended_early: false,
             removable: false,
             portable: false,
+            scoop: false,
             history: Some(Ok((1204, 50_540_000))),
             sync: false,
             never_send_is_cut: false,
             sync_faults: Vec::new(),
             looks_for_updates: true,
+            can_look: true,
             newer: None,
             checked: Some(Checked::UpToDate),
             has_log: true,
@@ -1334,15 +1345,37 @@ mod tests {
             assert_eq!(value("version", &known), format!("{version}{said}"));
             assert!(facts(&english(), &known).iter().all(|f| f.act.is_none()));
         }
-        for portable in [false, true] {
+        for (portable, scoop, how) in [
+            (false, false, "is out"),
+            (true, false, "portable zip"),
+            (true, true, "“scoop update hoardling”"),
+        ] {
             let known = Known {
                 newer: Some("9.1.0".into()),
                 portable,
+                scoop,
                 ..well()
             };
-            assert!(value("version", &known).contains("and 9.1.0 is out"));
+            let said = value("version", &known);
+            assert!(
+                said.contains("and 9.1.0 is out") && said.contains(how),
+                "{said}"
+            );
             let last = facts(&english(), &known).pop().unwrap();
             assert_eq!(last.act, (!portable).then_some(Act::Download));
+        }
+    }
+
+    #[test]
+    fn a_build_that_cannot_look_for_a_newer_version_says_only_its_own() {
+        for looks_for_updates in [false, true] {
+            let known = Known {
+                looks_for_updates,
+                can_look: false,
+                checked: None,
+                ..well()
+            };
+            assert_eq!(value("version", &known), env!("CARGO_PKG_VERSION"));
         }
     }
 

@@ -146,6 +146,28 @@ fn the_text_of_a_deleted_picture_does_not_come_back() {
 }
 
 #[test]
+fn a_clip_that_is_deleted_meanwhile_stops_no_reading_of_another() {
+    let app = app_with(Settings::default(), &["older"]);
+    let (text, cancelled) = read_slowly(&app);
+    app.select(1);
+    assert!(app.view.run("delete", false));
+    text.send("words").unwrap();
+    assert!(!cancelled.recv().unwrap());
+    until_told(&app, "The text in the picture was saved as a clip.");
+    app.until("the text", |app| app.lines()[0] == "words");
+    assert!(!app.lines().contains(&"older".to_string()));
+}
+
+#[test]
+fn quitting_stops_the_reading() {
+    let app = app();
+    let (text, cancelled) = read_slowly(&app);
+    app.view.quit();
+    text.send("words").unwrap();
+    assert!(cancelled.recv().unwrap());
+}
+
+#[test]
 fn the_text_of_a_picture_that_something_else_deleted_does_not_come_back() {
     let app = app_with(Settings::default(), &["older"]);
     let id = app.view.marked().clips[0].id;

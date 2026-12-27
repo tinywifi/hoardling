@@ -2,6 +2,7 @@ use crate::keymap::split;
 use crate::settings::{
     ClickDoes, DoubleClickDoes, EnterDoes, HotkeyAgain, Look, OpenAt, OpenOn, Theme,
 };
+use crate::update;
 
 /// Where the settings screen and the command list show an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,15 +139,16 @@ const LATER: &[&str] = &[
     "peer-receive",
     "sync-every-copy",
     "never-send-apps",
+    "history-size",
     "cli-export",
     "cli-import",
     "cli-backup",
     "cli-compact",
 ];
 
-/// Also for an id with something behind a colon.
+/// Also for an id with something behind a colon, and for the switch of a build that cannot look for updates.
 pub fn is_later(id: &str) -> bool {
-    LATER.contains(&split(id).0)
+    LATER.contains(&split(id).0) || id == "update-check" && update::build_key().is_none()
 }
 
 /// Everything that this version has.
@@ -294,13 +296,13 @@ pub const ALL: &[Entry] = &[
     setting(Area::History, "max-history-mb", "Size of the history", "Deletes the oldest clips above this amount of data for good, and counts only those that can go. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }),
     setting(Area::History, "kind-limits", "Limits by kind", "Deletes images, files or other clips for good after their own number of days, which counts instead of “Keep history for”. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::List).not_measured(),
     setting(Area::History, "max-clip-mb", "Maximum clip size", "Copies above this size are not saved. You are told when that happens.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: false }).not_measured(),
-    setting(Area::History, "clear-on-quit", "Clear history when quitting", "Deletes the history for good when Hoardling closes, unless it is locked. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Switch),
+    setting(Area::History, "clear-on-quit", "Clear history when quitting", "Deletes the history for good when Hoardling closes, unless it is locked, but not an older one that a restore has kept. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Switch),
     command(Area::History, "history-size", "Size on disk", "Shows where the history is stored, how large it is and which clips take the most space."),
     command(Area::History, "compact", "Compact the history file", "Gives the space of deleted clips back to the disk. This can take a while with a large history.").not_measured(),
     setting(Area::History, "kept-first", "Kept clips first", "Lists every kept clip at the top, not only the pinned ones.", Control::Switch),
     setting(Area::Privacy, "private-copies", "Leave out private copies", "Skips copies that a password manager or browser marks as private, which not all of them do. This is always on.", Control::Switch),
     setting(Area::Privacy, "hide-text", "Hide clip text", "Shows titles or only the first few characters in the list and the preview. Useful when you share your screen.", Control::Switch),
-    setting(Area::Privacy, "clear-clipboard-after", "Clear the system clipboard", "Empties the system clipboard some seconds after a copy or paste, unless something else was copied since. It does nothing while recording is paused, and the history is not touched.", Control::Number { min: 1, max: 3600, zero_means_none: true }),
+    setting(Area::Privacy, "clear-clipboard-after", "Clear the system clipboard", "Empties the system clipboard some seconds after a copy or paste, recorded or not, unless another copy followed. It does nothing while recording is paused, and the history stays.", Control::Number { min: 1, max: 3600, zero_means_none: true }),
     setting(Area::Privacy, "encrypted-database", "Encrypt the history", "Protects the history file with a password, asked for at start unless your login unlocks it, and records nothing until then. If you forget the password or lose the .key file beside the history, it is gone for good; exports, earlier backups and histories that were set aside stay readable without the password.", Control::Switch).not_measured(),
     command(Area::Privacy, "change-password", "Change the password", "Sets a new password. Anyone who has the old password and an earlier copy of Hoardling's files can still open the history."),
     setting(Area::Window, "hotkey", "Hotkey for the window", "Opens Hoardling from any app.", Control::Key),
@@ -314,7 +316,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Window, "click-does", "Click", "Choose if a click selects, copies or pastes a clip.", Control::Choice(ClickDoes::NAMES)),
     setting(Area::Window, "double-click-does", "Double-click", "Choose if a double-click copies or pastes a clip.", Control::Choice(DoubleClickDoes::NAMES)),
     setting(Area::Window, "row-height", "Row height", "Sets how many lines of each clip the list shows.", Control::Number { min: 1, max: 10, zero_means_none: false }).not_measured(),
-    setting(Area::Window, "preview-width", "Preview size", "Sets how much of the window the preview takes.", Control::Number { min: 20, max: 80, zero_means_none: false }),
+    setting(Area::Window, "preview-width", "Preview size", "Sets how much of the window the preview takes in Menu, Sheet and Workbench.", Control::Number { min: 20, max: 80, zero_means_none: false }),
     command(Area::Window, "image-zoom", "Zoom", "Makes an image in the preview larger or smaller.").not_measured(),
     setting(Area::Window, "look", "Look", "Changes the arrangement of the window. Commands and keys stay the same.", Control::Choice(Look::NAMES)),
     setting(Area::Window, "paper-slips", "Paper slips", "Shows the first lines of a clip as a small page in Sheet.", Control::Switch),
@@ -423,6 +425,26 @@ mod tests {
             assert!(screens::is_later(screen), "{screen:?}");
         }
         assert!(is_later("buffer-copy:2") && !is_later("run-script"));
+    }
+
+    /// Those that move about in the list belong to the list. "Paste by number" is nine commands, and the
+    /// window closes itself.
+    #[test]
+    fn every_command_that_is_offered_can_be_run() {
+        let idle = offered().filter(|entry| {
+            entry.control == Control::None
+                && !matches!(entry.area, Area::CommandLine | Area::Moving | Area::Finding)
+                && !["paste-row", "close"].contains(&entry.id)
+                && commands::find(entry.id).is_none()
+        });
+        let idle: Vec<_> = idle.map(|entry| entry.id).collect();
+        assert_eq!(idle, [""; 0]);
+    }
+
+    #[test]
+    fn only_a_build_that_can_look_for_updates_has_the_switch() {
+        let has_switch = offered().any(|entry| entry.id == "update-check");
+        assert_eq!(has_switch, update::build_key().is_some());
     }
 
     #[test]

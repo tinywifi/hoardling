@@ -662,8 +662,11 @@ mod tests {
         let hotkey_warns = !cfg!(target_os = "macos");
         let harmless: &[&str] = if hotkey_warns { &[] } else { &["hotkey"] };
         assert_eq!(ids(&plan), harmless);
-        assert_eq!(plan.left_out.len(), 25 - usize::from(!hotkey_warns));
-        assert_eq!(plan.unknown.len(), 2);
+        // A build without a key for updates does not know their switch.
+        let no_updates = usize::from(crate::update::build_key().is_none());
+        let left_out = 25 - usize::from(!hotkey_warns) - no_updates;
+        assert_eq!(plan.left_out.len(), left_out);
+        assert_eq!(plan.unknown.len(), 2 + no_updates);
         assert!(apply(&plan, &mut now).is_empty());
         if hotkey_warns {
             assert!(now == Settings::default());

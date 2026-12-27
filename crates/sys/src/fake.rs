@@ -566,6 +566,7 @@ impl Clipboard for Fake {
 
     fn text(&self, most: usize) -> Result<Option<String>, Error> {
         self.try_to("text")?;
+        let _slow = self.hold_reads();
         let state = self.state();
         let copied = state.copied.as_ref().map(|(capture, _)| &capture.formats);
         let mut formats = copied.unwrap_or(&state.written).iter();

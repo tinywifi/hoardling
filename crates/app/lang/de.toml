@@ -885,7 +885,7 @@ label = "Maximale Clipgröße"
 text = "Kopien über dieser Größe werden nicht gespeichert. Sie werden benachrichtigt, wenn das passiert."
 [help.clear-on-quit]
 label = "Verlauf beim Beenden leeren"
-text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird, außer er ist gesperrt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
+text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird, außer er ist gesperrt, aber nicht den alten, den eine Wiederherstellung daneben aufbewahrt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.history-size]
 label = "Größe auf dem Datenträger"
 text = "Zeigt, wo der Verlauf gespeichert ist, wie groß er ist und welche Clips den meisten Platz belegen."
@@ -903,7 +903,7 @@ label = "Clip-Text verbergen"
 text = "Zeigt in Liste und Vorschau nur Titel oder die ersten paar Zeichen. Nützlich, wenn Sie Ihren Bildschirm teilen."
 [help.clear-clipboard-after]
 label = "Zwischenablage des Systems leeren"
-text = "Leert die Zwischenablage des Systems einige Sekunden nach dem Kopieren oder Einfügen, außer es wurde inzwischen etwas anderes kopiert. Bei angehaltener Aufzeichnung geschieht nichts, und der Verlauf bleibt unberührt."
+text = "Leert die Zwischenablage des Systems einige Sekunden nach dem Kopieren oder Einfügen, auch nach einer Kopie, die nicht aufgezeichnet wird, außer es wurde inzwischen etwas anderes kopiert. Bei angehaltener Aufzeichnung geschieht nichts, und der Verlauf bleibt unberührt."
 [help.encrypted-database]
 label = "Verlauf verschlüsseln"
 text = "Schützt die Verlaufsdatei mit einem Passwort, das beim Start abgefragt wird, sofern Ihre Anmeldung sie nicht entsperrt; bis dahin wird nichts aufgezeichnet. Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, ist er endgültig verloren; Exporte, frühere Sicherungen und beiseitegelegte Verläufe bleiben ohne Passwort lesbar."
@@ -945,7 +945,7 @@ label = "Zeilenhöhe"
 text = "Legt fest, wie viele Zeilen jedes Clips die Liste zeigt."
 [help.preview-width]
 label = "Größe der Vorschau"
-text = "Legt fest, wie viel des Fensters die Vorschau einnimmt."
+text = "Legt fest, wie viel Platz die Vorschau in Menü, Blatt und Werkbank einnimmt."
 [help.image-zoom]
 label = "Zoom"
 text = "Macht ein Bild in der Vorschau größer oder kleiner."
@@ -2428,6 +2428,7 @@ icon-not-hidden = "Das Symbol im Infobereich ließ sich nicht ausblenden: {reaso
 icon-not-shown = "Das Symbol im Infobereich ließ sich nicht einblenden: {reason}"
 newer = "Hoardling {version} ist erschienen. Sie können es auf der Seite „{screen}“ herunterladen."
 newer-portable = "Hoardling {version} ist erschienen. Entpacken Sie die neue portable ZIP-Datei in den Ordner dieser Kopie."
+newer-scoop = "Hoardling {version} ist erschienen. Führen Sie im Terminal „hoardling quit-for-update“ aus, danach „scoop update“ und „scoop update hoardling“."
 downloaded = "Hoardling {version} liegt als {file} bei Ihren Downloads. Öffnen Sie diese Datei, um es zu installieren."
 not-downloaded = "Hoardling {version} ließ sich nicht herunterladen: {reason}"
 
@@ -2635,6 +2636,7 @@ win-v-later = "funktioniert nach der nächsten Anmeldung bei Windows"
 version-newest = "{version}, die neueste"
 version-newer = "{version}, und {newer} ist erschienen"
 version-newer-portable = "{version}, und {newer} ist erschienen. Entpacken Sie die neue portable ZIP-Datei in den Ordner dieser Kopie."
+version-newer-scoop = "{version}, und {newer} ist erschienen. Führen Sie im Terminal „hoardling quit-for-update“ aus, danach „scoop update“ und „scoop update hoardling“."
 version-soon = "{version}. Hoardling sucht innerhalb eines Tages nach einer neueren."
 version-off = "{version}, nicht mit der neuesten verglichen, weil „{setting}“ ausgeschaltet ist"
 version-unknown = "{version}, nicht mit der neuesten verglichen"

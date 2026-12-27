@@ -54,6 +54,8 @@ const GAPS_KEY: &str = "gaps";
 const DAMAGED_KEY: &str = "damaged";
 // The file name of the history that `Rescue` still has to copy from.
 const RECOVERED_KEY: &str = "recovered";
+// The ids of the clips that `note_private` got, with blanks between them.
+pub(crate) const PRIVATE_KEY: &str = "private";
 const FREE_PAGES_PER_DELETE: u32 = 256;
 const LARGE_CLIP_BYTES: i64 = 1024 * 1024;
 // How long a step that goes clip by clip holds the write lock before it stops.
@@ -529,6 +531,20 @@ impl Store {
         };
         opened.recovered_from = opened.store.recovered_beside(path)?;
         Ok(opened)
+    }
+
+    /// These should be gone and could not be deleted. For a [`Rescue`](crate::Rescue) that copies
+    /// from this history later, see `Rescue::holds_private`.
+    pub fn note_private(&self, clips: &[ClipId]) -> Result<(), Error> {
+        let clips: Vec<String> = clips.iter().map(|id| id.0.to_string()).collect();
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = value || ' ' || excluded.value",
+                [PRIVATE_KEY, &clips.join(" ")],
+            )?;
+            Ok(())
+        })
     }
 
     /// What [`Store::open`] would say in `recovered_from` now.

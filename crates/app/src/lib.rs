@@ -12,6 +12,8 @@ pub mod draft;
 pub mod edit_view;
 pub mod external;
 pub mod features;
+#[cfg(windows)]
+pub mod fonts;
 pub mod groups_view;
 pub mod hands;
 pub mod health;

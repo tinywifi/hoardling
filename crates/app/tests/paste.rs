@@ -279,6 +279,22 @@ fn a_double_click_does_what_the_setting_says_with_the_clip_that_was_clicked() {
 }
 
 #[test]
+fn a_double_click_does_not_paste_again_what_its_first_half_has_pasted() {
+    let settings = with(|s| {
+        s.click_does = ClickDoes::Paste;
+        s.stay_open = true;
+    });
+    let app = open(settings, &["one", "two", "three"]);
+    app.click(1);
+    app.click(1);
+    app.pastes(&["two"]);
+    // The next one counts again.
+    pause();
+    app.click(2);
+    app.pastes(&["two", "one"]);
+}
+
+#[test]
 fn several_clips_go_in_the_order_in_which_they_were_picked() {
     let settings = with(|s| s.paste_separator = " + ".into());
     let app = open(settings, &["one", "two", "three", "four"]);
@@ -608,6 +624,18 @@ fn a_late_paste_does_not_take_the_keyboard_from_a_window_that_stayed_open() {
     app.view.on_focus(false);
     drop(held);
     app.pastes(&["one"]);
+}
+
+#[test]
+fn a_window_that_stays_open_finds_the_next_app_when_the_first_was_closed() {
+    let app = open(with(|s| s.stay_open = true), &["one"]);
+    let closed = Platform::target(&app.fake);
+    assert!(closed.is_some());
+    app.fake.block(Blocked::NoTarget);
+    app.fake.put_in_front(Some(2));
+    app.press(Key::Return);
+    app.says("there is no window to paste into");
+    assert_ne!(Platform::target(&app.fake), closed);
 }
 
 #[test]
