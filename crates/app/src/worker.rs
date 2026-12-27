@@ -135,7 +135,7 @@ pub enum Job {
     /// change: a page that asks again after each `Changed` would never come to rest.
     Read(Look),
     /// `Read` for a clip that is about to leave this computer. It gets `None` too if the clip was
-    /// marked as private and is only still stored.
+    /// marked as private and is only still stored, or while a later step of its copy is not saved yet.
     Leave(ClipId, Look),
     /// `Read` for whoever wants the last clip. A copy that waits, mostly for the scripts, is saved before.
     /// If that takes too long, or if there is another copy meanwhile, this is called on the UI thread instead.
@@ -906,7 +906,7 @@ impl<F: Fn(Reply)> Worker<F> {
                     .iter()
                     .chain(&self.returned)
                     .chain(&self.stuck);
-                let stays = marked.any(|one| *one == id);
+                let stays = marked.any(|one| *one == id) || self.has_a_step_waiting(id);
                 let store = self.store.as_ref().filter(|_| !stays);
                 (self.reply)(Reply::Then(look(store)));
                 Ok(())
@@ -1045,6 +1045,19 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
+    /// Whether the copy that became this clip has a later step that is not saved yet. The scripts can
+    /// still leave that one out, and what it says about sync is not known to sync before.
+    fn has_a_step_waiting(&self, id: ClipId) -> bool {
+        let new = self.fresh.iter().map(|one| (one.id, &one.made));
+        let moved = self.moved.iter().map(|(id, made)| (*id, made));
+        let mut steps = new.chain(moved).filter(|(one, _)| *one == id);
+        steps.any(|(_, step)| {
+            let mut copies = self.unsaved.iter().filter_map(|one| one.what.copy());
+            // `capture` gives all steps the time of the last one.
+            copies.any(|copy| copy.made.at == step.at)
+        })
+    }
+
     /// A clip from another computer. It is not given to the scripts, and it does not wait behind the
     /// copies that are: the other computer can take it back, and waits for the answer.
     fn receive(&mut self, arrived: Box<Arrived>) {
@@ -1069,7 +1082,7 @@ impl<F: Fn(Reply)> Worker<F> {
         self.save();
     }
 
-    fn capture(&mut self, clip: Capture, remarks: Vec<String>, made: Made) {
+    fn capture(&mut self, clip: Capture, remarks: Vec<String>, mut made: Made) {
         // The last clip is not the one any more that was meant.
         for (_, too_late, _) in self.last.drain(..) {
             (self.reply)(Reply::Then(too_late));
@@ -1080,13 +1093,18 @@ impl<F: Fn(Reply)> Worker<F> {
         let waiting = self.unsaved.iter_mut();
         let waiting = waiting.filter_map(|one| Some(&mut one.what.copy_mut()?.made));
         let earlier = saved.chain(moved).chain(waiting);
+        // The earlier ones do not leave this computer before it is saved, so it speaks for all of them.
+        let mut by = made.by.clone();
         for earlier in earlier.filter(|one| one.hash == made.hash) {
             let is_step = |source| earlier.is_right_before(source, made.at);
             if made.by.iter().any(is_step) {
                 earlier.at = made.at;
                 earlier.number = made.number;
+                let new = earlier.by.iter().filter(|one| !by.contains(one));
+                by.extend(new.cloned().collect::<Vec<_>>());
             }
         }
+        made.by = by;
         let keeps = self.at_work.as_ref().is_some_and(|w| w.keeps_copies);
         if self.store.is_none() && !keeps {
             return (self.reply)(Reply::NoHistory);

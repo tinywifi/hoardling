@@ -2685,6 +2685,50 @@ mod tests {
         assert_eq!(app.lines(), ["four", "three!", "two!", "one!"]);
     }
 
+    /// The first step is saved and could go. The scripts can still leave out the second one, and either
+    /// can say that the copy stays here.
+    #[test]
+    fn a_copy_waits_while_a_script_is_at_work_on_its_next_step() {
+        for stays_here in [[false, false], [true, false], [false, true]] {
+            let app = on_with(&[]);
+            use_scripts(&app, &[("a.rhai", "// use: copy\nclip.text += \"!\";")]);
+            let other = Other::of(&app, "Laptop", true);
+            let recording = app.view.sync.door.rules().recording.clone();
+            let at = Instant::now();
+            let copy = |number| {
+                let step = Copied {
+                    capture: desk::capture("one"),
+                    source: Source {
+                        stays_here: stays_here[number],
+                        ..desk::source("notepad.exe")
+                    },
+                    others: Vec::new(),
+                    number: number as i64,
+                    too_large: Vec::new(),
+                    missing: Vec::new(),
+                };
+                let at = at + Duration::from_millis(number as u64);
+                app.view
+                    .send(Job::Capture(Box::new(step), recording.clone(), at));
+            };
+            copy(0);
+            app.until("the first step", |app| app.lines() == ["one!"]);
+            let held = hold_scripts(&app);
+            copy(1);
+            app.catch_up();
+            long_after(&app);
+            assert_eq!(other.texts(), nothing(), "{stays_here:?}");
+            drop(held);
+            if stays_here == [false, false] {
+                until(&app, "the copy there", || !other.texts().is_empty());
+            }
+            app.wait();
+            long_after(&app);
+            let goes = usize::from(stays_here == [false, false]);
+            assert_eq!(other.texts().len(), goes, "{stays_here:?}");
+        }
+    }
+
     #[test]
     fn a_clip_from_another_computer_runs_only_the_scripts_for_pastes_and_waits_for_none() {
         let app = on_with(&[]);
