@@ -252,6 +252,12 @@ impl View {
         let mut settings = self.settings();
         let registry = Registry(&*self.platform);
         let mut table = self.system_keys.table.borrow_mut();
+        if *slot != Slot::Hotkey(Target::Window)
+            && table.holder(keys) == Some(&Target::Window)
+            && hotkey_is_only_way_in(&settings)
+        {
+            return Err(Refusal::OnlyWay);
+        }
         let given = table.assign(&registry, &mut settings.keys, slot, keys, replace);
         drop(table);
         match given {
@@ -272,6 +278,12 @@ impl View {
     /// Takes the keys from a row and saves it. The system may not give them back.
     pub(crate) fn take_key(self: &Rc<Self>, slot: &Slot) -> Option<Problem> {
         let mut settings = self.settings();
+        if *slot == Slot::Hotkey(Target::Window) && hotkey_is_only_way_in(&settings) {
+            return Some(Problem {
+                target: Target::Window,
+                why: Refusal::OnlyWay,
+            });
+        }
         let problem = match slot {
             Slot::Hotkey(target) => {
                 let registry = Registry(&*self.platform);
@@ -518,6 +530,11 @@ impl View {
             stays
         });
     }
+}
+
+/// Whether only the hotkey opens the window. On a Mac, starting Hoardling again does not.
+fn hotkey_is_only_way_in(settings: &Settings) -> bool {
+    cfg!(target_os = "macos") && !settings.tray_icon
 }
 
 fn owners(store: &Store, hides: bool) -> Result<Vec<Owner>, hoardling_core::Error> {

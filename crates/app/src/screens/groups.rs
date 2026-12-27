@@ -406,7 +406,7 @@ impl Groups {
             _ => false,
         };
         if leaves {
-            return view.go(Screen::Clips, "");
+            return view.go_back();
         }
         screen.set_step(GroupStep::Pick);
         let pick = self.state.borrow().pick.clone();
@@ -775,7 +775,8 @@ impl Page for Groups {
         Head::Search(self.state.borrow().pick.hint().text(lang))
     }
 
-    fn show(self: Rc<Self>, view: &Rc<View>, window: &MainWindow, _: &str) {
+    /// `at` is the setting that asks for a group, if one does.
+    fn show(self: Rc<Self>, view: &Rc<View>, window: &MainWindow, at: &str) {
         let lang = view.lang();
         let screen = window.global::<crate::Groups>();
         let say = |key: &str| SharedString::from(lang.say(&format!("groups.{key}"), &[]));
@@ -800,7 +801,11 @@ impl Page for Groups {
             cost: SharedString::new(),
         });
         self.connect(view, window);
-        self.ask(view, Ask::Start(self.command, self.clips.clone()), None);
+        let command = match at {
+            "active-group" => Command::Active,
+            _ => self.command,
+        };
+        self.ask(view, Ask::Start(command, self.clips.clone()), None);
     }
 
     fn leave(&self, _: &Rc<View>, window: &MainWindow) {

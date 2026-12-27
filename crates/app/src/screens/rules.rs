@@ -142,6 +142,7 @@ impl Page for RulesPage {
         Head::Title(lang.say("screens.rules", &[]))
     }
 
+    /// `at` is a setting or `test`.
     fn show(self: Rc<Self>, view: &Rc<View>, window: &MainWindow, at: &str) {
         let (loaded, lang) = (view.loaded(), view.lang());
         let desk = match self.desk() {
@@ -165,7 +166,9 @@ impl Page for RulesPage {
         self.desk.replace(Some(desk.clone()));
         let rules = window.global::<Rules>();
         let test = at == "test" || self.about.borrow().is_some();
-        rules.set_kind(if test { TEST as i32 } else { 0 });
+        let of_setting = KINDS.iter().position(|(_, lists)| lists.contains(&at));
+        let kind = if test { TEST } else { of_setting.unwrap_or(0) };
+        rules.set_kind(kind as i32);
         let tested = Rc::new(Cell::new(desk.borrow().tests));
         let (weak, held) = (Rc::downgrade(view), Rc::downgrade(&desk));
         connect(

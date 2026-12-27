@@ -29,6 +29,13 @@ use slint::{
 
 const WIDTH: f32 = 720.0;
 
+/// What still opens the window when its hotkey is gone.
+const OTHER_WAY: &str = if cfg!(target_os = "macos") {
+    "icon in the menu bar"
+} else {
+    "start it again"
+};
+
 fn hotkey(command: &str, keys: &str) -> CommandHotkey {
     CommandHotkey {
         command: command.into(),
@@ -637,7 +644,7 @@ fn a_row_that_lost_its_key_says_so() {
     fixture.release();
     let said = note(&fixture, "global/window");
     assert!(said.contains("Skip the next copy"), "{said}");
-    assert!(said.contains("start it again"), "{said}");
+    assert!(said.contains(OTHER_WAY), "{said}");
 
     // A group is named.
     fixture.press(Key::Return);
@@ -1021,7 +1028,7 @@ fn the_window_row_says_how_to_open_it_once_its_key_is_removed() {
     let fixture = Fixture::new();
     fixture.press(Key::Delete);
     let said = note(&fixture, "global/window");
-    assert!(said.contains("start it again"), "{said}");
+    assert!(said.contains(OTHER_WAY), "{said}");
 }
 
 #[test]
@@ -1123,7 +1130,7 @@ fn the_window_row_stays_in_a_narrowed_list_when_it_loses_its_key() {
     let keys = fixture.key("global/window");
     fixture.search(&keys);
     fixture.press(Key::Delete);
-    assert!(note(&fixture, "global/window").contains("start it again"));
+    assert!(note(&fixture, "global/window").contains(OTHER_WAY));
 }
 
 #[test]
@@ -1144,7 +1151,7 @@ fn the_window_row_says_how_to_open_it_after_the_screen_was_left() {
     fixture.leave();
     fixture.open_at("");
     let said = note(&fixture, "global/window");
-    assert!(said.contains("start it again"), "{said}");
+    assert!(said.contains(OTHER_WAY), "{said}");
 }
 
 #[test]

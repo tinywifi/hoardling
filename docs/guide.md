@@ -26,9 +26,8 @@ into the app you came from. Escape closes the window without pasting.
 
 If you want a clip on the clipboard and paste it yourself, use "Copy without pasting". Some places
 refuse a paste, such as the window of a remote computer. "Type the clip" types the text there as if
-you did it on the keyboard. If an app pastes with other keys than the usual ones, tell Hoardling
-under "Copy and paste keys per app". If an app sometimes pastes what you had copied before, raise
-"Wait before pasting".
+you did it on the keyboard. If an app sometimes pastes what you had copied before, raise "Wait
+before pasting".
 
 On a Mac, Hoardling needs your permission to paste. The
 [page about installing](../README.md#macos) says where to give it. On Windows it cannot paste into

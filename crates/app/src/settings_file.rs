@@ -140,7 +140,9 @@ pub struct Plan {
 
 // Every setting with its name in the file, but the one that cannot be changed.
 fn settings_of(settings: &Settings) -> impl Iterator<Item = (&'static Entry, String, Value)> {
+    // It counts although no screen shows it, and the files of 0.1.0 name it.
     help::offered()
+        .chain(help::entry("app-keystrokes"))
         .filter(|e| e.control != Control::None && e.id != "private-copies")
         .filter_map(|e| Some((e, e.id.replace('-', "_"), settings.get(e.id)?)))
 }

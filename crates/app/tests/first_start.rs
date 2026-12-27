@@ -1,6 +1,7 @@
 mod desk;
 use desk::*;
-use hoardling::{Screen, Start, hotkeys::Press, settings::Settings};
+use hoardling::settings::{Look, Settings};
+use hoardling::{Screen, Start, hotkeys::Press};
 use slint::{ComponentHandle, platform::Key};
 
 fn setup() -> App {
@@ -65,6 +66,133 @@ fn a_trial_is_released_and_nothing_is_saved_when_closed() {
     assert!(Settings::load(app.dir.path()).settings.hotkey.is_empty());
 }
 
+/// Goes to the import. While it is open, no key is taken and nothing is on the disk.
+fn import(app: &App) {
+    app.window().global::<Start>().invoke_import_ditto();
+    app.until("the import", |a| a.view.shown() == Screen::Transfer);
+    app.wait();
+    assert!(app.fake.hotkeys().is_empty());
+    assert!(!is_saved(app));
+}
+
+fn leave_the_import(app: &App) {
+    app.press(Key::Escape);
+    app.until("the first page", |a| a.view.shown() == Screen::Start);
+    app.wait();
+    assert!(!is_saved(app));
+}
+
+fn is_saved(app: &App) -> bool {
+    app.dir.path().join("settings.toml").exists()
+}
+
+#[test]
+fn the_import_keeps_what_was_chosen_before_it() {
+    let app = setup();
+    let w = app.window();
+    let start = w.global::<Start>();
+    start.invoke_use_shortcut(false);
+    start.invoke_choose_look(5);
+    start.invoke_choose_slips(true);
+    start.invoke_set_login(true);
+    import(&app);
+    leave_the_import(&app);
+    assert!(start.get_choosing());
+    assert_eq!(start.get_look(), 5);
+    assert!(start.get_slips() && start.get_login());
+    assert_eq!(app.fake.hotkeys().len(), 1);
+
+    start.invoke_start();
+    app.until("the clips", |a| a.view.shown() == Screen::Clips);
+    let saved = || Settings::load(app.dir.path()).settings;
+    assert_eq!(saved().hotkey, "Alt+Shift+V");
+    assert_eq!(saved().look, Look::Workbench);
+    assert!(saved().paper_slips && saved().autostart);
+    assert_eq!(app.fake.hotkeys().len(), 1);
+    // From now on a change is saved at once.
+    let mut settings = app.view.settings();
+    settings.stay_open = true;
+    assert!(app.view.change_settings(settings));
+    assert!(saved().stay_open && saved().paper_slips);
+}
+
+#[test]
+fn whoever_wants_no_shortcut_is_not_asked_again_after_the_import() {
+    let app = setup();
+    let w = app.window();
+    let start = w.global::<Start>();
+    start.invoke_no_shortcut();
+    import(&app);
+    leave_the_import(&app);
+    assert!(start.get_choosing());
+    start.invoke_start();
+    assert!(app.view.settings().hotkey.is_empty() && app.fake.hotkeys().is_empty());
+    assert!(is_saved(&app));
+}
+
+#[test]
+fn keys_that_are_taken_during_the_import_are_chosen_again() {
+    let app = setup();
+    let w = app.window();
+    let start = w.global::<Start>();
+    start.invoke_use_shortcut(false);
+    start.invoke_choose_look(5);
+    import(&app);
+    app.fake.refuse("set_hotkey");
+    leave_the_import(&app);
+    assert!(!start.get_choosing());
+    assert!(!start.get_error().is_empty());
+    app.fake.refuse_nothing();
+    chord(&app, false);
+    assert!(start.get_choosing());
+    assert_eq!(start.get_look(), 5);
+    start.invoke_start();
+    let saved = Settings::load(app.dir.path()).settings;
+    assert_eq!(
+        (saved.look, &*saved.hotkey),
+        (Look::Workbench, "Ctrl+Alt+V")
+    );
+}
+
+#[test]
+fn nothing_is_left_when_hoardling_ends_during_the_import() {
+    let app = setup();
+    let w = app.window();
+    let start = w.global::<Start>();
+    start.invoke_use_shortcut(false);
+    start.invoke_choose_look(5);
+    start.invoke_choose_slips(true);
+    import(&app);
+    // What a new start finds in the folder.
+    let (loaded, first) = Settings::for_start(app.dir.path());
+    assert!(first);
+    let untouched = Settings {
+        hotkey: String::new(),
+        ..Settings::default()
+    };
+    assert_eq!(loaded.settings, untouched);
+}
+
+#[test]
+fn until_start_no_other_screen_opens() {
+    let app = setup();
+    for screen in [Screen::Settings, Screen::Clips, Screen::Keys, Screen::Look] {
+        app.view.go(screen, "");
+        app.wait();
+        assert_eq!(app.view.shown(), Screen::Start, "{screen:?}");
+    }
+    import(&app);
+    app.view.go(Screen::Settings, "");
+    app.wait();
+    assert_eq!(app.view.shown(), Screen::Transfer);
+    // Closed there, it opens on the first page.
+    app.view.close();
+    app.view.open();
+    app.until("the first page", |a| {
+        a.view.is_open() && a.view.shown() == Screen::Start
+    });
+}
+
 fn chord(app: &App, win: bool) {
     let press = Press {
         code: "KeyV",
@@ -113,6 +241,34 @@ fn win_v_requires_confirmation_and_success() {
     assert!(start.get_choosing());
     start.invoke_start();
     assert!(app.view.settings().win_v);
+}
+
+/// While the import is open, Windows has its key back. So it does after a first start that ended there.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn win_v_is_given_back_during_the_import() {
+    let app = setup();
+    let given_back = || {
+        let calls = app.fake.calls();
+        calls
+            .iter()
+            .filter(|call| **call == "give_back_win_v")
+            .count()
+    };
+    assert_eq!(given_back(), 1);
+    let w = app.window();
+    let start = w.global::<Start>();
+    chord(&app, true);
+    start.invoke_use_shortcut(false);
+    assert!(start.get_choosing());
+    import(&app);
+    assert_eq!(given_back(), 2);
+    leave_the_import(&app);
+    assert!(start.get_choosing());
+    assert!(app.fake.hotkeys().values().eq(["Win+V"]));
+    start.invoke_start();
+    let saved = Settings::load(app.dir.path()).settings;
+    assert!(saved.win_v && saved.hotkey.is_empty());
 }
 
 #[test]
