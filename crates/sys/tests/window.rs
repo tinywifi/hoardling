@@ -31,6 +31,7 @@ mod cover {
         pub fn start(kind: &str) -> Cover {
             let mut process = Command::new(std::env::current_exe().unwrap())
                 .args(["cover", kind])
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -40,10 +41,7 @@ mod cover {
             let _ = unsafe {
                 windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(process.id())
             };
-            let mut line = String::new();
-            BufReader::new(process.stdout.take().unwrap())
-                .read_line(&mut line)
-                .unwrap();
+            let line = next_line(&mut process);
             let window = line.trim().parse();
             let cover = Cover {
                 process,
@@ -58,11 +56,30 @@ mod cover {
             self.process.id()
         }
 
+        /// Returns once the paste has arrived. From then on it answers nobody.
+        #[cfg(target_os = "macos")]
+        pub fn wait_until_busy(&mut self) {
+            assert_eq!(next_line(&mut self.process), "busy\n");
+        }
+
+        #[cfg(target_os = "macos")]
+        pub fn go_on(&mut self) {
+            drop(self.process.stdin.take());
+        }
+
         /// Enter ends the ones that wait for keys.
         #[cfg(target_os = "macos")]
         pub fn got_enter(&mut self) -> bool {
             self.process.try_wait().unwrap().is_some()
         }
+    }
+
+    // It says nothing more until it gets a key, so the buffer holds one line only.
+    fn next_line(process: &mut Child) -> String {
+        let mut line = String::new();
+        let mut said = BufReader::new(process.stdout.as_mut().unwrap());
+        said.read_line(&mut line).unwrap();
+        line
     }
 
     impl Drop for Cover {
@@ -508,8 +525,6 @@ mod system {
 
     const OURS: NSRect = NSRect::new(NSPoint::new(100.0, 100.0), NSSize::new(400.0, 300.0));
     const IN_OURS: NSPoint = NSPoint::new(300.0, 250.0);
-    /// Longer than opening our window waits for an app, and shorter than an Enter does.
-    const BUSY: Duration = Duration::from_millis(100);
     const DIALOG: NSRect = NSRect::new(NSPoint::new(200.0, 150.0), NSSize::new(200.0, 200.0));
 
     fn start(policy: NSApplicationActivationPolicy) -> Retained<NSApplication> {
@@ -557,7 +572,7 @@ mod system {
 
     /// The other app. "fullscreen" is what the green button does. "plain", "sheet" and
     /// "dialog" wait for keys, and the last two answer a paste with a question. "busy" and
-    /// "busy-dialog" are too busy with a paste to say a word, and the last one then asks.
+    /// "busy-dialog" are busy with a paste until `Cover::go_on`, and the last one then asks.
     pub fn cover(kind: &str) {
         let app = start(NSApplicationActivationPolicy::Regular);
         let mtm = MainThreadMarker::from(&*app);
@@ -607,10 +622,12 @@ mod system {
                     };
                 }
                 (0x09, "dialog") => dialog.makeKeyAndOrderFront(None),
-                (0x09, "busy") => std::thread::sleep(BUSY),
-                (0x09, "busy-dialog") => {
-                    std::thread::sleep(BUSY);
-                    dialog.makeKeyAndOrderFront(None);
+                (0x09, "busy" | "busy-dialog") => {
+                    println!("busy");
+                    let _ = std::io::stdin().read_line(&mut String::new());
+                    if kind == "busy-dialog" {
+                        dialog.makeKeyAndOrderFront(None);
+                    }
                 }
                 _ => (),
             }
@@ -878,27 +895,26 @@ mod system {
         }
     }
 
-    /// An app that was remembered while it was too busy to name its window. A machine under
-    /// load can miss the moment, and then the scene is set again.
+    /// An app that was remembered while it was too busy to name its window. It goes on after
+    /// that, so its dialog is one that nobody had seen.
     fn busy(app: &NSApplication, kind: &str) -> Cover {
         for _ in 0..10 {
-            let (cover, front) = covered(app, kind);
+            let (mut cover, front) = covered(app, kind);
             assert_eq!(front, Some(cover.pid() as i32));
             assert!(remember_target());
             assert_eq!(press("Cmd+V"), Pasted::Sent);
-            // Until the key has arrived.
-            std::thread::sleep(Duration::from_millis(20));
+            cover.wait_until_busy();
             let started = Instant::now();
             assert!(remember_target());
             let took = started.elapsed();
-            // The dialog must not be there yet.
-            let is_alone = on_top() == cover.window;
-            println!("{kind}: remembered after {took:?}, no dialog yet: {is_alone}");
-            if took >= Duration::from_millis(20) && is_alone {
+            cover.go_on();
+            println!("{kind}: remembered after {took:?}");
+            // Without a wait it was not asked, because the first question was still open.
+            if took >= Duration::from_millis(20) {
                 return cover;
             }
         }
-        panic!("the {kind} cover was never busy at the right moment");
+        panic!("the {kind} cover was never asked");
     }
 
     fn a_busy_app_gets_its_enter(app: &NSApplication) {
