@@ -466,18 +466,35 @@ pub fn back_up(
         copy.persist(to).map_err(|e| e.error)?;
         return Ok(damaged);
     };
-    // Nobody could open the backup without it, not even with the right password.
-    let key_copy = beside(to)?.into_temp_path();
-    fs::copy(key_file(history), &key_copy)?;
-    copy.persist(to).map_err(|e| e.error)?;
-    let kept = key_copy.persist(key_file(to)).map_err(|e| e.error.into());
-    let fits = kept.and_then(|()| Ok(lock::unlock_with_login(to, key.bytes()).map(|_| ())?));
-    if let Err(why) = fits {
-        let _ = fs::remove_file(to);
+    // Nobody could open the backup without it, not even with the right password. So both are ready
+    // before either of them takes the place of an older one.
+    let own_key = key_file(&copy);
+    let (folder, name) = (own_key.parent(), own_key.file_name());
+    let (Some(folder), Some(name)) = (folder, name) else {
+        return Err(Failure::Missing.into());
+    };
+    let mut new = tempfile::Builder::new();
+    let mut key_copy = new.prefix(name).rand_bytes(0).tempfile_in(folder)?;
+    io::copy(&mut File::open(key_file(history))?, &mut key_copy)?;
+    if let Err(why) = lock::unlock_with_login(&copy, key.bytes()) {
         return Err(match why {
-            Error::Lock(LockError::Io(_)) | Error::Io(_) => why.into(),
+            LockError::Io(why) => why.into(),
             _ => Failure::KeyLost.into(),
         });
+    }
+    let older = match fs::read(key_file(to)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        key => Some(key?),
+    };
+    // The key goes first: a readable backup opens beside it too, if this ends here.
+    put(key_copy, &key_file(to))?;
+    if let Err(e) = copy.persist(to) {
+        // The older backup is still there.
+        let _ = match older {
+            Some(key) => fs::write(key_file(to), key),
+            None => fs::remove_file(key_file(to)),
+        };
+        return Err(e.error.into());
     }
     Ok(damaged)
 }

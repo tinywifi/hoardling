@@ -9,9 +9,10 @@ use hoardling::notice_queue::Cause;
 use hoardling::settings::{Every, ScheduledBackup, Settings};
 use hoardling::transfer_view::{Failure, Form};
 use hoardling::transfer_work::{self as work, Export, Exported, Stopped};
+use hoardling::unlock_view::key_file;
 use hoardling::worker::Job;
 use hoardling::{Screen, Transfer, TransferAction, TransferPage};
-use hoardling_core::{ClipId, Format, Store};
+use hoardling_core::{ClipId, Format, Store, lock};
 use rusqlite::{Connection, params};
 use slint::{ComponentHandle, Model};
 use std::fs;
@@ -776,4 +777,31 @@ fn a_failed_restore_leaves_the_history_in_its_place() {
     let missing = io::Error::from(ErrorKind::NotFound);
     let done = work::restore(&dir.path().join("none"), None, &path, &mut |_, _| true);
     assert_eq!(done.failed, Some(Failure::from_io(&missing).into()));
+}
+
+#[test]
+fn a_backup_that_fails_leaves_the_older_one_of_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(HISTORY);
+    let mut store = history(dir.path());
+    assert!(store.encrypt("a password").refused.is_none());
+    let to = tempfile::tempdir().unwrap();
+    let file = to.path().join("backup.db");
+    let mut back_up = || work::back_up(&mut store, &path, &file, &mut |_, _| true);
+    assert_eq!(back_up(), Ok(false));
+    let files = || {
+        let of = |name| fs::read(to.path().join(name)).unwrap();
+        assert_eq!(names(&to).len(), 2);
+        [of("backup.db"), of("backup.db.key")]
+    };
+    let older = files();
+
+    // The key file beside the history belongs to another one.
+    let other = tempfile::tempdir().unwrap();
+    drop(history(other.path()));
+    let theirs = other.path().join(HISTORY);
+    lock::encrypt(&theirs, "another password").unwrap();
+    fs::copy(key_file(&theirs), key_file(&path)).unwrap();
+    assert_eq!(back_up(), Err(Failure::KeyLost.into()));
+    assert!(files() == older);
 }
