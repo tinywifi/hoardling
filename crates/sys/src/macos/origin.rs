@@ -8,6 +8,7 @@ use objc2_core_foundation::{CFRetained, CFString, CFType};
 use objc2_foundation::{
     NSData, NSDictionary, NSPropertyListReadOptions, NSPropertyListSerialization, NSString,
 };
+use std::mem;
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -31,6 +32,11 @@ const NOTICE_WAIT: Duration = Duration::from_millis(400);
 /// The app in front at the last poll of the clipboard, and those that came to the
 /// front after it.
 static FRONTS: Mutex<Vec<App>> = Mutex::new(Vec::new());
+/// `FRONTS` when the listener ended, and when that was. Only a mark that comes right after that goes
+/// by it. What is copied and read later has nothing to do with these apps.
+static AT_END: Mutex<Option<(Instant, Vec<App>)>> = Mutex::new(None);
+/// A little longer than anybody waits for a mark.
+const AT_END_AGE: Duration = Duration::from_secs(2);
 /// What the listener saw at the last change, for a read that gets to it later.
 static LAST: Mutex<Option<Look>> = Mutex::new(None);
 
@@ -86,8 +92,10 @@ fn look(count: isize) -> Look {
     }
 }
 
+/// Call this when the listener ends.
 pub(super) fn forget_source() {
-    locked(&FRONTS).clear();
+    let fronts = mem::take(&mut *locked(&FRONTS));
+    *locked(&AT_END) = Some((Instant::now(), fronts));
     *locked(&LAST) = None;
 }
 
@@ -124,6 +132,21 @@ pub(super) fn sources(count: isize, declared: Option<String>, title: bool) -> Op
 pub(super) fn sources_now(count: isize, declared: Option<String>, title: bool) -> Vec<Source> {
     let last = locked(&LAST).clone().filter(|look| look.count == count);
     last.unwrap_or_else(|| look(count)).sources(declared, title)
+}
+
+/// `sources_now` for a private copy that was perhaps made right after the listener has ended. Then
+/// the apps since its last poll can have made it, too.
+pub(super) fn sources_of_mark(count: isize) -> Vec<Source> {
+    let last = locked(&LAST).clone().filter(|look| look.count == count);
+    let look = last.unwrap_or_else(|| {
+        let mut look = look(count);
+        let at_end = locked(&AT_END).clone();
+        if let Some((_, fronts)) = at_end.filter(|(at, _)| at.elapsed() < AT_END_AGE) {
+            look.earlier.splice(0..0, fronts);
+        }
+        look
+    });
+    look.sources(None, false)
 }
 
 impl Look {
@@ -464,6 +487,19 @@ mod tests {
         let unknown = only(sources(1, None, true).unwrap());
         assert_eq!((unknown.program, unknown.front), (None, App::default()));
         assert_eq!(unknown.window_title, Seen::Unreadable);
+
+        // The app that was in front at the last poll can still have made a private copy.
+        *locked(&FRONTS) = vec![app("Safe")];
+        forget_source();
+        let is_named = |sources: Vec<Source>| {
+            let mut programs = sources.iter().map(|source| source.program.as_deref());
+            programs.any(|program| program == Some("Safe"))
+        };
+        assert!(is_named(sources_of_mark(1)));
+        assert!(!is_named(sources_now(1, None, false)));
+        assert!(!is_named(sources(1, None, false).unwrap()));
+        *locked(&AT_END) = Some((Instant::now() - AT_END_AGE, vec![app("Safe")]));
+        assert!(!is_named(sources_of_mark(1)));
     }
 
     #[test]

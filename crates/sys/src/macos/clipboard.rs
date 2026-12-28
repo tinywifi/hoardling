@@ -229,12 +229,14 @@ pub fn marked_by() -> Option<Vec<Source>> {
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         let count = pb.changeCount();
-        if has_no_types() {
+        let types = types_of(&pb.pasteboardItems()?.to_vec());
+        if types.iter().all(Vec::is_empty) {
             return None;
         }
-        let sources = match is_private_by_now(&pb) {
-            true => origin::sources_now(count, None, false),
-            false => Vec::new(),
+        let sources = match (is_marked(&types), names_its_app(&types)) {
+            (false, _) => Vec::new(),
+            (true, true) => vec![Source::default()],
+            (true, false) => origin::sources_of_mark(count),
         };
         // Another copy has perhaps another app.
         (pb.changeCount() == count).then(|| sources.into_iter().map(of_private).collect())
@@ -427,6 +429,30 @@ pub(super) fn judge(access: Access, tried: usize, got: usize, changed: bool) -> 
     }
 }
 
+fn types_of(items: &[Retained<NSPasteboardItem>]) -> Vec<Vec<String>> {
+    let types = items.iter().map(|item| item.types());
+    types
+        .map(|types| types.iter().map(|ty| ty.to_string()).collect())
+        .collect()
+}
+
+/// Of a private copy that name is not read either, so any app can have made it.
+fn names_its_app(types: &[Vec<String>]) -> bool {
+    let mut types = types.iter().flatten();
+    types.any(|ty| [SOURCE_TYPE, REMOTE_TYPE].contains(&ty.as_str()))
+}
+
+/// Whether another app has marked it.
+fn is_marked(types: &[Vec<String>]) -> bool {
+    let has = |names: &[&str]| {
+        types
+            .iter()
+            .flatten()
+            .any(|ty| names.contains(&ty.as_str()))
+    };
+    has(&PRIVATE_TYPES) && !has(&[OWN_TYPE])
+}
+
 fn has_private_item(types: &[Vec<String>]) -> bool {
     types
         .iter()
@@ -440,12 +466,7 @@ fn has_private_item(types: &[Vec<String>]) -> bool {
 /// tries on macOS 26, and none of 100 without a read).
 pub(super) fn is_private_by_now(pb: &NSPasteboard) -> bool {
     let items = pb.pasteboardItems().map(|items| items.to_vec());
-    let types: Vec<_> = items.iter().flatten().map(|item| item.types()).collect();
-    let has = |is: &dyn Fn(&str) -> bool| {
-        let mut names = types.iter().flat_map(|types| types.iter());
-        names.any(|ty| is(&ty.to_string()))
-    };
-    has(&|ty| PRIVATE_TYPES.contains(&ty)) && !has(&|ty| ty == OWN_TYPE)
+    is_marked(&types_of(&items.unwrap_or_default()))
 }
 
 /// Clearing raises the number and the data comes after that, which nobody tells us
@@ -476,10 +497,7 @@ fn read_pasteboard(
     }
     let before = pb.changeCount();
     let items = items_of(&pb, before);
-    let types: Vec<Vec<String>> = items
-        .iter()
-        .map(|item| item.types().iter().map(|t| t.to_string()).collect())
-        .collect();
+    let types = types_of(&items);
     let item_with = |ty: &str| types.iter().position(|types| types.iter().any(|t| t == ty));
     if items.is_empty() {
         EMPTY_COUNT.store(before, Ordering::SeqCst);
@@ -489,11 +507,7 @@ fn read_pasteboard(
         return Ok(None);
     }
     if !with.private && has_private_item(&types) {
-        // The name that the app left with it is not read either.
-        let has_name = [SOURCE_TYPE, REMOTE_TYPE]
-            .iter()
-            .any(|ty| item_with(ty).is_some());
-        let sources = match has_name {
+        let sources = match names_its_app(&types) {
             true => vec![Source::default()],
             false if unseen => origin::sources_now(before, None, false),
             false => origin::sources(before, None, false).unwrap_or_default(),
@@ -964,6 +978,20 @@ mod tests {
         assert!(!has_private_item(&[plain.clone(), plain.clone()]));
         assert!(has_private_item(&[plain.clone(), marked]));
         assert!(has_private_item(&[plain, types(&[OWN_TYPE])]));
+    }
+
+    #[test]
+    fn a_mark_of_another_app_can_come_with_the_name_of_its_app() {
+        let plain = types(&[TEXT]);
+        let marked = types(&[TEXT, CONCEALED_TYPE]);
+        assert!(!is_marked(&[plain.clone(), plain.clone()]));
+        assert!(is_marked(&[plain.clone(), marked.clone()]));
+        assert!(!is_marked(&[types(&[OWN_TYPE, CONCEALED_TYPE])]));
+
+        assert!(!names_its_app(&[plain.clone(), marked.clone()]));
+        for name in [SOURCE_TYPE, REMOTE_TYPE] {
+            assert!(names_its_app(&[marked.clone(), types(&[TEXT, name])]));
+        }
     }
 
     #[test]

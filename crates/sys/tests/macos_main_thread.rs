@@ -70,7 +70,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 16] = [
+        let tests: [(&str, Test); 17] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -111,6 +111,10 @@ mod macos {
             (
                 "every_app_in_front_since_the_last_poll_is_judged",
                 every_app_in_front_since_the_last_poll_is_judged,
+            ),
+            (
+                "a_mark_right_after_the_end_can_be_of_the_app_of_the_last_poll",
+                a_mark_right_after_the_end_can_be_of_the_app_of_the_last_poll,
             ),
             (
                 "a_copy_is_seen_while_a_menu_is_open",
@@ -673,6 +677,51 @@ mod macos {
         assert_eq!(count.get(), 1);
     }
 
+    /// The way the system does it. The app has to run.
+    fn say_it_came_to_the_front(id: &str) {
+        let apps =
+            NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id));
+        let app = apps.firstObject().expect("it is always running");
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        // SAFETY: constants of the framework, and the user info that it documents.
+        unsafe {
+            let info = NSDictionary::from_slices(&[NSWorkspaceApplicationKey], &[&*app]);
+            center.postNotificationName_object_userInfo(
+                NSWorkspaceDidActivateApplicationNotification,
+                None,
+                Some(info.cast_unchecked()),
+            );
+        }
+    }
+
+    /// As with a pause that begins between a copy and the one that its app marks as private.
+    fn a_mark_right_after_the_end_can_be_of_the_app_of_the_last_poll(app: &NSApplication) {
+        // It never really comes to the front.
+        const DOCK: &str = "com.apple.dock";
+        let listener = Listener::new(Box::new(|| {})).unwrap();
+        say_it_came_to_the_front(DOCK);
+        run(app, Duration::from_millis(600));
+        drop(listener);
+        let marked = |more: &[&str]| {
+            let item = text_item();
+            for ty in [MARK].iter().chain(more) {
+                item.setData_forType(&NSData::new(), &NSString::from_str(ty));
+            }
+            write(item);
+            clipboard::marked_by().expect("a copy")
+        };
+        let sources = marked(&[]);
+        let is_dock = |source: &Source| source.path.as_deref() == Some(DOCK);
+        assert!(sources.iter().any(is_dock), "{sources:?}");
+        assert!(sources.iter().all(|source| source.private));
+        // Any app can have left its name with it.
+        let unknown = Source {
+            private: true,
+            ..Source::default()
+        };
+        assert_eq!(marked(&["org.nspasteboard.source"]), [unknown]);
+    }
+
     fn every_app_in_front_since_the_last_poll_is_judged(app: &NSApplication) {
         const FINDER: &str = "com.apple.finder";
         let count = Rc::new(Cell::new(0));
@@ -680,20 +729,7 @@ mod macos {
         let _listener = Listener::new(Box::new(move || counter.set(counter.get() + 1))).unwrap();
         run(app, Duration::from_millis(600));
 
-        let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(
-            &NSString::from_str(FINDER),
-        );
-        let finder = finder.firstObject().expect("Finder is always running");
-        let center = NSWorkspace::sharedWorkspace().notificationCenter();
-        // SAFETY: constants of the framework, and the user info that it documents.
-        unsafe {
-            let info = NSDictionary::from_slices(&[NSWorkspaceApplicationKey], &[&*finder]);
-            center.postNotificationName_object_userInfo(
-                NSWorkspaceDidActivateApplicationNotification,
-                None,
-                Some(info.cast_unchecked()),
-            );
-        }
+        say_it_came_to_the_front(FINDER);
         let before = count.get();
         write(text_item());
         let until = Instant::now() + Duration::from_secs(3);
