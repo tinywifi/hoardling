@@ -2,13 +2,16 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::Weak;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 use system::Tree;
 
 const TIME_LIMIT: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
+/// How often it looks whether somebody still waits for the output.
+const LOOK: Duration = Duration::from_millis(20);
 
 /// A program the user allows scripts to start. The arguments may hold a key or
 /// a password, so there is no `Debug`.
@@ -21,6 +24,8 @@ pub struct Program {
 
 pub struct Programs {
     list: Vec<Program>,
+    /// Once it is gone, a program that runs is ended.
+    pub(crate) wanted: Option<Weak<()>>,
 }
 
 /// The messages name neither the program nor its input or output: a script may
@@ -71,6 +76,7 @@ impl Programs {
     pub fn new(list: &[Program]) -> Programs {
         Programs {
             list: list.to_vec(),
+            wanted: None,
         }
     }
 
@@ -81,14 +87,20 @@ impl Programs {
             .find(|p| p.name == name)
             .ok_or(ProgramError::Unknown)?;
         let deadline = Instant::now() + TIME_LIMIT;
+        let is_over = || Instant::now() >= deadline || is_unwanted(self.wanted.as_ref());
         let mut running = Running::start(program)?;
-        let output = running.talk(input, deadline)?;
-        let status = running.finish(deadline)?.ok_or(ProgramError::TimedOut)?;
+        let output = running.talk(input, &is_over)?;
+        let status = running.finish(&is_over)?.ok_or(ProgramError::TimedOut)?;
         if !status.success() {
             return Err(ProgramError::Failed(status.code()));
         }
         String::from_utf8(output).map_err(|_| ProgramError::NotUtf8)
     }
+}
+
+/// Whether nobody waits for the answer any more.
+pub(crate) fn is_unwanted(wanted: Option<&Weak<()>>) -> bool {
+    wanted.is_some_and(|wanted| wanted.strong_count() == 0)
 }
 
 /// A started program and everything it starts in turn. Dropping this ends them all.
@@ -117,7 +129,7 @@ impl Running {
 
     // Both threads end when the pipes close. Nobody joins them, because a
     // process that got away from the tree could keep a pipe open.
-    fn talk(&mut self, input: &str, deadline: Instant) -> Result<Vec<u8>, ProgramError> {
+    fn talk(&mut self, input: &str, is_over: &dyn Fn() -> bool) -> Result<Vec<u8>, ProgramError> {
         let pipes = self.child.stdin.take().zip(self.child.stdout.take());
         let (mut stdin, stdout) = pipes
             .ok_or(io::ErrorKind::BrokenPipe)
@@ -133,19 +145,22 @@ impl Running {
             let read = stdout.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut output);
             let _ = done.send(read.map(|_| output));
         })?;
-        let output = finished
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| ProgramError::TimedOut)??;
+        let output = loop {
+            match finished.recv_timeout(LOOK) {
+                Err(RecvTimeoutError::Timeout) if !is_over() => {}
+                came => break came.map_err(|_| ProgramError::TimedOut)??,
+            }
+        };
         if output.len() > MAX_OUTPUT {
             return Err(ProgramError::TooMuchOutput);
         }
         Ok(output)
     }
 
-    /// `None` if the program still runs at the deadline.
-    fn finish(&mut self, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+    /// `None` if the program still runs when it is over.
+    fn finish(&mut self, is_over: &dyn Fn() -> bool) -> io::Result<Option<ExitStatus>> {
         while !system::has_exited(&mut self.child)? {
-            if Instant::now() >= deadline {
+            if is_over() {
                 return Ok(None);
             }
             thread::sleep(Duration::from_millis(2));
@@ -306,6 +321,7 @@ mod system {
 mod tests {
     use super::*;
     use hoardling_core::script::{Outcome, Script, ScriptClip};
+    use std::sync::Arc;
 
     // The test binary prints a heading of its own before the child's output.
     const START: &str = "<<child>>";
@@ -446,6 +462,33 @@ mod tests {
         assert!(matches!(e, ProgramError::TimedOut), "{e}");
         assert!(took >= TIME_LIMIT && took < TIME_LIMIT * 2, "{took:?}");
         assert!(marker.with_extension("started").exists());
+        thread::sleep(Duration::from_secs(4));
+        assert!(!marker.exists(), "the child of the program lived on");
+    }
+
+    #[test]
+    fn a_program_is_ended_with_its_children_once_nobody_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("marker");
+        let family = program("family", &[marker.to_str().unwrap(), "3", "wait"]);
+        let wanted = Arc::new(());
+        let programs = Programs {
+            wanted: Some(Arc::downgrade(&wanted)),
+            ..Programs::new(&[family])
+        };
+        let started = marker.with_extension("started");
+        let until_started = move || {
+            while !started.exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            drop(wanted);
+            Instant::now()
+        };
+        let dropped = thread::spawn(until_started);
+        let e = programs.run("family", "").unwrap_err();
+        let took = dropped.join().unwrap().elapsed();
+        assert!(matches!(e, ProgramError::TimedOut), "{e}");
+        assert!(took < Duration::from_secs(2), "{took:?}");
         thread::sleep(Duration::from_secs(4));
         assert!(!marker.exists(), "the child of the program lived on");
     }

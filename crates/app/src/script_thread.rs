@@ -49,7 +49,8 @@ struct Allowed {
     off: Vec<String>,
 }
 
-/// A question to the scripts about one clip. Once it is dropped, no program gets the clip any more.
+/// A question to the scripts about one clip. Once it is dropped, no further script and no program gets
+/// the clip any more, and a program that runs is ended.
 pub struct Asked {
     pub(crate) ran: Receiver<Ran>,
     scripts: Arc<ScriptThread>,
@@ -164,7 +165,9 @@ impl ScriptThread {
         settled: Option<Instant>,
     ) -> Ran {
         let allowed = self.allowed();
-        let programs = Programs::new(&allowed.programs);
+        scripts.wanted = Some(wanted.clone());
+        let mut programs = Programs::new(&allowed.programs);
+        programs.wanted = Some(wanted.clone());
         let runner = |program: &str, text: &str| {
             if let Some(at) = settled {
                 thread::sleep(at.saturating_duration_since(Instant::now()));
@@ -400,6 +403,25 @@ pub(crate) mod tests {
             }
             assert_eq!(made.messages().len(), 1);
         }
+    }
+
+    #[test]
+    fn a_run_goes_on_with_no_script_once_nobody_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [("a.rhai", "// use: copy\nclip.text += \"!\";")];
+        let made = Arc::new(with_scripts(dir.path(), &files, &on()));
+        let asked = |wanted: Weak<()>| {
+            let (this, (answer, ran)) = (made.clone(), mpsc::channel());
+            made.give(move |scripts| {
+                let ran = this.run(scripts, Use::Copy, "", clip("a"), &wanted, None);
+                answer.send(ran).unwrap();
+            })
+            .unwrap();
+            text(ran.recv_timeout(PATIENCE).unwrap())
+        };
+        assert_eq!(asked(Weak::new()), "a");
+        let wanted = Arc::new(());
+        assert_eq!(asked(Arc::downgrade(&wanted)), "a!");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Weak;
 use std::time::{Duration, Instant, SystemTime};
 
 use blake3::Hash;
@@ -16,6 +17,7 @@ use hoardling_core::script::{Outcome, Runner, Script, ScriptClip, ScriptError};
 use hoardling_sys::machine;
 
 use crate::lang::Lang;
+use crate::programs::is_unwanted;
 use crate::settings::replace_private;
 
 /// In the data folder.
@@ -288,6 +290,8 @@ pub struct Scripts {
     computer: String,
     /// The scripts without a yes that a run has named. Each is named once.
     pub(crate) named: HashSet<Hash>,
+    /// Once it is gone, a run goes on with no further script.
+    pub(crate) wanted: Option<Weak<()>>,
     loaded: Option<Loaded>,
 }
 
@@ -435,6 +439,7 @@ impl Scripts {
             agreed: data_folder.join(AGREED),
             computer: machine::id().unwrap_or_default(),
             named: HashSet::new(),
+            wanted: None,
             loaded: None,
         }
     }
@@ -515,6 +520,7 @@ impl Scripts {
             return unchanged(clip, error);
         }
         let start = clock();
+        let wanted = self.wanted.clone();
         let (items, named) = match self.load(switches) {
             Ok(loaded) => loaded,
             Err(e) => {
@@ -534,6 +540,9 @@ impl Scripts {
         let (mut failed, mut found, mut was_late) = (false, false, false);
         let mut unread = false;
         for item in items {
+            if is_unwanted(wanted.as_ref()) {
+                break;
+            }
             let name = &item.name;
             if switches.off.contains(name) {
                 continue;

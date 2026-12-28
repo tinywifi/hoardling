@@ -863,6 +863,40 @@ fn no_script_runs_on_a_copy_while_the_history_is_locked() {
     assert_eq!(app.unlock(), ["two seen", "one"]);
 }
 
+/// Its text goes to the program only 1.5 seconds after the copy, so the lock comes while it runs.
+#[cfg(unix)]
+#[test]
+fn a_program_that_a_script_runs_ends_with_the_lock_and_its_answer_is_not_saved() {
+    let dir = encrypted(&["one"]);
+    fs::create_dir(dir.path().join("scripts")).unwrap();
+    let script = "// use: copy\nclip.text = run(\"slow\", clip.text);\n";
+    fs::write(dir.path().join("scripts/ask.rhai"), script).unwrap();
+    say_yes(dir.path());
+    let [started, ended] = ["started", "ended"].map(|name| dir.path().join(name));
+    let steps = "touch \"$0\"; sleep 3; touch \"$1\"; echo answer";
+    let mut args = vec!["-c".to_string(), steps.into()];
+    args.extend([&started, &ended].map(|path| path.to_string_lossy().into_owned()));
+    let settings = Settings {
+        scripts: true,
+        outside_programs: true,
+        programs: vec![hoardling::settings::Program {
+            name: "slow".into(),
+            path: "/bin/sh".into(),
+            args,
+        }],
+        ..sheet()
+    };
+    let app = start_with(dir, settings, Arc::default());
+    app.unlock();
+    app.copy("two");
+    app.until("the program", |_| started.exists());
+    app.lock();
+    let end = Instant::now() + Duration::from_secs(4);
+    app.until("some time", |_| Instant::now() > end);
+    assert!(!ended.exists());
+    assert_eq!(app.unlock(), ["two", "one"]);
+}
+
 /// The history is still open while the window is put away.
 #[test]
 fn a_copy_right_after_the_person_locks_is_not_read() {

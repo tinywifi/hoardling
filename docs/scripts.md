@@ -112,8 +112,8 @@ waiting to run after 10 seconds, none of the changes of any script are kept, eve
 failed. The copies after it wait, so that they keep their order. Once more than 128 MiB wait, all of
 them are saved as they were copied. Whatever else changes the history waits behind them for at most
 60 seconds. The message that another program locks the history can then mean your scripts. When
-Hoardling quits it waits one
-second, and then saves the copies that are left as they were copied.
+Hoardling quits, or you lock the history, it waits one second. Then it saves the copies that are left
+as they were copied, and no further script runs.
 
 **A clip is kept when the script that would have dropped it fails.** If a script for
 that use fails or cannot run, none of the changes are kept and the message names the
@@ -248,7 +248,8 @@ the program.
   error. It is returned as it is, with the line end that most programs add. `trim()` removes it.
 - What the program writes to standard error is thrown away, because it may contain the clip.
 - A program has 5 seconds and may write 4 MiB. Past either limit it is ended, and `run` is an
-  error; a cut-off output is never returned.
+  error; a cut-off output is never returned. It is also ended when nobody waits for the script any
+  more, because the paste was given up or the history was locked.
 - An exit code other than 0 is an error that shows the code.
 - `run` waits until the program and everything it started have closed the output. On Windows a
   process that was started in the background usually keeps the output open until it ends, even if
