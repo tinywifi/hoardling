@@ -246,6 +246,10 @@ impl Settings {
     }
 
     fn measure(&self, view: &View) {
+        // The question would only say that the history is not open, which nobody has asked here.
+        if view.no_history.get() {
+            return;
+        }
         let path = view.dir.join(HISTORY);
         let show = |view: &Rc<View>, page: &Settings, found: Option<Option<u64>>| {
             let bytes = found.flatten();

@@ -79,6 +79,11 @@ pub fn look(view: &Rc<View>) {
         backups.at_work.set(false);
         return view.show_status();
     }
+    if view.no_history.get() {
+        // Nothing has changed in it. Asking would only say each time that this was not done.
+        backups.at_work.set(false);
+        return again(view, CLEANING);
+    }
     ask_for_deleted(view, settings);
 }
 

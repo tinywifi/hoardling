@@ -987,11 +987,21 @@ fn a_regular_backup_waits_for_the_password_and_is_encrypted_with_its_key_beside_
         files.sort();
         files
     };
-    backups::look(&app.view);
-    app.wait();
+    app.opens();
+    // Where a sentence about the closed history would be seen.
+    app.view.go(Screen::Settings, "");
+    app.arrives(Screen::Settings);
+    let said = app.window().get_notice();
+    for _ in 0..3 {
+        backups::look(&app.view);
+        app.wait();
+    }
     assert!(files().is_empty());
     assert_eq!(app.view.backups.state.borrow().trouble, None);
+    assert_eq!(app.window().get_notice(), said);
 
+    app.view.go(Screen::Unlock, "");
+    app.comes_to(UnlockPage::Locked);
     app.unlock();
     app.until("the backup", |app| {
         backups::look(&app.view);
