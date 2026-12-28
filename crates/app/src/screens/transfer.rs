@@ -747,7 +747,7 @@ impl Transfer {
                 let then: Call = Box::new(move |view| {
                     lock_run::came(view, went, began);
                     match view.still_open::<Transfer>(serial) {
-                        Some(page) if shown(view).is_some() && !was_stopped => {
+                        Some(page) if shown(view).is_some() => {
                             page.enter(view, Step::Ask(ask));
                         }
                         _ => ended(view, serial, Some(said), was_stopped),

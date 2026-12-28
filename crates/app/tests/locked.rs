@@ -1772,9 +1772,9 @@ fn a_restore_asks_before_it_gives_up_the_only_key() {
     app.lists(&["other"]);
 }
 
-/// The lock ends the restore, and the history stays open for its only key.
+/// The lock has left the page for that. The history stays open for its only key.
 #[test]
-fn a_restore_that_a_lock_has_stopped_asks_nothing() {
+fn a_restore_that_cannot_ask_any_more_is_not_done_and_says_so() {
     let theirs = encrypted(&["of the backup"]);
     let app = start(encrypted(&["mine"]));
     app.unlock();
@@ -1795,8 +1795,11 @@ fn a_restore_that_a_lock_has_stopped_asks_nothing() {
     drop(go);
     app.comes_to(UnlockPage::Home);
     assert!(app.line(0).contains("is damaged"));
-    app.wait();
-    assert_ne!(app.transfer(|data| data.get_page()), TransferPage::Ask);
+    let why = ["lose-key", "restore-cancelled"];
+    let why = why.map(|key| app.say(&format!("transfer.screen.{key}")));
+    app.until("the reason", |app| {
+        app.window().get_notice().as_str() == why.join(" ")
+    });
     app.view.go(Screen::Clips, "");
     app.lists(&["mine"]);
     assert_eq!(app.kept(), None);
