@@ -559,7 +559,8 @@ fn screen(id: &str) -> Option<&'static str> {
         "text-chain" => Some("chains"),
         // One path of group names, which a list would invite to read as several groups.
         "active-group" => Some("groups"),
-        "keys" | "command-hotkeys" | "app-keystrokes" => Some("keys"),
+        "keys" | "command-hotkeys" => Some("keys"),
+        "app-keystrokes" => Some("app-keys"),
         // Needs a password first. What unlocks the history is kept in its key file, not in the settings.
         "encrypted-database" | "login-unlock" | "presence-unlock" => Some("encryption"),
         // What goes to a machine is kept with that machine, not in the settings.
@@ -2814,7 +2815,7 @@ mod tests {
             ("active-group", "groups"),
             ("keys", "keys"),
             ("command-hotkeys", "keys"),
-            ("app-keystrokes", "keys"),
+            ("app-keystrokes", "app-keys"),
             ("encrypted-database", "encryption"),
             ("login-unlock", "encryption"),
             ("presence-unlock", "encryption"),
