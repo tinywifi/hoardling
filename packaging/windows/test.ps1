@@ -123,7 +123,16 @@ function Uninstall {
 function StartStandIn([string] $mood = 'patient') {
     Copy-Item "$work\stand-in.exe" $exe -Force
     Start-Process $exe $mood -PassThru
-    Start-Sleep 1
+    # Asked to quit before it listens, it would never hear of it.
+    $listens = $null
+    foreach ($try in 1..300) {
+        if ([Threading.EventWaitHandle]::TryOpenExisting('HoardlingStandIn', [ref] $listens)) {
+            $listens.Dispose()
+            return
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'the stand-in did not start'
 }
 
 function WaitFor([string] $title, [string] $control) {
