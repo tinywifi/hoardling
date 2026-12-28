@@ -265,6 +265,7 @@ fn spawn_with(
         store: None,
         vault,
         at_work: None,
+        held: VecDeque::new(),
         reply,
         tidy: new_tidy(&pace, settings),
         compacted: None,
@@ -331,6 +332,8 @@ struct Worker<F> {
     /// What work on the lock needs besides, so the store in it is never here.
     vault: Vault,
     at_work: Option<Work>,
+    /// Jobs that wait until no copy can be marked as private any more, and since when.
+    held: VecDeque<(Job, Instant)>,
     reply: F,
     tidy: Tidy,
     /// What somebody wants to know once the file is cleaned up.
@@ -509,7 +512,6 @@ impl NewCopy {
 impl<F: Fn(Reply)> Worker<F> {
     fn run(mut self, queue: &Receiver<Job>) {
         let mut waiting = VecDeque::new();
-        let mut held = VecDeque::new();
         loop {
             self.look_for_stuck();
             self.look_for_last();
@@ -518,7 +520,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 self.end_work();
             }
             let next_job = waiting.pop_front();
-            let Some(job) = next_job.or_else(|| self.settled(&mut held)) else {
+            let Some(job) = next_job.or_else(|| self.settled()) else {
                 let waits = || {
                     waiting.extend(queue.try_iter());
                     !waiting.iter().all(is_picture)
@@ -526,7 +528,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 if self.catch_up(waits) {
                     continue;
                 }
-                let look = (!held.is_empty()).then(|| Instant::now() + LOOK_AGAIN);
+                let look = (!self.held.is_empty()).then(|| Instant::now() + LOOK_AGAIN);
                 let other = self.tidy_picture_files().into_iter().chain(look).min();
                 match next(queue, self.due().into_iter().chain(other).min()) {
                     Ok(job) => waiting.push_back(job),
@@ -546,7 +548,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 continue;
             }
             if let Job::Settled(job) = job {
-                held.push_back((*job, Instant::now()));
+                self.held.push_back((*job, Instant::now()));
                 continue;
             }
             let (job, or_else) = match job {
@@ -597,7 +599,7 @@ impl<F: Fn(Reply)> Worker<F> {
         waiting.extend(queue.try_iter());
         if waiting
             .iter()
-            .chain(held.iter().map(|(job, _)| job))
+            .chain(self.held.iter().map(|(job, _)| job))
             .any(is_missed)
         {
             log::note("history", ENDED_EARLY);
@@ -606,8 +608,8 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 
     /// The first job that is held, if it can be done now.
-    fn settled(&self, held: &mut VecDeque<(Job, Instant)>) -> Option<Job> {
-        let (_, since) = held.front()?;
+    fn settled(&mut self) -> Option<Job> {
+        let since = self.held.front()?.1;
         let is_old = |one: &Fresh| one.made.at.elapsed() >= SETTLED;
         let is_at_rest = self.store.is_none()
             || self.unsaved.is_empty()
@@ -616,24 +618,24 @@ impl<F: Fn(Reply)> Worker<F> {
                 && self.pasted.is_empty()
                 && self.fresh.iter().all(is_old);
         if self.at_work.is_none() && is_at_rest {
-            return held.pop_front().map(|(job, _)| job);
+            return self.held.pop_front().map(|(job, _)| job);
         }
         if since.elapsed() >= self.pace.keep_trying
-            && let Some((job, _)) = held.pop_front()
+            && let Some((job, _)) = self.held.pop_front()
         {
-            self.refuse(job);
+            self.refuse(job, LOCKED.into());
         }
         None
     }
 
-    fn refuse(&self, job: Job) {
+    fn refuse(&self, job: Job, why: String) {
         (self.reply)(match job {
             Job::OrElse(job, call) => {
-                self.refuse(*job);
+                self.refuse(*job, why);
                 Reply::Then(call)
             }
             Job::Read(look) => Reply::Then(look(None)),
-            _ => Reply::Problem(Cause::HistoryTrouble, LOCKED.into()),
+            _ => Reply::Problem(Cause::HistoryTrouble, why),
         });
     }
 
@@ -848,6 +850,10 @@ impl<F: Fn(Reply)> Worker<F> {
 
     /// What waits must not go into the next history, see `Work::locks`.
     fn lose_the_rest(&mut self) {
+        // Such as a restore, which would open the history again.
+        for (job, _) in mem::take(&mut self.held) {
+            self.refuse(job, not_done());
+        }
         for one in mem::take(&mut self.unsaved) {
             match one.what {
                 Waiting::Copy(_) => self.not_kept += 1,

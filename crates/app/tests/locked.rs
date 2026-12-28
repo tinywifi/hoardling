@@ -1238,6 +1238,18 @@ impl App {
         self.said()
     }
 
+    /// Picks this backup and gets to the question about it.
+    fn asks_to_restore(&self, backup: PathBuf) {
+        self.transfer(|data| data.invoke_open(TransferAction::Restore));
+        self.transfers(TransferPage::Restore);
+        self.until("the folder was looked at", |app| {
+            app.transfer(|data| data.get_why()) != app.say("transfer.screen.looking")
+        });
+        self.fake.choose(Some(backup));
+        self.transfer(|data| data.invoke_other_file());
+        self.transfers(TransferPage::Confirm);
+    }
+
     /// Answers the page that asks for the password of a file, first with a wrong one.
     fn gives(&self, password: &str) {
         self.comes_to(UnlockPage::Off);
@@ -1268,13 +1280,7 @@ fn after_a_restore_the_password_of_the_backup_opens_the_history() {
 
     app.view.go(Screen::Transfer, "");
     app.transfers(TransferPage::Home);
-    app.transfer(|data| data.invoke_open(TransferAction::Restore));
-    app.transfers(TransferPage::Restore);
-    app.until("the folder was looked at", |app| {
-        app.transfer(|data| data.get_why()) != app.say("transfer.screen.looking")
-    });
-    app.transfer(|data| data.invoke_other_file());
-    app.transfers(TransferPage::Confirm);
+    app.asks_to_restore(backup);
     let asked = app.transfer(|data| data.get_asked());
     app.transfer(|data| data.invoke_restore(asked, "".into()));
     app.gives(PASSWORD);
@@ -1455,6 +1461,32 @@ fn a_lock_stops_a_running_import_and_says_so() {
     app.catch_up();
     let said = ["screens.locked", "transfer.cancelled"].map(|key| app.say(key));
     assert!(last_notice().is_none_or(|last| last == said.join(" ")));
+    assert_eq!(app.unlock(), ["mine"]);
+}
+
+#[test]
+fn a_restore_that_has_not_begun_does_not_open_the_locked_history() {
+    let theirs = encrypted(&["of the backup"]);
+    let app = start(encrypted(&["mine"]));
+    app.unlock();
+    app.view.go(Screen::Transfer, "");
+    app.transfers(TransferPage::Home);
+    app.asks_to_restore(theirs.path().join(HISTORY));
+    let go = app.held_up();
+    let asked = app.transfer(|data| data.get_asked());
+    app.transfer(|data| data.invoke_restore(asked, "".into()));
+    app.gives(PASSWORD);
+    app.arrives(Screen::Transfer);
+    app.until("the restore", |app| {
+        app.transfer(|data| data.get_restoring())
+    });
+    app.view.on_event(Event::TrayLock);
+    drop(go);
+    app.until("the lock", |app| app.fake.tray_lock().is_none());
+    app.catch_up();
+    let said = ["screens.locked", "transfer.screen.restore-cancelled"].map(|key| app.say(key));
+    assert!(last_notice().is_none_or(|last| last == said.join(" ")));
+    assert!(app.view.is_paused());
     assert_eq!(app.unlock(), ["mine"]);
 }
 
