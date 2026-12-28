@@ -48,7 +48,7 @@ pub mod window;
 #[cfg(windows)]
 pub mod windows;
 
-pub use clipboard::{Copied, Fields, TooLarge};
+pub use clipboard::{Copied, Fields, TooLarge, source_app};
 pub use clock::{double_click_time, utc_offset_minutes};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use fake::{Target, start};

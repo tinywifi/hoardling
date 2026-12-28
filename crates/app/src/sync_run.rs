@@ -24,6 +24,7 @@ use hoardling_core::{
 use hoardling_sync::new_code;
 use hoardling_sys::machine::computer_name;
 use hoardling_sys::network::{self, Address};
+use hoardling_sys::source_app;
 use slint::Timer;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -1275,13 +1276,23 @@ fn read(store: &Store, parcel: &Parcel, rules: &Rules) -> Result<Found, Error> {
     let Some((row, details)) = row.zip(details) else {
         return Ok(Found::No(WhyNot::NotRead));
     };
+    let named = row.source_app.as_deref();
     let apps = match &parcel.made_by {
         // The person can still send it.
         Some(made_by) if parcel.unchecked || made_by.iter().any(|one| one.stays_here) => {
             return Ok(Found::No(WhyNot::OnlyByHand));
         }
-        Some(made_by) => apps_of(made_by),
-        None => vec![app_in_history(row.source_app.as_deref())],
+        Some(made_by) => {
+            let mut apps = apps_of(made_by);
+            // A cleaned copy can have become a clip that was here, and that still has what another app
+            // had copied.
+            let is_named = |one| source_app(one, cfg!(target_os = "macos")).as_deref() == named;
+            if !made_by.iter().any(is_named) {
+                apps.push(app_in_history(named));
+            }
+            apps
+        }
+        None => vec![app_in_history(named)],
     };
     let clip = Capture {
         formats: store.formats(parcel.clip)?,
@@ -3197,6 +3208,33 @@ mod tests {
         app.view.scripts.give(say_yes).unwrap();
         copy(&app, "next");
         until(&app, "the copy there", || other.texts() == ["next"]);
+    }
+
+    /// Neither the text that a rule took out nor what an app on the list had copied.
+    #[test]
+    fn a_cleaned_copy_goes_cleaned_and_not_with_what_an_app_on_the_list_has_copied() {
+        let app = on_with(&[]);
+        change_settings(&app, |settings| {
+            settings.clean_line_ends = true;
+            settings.never_send_apps = vec!["private.exe".into()];
+        });
+        let other = Other::of(&app, "Laptop", true);
+        copy_unseen(&app, "one  ");
+        until(&app, "the copy there", || other.texts() == ["one"]);
+        copy_from(&app, "secret", "private.exe");
+        copy_unseen(&app, "secret  ");
+        assert_eq!(app.lines(), ["secret", "one"]);
+        long_after(&app);
+        copy(&app, "two");
+        until(&app, "the next copy there", || {
+            other.texts() == ["one", "two"]
+        });
+        // The clip is still that of the app, so not even the person can send it.
+        app.select(1);
+        let command = format!("send-to:{}", other.id);
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        long_after(&app);
+        assert_eq!(other.texts(), ["one", "two"]);
     }
 
     #[test]

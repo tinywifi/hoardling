@@ -251,7 +251,7 @@ pub(crate) fn assemble(
 
 /// What the history keeps. The names on a Mac change with the language of the system,
 /// and scripts and the list of apps that are never sent go by the identifier.
-fn source_app(source: &Source, is_mac: bool) -> Option<String> {
+pub fn source_app(source: &Source, is_mac: bool) -> Option<String> {
     let (program, path) = (source.program.as_ref(), source.path.as_ref());
     let app = if is_mac {
         path.or(program)

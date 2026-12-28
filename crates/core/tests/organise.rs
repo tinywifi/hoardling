@@ -1264,6 +1264,36 @@ fn nothing_of_a_deleted_clip_comes_back_with_one_that_arrives() {
     assert_eq!(store.undo_delete().unwrap(), None);
 }
 
+/// Sync asks by this name if the clip may leave the computer.
+#[test]
+fn a_clip_names_the_app_that_its_content_comes_from() {
+    let mut store = Store::in_memory().unwrap();
+    let by = |app: &str, copied: Capture| Capture {
+        source_app: Some(app.into()),
+        ..copied
+    };
+    let mut older = by("vault", text(CLEAN));
+    older.formats.push(format("text/html", "<b>see x</b>"));
+    let Added::New(id) = store.add(&older).unwrap() else {
+        panic!("not new")
+    };
+    let app = |store: &Store| row(store, id).source_app;
+    let cleaned = store.add_cleaned(&by("browser", rich_link()), CLEAN);
+    assert_eq!(cleaned.unwrap(), Added::Moved(id));
+    assert_eq!(store.formats(id).unwrap(), older.formats);
+    assert_eq!(app(&store).as_deref(), Some("vault"));
+
+    store.add(&by("notes", text(CLEAN))).unwrap();
+    assert_eq!(store.formats(id).unwrap(), text(CLEAN).formats);
+    assert_eq!(app(&store).as_deref(), Some("notes"));
+
+    store.delete(&[id]).unwrap();
+    store
+        .add_cleaned(&by("browser", rich_link()), CLEAN)
+        .unwrap();
+    assert_eq!(app(&store).as_deref(), Some("browser"));
+}
+
 const NO_LIMITS: Limits = Limits {
     max_clips: None,
     max_age_days: None,
@@ -1956,7 +1986,9 @@ fn what_a_new_copy_replaces_is_not_in_the_file() {
     let again = store.add_cleaned(&text("the word  "), "the word").unwrap();
     assert!(matches!(again, Added::Moved(_)));
     clean_up(&mut store);
-    assert_eq!(is_in_the_file(&path, &secrets), ["jwqkxzvy", "qkx"]);
+    // The clip still has what that app had copied.
+    let left = ["vxkqzwjy", "jwqkxzvy", "qkx"];
+    assert_eq!(is_in_the_file(&path, &secrets), left);
     let mut rich = text("the word");
     rich.formats.push(format("text/html", "<i>kxvzqwjy</i>"));
     store.add(&rich).unwrap();

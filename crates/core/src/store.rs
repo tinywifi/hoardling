@@ -1758,10 +1758,12 @@ pub(crate) fn add_in(
                 _ => (1, total_size(original) + total_size(&c.formats[1..])),
             };
             let has_room = !was_deleted && fits_beside(conn, id, replaced, new, max_total_bytes)?;
+            // Then the content is still that of the app before, which it has to name.
+            let has_old_content = has_room && !original.is_empty();
             conn.prepare_cached(&format!(
                 "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK}, preview = ?4,
-                    source_app = ?5, window_title = ?6, page_address = ?7,
-                    received_from = NULLIF(?8, '')
+                    source_app = CASE WHEN ?8 THEN source_app ELSE ?5 END,
+                    window_title = ?6, page_address = ?7, received_from = NULLIF(?9, '')
                  WHERE id = ?1"
             ))?
             .execute(params![
@@ -1772,6 +1774,7 @@ pub(crate) fn add_in(
                 c.source_app,
                 c.origin.window_title,
                 c.origin.page_address,
+                has_old_content,
                 from
             ])?;
             // Only the image or the uri list of these goes into the hash, so the
