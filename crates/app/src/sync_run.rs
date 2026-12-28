@@ -1748,13 +1748,11 @@ mod tests {
     use crate::commands::{self, Here};
     use crate::desk::{self, App as Hoardling, HOTKEY, PATIENCE, alone};
     use crate::lock_run;
-    use crate::lock_work::With;
     use crate::palette::Applies;
     use crate::peers::Kinds;
     use crate::scripts::Scripts;
     use crate::settings::PatternRule;
     use crate::sync_net::to_uri;
-    use crate::unlock_view;
     use crate::{Clips, Condition, MainWindow, Screen, SyncField, SyncPage, SyncSwitch, Syncing};
     use hoardling_core::lock;
     use hoardling_sync::Peer;
@@ -2338,18 +2336,7 @@ mod tests {
         let path = app.dir.path().join(crate::data_folder::HISTORY);
         drop(Store::open(&path).unwrap());
         lock::encrypt(&path, PASSWORD).unwrap();
-        let open = |view: &Rc<View>| {
-            let work = lock_run::work_of(view);
-            view.send(Job::Vault(Box::new(move |mut vault| {
-                vault.store = None;
-                let password = With::Password(PASSWORD.to_string().into());
-                let went = work.unlock(&mut vault, unlock_view::State::Locked, password);
-                let call: Call =
-                    Box::new(move |view| lock_run::came(view, went, SystemTime::now()));
-                (vault, call)
-            })));
-        };
-        open(&app.view);
+        lock_run::tests::unlock(&app.view, PASSWORD);
         until(&app, "the open history", || app.view.lock.is_encrypted());
         app.copy("one");
         until(&app, "the copy there", || other.texts() == ["one"]);
@@ -2362,7 +2349,7 @@ mod tests {
         long_after(&app);
         assert_eq!(other.texts(), ["one"]);
 
-        open(&app.view);
+        lock_run::tests::unlock(&app.view, PASSWORD);
         until(&app, "the recording", || !app.view.is_paused());
         assert_eq!(other.send("four", 2), Ok(()));
         app.view.on_event(HOTKEY);

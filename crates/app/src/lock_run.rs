@@ -251,7 +251,13 @@ pub fn came(view: &Rc<View>, went: Went, began: SystemTime) {
     lock.reader_on.set(went.known.reader_on);
     match went.is_open {
         true => view.on_history_back(),
-        false => view.stay_closed(),
+        false => {
+            if !was_closed {
+                // What the history had answered before it closed came only now.
+                view.forget_clips();
+            }
+            view.stay_closed();
+        }
     }
     view.show_lock();
     if let Some(by) = went.opened_by {
@@ -1086,4 +1092,19 @@ pub(crate) fn look_after_key(view: &Rc<View>) {
             }
         })
     })));
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// As the page does it.
+    pub(crate) fn unlock(view: &Rc<View>, password: &str) {
+        let with = With::Password(password.to_string().into());
+        work(view, |lock, vault| {
+            // A test begins with a history that is only in memory.
+            vault.store = None;
+            lock.unlock(vault, State::Locked, with)
+        });
+    }
 }

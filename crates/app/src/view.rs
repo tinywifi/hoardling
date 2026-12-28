@@ -3683,7 +3683,7 @@ impl View {
     }
 
     /// Another history can follow, in which the numbers of these clips belong to others.
-    fn forget_clips(&self) {
+    pub(crate) fn forget_clips(&self) {
         self.stop_reading();
         self.history_number.set(self.history_number.get() + 1);
         self.forget_titles();
@@ -3956,8 +3956,65 @@ fn preview_data(row: &Row, preview: Preview, fixed_width: bool, lang: &Lang) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desk::{App, HOTKEY, PATIENCE, capture};
     use crate::settings::Settings;
+    use hoardling_core::{HotkeyTarget, lock};
     use hoardling_sys::fake::Fake;
+
+    /// An open window with a clip of an encrypted history. Its title stands beside its hotkey.
+    fn unlocked() -> App {
+        const PASSWORD: &str = "correct horse battery";
+        let app = App::new();
+        let path = app.view.history();
+        let mut store = Store::open(&path).unwrap().store;
+        store.add(&capture("a word of mine")).unwrap();
+        let (clip, keys) = (ClipId(1), Some("Ctrl+Alt+K"));
+        store.set_title(clip, Some("a title of mine")).unwrap();
+        store.set_hotkey(HotkeyTarget::Clip(clip), keys).unwrap();
+        drop(store);
+        lock::encrypt(&path, PASSWORD).unwrap();
+        lock_run::tests::unlock(&app.view, PASSWORD);
+        app.until("the open history", |app| app.view.lock.is_encrypted());
+        app.view.on_event(HOTKEY);
+        app.until("the clip", |app| {
+            app.lines().len() == 1 && titles(app) == ["a title of mine"]
+        });
+        app
+    }
+
+    fn titles(app: &App) -> Vec<String> {
+        let titles = app.view.owners().into_iter().map(|owner| owner.title);
+        titles.filter(|title| !title.is_empty()).collect()
+    }
+
+    #[test]
+    fn a_lock_leaves_no_clip_in_memory() {
+        let app = unlocked();
+        let window = app.window();
+        assert!(app.view.rows().is_some());
+        lock_run::lock(&app.view);
+        app.until("the lock", |app| app.view.lock.is_locked());
+        assert!(app.view.rows().is_none());
+        assert_eq!(window.get_rows().row_count(), 0);
+        assert!(titles(&app).is_empty());
+    }
+
+    /// The thread of the history had given it, and the window comes to it only now.
+    #[test]
+    fn an_answer_from_before_the_lock_brings_no_title_back() {
+        let app = unlocked();
+        app.view.close();
+        app.view.look_up_owners();
+        let (tell, told) = mpsc::channel();
+        app.view.send(Job::Read(Box::new(move |_| {
+            let _ = tell.send(());
+            Box::new(|_| {})
+        })));
+        told.recv_timeout(PATIENCE).unwrap();
+        lock_run::lock(&app.view);
+        app.until("the lock", |app| app.view.lock.is_locked());
+        assert!(titles(&app).is_empty());
+    }
 
     #[test]
     fn a_skip_that_no_copy_has_used_is_over_and_told() {
