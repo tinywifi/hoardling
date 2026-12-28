@@ -138,6 +138,11 @@ fn change_there(app: &App, id: &str) {
         }
         "text-chain" => name_two_steps(app, "Mine"),
         "active-group" => choose_group(app, "Work"),
+        "app-keystrokes" => {
+            let window = app.window();
+            let keys = window.global::<KeyList>();
+            assert!(keys.invoke_named(keys.get_marked().id, "term".into()));
+        }
         "keys" | "command-hotkeys" | "hotkey" => press_new_keys(app),
         _ => panic!("{id} leads to a screen that this test cannot work yet"),
     }
@@ -264,24 +269,21 @@ fn steps_from_the_settings_say_when_there_is_no_text() {
 }
 
 #[test]
-fn keys_per_app_have_no_row_and_stay_as_somebody_wrote_them() {
+fn keys_per_app_open_their_own_list_and_keep_entries_the_file_cannot_read() {
     let dir = tempfile::tempdir().unwrap();
-    let by_hand = "app_keystrokes = [{ app = \"putty.exe\", paste = [\"Shift+Insert\"] }]\n";
-    std::fs::write(dir.path().join("settings.toml"), by_hand).unwrap();
+    let by_hand =
+        "app_keystrokes = [{ app = 'putty.exe', paste = ['Shift+Insert'] }, { app = 42 }]";
+    let path = dir.path().join("settings.toml");
+    std::fs::write(&path, by_hand).unwrap();
     let loaded = Settings::load(dir.path());
     let app = App::in_dir(dir, Default::default(), store(&[]), loaded);
     app.view.on_event(HOTKEY);
-    row(&app, "paste-delay");
-    let window = app.window();
-    let settings = window.global::<hoardling::Settings>();
-    let rows = settings.get_rows();
-    assert!(rows.iter().all(|row| row.line.id != "app-keystrokes"));
-
-    let mut settings = app.view.settings();
-    settings.stay_open = true;
-    assert!(app.view.change_settings(settings));
+    follow(&app, "app-keystrokes");
+    assert_eq!(app.view.shown(), Screen::AppKeys);
+    change_there(&app, "app-keystrokes");
     let saved = Settings::load(app.dir.path()).settings;
-    assert!(saved.stay_open);
+    assert!(std::fs::read_to_string(path).unwrap().contains("app = 42"));
+    assert_eq!(saved.app_keystrokes[1].app, "term");
     assert_eq!(saved.app_keystrokes[0].app, "putty.exe");
     assert_eq!(saved.app_keystrokes[0].paste, ["Shift+Insert"]);
 }

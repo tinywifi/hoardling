@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Calm, Chord, Keys, Label, QuietLabel, Word } from "parts.slint";
+import { Calm, Chord, Keys, Label, QuietLabel, TextLine, Word } from "parts.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
 export struct KeyRow {
@@ -31,6 +31,7 @@ export struct KeyWords {
     replace: string,
     none: string,
     empty: string,
+    edit: string,
 }
 
 export global KeyList {
@@ -43,8 +44,10 @@ export global KeyList {
     // For the footer. Nothing is confirmed while `fresh`: a change was made just now, and the
     // frame reads it for the keys that it takes itself.
     in-out property <bool> fresh;
-    out property <bool> can-record: self.recording.is-empty && self.rows.length > 0;
-    out property <bool> can-remove: self.can-record && (!self.marked.key.is-empty || self.marked.broken);
+    in-out property <string> editing;
+    callback named(id: string, name: string) -> bool;
+    out property <bool> can-record: self.editing.is-empty && self.recording.is-empty && self.rows.length > 0;
+    out property <bool> can-remove: self.can-record && (self.marked.id.starts-with("app/") || !self.marked.key.is-empty || self.marked.broken);
     out property <bool> can-reset: self.can-record && self.marked.changed;
     // The marked row is another one, or says something else.
     callback marked-changed();
@@ -76,6 +79,7 @@ component Line inherits VerticalLayout {
     in property <bool> recording;
     callback picked();
     callback recorded();
+    callback finished();
     // A word was clicked that moves what stands under the pointer.
     callback changing();
 
@@ -83,6 +87,10 @@ component Line inherits VerticalLayout {
     property <bool> selected: root.current && !root.recording;
     property <color> ink: root.selected ? Theme.on-accent : Theme.text;
     property <color> faint: root.selected ? Theme.on-accent : Theme.quiet;
+    property <bool> app: root.data.id.starts-with("app/");
+    property <bool> name: root.data.id == "add" || root.app;
+    property <bool> app-key: root.data.id.starts-with("copy/") || root.data.id.starts-with("paste/");
+    property <bool> editing: root.name && KeyList.editing == root.data.id;
 
     if !root.data.section.is-empty: Rectangle {
         height: Theme.row;
@@ -95,15 +103,42 @@ component Line inherits VerticalLayout {
         }
     }
 
-    row := Described {
+    if root.data.id == "add" && !root.data.note.is-empty: VerticalLayout {
+        padding-left: root.edge;
+        padding-right: root.edge;
+        padding-top: Theme.gap;
+        padding-bottom: Theme.gap;
+        QuietLabel {
+            text: root.data.note;
+            wrap: word-wrap;
+        }
+    }
+
+    if root.editing: TextLine {
+        init => { self.focus(); }
+        help: { label: root.data.id == "add" ? root.data.help.label : KeyList.words.edit, description: root.data.help.description };
+        value: root.data.id == "add" ? "" : root.data.help.label;
+        preselected: true;
+        refusal: KeyList.message;
+        edited(text) => { return KeyList.named(root.data.id, text); }
+        accepted => { root.finished(); }
+    }
+
+    if !root.editing: row := Described {
         help: root.data.help;
         focused: root.focused && root.current;
         names-itself: label.preferred-width <= label.width;
-        clicked => { root.picked(); }
+        clicked => {
+            if root.name || root.app-key {
+                root.recorded();
+            } else {
+                root.picked();
+            }
+        }
         head: Theme.row;
 
         accessible-role: list-item;
-        accessible-label: root.data.help.label + ", " + root.data.area + ", " + (root.data.key.is-empty ? KeyList.words.none : root.data.key) + (root.recording ? ", " + KeyList.words.press : "");
+        accessible-label: root.name ? root.data.help.label : root.data.help.label + ", " + root.data.area + ", " + (root.data.key.is-empty ? KeyList.words.none : root.data.key) + (root.recording ? ", " + KeyList.words.press : "");
         accessible-description: row.spoken + (root.data.note.is-empty ? "" : " " + root.data.note);
         accessible-item-selectable: true;
         accessible-item-selected: root.current;
@@ -124,7 +159,7 @@ component Line inherits VerticalLayout {
                 VerticalLayout {
                     HorizontalLayout {
                         height: Theme.row - 2px;
-                        padding-left: root.edge - Theme.gap;
+                        padding-left: root.edge - Theme.gap + (root.app-key ? 2 * Theme.gap : 0px);
                         padding-right: Theme.gap;
                         spacing: Theme.gap;
 
@@ -133,10 +168,11 @@ component Line inherits VerticalLayout {
                             horizontal-stretch: 1;
                             min-width: 40px;
                             text: root.data.help.label;
+                            font-weight: root.name ? 600 : 400;
                             color: root.ink;
                         }
 
-                        if row.pointed && !root.recording && (!root.data.key.is-empty || root.data.broken): Word {
+                        if (row.pointed || (root.app && root.selected)) && !root.recording && (root.app || !root.data.key.is-empty || root.data.broken): Word {
                             text: KeyList.words.remove;
                             marked: root.selected;
                             subject: root.data.id;
@@ -157,7 +193,7 @@ component Line inherits VerticalLayout {
                             }
                         }
 
-                        if !root.recording: TouchArea {
+                        if !root.recording && !root.name: TouchArea {
                             horizontal-stretch: 0;
                             clicked => { root.recorded(); }
 
@@ -192,7 +228,7 @@ component Line inherits VerticalLayout {
                         }
                     }
 
-                    if root.recording || !root.data.note.is-empty: VerticalLayout {
+                    if root.recording || (!root.name && !root.data.note.is-empty): VerticalLayout {
                         padding-left: root.edge - Theme.gap;
                         padding-right: Theme.gap;
                         padding-bottom: 6px;
@@ -260,14 +296,14 @@ export component KeysScreen inherits Rectangle {
     }
 
     // The row that records grows by what it says, which must not lie below the edge.
-    property <string> says: KeyList.recording + "\n" + KeyList.message;
+    property <string> says: KeyList.recording + KeyList.editing + "\n" + KeyList.message;
     changed says => { later.running = true; }
     later := Timer {
         interval: 1ms;
         running: false;
         triggered => {
             self.running = false;
-            if root.recording || root.opened {
+            if root.recording || root.opened || !KeyList.editing.is-empty {
                 clips.ensure-row-visible(KeyList.current, ScrollBehavior.instant);
             }
             root.opened = false;
@@ -286,6 +322,7 @@ export component KeysScreen inherits Rectangle {
     function start() {
         if root.count > 0 {
             Describe.close();
+            KeyList.editing = "";
             KeyList.record(root.marked.id);
         }
     }
@@ -334,6 +371,11 @@ export component KeysScreen inherits Rectangle {
         focus-on-click: false;
         // While it records, every key stays here, Tab and Esc too.
         capture-key-pressed(event) => {
+            if !KeyList.editing.is-empty && event.text == Key.Escape {
+                KeyList.editing = "";
+                scope.focus();
+                return accept;
+            }
             if !root.recording {
                 return reject;
             }
@@ -345,7 +387,7 @@ export component KeysScreen inherits Rectangle {
         capture-key-released(event) => {
             return root.recording ? accept : reject;
         }
-        key-pressed(event) => { return root.handle(event); }
+        key-pressed(event) => { return KeyList.editing.is-empty ? root.handle(event) : reject; }
         changed has-focus => {
             if !self.has-focus && root.recording {
                 KeyList.cancel();
@@ -373,12 +415,16 @@ export component KeysScreen inherits Rectangle {
                         KeyList.cancel();
                     }
                     KeyList.current = index;
-                            }
+                }
                 recorded => {
                     scope.focus();
                     KeyList.current = index;
-                    Describe.close();
-                    KeyList.record(item.id);
+                    root.start();
+                }
+                finished => {
+                    KeyList.editing = "";
+                    scope.focus();
+                    root.go(KeyList.current);
                 }
             }
         }

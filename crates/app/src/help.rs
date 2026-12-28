@@ -124,11 +124,8 @@ pub fn entry(id: &str) -> Option<&'static Entry> {
 }
 
 /// What a later version brings. Nothing a person can see names these or leads to them, and the
-/// settings among them do nothing, also when the settings file has them on. Only the keys per app
-/// count when somebody wrote them there, and still have no screen to change them. To offer one, take
-/// its id out of this list.
+/// settings among them do nothing, also when the settings file has them on.
 const LATER: &[&str] = &[
-    "app-keystrokes",
     "history-size",
     "cli-export",
     "cli-import",

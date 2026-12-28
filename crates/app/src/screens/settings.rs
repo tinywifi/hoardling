@@ -425,6 +425,7 @@ impl Settings {
         on!(on_opened, |_page, view, _window, id, screen| {
             let to = match screen.as_str() {
                 "rules" => Screen::Rules,
+                "app-keys" => Screen::AppKeys,
                 "chains" => Screen::Text,
                 "groups" => Screen::Groups,
                 "encryption" => Screen::Unlock,

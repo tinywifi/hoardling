@@ -108,6 +108,7 @@ pub(crate) fn needs_clips(screen: Screen) -> bool {
         | Screen::Rules
         | Screen::Start
         | Screen::Look
+        | Screen::AppKeys
         | Screen::Keys
         | Screen::Scripts
         | Screen::Status
@@ -128,6 +129,7 @@ pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
         Screen::Rules => Rc::new(rules::RulesPage::default()),
         Screen::Start | Screen::Look => Rc::new(crate::view::first::Setup::default()),
         Screen::Keys => Rc::new(keys::Keys::default()),
+        Screen::AppKeys => Rc::new(keys::Keys::apps()),
         Screen::Scripts => Rc::new(scripts::ScriptsPage::default()),
         Screen::Editor => Rc::new(editor::NoClip),
         Screen::Compare => Rc::new(compare::ComparePage::default()),
