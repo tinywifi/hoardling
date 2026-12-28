@@ -2,8 +2,8 @@ use super::front::Watch;
 use super::origin;
 use crate::clipboard::item_names::{self, MAX_ITEMS};
 use crate::clipboard::{
-    NoData, NotSaved, Raised, Reads, Taken, assemble, read_within, reads_for_all, tell_private,
-    too_much_text, wait,
+    NoData, NotSaved, Raised, Reads, Taken, assemble, of_private, read_within, reads_for_all,
+    tell_private, too_much_text, wait,
 };
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
@@ -221,6 +221,24 @@ pub(super) fn read_in_time(
         autoreleasepool(|_| read_pasteboard(want, with, unseen))
     };
     read_within(limit, want, read)
+}
+
+/// See `Clipboard::marked_by`.
+pub fn marked_by() -> Vec<Source> {
+    let _in_use = in_use();
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::generalPasteboard();
+        let count = pb.changeCount();
+        if !is_private_by_now(&pb) {
+            return Vec::new();
+        }
+        let sources = origin::sources_now(count, None, false);
+        // Another copy has perhaps another app.
+        match pb.changeCount() == count {
+            true => sources.into_iter().map(of_private).collect(),
+            false => Vec::new(),
+        }
+    })
 }
 
 /// See `Clipboard::text`.

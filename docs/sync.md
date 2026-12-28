@@ -106,7 +106,8 @@ machine gets only the clips that someone chose to send to it.
 
 **Taken back.** A program can mark a copy as private a moment after it made it. Hoardling waits
 for that before it sends a new copy, also one that the user sends by hand: 1.5 seconds on macOS,
-half a second on Windows, both from the moment the copy is in the history. If a
+half a second on Windows, both from the moment the copy is in the history. A pause that begins
+in this time does not shorten it. If a
 mark still comes later, the clip leaves the history, and every machine that it went to is asked to
 delete it too, also if it was still on its way. For that, each clip has a format `hoardling:number`
 with it: eight bytes, little end first. The sender takes a higher number each time it sends

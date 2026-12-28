@@ -2,7 +2,9 @@
 
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
-use crate::clipboard::{NotSaved, Taken, assemble, reads_for_all, tell_private, too_much_text};
+use crate::clipboard::{
+    NotSaved, Taken, assemble, of_private, reads_for_all, tell_private, too_much_text,
+};
 use crate::keep::{self, Content, Whole};
 use crate::keystroke::{self, Keystroke};
 use crate::place::{Monitor, Native, Point, Rect};
@@ -96,6 +98,7 @@ struct State {
     typed: String,
     target: Option<Target>,
     reads: u32,
+    mark_looks: u32,
     asked: Option<Fields>,
     unfinished: bool,
     delivered: Option<(i64, i64)>,
@@ -229,6 +232,11 @@ impl Fake {
     /// How many reads have begun.
     pub fn reads(&self) -> u32 {
         self.state().reads
+    }
+
+    /// How often somebody has only asked for a mark.
+    pub fn mark_looks(&self) -> u32 {
+        self.state().mark_looks
     }
 
     /// What the last read asked for.
@@ -644,6 +652,13 @@ impl Clipboard for Fake {
     ) -> Result<Option<Copied>, Error> {
         self.note("read_last");
         self.read(want, with)
+    }
+
+    fn marked_by(&self) -> Result<Vec<Source>, Error> {
+        self.state().mark_looks += 1;
+        let _slow = self.hold_reads();
+        let private = self.state().private.clone();
+        Ok(private.into_iter().map(of_private).collect())
     }
 
     fn text(&self, most: usize) -> Result<Option<String>, Error> {

@@ -137,7 +137,11 @@ password itself. A clip that is open in another program is taken over a last tim
 its file goes. A text that could not be saved, for example because it is too large, stays in memory and
 comes back with its clip. A cleaned text that was still to go on the clipboard is dropped. A script has
 one second to finish, and no other one runs after it. Of a copy that its program can still mark as
-private, only numbers and the name of its program stay, so that a mark is not lost. Sync refuses
+private, only numbers and the name of its program stay, so that a mark is not lost. For as long as
+such a mark is usually waited for, half a second on Windows and 1.5 seconds on macOS after the copy,
+the clipboard is still asked for the mark, and for nothing else. That ends early if something else
+is copied. It is the same with a pause. Quitting does not wait: it asks once, and what is marked
+later than that stays in the history. Sync refuses
 clips and drops what it was still to send, and the command line answers with an exit code of
 its own. Nothing locks if nobody could open the history again, because the key file is gone.
 

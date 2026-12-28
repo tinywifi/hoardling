@@ -7,7 +7,7 @@ use crate::buffers::Buffers;
 use crate::log;
 use crate::recording::Recording;
 use crate::view::Call;
-use crate::worker::{Job, MARK_WAIT};
+use crate::worker::{Job, MARK_WAIT, MARKED_WITHIN};
 use hoardling_core::{Format, Source, Wanted};
 use hoardling_sys::keep::Whole;
 use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target, may_be_same_program};
@@ -33,6 +33,14 @@ const LATEST: Duration = Duration::from_secs(2);
 
 /// How often a wait or the typing looks for a copy that was made meanwhile.
 const LOOK: Duration = Duration::from_millis(50);
+
+/// How often the last copy is looked at for a late mark once nobody listens any more. macOS answers
+/// from memory for a moment, so it is asked no more often than the listener does it.
+const LOOK_FOR_MARK: Duration = if cfg!(target_os = "macos") {
+    Duration::from_millis(250)
+} else {
+    LOOK
+};
 
 /// When a clip was chosen, and whether that was in our window, which hides for it.
 #[derive(Debug, Clone, Copy)]
@@ -64,6 +72,9 @@ type Then<T> = Box<dyn FnOnce(Result<T, Error>) -> Call + Send>;
 enum Request {
     /// With `Shared::pauses` at that time.
     Read(u64),
+    /// Looks for a late mark of the last copy, although nobody listens any more. With `Shared::pauses`
+    /// once the pause is over, and when it began.
+    LookForAMark(u64, Instant),
     Paste(Box<Order>, Aim),
     Forget,
     /// Makes a text of our own and puts it there.
@@ -131,6 +142,8 @@ struct Shared {
     read_waits: AtomicBool,
     /// How often a pause has begun or ended, so an odd number means that recording is paused.
     pauses: AtomicU64,
+    /// `pauses` after the last pause for which `Request::LookForAMark` is over.
+    looked: AtomicU64,
     /// How often the window has been opened.
     openings: AtomicU64,
     /// How often another history has taken the place of the one before.
@@ -184,11 +197,21 @@ impl Requests {
     }
 
     /// Comes when the recording stops. What has not been read to its end by now is dropped, since
-    /// the clipboard can already hold something that was copied during the pause.
+    /// the clipboard can already hold something that was copied during the pause. Only a mark that the
+    /// last copy gets is still heard for its usual time.
     pub fn pause(&self) {
-        self.shared.pauses.fetch_or(1, Ordering::SeqCst);
+        let pauses = self.shared.pauses.fetch_or(1, Ordering::SeqCst) | 1;
+        let look = Request::LookForAMark(pauses + 1, Instant::now());
+        let _ = self.queue.send(look);
         // The one that waits is worthless, so the next copy asks again.
         self.shared.read_waits.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the last copy from before a pause can still turn out to be private. If it has a mark,
+    /// the worker knows that once this is over.
+    pub(crate) fn looks_for_a_mark(&self) -> bool {
+        let pauses = self.shared.pauses.load(Ordering::SeqCst);
+        self.shared.looked.load(Ordering::SeqCst) < pauses
     }
 
     /// Comes when the recording goes on. `number` is that of the last change during the pause, which
@@ -331,6 +354,7 @@ pub fn spawn(
     let shared = Arc::new(Shared {
         read_waits: AtomicBool::default(),
         pauses: AtomicU64::default(),
+        looked: AtomicU64::default(),
         openings: AtomicU64::default(),
         histories: AtomicU64::default(),
         recording: Mutex::new(recording),
@@ -344,6 +368,8 @@ pub fn spawn(
         jobs,
         done,
         looked_at: Cell::default(),
+        last: Cell::default(),
+        looks: Cell::default(),
         ours: Cell::default(),
         text: RefCell::default(),
         taken: Cell::default(),
@@ -371,6 +397,10 @@ struct Turn<F> {
     /// The number of a change that has been looked at without getting a copy out of it, or that we
     /// made ourselves. An event can still come for it.
     looked_at: Cell<i64>,
+    /// The number of the last copy that went to the worker, and when it was read.
+    last: Cell<Option<(i64, Instant)>>,
+    /// The copy that is looked at again because of a pause, and what `Shared::looked` is after that.
+    looks: Cell<Option<((i64, Instant), u64)>>,
     /// The numbers from before and after our own last changes, with nobody else's in between.
     ours: Cell<(i64, i64)>,
     /// The number of a copy that could not be read, or not as a whole. If its program delivers it
@@ -401,6 +431,7 @@ impl<F: Fn(Done)> Turn<F> {
                     self.shared.read_waits.store(false, Ordering::SeqCst);
                     self.read(pauses, false);
                 }
+                Request::LookForAMark(looked, asked) => self.begin_looks(looked, asked),
                 Request::Paste(order, aim) => {
                     let done = self.carry_out(&order, &aim);
                     order.tell_command_line(&done);
@@ -430,6 +461,9 @@ impl<F: Fn(Done)> Turn<F> {
                 Request::Replace(number, formats) => self.replace(number, &formats),
                 Request::Stop(main_waits) => {
                     self.read_what_nobody_has(main_waits);
+                    // Nobody waits here for one that comes later.
+                    self.begin_looks(0, Instant::now());
+                    self.look_for_a_mark();
                     if let Err(why) = self.end_buffers() {
                         // Nobody can be told any more.
                         log::note("clipboard", why);
@@ -443,13 +477,63 @@ impl<F: Fn(Done)> Turn<F> {
 
     /// An app that answers late does so in a pause too, when nobody tells us of a change.
     fn next(&self, queue: &Receiver<Request>) -> Option<Request> {
-        while self.waits_for_answer() {
-            match queue.recv_timeout(LOOK) {
-                Err(RecvTimeoutError::Timeout) => self.is_of_buffers(),
-                request => return request.ok(),
+        loop {
+            let wait = match self.look_for_a_mark() {
+                Some(left) => left.min(LOOK_FOR_MARK),
+                None if self.waits_for_answer() => LOOK,
+                None => return queue.recv().ok(),
             };
+            match queue.recv_timeout(wait) {
+                Err(RecvTimeoutError::Timeout) if self.waits_for_answer() => {
+                    self.is_of_buffers();
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                request => return request.ok(),
+            }
         }
-        queue.recv().ok()
+    }
+
+    fn begin_looks(&self, looked: u64, asked: Instant) {
+        let is_young = |(_, read_at): &(i64, Instant)| asked <= *read_at + MARKED_WITHIN;
+        let young = self.last.get().filter(is_young);
+        // The last look for an earlier pause can still be to come.
+        let copy = young.or(self.looks.get().map(|(copy, _)| copy));
+        self.looks.set(copy.map(|copy| (copy, looked)));
+        if copy.is_none() {
+            self.end_looks(looked);
+        }
+    }
+
+    fn end_looks(&self, looked: u64) {
+        self.looks.take();
+        self.shared.looked.fetch_max(looked, Ordering::SeqCst);
+    }
+
+    /// Looks once more whether the last copy has a mark by now, and gives how long that goes on. It
+    /// remembers nothing of what else it finds there.
+    fn look_for_a_mark(&self) -> Option<Duration> {
+        let ((number, read_at), looked) = self.looks.get()?;
+        let (until, now) = (read_at + MARKED_WITHIN, Instant::now());
+        let stays = self.is_there(number);
+        if !stays {
+            // Some programs mark their copy by making it once more.
+            self.settle();
+        }
+        let marked = self.clipboard.marked_by().unwrap_or_default();
+        if marked.is_empty() && stays && now < until {
+            return Some(until - now);
+        }
+        let number = (self.clipboard.number() == number).then_some(number);
+        // The last look comes a few milliseconds late, and is for a mark from before that.
+        let is_last = now.saturating_duration_since(until) <= LOOK;
+        let at = if is_last { now.min(until) } else { now };
+        for source in marked {
+            let marked = Job::MarkedPrivate(Box::new(source), at, number);
+            let _ = self.jobs.send(marked);
+            self.last.take();
+        }
+        self.end_looks(looked);
+        None
     }
 
     fn settle(&self) {
@@ -541,7 +625,9 @@ impl<F: Fn(Done)> Turn<F> {
                     if copied.missing.iter().any(|name| !name.starts_with("win:")) {
                         self.incomplete.set(change);
                     }
-                    let copy = Job::Capture(Box::new(copied), recording, Instant::now());
+                    let at = Instant::now();
+                    self.last.set(Some((change, at)));
+                    let copy = Job::Capture(Box::new(copied), recording, at);
                     let _ = self.jobs.send(copy);
                     (self.done)(Done::Filled(change));
                 }
@@ -1447,6 +1533,10 @@ mod tests {
             self.0.read(&asked, with)
         }
 
+        fn marked_by(&self) -> Result<Vec<Source>, Error> {
+            self.0.marked_by()
+        }
+
         fn text(&self, most: usize) -> Result<Option<String>, Error> {
             self.0.text(most)
         }
@@ -1736,6 +1826,124 @@ mod tests {
         drop(held);
         let told = desk.jobs.recv_timeout(Duration::from_secs(20));
         assert!(matches!(told, Ok(Job::MarkedPrivate(..))));
+    }
+
+    fn marks(desk: &Desk) -> Vec<Option<i64>> {
+        let number = |job| match job {
+            Job::MarkedPrivate(_, _, number) => number,
+            _ => panic!("something else"),
+        };
+        let wait = MARKED_WITHIN + Duration::from_millis(300);
+        let job = desk.jobs.recv_timeout(wait);
+        job.into_iter()
+            .chain(desk.jobs.try_iter())
+            .map(number)
+            .collect()
+    }
+
+    /// Nobody listens any more then, neither during the pause nor for that copy after it.
+    #[test]
+    fn a_mark_is_heard_for_its_usual_time_although_a_pause_has_begun() {
+        type Mark = fn(&Fake);
+        let added: Mark = |fake| fake.add_mark(safe());
+        let again: Mark = |fake| fake.mark_private(safe());
+        for (mark, is_named, goes_on) in [
+            (added, true, false),
+            (added, true, true),
+            (again, false, false),
+        ] {
+            let desk = desk();
+            copy(&desk.fake, "secret", "Safe");
+            assert_eq!(desk.read().as_deref(), Some("secret"));
+            let (number, reads) = (desk.fake.number(), desk.fake.reads());
+            desk.requests.pause();
+            if goes_on {
+                desk.requests.resume(number, recording());
+            }
+            assert!(desk.requests.looks_for_a_mark());
+            thread::sleep(MARKED_WITHIN / 2);
+            mark(&desk.fake);
+            assert_eq!(marks(&desk), [is_named.then_some(number)]);
+            assert!(!desk.requests.looks_for_a_mark());
+            // Only the mark was asked for.
+            assert_eq!(desk.fake.reads(), reads);
+        }
+    }
+
+    #[test]
+    fn a_pause_costs_nothing_once_the_time_for_a_mark_is_over() {
+        let desk = desk();
+        let rests = |desk: &Desk| {
+            assert!(!desk.requests.looks_for_a_mark());
+            let looks = desk.fake.mark_looks();
+            thread::sleep(4 * LOOK_FOR_MARK);
+            assert_eq!(desk.fake.mark_looks(), looks);
+        };
+        // Nothing was copied yet.
+        desk.requests.pause();
+        assert_eq!(marks(&desk), []);
+        assert_eq!(desk.fake.mark_looks(), 0);
+        let go_on = || desk.requests.resume(desk.fake.number(), recording());
+        go_on();
+
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        desk.requests.pause();
+        assert_eq!(marks(&desk), []);
+        assert!(desk.fake.mark_looks() > 1);
+        rests(&desk);
+        // The next pause begins long after that copy.
+        let looks = desk.fake.mark_looks();
+        go_on();
+        desk.requests.pause();
+        assert_eq!(marks(&desk), []);
+        assert_eq!(desk.fake.mark_looks(), looks);
+        rests(&desk);
+    }
+
+    /// It is not the last copy, and a mark that comes for it says nothing about that one.
+    #[test]
+    fn what_is_copied_during_a_pause_ends_the_look_for_a_mark() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        desk.requests.pause();
+        copy(&desk.fake, "two", "Safe");
+        let (start, looks) = (Instant::now(), desk.fake.mark_looks());
+        while desk.requests.looks_for_a_mark() {
+            assert!(start.elapsed() < PATIENCE);
+            thread::yield_now();
+        }
+        let (before, looks) = (looks, desk.fake.mark_looks());
+        assert!(looks <= before + 2, "{before} looks, then {looks}");
+        desk.fake.add_mark(safe());
+        assert_eq!(marks(&desk), []);
+        assert_eq!(desk.fake.mark_looks(), looks);
+        // Nothing of it was remembered, or it would be known already.
+        let number = desk.fake.number();
+        desk.requests.resume(number - 1, recording());
+        copy(&desk.fake, "two", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("two"));
+    }
+
+    /// Without an event, as on macOS. It does not wait for one that comes later.
+    #[test]
+    fn a_mark_is_looked_for_once_more_at_the_end() {
+        for pauses in [false, true] {
+            let desk = desk();
+            copy(&desk.fake, "secret", "Safe");
+            assert_eq!(desk.read().as_deref(), Some("secret"));
+            if pauses {
+                desk.requests.pause();
+            }
+            let start = Instant::now();
+            desk.fake.add_mark(safe());
+            desk.requests.stop(false);
+            let next = || desk.jobs.recv_timeout(PATIENCE);
+            assert!(matches!(next(), Ok(Job::MarkedPrivate(..))));
+            assert!(matches!(next(), Ok(Job::Stop)));
+            assert!(start.elapsed() < MARKED_WITHIN);
+        }
     }
 
     #[test]

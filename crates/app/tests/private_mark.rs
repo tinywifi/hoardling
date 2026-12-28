@@ -96,7 +96,7 @@ function run([folder, mark, how, ...texts]) {
 "#;
 
 /// A mark, whether the clipboard is emptied before it, and how many milliseconds after the copy is
-/// listed it comes.
+/// listed it comes, or the pause that comes before it.
 #[cfg(windows)]
 const MARKS: [(&str, bool, u64); 3] = [
     ("ExcludeClipboardContentFromMonitorProcessing", false, 0),
@@ -206,7 +206,14 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
     thread::sleep(Duration::from_secs(1));
 
     fs::write(dir.path().join(SCRIPT), OTHER_PROGRAM).unwrap();
-    let is_forgotten = |text: &str, (mark, again, after): (&str, bool, u64)| {
+    let tell = |command: &str| {
+        let told = Command::new(HOARDLING)
+            .arg(command)
+            .env("HOARDLING_DATA", &data)
+            .status();
+        assert!(told.unwrap().success(), "{command}");
+    };
+    let is_forgotten = |text: &str, (mark, again, after): (&str, bool, u64), pauses: bool| {
         // An ordinary copy of the same program right before that has to stay. It can go as well where
         // the number rises with the mark, as on Windows or if the clipboard is emptied for it.
         let before = format!("before {text}");
@@ -227,6 +234,9 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
         }
         assert!(is_soon(30, || listed(text)), "{text} was not saved");
         thread::sleep(Duration::from_millis(after));
+        if pauses {
+            tell("pause");
+        }
         let start = Instant::now();
         fs::remove_file(signal(text)).unwrap();
         let is_gone = is_soon(3, || !listed(text));
@@ -236,20 +246,26 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
             assert!(listed(&before), "{before} is gone, too");
         }
         assert!(other.0.wait().unwrap().success());
+        if pauses {
+            tell("resume");
+        }
         is_gone
     };
-    for case in MARKS {
+    let cases = MARKS.map(|case| (case, false));
+    // Nobody listens for changes during a pause.
+    let paused = MARKS.into_iter().filter(|(_, _, after)| *after <= 100);
+    for (case, pauses) in cases.into_iter().chain(paused.map(|case| (case, true))) {
         // The machine can be too busy for the time that a program has.
         let (mark, again, after) = case;
-        let mut tries = (0..4).map(|number| format!("secret {number} {again} {after} {mark}"));
-        assert!(tries.any(|text| is_forgotten(&text, case)), "{case:?}");
+        let mut tries =
+            (0..4).map(|number| format!("secret {number} {again} {after} {pauses} {mark}"));
+        assert!(
+            tries.any(|text| is_forgotten(&text, case, pauses)),
+            "{case:?} {pauses}"
+        );
     }
     assert!(listed(&control));
 
-    let quit = Command::new(HOARDLING)
-        .arg("quit")
-        .env("HOARDLING_DATA", &data)
-        .status();
-    assert!(quit.unwrap().success());
+    tell("quit");
     assert!(hoardling.0.wait().unwrap().success());
 }

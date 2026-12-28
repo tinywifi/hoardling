@@ -11,7 +11,7 @@ use hoardling::commands::Here;
 use hoardling::data_folder::HISTORY;
 use hoardling::lock_run;
 use hoardling::picture_files::PictureFiles;
-use hoardling::settings::{Every, ScheduledBackup, Settings};
+use hoardling::settings::{CommandHotkey, Every, ScheduledBackup, Settings};
 use hoardling::startup::open_history;
 use hoardling::worker::Job;
 use hoardling::{
@@ -926,6 +926,45 @@ fn a_copy_right_after_the_person_locks_is_not_read() {
     app.until("the lock", |app| app.fake.tray_lock().is_none());
     app.wait();
     assert_eq!(app.fake.reads(), reads);
+}
+
+/// A program can mark its copy up to half a second after it. The mark is there before the history is
+/// closed, so the listener could not have missed it.
+#[test]
+fn a_copy_that_is_marked_private_right_after_the_person_locks_is_gone_after_unlocking() {
+    type Way = fn(&App);
+    let ways: [Way; 3] = [
+        |app| assert!(app.view.run("lock-history", false)),
+        |app| app.view.on_event(Event::TrayLock),
+        // Its hotkey was pressed.
+        |app| {
+            let mut keys = app.fake.hotkeys().into_iter();
+            let (id, _) = keys.rfind(|(_, keys)| keys == "Ctrl+Alt+F4").unwrap();
+            app.view.on_event(Event::Hotkey(id));
+        },
+    ];
+    let mut settings = sheet();
+    settings.command_hotkeys = vec![CommandHotkey {
+        command: "lock-history".into(),
+        keys: "Ctrl+Alt+F4".into(),
+    }];
+    let app = start_with(encrypted(&["one"]), settings, Arc::default());
+    app.unlock();
+    for lock in ways {
+        assert!((0..10).any(|number| {
+            let start = Instant::now();
+            let secret = app.copy_secret(number);
+            lock(&app);
+            app.fake.mark_private(vec![source("notepad.exe")]);
+            app.view.on_event(Event::ClipboardChanged);
+            let in_time = start.elapsed() < Duration::from_millis(250);
+            app.until("the lock", |app| app.fake.tray_lock().is_none());
+            app.catch_up();
+            let clips = app.unlock();
+            assert!(!in_time || !clips.contains(&secret), "{clips:?}");
+            in_time
+        }));
+    }
 }
 
 #[test]

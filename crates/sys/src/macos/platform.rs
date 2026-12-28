@@ -168,6 +168,10 @@ impl Clipboard for System {
         clipboard::read_last(want, with)
     }
 
+    fn marked_by(&self) -> Result<Vec<Source>, Error> {
+        Ok(clipboard::marked_by())
+    }
+
     fn text(&self, most: usize) -> Result<Option<String>, Error> {
         clipboard::text(most)
     }

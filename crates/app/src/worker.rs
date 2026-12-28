@@ -68,7 +68,10 @@ const SETTLED: Duration = Duration::from_millis(1500);
 /// How long after a copy its cleaned text goes on the system clipboard. Nobody would see that text as
 /// private, so it waits until its program cannot mark the copy any more. On Windows a mark raises the
 /// number of the clipboard, so one that is only processed later is not missed.
-const REPLACE_AFTER: Duration = if cfg!(target_os = "macos") {
+const REPLACE_AFTER: Duration = MARKED_WITHIN;
+/// How long after a copy a mark that its program adds to it is still heard. On macOS nobody is told of
+/// one, so the listener looks for it now and then.
+pub(crate) const MARKED_WITHIN: Duration = if cfg!(target_os = "macos") {
     SETTLED
 } else {
     MARK_WAIT

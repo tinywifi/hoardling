@@ -46,6 +46,7 @@ use std::{
 /// comes 1.4 s after the copy was read.
 const SEND_AFTER: Duration =
     Duration::from_millis(if cfg!(target_os = "macos") { 1500 } else { 500 });
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// The port can still belong to the listener from before, or to a Hoardling that is ending.
 const PORT_WAIT: Duration = Duration::from_secs(5);
 const TRY_AGAIN: Duration = Duration::from_millis(250);
@@ -1071,9 +1072,17 @@ fn tell_not_sent(view: &Rc<View>, clip: ClipId, made_by: Vec<Source>, said: Vec<
 fn wait_for_a_mark(view: &Rc<View>, clip: ClipId) {
     let number = view.sync.next_number();
     view.sync.young.borrow_mut().insert(clip, number);
+    go_after(view, clip, number, SEND_AFTER);
+}
+
+fn go_after(view: &Rc<View>, clip: ClipId, number: u64, wait: Duration) {
     let view = Rc::downgrade(view);
-    Timer::single_shot(SEND_AFTER, move || {
+    Timer::single_shot(wait, move || {
         let Some(view) = view.upgrade() else { return };
+        // A pause has begun meanwhile, and with it the clipboard is asked in another way.
+        if view.clipboard.looks_for_a_mark() {
+            return go_after(&view, clip, number, LOOK_AGAIN);
+        }
         // Of several steps of one copy the last one counts.
         let mut young = view.sync.young.borrow_mut();
         if young.get(&clip) != Some(&number) {
@@ -3585,6 +3594,45 @@ mod tests {
         assert_eq!(other.texts(), ["two"]);
         assert_eq!(app.lines(), ["one", "two"]);
         assert_eq!(footer(&app), "");
+    }
+
+    /// Its program marks it in time, but by then nothing is read from the clipboard any more.
+    #[test]
+    fn a_copy_that_is_marked_as_private_right_after_a_pause_began_goes_nowhere() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        app.view.pause(true);
+        mark_the_last(&app);
+        long_after(&app);
+        assert_eq!(other.texts(), nothing());
+        assert_eq!(app.lines(), ["one"]);
+    }
+
+    /// The clipboard is slow to answer, and nobody knows yet whether the copy has a mark.
+    #[test]
+    fn a_copy_does_not_go_before_the_look_for_its_mark_is_over_also_after_a_short_pause() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        for (text, is_marked) in [("secret", true), ("two", false)] {
+            copy(&app, text);
+            let held = app.fake.hold_reads();
+            app.view.pause(true);
+            app.view.pause(false);
+            app.wait();
+            assert!(!app.view.is_paused());
+            // Far longer than the usual wait, but not on the clock that the look goes by.
+            mock_elapsed_time(4 * SEND_AFTER);
+            app.catch_up();
+            assert!(!app.view.sync.young.borrow().is_empty(), "{text}");
+            if is_marked {
+                app.fake.add_mark(vec![desk::source("notepad.exe")]);
+            }
+            drop(held);
+            long_after(&app);
+            assert_eq!(app.lines().contains(&text.to_string()), !is_marked);
+        }
+        until(&app, "the copy there", || other.texts() == ["two"]);
     }
 
     #[test]

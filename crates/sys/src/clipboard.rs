@@ -176,14 +176,18 @@ impl From<NotSaved> for Error {
     }
 }
 
-/// Only names the program that the copy came from.
 pub(crate) fn tell_private(want: &dyn Fn(&Source) -> Wanted, source: Source) {
-    want(&Source {
+    want(&of_private(source));
+}
+
+/// Only names the program that the copy came from.
+pub(crate) fn of_private(source: Source) -> Source {
+    Source {
         window_title: Seen::Missing,
         page_address: Seen::Missing,
         private: true,
         ..source
-    });
+    }
 }
 
 pub(crate) fn assemble(

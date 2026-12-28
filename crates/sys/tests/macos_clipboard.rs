@@ -387,6 +387,7 @@ fn own_write_is_ignored() {
     let of_ours = |_: &Source| panic!("our own copy is not a private one");
     let read = clipboard::read(&of_ours, Fields::default());
     assert_eq!(read.expect("read"), None);
+    assert_eq!(clipboard::marked_by(), []);
     assert!(first_item_types().contains(&"cc.tinywifi.hoardling.own".to_string()));
 }
 
@@ -496,6 +497,8 @@ fn only_the_copy_with_that_number_is_written_over() {
     let mark = NSString::from_str("org.nspasteboard.ConcealedType");
     let pb = NSPasteboard::generalPasteboard();
     assert!(pb.setData_forType(Some(&NSData::new()), &mark));
+    let marked = clipboard::marked_by();
+    assert!(!marked.is_empty() && marked.iter().all(|source| source.private));
     assert_eq!(clipboard::change_number(), three);
     assert!(!clipboard::write_over(three, &cleaned).expect("write"));
     assert!(!clipboard::holds_own_copy());

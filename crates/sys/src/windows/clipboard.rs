@@ -33,7 +33,7 @@ use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
 use super::wake::Callback;
 use crate::clipboard::{
-    NoData, NotSaved, Raised, Taken, assemble, tell_private, too_much_text, wait,
+    NoData, NotSaved, Raised, Taken, assemble, of_private, tell_private, too_much_text, wait,
 };
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
@@ -405,6 +405,18 @@ pub(super) fn find(
         return assemble(taken, with, source, Vec::new());
     }
     Ok(None)
+}
+
+/// See `Clipboard::marked_by`.
+pub fn marked_by() -> Result<Vec<Source>, Error> {
+    let ids = ids()?;
+    let look = look_at_copy(false);
+    // SAFETY: plain query.
+    let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
+    let is_marked = !is_ours && is_private(ids, look.sequence)? == Some(true);
+    // Of a newer copy nobody knows yet whose it is.
+    let source = (is_marked && is_same_copy(look.sequence)).then(|| look.source(false));
+    Ok(source.map(of_private).into_iter().collect())
 }
 
 /// See `Clipboard::text`.

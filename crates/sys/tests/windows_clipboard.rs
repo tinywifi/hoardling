@@ -691,6 +691,7 @@ fn a_mark_that_is_added_to_a_copy_is_a_change_by_the_same_program() {
         let first = read()
             .unwrap()
             .expect("nothing says yet that it is private");
+        assert_eq!(clipboard::marked_by().unwrap(), []);
         let number = clipboard::change_number();
         open_clipboard(Some(owner));
         add(format_id(marker), &[0; 4]);
@@ -708,6 +709,7 @@ fn a_mark_that_is_added_to_a_copy_is_a_change_by_the_same_program() {
         };
         assert!(marked.private && marked.program.is_some());
         assert!(may_be_same_program(marked, &first.source), "{marker}");
+        assert_eq!(clipboard::marked_by().unwrap(), heard, "{marker}");
     }
     unsafe { DestroyWindow(owner) }.unwrap();
 }
@@ -1415,6 +1417,7 @@ fn own_copy_is_known_from_a_private_one() {
     let of_ours = |_: &Source| panic!("our own copy is not a private one");
     let read_ours = clipboard::read(&of_ours, Fields::default());
     assert!(read_ours.unwrap().is_none());
+    assert_eq!(clipboard::marked_by().unwrap(), []);
     assert!(clipboard::holds_own_copy());
 
     let private = format_id("ExcludeClipboardContentFromMonitorProcessing");
