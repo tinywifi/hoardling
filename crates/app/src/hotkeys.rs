@@ -671,6 +671,21 @@ pub struct Recorded {
     pub warning: Option<Warning>,
 }
 
+/// A key to send to another app. It need not qualify as a global hotkey.
+pub(crate) fn record_sent(press: Press) -> Option<Result<Recorded, Refusal>> {
+    if is_modifier(press.code) {
+        return None;
+    }
+    Some(chord_of(press).and_then(|chord| {
+        hoardling_sys::keystroke::Keystroke::parse(&chord).map_err(|_| Refusal::Unsupported)?;
+        Ok(Recorded {
+            name: name_of(&chord, press.typed),
+            chord,
+            warning: None,
+        })
+    }))
+}
+
 /// A hotkey. `None` while only modifiers are down, so the recorder goes on waiting.
 pub fn record(press: Press) -> Option<Result<Recorded, Refusal>> {
     if is_modifier(press.code) {

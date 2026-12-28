@@ -53,6 +53,13 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn apps(&self) {
+        self.app.view.go(Screen::AppKeys, "app-keystrokes");
+        self.until(|| self.frame.global::<Frame>().get_shown() == Screen::AppKeys);
+        self.send(WindowEvent::WindowActiveChanged(true));
+        self.settle();
+    }
+
     fn new() -> Self {
         Self::in_language("en")
     }
@@ -436,6 +443,125 @@ fn each_buffer_has_its_own_rows_and_takes_keys() {
     fixture.release();
     let hotkeys = fixture.settings().command_hotkeys;
     assert!(hotkeys.contains(&hotkey("buffer-paste:3", "Ctrl+Shift+F8")));
+}
+
+#[test]
+fn an_app_keeps_its_copy_and_paste_keys_when_renamed_and_can_be_removed() {
+    let f = Fixture::new();
+    f.apps();
+    f.press(Key::Return);
+    assert_eq!(f.list().get_editing(), "add");
+    f.type_text("term");
+    f.press(Key::Return);
+    assert_eq!(f.settings().app_keystrokes.len(), 1);
+    assert_eq!(f.marked().id, "copy/0/term");
+    f.press(Key::Return);
+    assert_eq!(f.list().get_recording(), "copy/0/term");
+    f.record("Insert", true, false, false);
+    f.release();
+    f.press(Key::DownArrow);
+    f.press(Key::Return);
+    f.record("Insert", false, false, true);
+    f.release();
+    f.press(Key::Home);
+    f.press(Key::DownArrow);
+    f.press(Key::Return);
+    f.type_text("shell");
+    f.press(Key::Return);
+    let saved = Settings::load(f.app.dir.path()).settings;
+    let entry = &saved.app_keystrokes[0];
+    assert_eq!(entry.app, "shell");
+    assert_eq!(entry.copy, ["Ctrl+Insert"]);
+    assert_eq!(entry.paste, ["Shift+Insert"]);
+    f.press(Key::Delete);
+    assert!(f.settings().app_keystrokes[0].copy.is_empty());
+
+    f.leave();
+    f.app.view.close();
+    f.app.fake.set_app(hoardling_core::App {
+        program: Some("shell.exe".into()),
+        ..Default::default()
+    });
+    f.app.view.on_event(HOTKEY);
+    f.until(|| !f.app.lines().is_empty());
+    f.settle();
+    assert!(f.app.view.run_on("paste", &f.app.view.marked()));
+    f.until(|| !f.app.fake.sent().is_empty());
+    let paste = hoardling_sys::keystroke::Keystroke::parse("Shift+Insert").unwrap();
+    assert_eq!(f.app.fake.sent()[0].keys, [paste]);
+    f.apps();
+    f.press(Key::DownArrow);
+    f.press(Key::Delete);
+    assert!(
+        Settings::load(f.app.dir.path())
+            .settings
+            .app_keystrokes
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_click_records_an_app_key_and_refusals_leave_the_other_keys_alone() {
+    let f = Fixture::new();
+    f.apps();
+    let click = |index| {
+        click_at(&f, LogicalPosition::new(70., row_middle(&f, index)));
+        f.settle();
+    };
+    click(0);
+    assert_eq!(f.list().get_editing(), "add");
+    f.type_text("Term");
+    f.press(Key::Return);
+    assert_eq!(f.settings().app_keystrokes.len(), 1);
+    click(0);
+    assert_eq!(f.list().get_editing(), "add");
+    f.type_text("term");
+    f.press(Key::Return);
+    assert_eq!(f.list().get_message(), f.say("keys.app.duplicate"));
+    assert_eq!(f.settings().app_keystrokes.len(), 1);
+    f.press(Key::Escape);
+    click(3);
+    f.record("", false, false, false);
+    assert_eq!(f.list().get_message(), f.say("keys.app.missing"));
+    f.record("ShiftLeft", false, false, true);
+    f.up("ShiftLeft");
+    assert_eq!(f.list().get_message(), f.say("keys.app.modifier"));
+    f.record("AudioVolumeUp", false, false, false);
+    f.release();
+    assert_eq!(f.list().get_message(), f.say("keys.app.unsupported"));
+    assert!(f.settings().app_keystrokes[0].paste.is_empty());
+    f.record("Enter", false, false, false);
+    f.release();
+    assert_eq!(f.settings().app_keystrokes[0].paste, ["Enter"]);
+    click(1);
+    f.type_text("editor");
+    f.press(Key::Escape);
+    assert_eq!(f.settings().app_keystrokes[0].app, "Term");
+    click_at(&f, hover_word(&f, 1, &f.say("keys.remove")));
+    f.settle();
+    assert!(f.settings().app_keystrokes.is_empty());
+}
+
+#[test]
+fn changing_one_key_keeps_the_sequence_on_the_other_side() {
+    let f = Fixture::new();
+    f.set(|s| {
+        s.app_keystrokes.push(hoardling::settings::AppKeystrokes {
+            app: "console".into(),
+            copy: vec!["Ctrl+Insert".into(), "Enter".into()],
+            paste: vec!["NotAKey".into()],
+        })
+    });
+    f.apps();
+    assert!(f.row("copy/0/console").key.contains(" → "));
+    assert!(f.row("paste/0/console").broken);
+    f.go_to("paste/0/console");
+    f.press(Key::Return);
+    f.record("Insert", false, false, true);
+    f.release();
+    let saved = Settings::load(f.app.dir.path()).settings;
+    assert_eq!(saved.app_keystrokes[0].copy, ["Ctrl+Insert", "Enter"]);
+    assert_eq!(saved.app_keystrokes[0].paste, ["Shift+Insert"]);
 }
 
 #[test]
@@ -1666,6 +1792,62 @@ fn save(screen: &MinimalSoftwareWindow, path: PathBuf) {
     picture.set_color(png::ColorType::Rgb);
     let mut picture = picture.write_header().unwrap();
     picture.write_image_data(&bytes).unwrap();
+}
+
+#[test]
+#[ignore = "draws the keys per app in each look"]
+fn app_pictures() {
+    use ColorScheme::{Dark, Light};
+    use hoardling::settings::{AppKeystrokes, Look};
+    let folder = PathBuf::from(std::env::var_os("PICTURES").unwrap());
+    std::fs::create_dir_all(&folder).unwrap();
+    let screen = canvas();
+    for (look, lang, scheme, width, state) in [
+        (Look::Sheet, "en", Light, 740, "empty"),
+        (Look::Workbench, "de", Dark, 740, "three"),
+        (Look::Still, "en", Dark, 740, "recording"),
+        (Look::Glide, "de", Light, 740, "refused"),
+        (Look::Menu, "de", Light, 380, "empty"),
+        (Look::Inset, "en", Dark, 380, "three"),
+        (Look::Sheet, "de", Dark, 380, "recording"),
+        (Look::Workbench, "en", Light, 380, "refused"),
+    ] {
+        let f = Fixture::in_language(lang);
+        f.set(|settings| {
+            settings.look = look;
+            if state != "empty" {
+                for (app, copy, paste) in [
+                    ("Terminal", "Ctrl+Shift+C", "Ctrl+Shift+V"),
+                    ("PuTTY", "", "Shift+Insert"),
+                    ("Console", "Ctrl+Insert", ""),
+                ] {
+                    let keys =
+                        |k: &str| (!k.is_empty()).then(|| k.to_string()).into_iter().collect();
+                    settings.app_keystrokes.push(AppKeystrokes {
+                        app: app.into(),
+                        copy: keys(copy),
+                        paste: keys(paste),
+                    });
+                }
+            }
+        });
+        f.apps();
+        screen.set_size(PhysicalSize::new(width, 540));
+        f.frame.global::<Theme>().set_wanted(scheme);
+        f.settle();
+        if matches!(state, "recording" | "refused") {
+            f.go_to("paste/1/PuTTY");
+            f.press(Key::Return);
+            if state == "recording" {
+                f.record("Insert", false, false, true);
+            } else {
+                f.record("AudioVolumeUp", false, false, false);
+                f.release();
+            }
+        }
+        f.settle();
+        save(&screen, folder.join(format!("{width}-{state}.png")));
+    }
 }
 
 /// PICTURES=<folder> cargo test -p hoardling --test keys_screen -- --ignored

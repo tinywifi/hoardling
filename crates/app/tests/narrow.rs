@@ -187,6 +187,7 @@ fn pages(app: &App, mut here: Here, backup: &Path, mut draw: impl FnMut(&str)) {
         (Screen::Commands, ""),
         (Screen::Rules, ""),
         (Screen::Keys, ""),
+        (Screen::AppKeys, ""),
         (Screen::Rules, "test"),
         (Screen::Text, ""),
         (Screen::Status, ""),
@@ -232,6 +233,15 @@ fn pages(app: &App, mut here: Here, backup: &Path, mut draw: impl FnMut(&str)) {
         });
         settle();
         draw(&format!("{page:?}{at}"));
+        if page == Screen::AppKeys {
+            let list = window.global::<KeyList>();
+            assert!(list.invoke_named(list.get_marked().id, "Console".into()));
+            settle();
+            list.invoke_record(list.get_marked().id);
+            settle();
+            draw("AppKeysRecording");
+            list.invoke_cancel();
+        }
         if page == Screen::Keys {
             window
                 .window()

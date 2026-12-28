@@ -246,7 +246,7 @@ fn clean_problem(
     }
 }
 
-fn sentence(reason: &Reason, lang: &Lang) -> String {
+pub(crate) fn sentence(reason: &Reason, lang: &Lang) -> String {
     let key = match reason {
         // The regex library's words for it are English and come without the pattern.
         Reason::BadPattern(why) => return lang.say("rules.bad-pattern", &[("why", why)]),

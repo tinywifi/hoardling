@@ -713,7 +713,7 @@ export component MainWindow inherits Window {
                             changed asks => { self.open(); }
                         }
                         if Frame.shown == Screen.look: LookScreen { init => { self.open(); } }
-                        if Frame.shown == Screen.keys: KeysScreen {
+                        if Frame.shown == Screen.keys || Frame.shown == Screen.app-keys: KeysScreen {
                             property <int> asks: Frame.asks;
                             init => { self.open(); }
                             changed asks => { self.open(); }

@@ -1,5 +1,7 @@
 //! The screen with every key, and its recorder.
 
+mod apps;
+
 use super::{Head, News, Page};
 use crate::help::{self, Area, Control};
 use crate::hotkeys::{self, Hotkeys, Press, Problem, Refusal, Slot, Target};
@@ -314,6 +316,7 @@ struct Held {
 
 #[derive(Default)]
 pub struct Keys {
+    apps: bool,
     rows: Rc<VecModel<KeyRow>>,
     /// The clip or group that the screen was opened for, and those that lost their hotkey here. They have
     /// a row although they have no hotkey.
@@ -332,6 +335,13 @@ pub struct Keys {
 }
 
 impl Keys {
+    pub(super) fn apps() -> Self {
+        Self {
+            apps: true,
+            ..Self::default()
+        }
+    }
+
     /// The screen with the recorder open for this clip or group.
     pub(crate) fn of(owner: Owner) -> Keys {
         Keys {
@@ -354,6 +364,9 @@ impl Keys {
     }
 
     fn listed(&self, view: &View, typed: &str) -> Vec<KeyRow> {
+        if self.apps {
+            return apps::rows(view);
+        }
         let (lang, settings, table) = (view.lang(), view.settings(), view.hotkeys());
         let listing = Listing {
             lang: &lang,
@@ -405,6 +418,9 @@ impl Keys {
     }
 
     fn remove(&self, view: &Rc<View>, window: &MainWindow, id: &str) {
+        if self.apps {
+            return apps::change(view, id, None);
+        }
         let slot = slot_of(id);
         self.keep_row(&self.own(view), &slot);
         self.notes.borrow_mut().remove(id);
@@ -467,6 +483,11 @@ impl Keys {
         self.offered.take();
         self.altgr.set(false);
         let list = window.global::<KeyList>();
+        if self.apps && (id == "add" || id.starts_with("app/")) {
+            list.set_recording("".into());
+            list.set_editing(id.into());
+            return;
+        }
         list.set_recording(id.into());
         list.set_replaceable(false);
         list.set_pressed("".into());
@@ -477,7 +498,9 @@ impl Keys {
     fn stop(&self, window: &MainWindow) {
         self.held.take();
         self.offered.take();
-        window.global::<KeyList>().set_recording("".into());
+        let list = window.global::<KeyList>();
+        list.set_recording("".into());
+        list.set_editing("".into());
     }
 
     /// A key goes down while the recorder is open. One that was down before only repeats and goes up, so
@@ -503,12 +526,17 @@ impl Keys {
         }
         let id = list.get_recording();
         let recorded = match id.strip_prefix("window/") {
+            _ if self.apps => hotkeys::record_sent(press),
             Some(command) => hotkeys::record_window(command, press),
             None => hotkeys::record(press),
         };
         // Only modifiers are down. A key that is held stays held, in whatever order they are let go.
         let Some(recorded) = recorded else {
             if self.held.borrow().is_none() {
+                if self.apps {
+                    list.set_refused(false);
+                    list.set_message(lang.say("keys.app.modifier", &[]).into());
+                }
                 let held = [
                     (press.ctrl, "Ctrl"),
                     (press.alt, "Alt"),
@@ -548,6 +576,8 @@ impl Keys {
             Err(why) => {
                 list.set_pressed("".into());
                 let why = match why {
+                    _ if self.apps && press.code.is_empty() => lang.say("keys.app.missing", &[]),
+                    _ if self.apps => lang.say("keys.app.unsupported", &[]),
                     _ if self.altgr.get() && bare => lang.say("keys.refused.altgr", &[]),
                     why => why.sentence(&lang),
                 };
@@ -564,11 +594,22 @@ impl Keys {
         let held = self.held.borrow_mut().take_if(|held| held.code == code);
         if let Some(held) = held {
             self.set(view, window, held.chord, held.replace);
+        } else if self.apps && self.held.borrow().is_none() {
+            let list = window.global::<KeyList>();
+            if !list.get_pressed().is_empty() {
+                list.set_pressed("".into());
+                say_refused(&list, &view.lang().say("keys.app.modifier", &[]));
+            }
         }
     }
 
     fn set(&self, view: &Rc<View>, window: &MainWindow, chord: String, replace: bool) {
         let list = window.global::<KeyList>();
+        if self.apps {
+            let id = list.get_recording();
+            self.stop(window);
+            return apps::change(view, &id, Some(chord));
+        }
         match self.take(view, &list.get_recording(), &chord, replace) {
             Ok(()) => self.stop(window),
             Err(why) => {
@@ -593,13 +634,26 @@ impl Keys {
         }
         let say = |key: &str| SharedString::from(lang.say(key, &[]));
         window.global::<KeyList>().set_words(KeyWords {
-            list: say("keys.list"),
+            list: if self.apps {
+                apps::title(&lang).into()
+            } else {
+                say("keys.list")
+            },
+            edit: if self.apps {
+                say("keys.key.rename")
+            } else {
+                Default::default()
+            },
             press: say("keys.press"),
             remove: say("keys.remove"),
             standard: say("keys.standard"),
             cancel: say("keys.cancel"),
             replace: say("keys.replace"),
-            none: say("keys.none"),
+            none: say(if self.apps {
+                "keys.app.usual"
+            } else {
+                "keys.none"
+            }),
             empty: say("keys.empty"),
         });
         true
@@ -624,6 +678,19 @@ impl Keys {
         let on = with.clone();
         list.on_record(move |id| on(&|page, view, window| page.start(view, window, &id)));
         let on = with.clone();
+        list.on_named(move |id, name| {
+            let taken = Cell::new(false);
+            on(&|page, view, window| {
+                if page.apps && apps::name(view, &window.global::<KeyList>(), &id, &name) {
+                    // Rebuilding the list removed the field that had the focus.
+                    let frame = window.global::<Frame>();
+                    frame.set_asks(frame.get_asks() + 1);
+                    taken.set(true);
+                }
+            });
+            taken.get()
+        });
+        let on = with.clone();
         list.on_cancel(move || on(&|page, _, window| page.stop(window)));
         let on = with.clone();
         list.on_remove(move |id, _| on(&|page, view, window| page.remove(view, window, &id)));
@@ -642,6 +709,9 @@ impl Keys {
 
 impl Page for Keys {
     fn head(&self, lang: &Lang) -> Head {
+        if self.apps {
+            return Head::Title(apps::title(lang).into());
+        }
         Head::Search(lang.say("screens.keys", &[]))
     }
 
@@ -661,6 +731,14 @@ impl Page for Keys {
         list.set_current(marked.unwrap_or_default() as i32);
         self.rows.set_vec(rows);
         list.set_rows(self.rows.clone().into());
+        // Both lists share a Slint screen, so switching between them does not call its init.
+        let frame = window.global::<Frame>();
+        if matches!(
+            (frame.get_shown(), self.apps),
+            (crate::Screen::Keys, true) | (crate::Screen::AppKeys, false)
+        ) {
+            frame.set_asks(frame.get_asks() + 1);
+        }
         if let Some(id) = asked {
             self.start(view, window, &id);
         }
@@ -691,6 +769,23 @@ impl Page for Keys {
         };
         if !list.get_recording().is_empty() {
             return vec![hint("Escape", "keep")];
+        }
+        if self.apps {
+            if !list.get_editing().is_empty() {
+                return vec![hint("Enter", "save-app"), hint("Escape", "keep-app")];
+            }
+            let row = list.get_marked();
+            if row.id == "add" {
+                return vec![hint("Enter", "add-app")];
+            }
+            if row.id.starts_with("app/") {
+                return vec![hint("Enter", "rename"), hint("Delete", "remove-app")];
+            }
+            let mut keys = vec![hint("Enter", "change")];
+            if list.get_can_remove() {
+                keys.push(hint("Delete", "usual"));
+            }
+            return keys;
         }
         // In the search field these belong to what is typed there.
         let acts = !window.get_searching();
@@ -761,8 +856,12 @@ impl Page for Keys {
         if self.set_words(view, window) {
             // They are in the old language.
             self.notes.take();
-            let hint = view.lang().say("screens.keys", &[]);
-            window.global::<Frame>().set_hint(hint.into());
+            let frame = window.global::<Frame>();
+            if self.apps {
+                frame.set_title(apps::title(&view.lang()).into());
+            } else {
+                frame.set_hint(view.lang().say("screens.keys", &[]).into());
+            }
         }
         self.refill(view, window);
     }

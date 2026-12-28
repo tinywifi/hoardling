@@ -32,12 +32,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-const SCREENS: [Screen; 12] = [
+const SCREENS: [Screen; 13] = [
     Screen::Commands,
     Screen::Groups,
     Screen::Text,
     Screen::Settings,
     Screen::Rules,
+    Screen::AppKeys,
     Screen::Keys,
     Screen::Editor,
     Screen::Compare,
@@ -563,7 +564,7 @@ fn a_clip_command_does_nothing_on_a_screen() {
         for id in ["delete", "paste-row:1", "paste", "paste-plain"] {
             // In the command list Enter runs what is marked there, and in the list of the keys it opens
             // the recorder.
-            let has_enter = matches!(screen, Screen::Commands | Screen::Keys);
+            let has_enter = matches!(screen, Screen::Commands | Screen::Keys | Screen::AppKeys);
             if !has_enter || !id.starts_with("paste") {
                 app.view.run(id, false);
             }
