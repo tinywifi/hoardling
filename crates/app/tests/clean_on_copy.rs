@@ -6,7 +6,7 @@ mod desk;
 use desk::{App, HOTKEY, capture, format, sheet, source};
 use hoardling::settings::{CleanReplace, FileRule, PatternRule, Settings};
 use hoardling::worker::Job;
-use hoardling_core::{Capture, ClipId, Format, Group, GroupId, Query, Seen, Source, Store};
+use hoardling_core::{Capture, ClipId, Error, Format, Group, GroupId, Query, Seen, Source, Store};
 use hoardling_sys::Event;
 use hoardling_sys::fake::Fake;
 use std::cell::{Cell, OnceCell};
@@ -192,6 +192,16 @@ fn writes(app: &App) -> usize {
 fn pass(app: &App, ms: u64) {
     let end = Instant::now() + Duration::from_millis(ms);
     app.until("some time has passed", |_| Instant::now() > end);
+}
+
+/// Another program copies the text without any formatting.
+fn copy_plain(app: &App, text: &str, program: &str) {
+    let plain = Capture {
+        formats: vec![format(PLAIN, text)],
+        ..capture("")
+    };
+    app.fake.copy(plain, vec![source(program)]);
+    app.view.on_event(Event::ClipboardChanged);
 }
 
 /// Long enough for everything that comes after a copy.
@@ -577,61 +587,51 @@ fn a_busy_clipboard_is_tried_again_and_a_failure_is_told() {
     assert_eq!(texts(&app), [CLEAN]);
 }
 
-/// Another clipboard manager can put back what we write, as a copy of its own.
-#[test]
-fn the_answer_of_another_clipboard_manager_starts_no_loop() {
-    let app = on(Settings {
-        // Each time it runs there is more to find.
-        clean_replace: vec![replace("a", "aa")],
-        clean_clipboard: true,
-        ..sheet()
-    });
-    app.copy("a");
-    until_written(&app, "aa");
-    app.copy("aa");
-    rest(&app);
-    assert_eq!(clips(&app), [changed("aa", "a")]);
-
-    // This one always puts the copy back as it was.
-    let app = on(everywhere());
-    app.copy(TRACKED);
-    let end = Instant::now() + Duration::from_secs(8);
-    let answered = Cell::new(0);
-    app.until("some seconds", |app| {
-        let now = writes(app);
-        if now > answered.replace(now) {
-            app.copy(TRACKED);
-        }
-        Instant::now() > end
-    });
-    assert!((2..=6).contains(&writes(&app)), "{}", writes(&app));
-    assert_eq!(clips(&app), [changed(CLEAN, TRACKED)]);
-}
-
-/// Such as a remote session, which can take some seconds.
-#[test]
-fn a_slow_answer_starts_no_loop_either() {
-    let app = on(everywhere());
-    app.copy(TRACKED);
-    let seen = Cell::new(0);
-    let answer_at = Cell::new(None);
-    // Long enough for more answers than that.
-    for _ in 0..8 {
-        let end = Instant::now() + Duration::from_millis(2300);
-        app.until("some seconds", |app| {
+/// Answers each of our writes after this time with what `makes` it of it, until we write no more.
+fn until_it_ends(app: &App, after: Duration, makes: impl Fn(&str) -> String) {
+    let (seen, due) = (Cell::new(0), Cell::new(None));
+    for most in 1..=10 {
+        app.until("it is replaced", |app| {
             let now = writes(app);
             if now > seen.replace(now) {
-                answer_at.set(Some(Instant::now() + Duration::from_millis(1700)));
+                due.set(Some(Instant::now() + after));
             }
-            if answer_at.get().is_some_and(|at| Instant::now() > at) {
-                answer_at.set(None);
-                app.copy(TRACKED);
+            if due.get().is_some_and(|at| Instant::now() >= at) {
+                due.set(None);
+                app.copy(&makes(&written(app).unwrap()));
             }
-            Instant::now() > end
+            now >= most && due.get().is_none()
         });
     }
-    assert!((2..=6).contains(&writes(&app)), "{}", writes(&app));
+    rest(app);
+    assert_eq!(writes(app), 10);
+}
+
+#[test]
+fn a_program_that_always_puts_its_copy_back_starts_no_endless_loop() {
+    let app = on(everywhere());
+    app.copy(TRACKED);
+    until_it_ends(&app, Duration::ZERO, |_| TRACKED.into());
     assert_eq!(clips(&app), [changed(CLEAN, TRACKED)]);
+
+    // The next copy that a person makes has nothing to do with it.
+    pass(&app, 5000);
+    app.copy(TRACKED);
+    app.until("it is replaced", |app| writes(app) == 11);
+}
+
+/// Such as one in a virtual machine that shares the clipboard. It takes some time before it writes.
+#[test]
+fn two_hoardlings_with_the_same_rule_do_not_go_on_forever() {
+    let app = on(quoted());
+    app.copy("a");
+    let after = Duration::from_millis(1700);
+    until_it_ends(&app, after, |ours| format!("> {ours}"));
+    // None of the copies is lost.
+    let all = clips(&app);
+    assert_eq!(all.len(), 11);
+    let is_cleaned = |clip: &Clip| clip.text == format!("> {}", clip.original.as_ref().unwrap());
+    assert!(all.iter().all(is_cleaned));
 }
 
 /// This rule finds something in its own result too.
@@ -643,45 +643,180 @@ fn quoted() -> Settings {
     }
 }
 
+/// Another clipboard manager can put back what we write, as a copy of its own.
 #[test]
-fn our_text_that_comes_back_late_is_neither_saved_nor_cleaned_again() {
+fn our_text_that_comes_back_is_not_cleaned_again() {
     let app = on(quoted());
     app.copy("a");
     until_written(&app, "> a");
+    app.copy("another");
+    until_written(&app, "> another");
     for _ in 0..2 {
+        copy_plain(&app, "> another", "manager.exe");
         rest(&app);
-        app.copy("> a");
+        let all = [changed("> another", "another"), changed("> a", "a")];
+        assert_eq!(clips(&app), all);
     }
+    // One that brings more than the text is a copy like any other.
+    app.copy("> another");
     rest(&app);
-    assert_eq!(clips(&app), [changed("> a", "a")]);
-    assert_eq!(writes(&app), 1);
+    let with_formatting = Clip {
+        original: Some("another".into()),
+        ..untouched("> another")
+    };
+    assert_eq!(clips(&app), [with_formatting, changed("> a", "a")]);
+    assert_eq!(writes(&app), 2);
 }
 
-/// The clip has to come to the top then, as after every copy.
 #[test]
-fn our_text_that_comes_back_after_another_copy_is_not_cleaned_again() {
-    let app = on(Settings {
-        clean_replace: vec![CleanReplace {
-            app: Some("notepad.exe".into()),
-            ..replace("^", "> ")
-        }],
-        ..quoted()
-    });
-    app.copy("a");
-    until_written(&app, "> a");
-    app.fake.copy(capture("another"), vec![source("mail.exe")]);
-    app.view.on_event(Event::ClipboardChanged);
+fn our_text_that_comes_back_takes_no_formatting_from_a_kept_clip() {
+    let mut store = Store::in_memory().unwrap();
+    store.add(&capture(CLEAN)).unwrap();
+    let id = store.recent(1, None).unwrap()[0].id;
+    store.set_keep(&[id], true).unwrap();
+    let app = App::with(store, everywhere());
+    app.copy(TRACKED);
+    until_written(&app, CLEAN);
+    app.copy("another");
     until_saved(&app, 2);
-    rest(&app);
-    app.copy("> a");
-    app.until("it is on top", |app| texts(app)[0] == "> a");
-    rest(&app);
+    copy_plain(&app, CLEAN, "manager.exe");
+    app.until("it is on top", |app| texts(app)[0] == CLEAN);
     let kept = Clip {
-        original: Some("a".into()),
-        ..untouched("> a")
+        original: Some(TRACKED.into()),
+        ..untouched(CLEAN)
     };
     assert_eq!(clips(&app), [kept, untouched("another")]);
-    assert_eq!(writes(&app), 1);
+}
+
+/// The person copies the clean link from the address bar, after they changed the clip that had it.
+#[test]
+fn a_copy_of_our_text_is_saved_like_any_other_once_no_clip_has_it() {
+    type Change = fn(&mut Store, ClipId) -> Result<(), Error>;
+    let changes: [(Change, usize); 4] = [
+        (|store, id| store.restore_original(id).map(|_| ()), 2),
+        (|store, id| store.set_text(id, "my notes").map(|_| ()), 2),
+        (|store, id| store.delete(&[id]).map(|_| ()), 1),
+        (|store, id| store.delete_now(&[id]).map(|_| ()), 1),
+    ];
+    for (change, count) in changes {
+        let app = on(Settings {
+            record_origin: true,
+            file_rules: vec![FileRule {
+                app: Some("browser.exe".into()),
+                pattern: None,
+                group: names(&["Links"]),
+            }],
+            ..everywhere()
+        });
+        app.copy(TRACKED);
+        until_written(&app, CLEAN);
+        with(&app, move |store| {
+            change(store, store.recent(1, None).unwrap()[0].id).unwrap();
+        });
+        let from = Source {
+            window_title: Seen::Text("Shop".into()),
+            page_address: Seen::Text(CLEAN.into()),
+            ..source("browser.exe")
+        };
+        let plain = Capture {
+            formats: vec![format(PLAIN, CLEAN)],
+            ..capture("")
+        };
+        app.fake.copy(plain, vec![from]);
+        app.view.on_event(Event::ClipboardChanged);
+        app.until("it is saved", |app| {
+            clips(app).first().is_some_and(|clip| clip.text == CLEAN)
+        });
+        let new = Clip {
+            formats: names(&[PLAIN]),
+            group: names(&["Links"]),
+            title: Some("Shop".into()),
+            page: Some(CLEAN.into()),
+            ..untouched(CLEAN)
+        };
+        let all = clips(&app);
+        assert_eq!((&all[0], all.len()), (&new, count));
+        let by = look(&app, |store| {
+            store.recent(1, None).unwrap().remove(0).source_app
+        });
+        assert_eq!(by.as_deref(), Some("browser.exe"));
+    }
+}
+
+#[test]
+fn a_copy_of_our_text_goes_into_the_group_of_its_rule() {
+    let app = on(Settings {
+        file_rules: vec![FileRule {
+            app: Some("mail.exe".into()),
+            pattern: None,
+            group: names(&["Mail"]),
+        }],
+        ..everywhere()
+    });
+    app.copy(TRACKED);
+    until_written(&app, CLEAN);
+    copy_plain(&app, CLEAN, "mail.exe");
+    let kept = Clip {
+        group: names(&["Mail"]),
+        ..changed(CLEAN, TRACKED)
+    };
+    app.until("the group", |app| clips(app)[..] == [kept.clone()]);
+}
+
+/// The second step of a private copy can be what we had written for the one before.
+#[test]
+fn a_mark_on_our_text_finds_what_the_first_step_left() {
+    let app = on(everywhere());
+    app.copy(TRACKED);
+    until_written(&app, CLEAN);
+    let secret = format!("{CLEAN}&utm_source=secret");
+    app.copy(&secret);
+    app.until("the first step", |app| {
+        clips(app)[0].original.as_ref() == Some(&secret)
+    });
+    pass(&app, 300);
+    copy_plain(&app, CLEAN, "notepad.exe");
+    // Nothing of it shows in the list.
+    pass(&app, 300);
+    app.mark("notepad.exe");
+    app.until("it is gone", |app| {
+        clips(app).iter().all(|clip| clip.original.is_none())
+    });
+}
+
+/// The clean-up would take a clip that is larger than the whole history may be.
+#[test]
+fn two_large_copies_that_become_one_clip_are_not_lost() {
+    for is_set_later in [false, true] {
+        let settings = Settings {
+            clean_line_ends: true,
+            max_history_mb: Some(1),
+            ..sheet()
+        };
+        let app = on(if is_set_later {
+            sheet()
+        } else {
+            settings.clone()
+        });
+        if is_set_later {
+            app.view.change_settings(settings);
+        }
+        for text in ["Best regards  ", "Best regards"] {
+            let rich = Capture {
+                formats: vec![
+                    format(PLAIN, text),
+                    format("text/html", &"x".repeat(600 << 10)),
+                ],
+                ..capture("")
+            };
+            app.fake.copy(rich, vec![source("word.exe")]);
+            app.view.on_event(Event::ClipboardChanged);
+            pass(&app, 300);
+            app.view.send(Job::Expire);
+            pass(&app, 300);
+        }
+        assert_eq!(clips(&app), [untouched("Best regards")]);
+    }
 }
 
 #[test]

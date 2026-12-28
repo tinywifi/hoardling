@@ -65,13 +65,11 @@ const REPLACE_AFTER: Duration = if cfg!(target_os = "macos") {
 } else {
     MARK_WAIT
 };
-/// Another program that always puts back its own text would go on forever.
-const MOST_ANSWERS: u32 = 5;
-/// For so long after that a copy of the same text is taken for such an answer. A remote session can
-/// need some seconds.
-const PUT_BACK: Duration = Duration::from_secs(60);
-/// The same for any other copy. The next one that a person makes can come soon after that.
-const ANSWERED: Duration = Duration::from_millis(500);
+/// Two programs that answer each other would go on forever, so only so many copies in a row are
+/// replaced.
+const MOST_IN_A_ROW: u32 = 10;
+/// One that comes later than this after the last replacement does not belong to that row.
+const IN_A_ROW: Duration = Duration::from_secs(5);
 
 /// What a clip held when it was read for a paste after which it goes for good.
 pub struct Wipe {
@@ -390,29 +388,18 @@ struct Replaces {
 }
 
 struct Replaced {
-    id: ClipId,
-    /// The `Made::hash` of the copy whose place it took.
-    copied: [u8; 32],
-    /// What a copy of it would have there.
+    /// The `Made::hash` of a copy of it.
     hash: [u8; 32],
     at: Instant,
-    /// How many of these came in a row and had to be cleaned as well, see `is_answered_by`.
-    answers: u32,
-}
-
-impl Replaced {
-    /// Whether another program has made this copy because of what we had put on the clipboard.
-    fn is_answered_by(&self, made: &Made) -> bool {
-        let is_known = made.hash == self.hash || made.hash == self.copied;
-        let within = if is_known { PUT_BACK } else { ANSWERED };
-        made.at.saturating_duration_since(self.at) <= within
-    }
+    in_a_row: u32,
 }
 
 struct Unsaved {
     clip: Capture,
     made: Made,
     treated: Treated,
+    /// It has only the text that we had put on the clipboard, so a clip with that loses nothing to it.
+    is_ours: bool,
     /// What to say once it is saved.
     remarks: Vec<String>,
     try_until: Instant,
@@ -422,6 +409,7 @@ impl Unsaved {
     fn add(&self, store: &mut Store) -> Result<Added, Error> {
         match &self.treated.cleaned {
             Some(cleaned) => store.add_cleaned(&self.clip, cleaned),
+            None if self.is_ours => store.add_made(&self.clip),
             None => store.add(&self.clip),
         }
     }
@@ -429,14 +417,15 @@ impl Unsaved {
     /// Fails at once while another program writes.
     fn try_add(&self, store: &mut Store) -> Result<Added, Error> {
         match &self.treated.cleaned {
-            Some(cleaned) => store.try_add_cleaned(&self.clip, cleaned),
-            None => store.try_add(&self.clip, &self.made.hash),
+            None if !self.is_ours => store.try_add(&self.clip, &self.made.hash),
+            _ => store.at_once(|store| self.add(store)),
         }
     }
 
-    /// Whether the clip gets more from it than the text, which another clip can have already.
-    fn has_more(&self) -> bool {
-        self.treated.cleaned.is_some() || self.clip.origin != Origin::default()
+    /// Whether the clip got more from it than the text, which another clip can have already.
+    fn has_more(&self, added: Added) -> bool {
+        !(self.is_ours && matches!(added, Added::Moved(_)))
+            && (self.treated.cleaned.is_some() || self.clip.origin != Origin::default())
     }
 }
 
@@ -604,7 +593,6 @@ impl<F: Fn(Reply)> Worker<F> {
         self.moved.retain(|(id, _)| is_same(*id));
         self.overwritten.retain(|id| is_same(*id));
         self.replaces.take_if(|one| !is_same(one.id));
-        self.replaced.take_if(|one| !is_same(one.id));
         self.unwanted.retain(|id| is_same(*id));
         self.returned.retain(|id| is_same(*id));
         // In another history it stays said: the file that has the copy was not looked at.
@@ -989,12 +977,8 @@ impl<F: Fn(Reply)> Worker<F> {
             earlier.follow(&made);
         }
         let last = self.replaced.as_ref();
-        if let Some(last) = last.filter(|last| made.hash == last.hash && last.is_answered_by(&made))
-        {
-            // Another clipboard manager has only copied what we had put on the clipboard.
-            if self.is_on_top(last.id) {
-                return;
-            }
+        let is_ours = last.is_some_and(|last| last.hash == made.hash);
+        if is_ours {
             // Doing that again could go on forever.
             treated.cleaned = None;
         }
@@ -1017,6 +1001,7 @@ impl<F: Fn(Reply)> Worker<F> {
             return (self.reply)(Reply::NotSaved(NotSaved::Locked, problem.into()));
         }
         self.unsaved.push_back(Unsaved {
+            is_ours: is_ours && clip.formats.len() == 1,
             clip,
             made,
             treated,
@@ -1137,8 +1122,8 @@ impl<F: Fn(Reply)> Worker<F> {
                     made: next.made.clone(),
                 });
             }
-            if let Ok(Added::Moved(id) | Added::Restored(id)) = added
-                && next.has_more()
+            if let Ok(how @ (Added::Moved(id) | Added::Restored(id))) = added
+                && next.has_more(how)
             {
                 self.moved.retain(|(_, made)| is_recent(made));
                 self.moved.push((id, next.made.clone()));
@@ -1223,7 +1208,7 @@ impl<F: Fn(Reply)> Worker<F> {
             .store
             .as_mut()
             .filter(|_| !self.overwritten.is_empty())?;
-        let forgotten = store.try_forget_copy(&self.overwritten);
+        let forgotten = store.at_once(|store| store.forget_copy(&self.overwritten));
         if forgotten.as_ref().is_err_and(Error::may_pass) {
             self.try_at = Some(Instant::now() + TRY_AGAIN);
             return forgotten.err();
@@ -1263,13 +1248,6 @@ impl<F: Fn(Reply)> Worker<F> {
         None
     }
 
-    /// Whether no other clip is newer, nor a copy that still waits to be one.
-    fn is_on_top(&self, id: ClipId) -> bool {
-        let newest = self.store.as_ref().map(|store| store.recent(1, None));
-        self.unsaved.is_empty()
-            && matches!(newest, Some(Ok(rows)) if rows.iter().any(|row| row.id == id))
-    }
-
     /// Hands the cleaned text of the last copy over once it is time for it, and says whether it was.
     fn replace_copy(&mut self) -> bool {
         let is_due = |one: &mut Replaces| one.made.at.elapsed() >= REPLACE_AFTER;
@@ -1277,17 +1255,15 @@ impl<F: Fn(Reply)> Worker<F> {
             return false;
         };
         let last = self.replaced.as_ref();
-        let last = last.filter(|last| last.is_answered_by(&next.made));
-        let answers = last.map_or(0, |last| last.answers + 1);
+        let last = last.filter(|last| next.made.at.saturating_duration_since(last.at) <= IN_A_ROW);
+        let in_a_row = last.map_or(1, |last| last.in_a_row + 1);
         // The person can have turned it off since.
-        if self.settings.clean_clipboard && answers <= MOST_ANSWERS {
+        if self.settings.clean_clipboard && in_a_row <= MOST_IN_A_ROW {
             let mut formats = next.formats;
             self.replaced = Some(Replaced {
-                id: next.id,
-                copied: next.made.hash,
                 hash: hash_of(&mut formats),
                 at: Instant::now(),
-                answers,
+                in_a_row,
             });
             let number = next.made.number;
             (self.reply)(Reply::Then(Box::new(move |view| {

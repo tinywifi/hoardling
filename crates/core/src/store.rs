@@ -651,7 +651,8 @@ impl Store {
         self.at_once(|store| store.put(c, hash, &[], None))
     }
 
-    fn at_once<T>(
+    /// Runs `work` without waiting for another program that writes, like `try_add`.
+    pub fn at_once<T>(
         &mut self,
         work: impl FnOnce(&mut Store) -> Result<T, Error>,
     ) -> Result<T, Error> {
@@ -700,11 +701,6 @@ impl Store {
         self.put(&shown, &shown.hash(), &copied.formats, None)
     }
 
-    /// `add_cleaned` that fails at once, like `try_add`.
-    pub fn try_add_cleaned(&mut self, copied: &Capture, cleaned: &str) -> Result<Added, Error> {
-        self.at_once(|store| store.add_cleaned(copied, cleaned))
-    }
-
     /// For clips that were there before a copy with the same text, when that copy turns
     /// out to be private. The clips stay, also deleted ones, but without what only that
     /// copy brought: the formats as copied beside a cleaned text, the window title and
@@ -722,11 +718,6 @@ impl Store {
             }
             Ok(())
         })
-    }
-
-    /// `forget_copy` that fails at once, like `try_add`.
-    pub fn try_forget_copy(&mut self, ids: &[ClipId]) -> Result<(), Error> {
-        self.at_once(|store| store.forget_copy(ids))
     }
 
     fn put(
