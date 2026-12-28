@@ -520,17 +520,20 @@ mod macos {
     }
 
     /// What is read of a copy that is only promised, if its app is asked for nothing but
-    /// these. Another program on the computer may read the clipboard at the same moment,
-    /// but what Hoardling asks for itself is asked every time.
+    /// these. Another program on the computer may use the clipboard at the same moment, as
+    /// the one that comes with the virtual Macs of GitHub does. What Hoardling does itself
+    /// happens every time.
     fn read_asking(
         wanted: &Wanted,
         address: bool,
         how: &str,
         only: &[&str],
     ) -> Result<Option<Copied>, Error> {
+        assert!(only.is_sorted());
         let mut seen = Vec::new();
         for _ in 0..3 {
-            let (read, asked) = read_from(wanted.clone(), address, how);
+            let (read, mut asked) = read_from(wanted.clone(), address, how);
+            asked.sort();
             if asked == only {
                 return read;
             }
@@ -574,9 +577,10 @@ mod macos {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(ready.as_deref(), Ok("ready"));
-        assert_eq!(number_after, number, "delivering counted as a change");
         let asked = lines.iter().map(|line| line.replace("asked ", ""));
-        (read.unwrap(), asked.collect())
+        // Delivering is no change.
+        let changed = (number_after != number).then(|| "a change".to_string());
+        (read.unwrap(), asked.chain(changed).collect())
     }
 
     fn unread_formats_are_never_requested(_: &NSApplication) {
@@ -591,12 +595,11 @@ mod macos {
         };
         let copied = read_asking(&text_only, false, "1", &[TEXT]).unwrap();
         assert_eq!(copied.unwrap().capture.text(), Some("hi"));
-        let with_address = [TEXT, OTHER_TYPES[2]];
+        let with_address = [OTHER_TYPES[2], TEXT];
         read_asking(&text_only, true, "1", &with_address).unwrap();
         // The address is not even asked for as a format.
-        let (_, asked) = read_from(Wanted::All, false, "1");
-        assert_eq!(asked.len(), 3, "{asked:?}");
-        assert!(!asked.iter().any(|ty| ty == OTHER_TYPES[2]));
+        let formats = [OTHER_TYPES[0], OTHER_TYPES[1], TEXT];
+        read_asking(&Wanted::All, false, "1", &formats).unwrap();
     }
 
     fn a_promise_that_is_not_kept_is_waited_for_once(_: &NSApplication) {
