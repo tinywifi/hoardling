@@ -136,6 +136,19 @@ impl LockWork {
         }
         match state {
             State::Failed(why, _) => self.back(vault, why),
+            State::Shut(Shut::KeyDamaged) => {
+                let went = self.open(vault);
+                // The page has said so, so it holds after a lock too.
+                let login_may_open = went.known.login_on
+                    && (!went.known.reader_on || self.tried.reader_gone)
+                    && went.refused.is_none();
+                match went.page {
+                    Some(State::Locked) if login_may_open => {
+                        self.unlock(vault, State::Locked, With::Login)
+                    }
+                    _ => went,
+                }
+            }
             _ => self.open(vault),
         }
     }
@@ -700,25 +713,26 @@ impl LockWork {
         lock::unlock_with_login(&self.history, &key).map_err(|e| e.to_string())
     }
 
-    /// After a restore, whose key file can be from another computer or from before the reader was turned
-    /// on anew. `reader` is its line in the key file before. The system may keep what the lines name for
-    /// another history, so that stays.
-    pub fn drop_foreign_ways(&self, reader: Option<&[u8]>) {
-        let line = |line: Result<Option<Vec<u8>>, LockError>| line.ok().flatten();
-        let mut dropped = Vec::new();
-        if line(lock::login_blob(&self.history)).is_some() && self.key_from_login().is_err() {
-            dropped.push(lock::set_login_blob(&self.history, None));
+    /// After a restore, whose key file can be from another computer or from before the person turned a way
+    /// off or on anew. `before` are the lines of the login and of the reader until then. The system may keep
+    /// what the lines name for another history, so that stays.
+    pub fn drop_foreign_ways(&self, before: [Option<Vec<u8>>; 2]) {
+        let [login_before, reader_before] = before;
+        let [login, reader] = self.lines();
+        // Windows still knows a line of the login that was turned off.
+        let login_goes =
+            login.is_some() && (login_before.is_none() || self.key_from_login().is_err());
+        let reader_goes = reader.is_some() && reader != reader_before;
+        if (login_goes || reader_goes)
+            && let Err(e) = lock::drop_ways(&self.history, login_goes, reader_goes)
+        {
+            log::note("history", &format!("a way to unlock was not dropped: {e}"));
         }
-        let new = line(lock::presence_blob(&self.history));
-        if new.is_some() && new.as_deref() != reader {
-            dropped.push(lock::set_presence_blob(&self.history, None));
-        }
-        for error in dropped.into_iter().filter_map(Result::err) {
-            log::note(
-                "history",
-                &format!("a way to unlock was not dropped: {error}"),
-            );
-        }
+    }
+
+    /// Those of the login and of the reader in the key file.
+    pub fn lines(&self) -> [Option<Vec<u8>>; 2] {
+        [lock::login_blob, lock::presence_blob].map(|line| line(&self.history).ok().flatten())
     }
 
     /// Goes on with what `look` says, which is `None` if nobody has to be asked.

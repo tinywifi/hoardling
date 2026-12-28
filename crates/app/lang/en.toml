@@ -698,6 +698,7 @@ not-closed = "This is a copy of a history that was in use, and its newest clips 
 not-encrypted = "This backup is not encrypted, but your history is. Turn off encryption to restore it."
 not-encrypted-closed = "This backup is not encrypted, but the old history was. Start a new history first, then add the clips of this backup with “Import a Hoardling file”."
 key-lost = "The key file that belongs to it is missing, cannot be read or belongs to another history. It has the same name with “.key” behind it and has to lie in the same folder."
+no-password = "No backup was made, because the password in the .key file of your encrypted history is damaged and would not open the backup either. Set it again with “Change the password” before you quit Hoardling, then make the backup."
 not-a-backup = "This file is not a Hoardling history, so it cannot be restored. Choose a backup, or a history that was kept."
 deleted-text = "What you deleted could not be cleaned out of the history yet, so no backup was made. Try again in a few minutes."
 
@@ -1361,7 +1362,7 @@ no-tpm = "This PC has no TPM. Whoever takes its disk could guess your PIN and op
 
 [say.unlock.on]
 about = "Nobody can read the history file without your password, for example on a lost computer. Hoardling asks for the password at start and records nothing until then."
-not-protected = "Not protected are exports, earlier backups, your settings, files from other computers, histories that you set aside and, until the history is locked, pictures whose path you pasted. Parts of the readable file can remain on the disk. Other programs under your login can read the history while it is open."
+not-protected = "Not protected are exports, earlier backups, your settings, files from other computers, histories that you set aside and pictures whose path you pasted. Locking the history deletes those pictures, except one that another program has changed. Parts of the readable file can remain on the disk. Other programs under your login can read the history while it is open."
 hint = "Length counts more than signs and digits. Four or five words that have nothing to do with each other are easy to remember and hard to guess. Press “Show” to check what you typed."
 repeat = "The same password again"
 forget = "If you forget the password or lose the .key file beside the history, the clips are gone for good."
@@ -1537,6 +1538,9 @@ ending = "Stopping…"
 export-cancelled = "The export was cancelled. No file was written."
 backup-cancelled = "The backup was cancelled. No file was written."
 restore-cancelled = "The restore was cancelled. Your history is as it was."
+lose-key = "Only this running Hoardling can still open your present history. If the backup takes its place, nobody can open it again, and the clips in it are gone for good."
+lose-key-no = "Do not restore"
+lose-key-yes = "Restore and lose the clips"
 backup-damaged = "The file of your history is damaged, so text you deleted can still be in this backup."
 back-up = "Back up"
 restored-only = "The history was restored."

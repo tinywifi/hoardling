@@ -1,6 +1,6 @@
 use hoardling_core::lock::{
-    DbKey, Found, LockError, change_password, clean_up, decrypt, encrypt, hold_lock, is_encrypted,
-    login_blob, plain_copy, presence_blob, set_login_blob, set_presence_blob, unlock,
+    DbKey, Found, LockError, change_password, clean_up, decrypt, drop_ways, encrypt, hold_lock,
+    is_encrypted, login_blob, plain_copy, presence_blob, set_login_blob, set_presence_blob, unlock,
     unlock_with_login,
 };
 use rusqlite::{Connection, ErrorCode};
@@ -895,6 +895,29 @@ fn a_damaged_password_does_not_go_to_the_copies_with_another_change() {
     assert_eq!(login_blob(&copy).unwrap(), None);
     // Its key opens the history as well.
     assert!(unlock(&copy, PASSWORD).unwrap().bytes() == key.bytes());
+}
+
+#[test]
+fn a_way_that_is_dropped_after_a_restore_stays_in_the_key_files_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    set_login_blob(&db, Some(b"from the login")).unwrap();
+    set_presence_blob(&db, Some(b"from the person")).unwrap();
+    let kept = dir.path().join("h.db.kept-2");
+    fs::copy(&db, &kept).unwrap();
+    fs::copy(
+        dir.path().join("h.db.key"),
+        dir.path().join("h.db.kept-2.key"),
+    )
+    .unwrap();
+    let ways = |db: &Path| [login_blob(db), presence_blob(db)].map(|line| line.unwrap().is_some());
+
+    drop_ways(&db, false, true).unwrap();
+    assert_eq!(ways(&db), [true, false]);
+    drop_ways(&db, true, false).unwrap();
+    assert_eq!(ways(&db), [false, false]);
+    assert_eq!(ways(&kept), [true, true]);
+    assert!(unlock(&db, PASSWORD).is_ok());
 }
 
 #[test]

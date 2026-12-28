@@ -670,6 +670,33 @@ fn a_login_that_gives_nothing_back_is_shown_as_off_and_is_no_second_key() {
     app.lock();
 }
 
+/// It is the second key that lets the history be locked although its password is damaged.
+#[test]
+fn a_login_opens_a_locked_history_with_a_damaged_password_once_the_person_tries_again() {
+    let keep = Arc::new(Keep::default());
+    let app = start_with(encrypted(&["one"]), sheet(), keep.clone());
+    app.unlock();
+    app.goes_to(UnlockPage::Home);
+    app.page(|data| data.invoke_login(true));
+    app.comes_to(UnlockPage::Home);
+    damage_password(&app.history());
+    app.lock();
+
+    app.opens();
+    app.pause();
+    assert!(app.shows(UnlockPage::Locked) && app.view.is_paused());
+    app.enter(PASSWORD);
+    app.comes_to(UnlockPage::Shut);
+    assert!(app.view.is_paused());
+    let names_login = app.say("unlock.shut.login-may-open");
+    let lines = app.page(|data| data.get_lines());
+    assert!(lines.iter().any(|line| line == names_login));
+
+    app.page(|data| data.invoke_again());
+    app.lists(&["one"]);
+    assert!(!app.view.is_paused());
+}
+
 #[test]
 fn a_reader_that_is_gone_is_shown_as_off_until_it_gives_the_key_back() {
     let keep = Arc::new(Keep::default());
@@ -707,14 +734,17 @@ fn a_restored_key_file_keeps_only_what_opens_the_history_here() {
     };
     let here = Keeper::keep_for_login(&*keep, key.bytes()).unwrap();
     let (there, reader) = (b"of another".as_slice(), b"a reader".as_slice());
+    let here = here.as_slice();
     for (login, before, left) in [
-        (here.as_slice(), Some(reader), (true, true)),
-        (there, Some(there), (false, false)),
-        (there, None, (false, false)),
+        (here, [Some(here), Some(reader)], (true, true)),
+        // The login was off, and Windows gives the key back for an old line all the same.
+        (here, [None, Some(reader)], (false, true)),
+        (there, [Some(here), Some(there)], (false, false)),
+        (there, [None, None], (false, false)),
     ] {
         lock::set_login_blob(&history, Some(login)).unwrap();
         lock::set_presence_blob(&history, Some(reader)).unwrap();
-        lock.drop_foreign_ways(before);
+        lock.drop_foreign_ways(before.map(|line| line.map(<[u8]>::to_vec)));
         let ways = [lock::login_blob(&history), lock::presence_blob(&history)];
         let [login, reader] = ways.map(|line| line.unwrap().is_some());
         assert_eq!((login, reader), left);
@@ -802,6 +832,60 @@ fn hoardling_asks_before_it_ends_with_the_only_key() {
     app.pause();
     app.press(Key::Return);
     app.until("the end", |app| !app.view.is_open());
+}
+
+/// An import, an export or a backup has the history on a thread of its own.
+#[test]
+fn hoardling_asks_before_it_ends_with_the_only_key_also_when_other_work_has_it() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    let has_begun = |app: &App, work: Box<dyn FnOnce() + Send>| {
+        let (tell, told) = mpsc::channel();
+        app.view.send(Job::Reopen(Box::new(move |vault| {
+            tell.send(()).unwrap();
+            work();
+            (vault, Box::new(|_| {}))
+        })));
+        told.recv_timeout(PATIENCE).unwrap();
+    };
+    let until = |wait: mpsc::Receiver<()>| -> Box<dyn FnOnce() + Send> {
+        Box::new(move || {
+            let _ = wait.recv_timeout(PATIENCE);
+        })
+    };
+
+    damage_password(&app.history());
+    let (go, wait) = mpsc::channel();
+    has_begun(&app, until(wait));
+    app.view.quit();
+    app.pause();
+    assert!(app.view.is_open() && app.view.shown() != Screen::Commands);
+    go.send(()).unwrap();
+    app.arrives(Screen::Commands);
+    app.press(Key::Return);
+    app.comes_to(UnlockPage::Home);
+    assert!(app.line(0).contains("is damaged"));
+
+    // A history that its password opens brings no question.
+    app.change_password("", PASSWORD);
+    app.comes_to(UnlockPage::Message);
+    let (go, wait) = mpsc::channel();
+    has_begun(&app, until(wait));
+    app.view.quit();
+    app.pause();
+    go.send(()).unwrap();
+    app.until("the end", |app| !app.view.is_open());
+}
+
+#[test]
+fn hoardling_asks_before_it_ends_if_nobody_can_tell_who_opens_the_history() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    // It never comes back, and nothing says so.
+    app.view
+        .send(Job::Reopen(Box::new(|_| panic!("on purpose"))));
+    app.view.quit();
+    app.arrives(Screen::Commands);
 }
 
 /// Such as after the file with the settings was lost. The first page still comes then.
@@ -1594,6 +1678,148 @@ fn an_encrypted_backup_brings_the_clips_back_after_the_folder_is_lost() {
         app.lists(&["three", "two", "one"]);
         assert_eq!(app.ways(), (false, false));
     }
+}
+
+impl App {
+    /// The history that the last restore has put beside the new one.
+    fn kept(&self) -> Option<PathBuf> {
+        let files = fs::read_dir(self.dir.path()).unwrap().flatten();
+        let is_kept = |path: &PathBuf| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let time = name.split_once(".kept-").map(|(_, time)| time);
+            time.is_some_and(|time| time.bytes().all(|b| b.is_ascii_digit()))
+        };
+        files.map(|file| file.path()).find(is_kept)
+    }
+}
+
+/// Whoever has forgotten the new password still opens the old history with the finger.
+#[test]
+fn a_restore_leaves_the_reader_to_the_history_that_was_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let backup = folder.path().join("mine.db");
+    let app = start(encrypted(&["old"]));
+    app.unlock();
+    app.turns_the_reader_on();
+    app.backs_up(&backup);
+    // Such as after one more finger was added.
+    app.goes_to(UnlockPage::Home);
+    app.page(|data| data.invoke_presence(false));
+    app.until("no reader", |app| !app.page(|data| data.get_presence_on()));
+    app.turns_the_reader_on();
+    let line = lock::presence_blob(&app.history()).unwrap();
+    assert!(line.is_some());
+
+    let said = app.restores(&backup, PASSWORD);
+    assert!(said.starts_with("The history was restored."), "{said}");
+    assert_eq!(lock::presence_blob(&app.history()).unwrap(), None);
+    assert_eq!(lock::presence_blob(&app.kept().unwrap()).unwrap(), line);
+}
+
+/// On Windows the login still knows a line that Hoardling has given up, see `forget` in guard.rs.
+#[test]
+fn a_restore_does_not_turn_the_login_on_again() {
+    let other = encrypted(&["other"]);
+    let backup = other.path().join(HISTORY);
+    let keep = Arc::new(Keep::default());
+    let key = lock::unlock(&backup, PASSWORD).unwrap();
+    let line = Keeper::keep_for_login(&*keep, key.bytes()).unwrap();
+    lock::set_login_blob(&backup, Some(&line)).unwrap();
+    let app = start_with(encrypted(&["mine"]), sheet(), keep.clone());
+    app.unlock();
+
+    let said = app.restores(&backup, PASSWORD);
+    assert!(said.starts_with("The history was restored."), "{said}");
+    assert_eq!(app.ways(), (false, false));
+    let app = restart(app, &keep);
+    app.opens();
+    assert!(app.shows(UnlockPage::Locked));
+}
+
+#[test]
+fn a_restore_asks_before_it_gives_up_the_only_key() {
+    let other = encrypted(&["other"]);
+    let backup = other.path().join(HISTORY);
+    let app = start(encrypted(&["mine"]));
+    app.unlock();
+    damage_password(&app.history());
+    let is_asked = |app: &App| {
+        app.view.go(Screen::Transfer, "");
+        app.transfers(TransferPage::Home);
+        app.asks_to_restore(backup.clone());
+        let asked = app.transfer(|data| data.get_asked());
+        app.transfer(|data| data.invoke_restore(asked, "".into()));
+        app.gives(PASSWORD);
+        app.transfers(TransferPage::Ask);
+        assert_eq!(app.said(), app.say("transfer.screen.lose-key"));
+    };
+
+    is_asked(&app);
+    app.transfer(|data| data.invoke_no());
+    app.comes_to(UnlockPage::Home);
+    assert!(app.line(0).contains("is damaged"));
+    assert_eq!(app.kept(), None);
+    assert!(!app.view.is_paused());
+    app.view.go(Screen::Clips, "");
+    app.lists(&["mine"]);
+
+    is_asked(&app);
+    app.transfer(|data| data.invoke_yes());
+    let said = app.outcome();
+    assert!(said.starts_with("The history was restored."), "{said}");
+    assert!(app.kept().is_some());
+    app.view.go(Screen::Clips, "");
+    app.lists(&["other"]);
+}
+
+/// The lock has left the page for that. The history stays open for its only key.
+#[test]
+fn a_restore_that_cannot_ask_any_more_is_not_done_and_says_so() {
+    let theirs = encrypted(&["of the backup"]);
+    let app = start(encrypted(&["mine"]));
+    app.unlock();
+    damage_password(&app.history());
+    app.view.go(Screen::Transfer, "");
+    app.transfers(TransferPage::Home);
+    app.asks_to_restore(theirs.path().join(HISTORY));
+    let go = app.held_up();
+    let asked = app.transfer(|data| data.get_asked());
+    app.transfer(|data| data.invoke_restore(asked, "".into()));
+    app.gives(PASSWORD);
+    app.arrives(Screen::Transfer);
+    app.until("the restore", |app| {
+        app.transfer(|data| data.get_restoring())
+    });
+    app.view.on_event(Event::TrayLock);
+    app.wait();
+    drop(go);
+    app.comes_to(UnlockPage::Home);
+    assert!(app.line(0).contains("is damaged"));
+    let why = ["lose-key", "restore-cancelled"];
+    let why = why.map(|key| app.say(&format!("transfer.screen.{key}")));
+    app.until("the reason", |app| {
+        app.window().get_notice().as_str() == why.join(" ")
+    });
+    app.view.go(Screen::Clips, "");
+    app.lists(&["mine"]);
+    assert_eq!(app.kept(), None);
+}
+
+#[test]
+fn no_backup_is_made_that_no_password_would_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let backup = folder.path().join("mine.db");
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    damage_password(&app.history());
+    assert_eq!(app.backs_up(&backup), app.say("transfer.fail.no-password"));
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+
+    app.goes_to(UnlockPage::Home);
+    app.change_password("", PASSWORD);
+    app.comes_to(UnlockPage::Message);
+    app.backs_up(&backup);
+    assert!(lock::unlock(&backup, PASSWORD).is_ok());
 }
 
 /// Somebody has forgotten a new password and still knows the one of an earlier backup.

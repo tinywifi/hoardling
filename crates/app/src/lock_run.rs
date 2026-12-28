@@ -1173,21 +1173,26 @@ fn is_ending(view: &View) -> bool {
 }
 
 fn unless_last_key(view: &Rc<View>, then: Then) {
-    let ask = move |is_last| -> Call {
-        Box::new(move |view| match is_last {
-            false => then(view),
-            true => {
-                view.lock.waits("it asks something in its window first");
-                ask_to_quit(view, then);
-            }
-        })
+    let answer = move |view: &Rc<View>, is_last| match is_last {
+        false => then(view),
+        true => {
+            view.lock.waits("it asks something in its window first");
+            ask_to_quit(view, then);
+        }
     };
+    let ask = move |is_last| -> Call { Box::new(move |view| answer(view, is_last)) };
     let lock = work_of(view);
     if view.lock.is_encrypted.get() {
         // An import would let the question wait.
         view.end_pages();
-        return view.send(Job::Read(Box::new(move |store| {
-            ask(store.is_some_and(|store| lock.has_last_key(store, true)))
+        return view.send(Job::Back(Box::new(move |store| {
+            let is_last = store.map(|store| lock.has_last_key(store, true));
+            Box::new(move |view| match is_last {
+                // It did not open again after other work, and its page says so by now.
+                None if !view.lock.is_encrypted.get() => unless_last_key(view, then),
+                // Nobody can tell while other work has it.
+                _ => answer(view, is_last.unwrap_or(true)),
+            })
         })));
     }
     match view.lock.state() {

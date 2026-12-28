@@ -103,6 +103,8 @@ enum Ask {
     BackUp(u64),
     /// How many backups to keep from now on, and how many go for that, if anybody can tell.
     Keep(u32, Option<u64>),
+    /// Nobody could open the present history again once this backup has its place.
+    LoseKey(PathBuf, Option<Zeroizing<String>>),
 }
 
 struct Running {
@@ -582,74 +584,83 @@ impl Transfer {
         };
         if encrypted {
             return self.ask_password(view, Other::Backup, backup, |page, view, file, password| {
-                let step = Step::Confirm {
-                    file: file.clone(),
-                    encrypted: true,
-                    lines: Vec::new(),
-                    restoring: true,
-                };
-                page.enter(view, step);
-                page.put_back(view, file, Some(password));
+                page.enter(view, Step::restoring(file.clone()));
+                page.put_back(view, file, Some(password), false);
             });
         }
         if let Some(window) = shown(view) {
             self.draw(view, &window);
             view.keys_changed();
         }
-        self.put_back(view, backup, None);
+        self.put_back(view, backup, None, false);
     }
 
-    /// `password` is that of the backup, if it is encrypted.
-    fn put_back(&self, view: &Rc<View>, backup: PathBuf, password: Option<Zeroizing<String>>) {
+    /// `password` is that of the backup, if it is encrypted. `may_lose_key` is the answer to
+    /// `Ask::LoseKey`.
+    fn put_back(
+        &self,
+        view: &Rc<View>,
+        backup: PathBuf,
+        password: Option<Zeroizing<String>>,
+        may_lose_key: bool,
+    ) {
         let lang = view.lang();
         let waits = view.held.borrow().old_history.clone();
         let cancelled = "transfer.screen.restore-cancelled";
-        self.reopen(view, cancelled, move |lock, vault, mut key, goes_on| {
-            let password = password.as_ref().map(|password| password.as_str());
-            let reader = lock::presence_blob(&lock.history).ok().flatten();
-            let done = work::restore(&backup, password, &lock.history, goes_on);
-            let is_done = done.failed.is_none();
-            let is_readable = matches!(done.failed, Some(Stopped::Failed(Failure::NotEncrypted)));
-            let mut lines = Vec::new();
-            let kept = done.kept.map(|kept| {
-                let name = kept.file_name().unwrap_or_default();
-                name.to_string_lossy().into_owned()
-            });
-            match (done.failed, kept) {
-                (None, Some(file)) => {
-                    lines.push(lang.say("transfer.screen.restored", &[("file", &file)]));
+        let ask = (!may_lose_key).then(|| Ask::LoseKey(backup.clone(), password.clone()));
+        self.reopen(
+            view,
+            cancelled,
+            ask,
+            move |lock, vault, mut key, goes_on| {
+                let password = password.as_ref().map(|password| password.as_str());
+                let ways = lock.lines();
+                let done = work::restore(&backup, password, &lock.history, goes_on);
+                let is_done = done.failed.is_none();
+                let is_readable =
+                    matches!(done.failed, Some(Stopped::Failed(Failure::NotEncrypted)));
+                let mut lines = Vec::new();
+                let kept = done.kept.map(|kept| {
+                    let name = kept.file_name().unwrap_or_default();
+                    name.to_string_lossy().into_owned()
+                });
+                match (done.failed, kept) {
+                    (None, Some(file)) => {
+                        lines.push(lang.say("transfer.screen.restored", &[("file", &file)]));
+                    }
+                    (None, None) => lines.push(lang.say("transfer.screen.restored-only", &[])),
+                    (Some(why), kept) => {
+                        lines.push(stopped(&lang, why, cancelled));
+                        let still =
+                            |file: String| lang.say("transfer.screen.kept", &[("file", &file)]);
+                        lines.extend(kept.map(still));
+                    }
                 }
-                (None, None) => lines.push(lang.say("transfer.screen.restored-only", &[])),
-                (Some(why), kept) => {
-                    lines.push(stopped(&lang, why, cancelled));
-                    let still = |file: String| lang.say("transfer.screen.kept", &[("file", &file)]);
-                    lines.extend(kept.map(still));
+                let mut old_key = None;
+                if let Some(password) = password.filter(|_| is_done) {
+                    lines.push(lang.say("transfer.screen.restored-password", &[]));
+                    old_key = mem::replace(&mut key, lock::unlock(&lock.history, password).ok());
+                    lock.drop_foreign_ways(ways);
                 }
-            }
-            let mut old_key = None;
-            if let Some(password) = password.filter(|_| is_done) {
-                lines.push(lang.say("transfer.screen.restored-password", &[]));
-                old_key = mem::replace(&mut key, lock::unlock(&lock.history, password).ok());
-                lock.drop_foreign_ways(reader.as_deref());
-            }
-            let mut went = lock.reopen_restored(vault, key, KEEP_TRYING);
-            if is_readable && !went.is_open {
-                // Nobody can turn the encryption off any more.
-                lines[0] = lang.say("transfer.fail.not-encrypted-closed", &[]);
-            }
-            if is_done && password.is_some() {
-                went.opened_by = Some(OpenedBy::Password);
-            }
-            if let (Some(store), Some(old)) = (&vault.store, waits.filter(|_| is_done)) {
-                go_on_waiting(store, &old, old_key.as_ref());
-            }
-            match set_aside_now(&went) {
-                Some(old) => lines.push(recovery::why_new(&lang, &old)),
-                None if !went.is_open => lines.push(lang.say("transfer.not-open", &[])),
-                None => {}
-            }
-            (went, lines)
-        });
+                let mut went = lock.reopen_restored(vault, key, KEEP_TRYING);
+                if is_readable && !went.is_open {
+                    // Nobody can turn the encryption off any more.
+                    lines[0] = lang.say("transfer.fail.not-encrypted-closed", &[]);
+                }
+                if is_done && password.is_some() {
+                    went.opened_by = Some(OpenedBy::Password);
+                }
+                if let (Some(store), Some(old)) = (&vault.store, waits.filter(|_| is_done)) {
+                    go_on_waiting(store, &old, old_key.as_ref());
+                }
+                match set_aside_now(&went) {
+                    Some(old) => lines.push(recovery::why_new(&lang, &old)),
+                    None if !went.is_open => lines.push(lang.say("transfer.not-open", &[])),
+                    None => {}
+                }
+                (went, lines)
+            },
+        );
     }
 
     // Work on the history
@@ -668,7 +679,7 @@ impl Transfer {
             Doing::BackUp => "transfer.screen.backup-cancelled",
         };
         let (lang, most) = (view.lang(), max_clip_bytes(&view.settings()));
-        self.reopen(view, cancelled, move |lock, vault, key, goes_on| {
+        self.reopen(view, cancelled, None, move |lock, vault, key, goes_on| {
             let went = lock.reopen(vault, key, KEEP_TRYING);
             let Some(store) = &mut vault.store else {
                 return (went, vec![lang.say("transfer.not-open", &[])]);
@@ -684,11 +695,13 @@ impl Transfer {
     }
 
     /// Nothing that a program marks as private a moment after its copy may get into another file.
-    /// `cancelled` is said of work that was stopped before it began.
+    /// `cancelled` is said of work that was stopped before it began. `ask` comes instead of work that would
+    /// give up the last key to the history.
     fn reopen(
         &self,
         view: &Rc<View>,
         cancelled: &'static str,
+        ask: Option<Ask>,
         work: impl FnOnce(&LockWork, &mut Vault, Option<DbKey>, &mut GoesOn<'_>) -> (Went, Vec<String>)
         + Send
         + 'static,
@@ -721,6 +734,27 @@ impl Transfer {
                 !was_stopped.get()
             };
             let began = SystemTime::now();
+            // `close` refuses if the key file does not fit.
+            let loses_key = |store: &&Store| {
+                own_key(Some(store), &lock.history).is_some() && lock.has_last_key(store, true)
+            };
+            if let Some(ask) = ask
+                && let Some(store) = vault.store.as_ref().filter(loses_key)
+            {
+                let went = lock.home(store);
+                let was_stopped = stop.load(Ordering::SeqCst);
+                let said = vec![ask.lines(&lang).0.concat(), lang.say(cancelled, &[])];
+                let then: Call = Box::new(move |view| {
+                    lock_run::came(view, went, began);
+                    match view.still_open::<Transfer>(serial) {
+                        Some(page) if shown(view).is_some() => {
+                            page.enter(view, Step::Ask(ask));
+                        }
+                        _ => ended(view, serial, Some(said), was_stopped),
+                    }
+                });
+                return (vault, then);
+            }
             let (mut went, lines) = match lock.close(&mut vault) {
                 Ok(key) => work(&lock, &mut vault, key, &mut goes_on),
                 Err(_) => {
@@ -795,6 +829,10 @@ impl Transfer {
                 self.enter(view, Step::Regular);
                 change_backups(view, |backup| backup.keep = keep);
             }
+            Step::Ask(Ask::LoseKey(backup, password)) => {
+                self.enter(view, Step::restoring(backup.clone()));
+                self.put_back(view, backup, password, true);
+            }
             _ => {
                 self.enter(view, Step::Home);
                 self.import_ditto(view);
@@ -803,11 +841,16 @@ impl Transfer {
     }
 
     fn no(&self, view: &Rc<View>) {
-        let step = match &*self.step.borrow() {
-            Step::Ask(Ask::Keep(..)) => Step::Regular,
-            _ => Step::Home,
+        let (step, loses_key) = match &*self.step.borrow() {
+            Step::Ask(Ask::Keep(..)) => (Step::Regular, false),
+            Step::Ask(Ask::LoseKey(..)) => (Step::Home, true),
+            _ => (Step::Home, false),
         };
         self.enter(view, step);
+        if loses_key {
+            // It says what can be done about it.
+            view.go(Screen::Unlock, "");
+        }
     }
 
     fn back(&self, view: &Rc<View>) {
@@ -876,7 +919,10 @@ impl Transfer {
                 let (lines, yes) = ask.lines(&lang);
                 data.set_lines(strings(lines));
                 data.set_yes_help(words(&lang, yes, ""));
-                data.set_no_help(cancel);
+                data.set_no_help(match ask {
+                    Ask::LoseKey(..) => words(&lang, "lose-key-no", ""),
+                    _ => cancel,
+                });
                 if let Ask::Import {
                     other_computers, ..
                 } = ask
@@ -1167,11 +1213,25 @@ impl Ask {
                 let line = lang.say("transfer.screen.keep-unknown", &[("keep", &keep)]);
                 (vec![line], "keep-yes")
             }
+            Ask::LoseKey(..) => {
+                let line = lang.say("transfer.screen.lose-key", &[]);
+                (vec![line], "lose-key-yes")
+            }
         }
     }
 }
 
 impl Step {
+    /// The page while an encrypted backup is put back.
+    fn restoring(file: PathBuf) -> Step {
+        Step::Confirm {
+            file,
+            encrypted: true,
+            lines: Vec::new(),
+            restoring: true,
+        }
+    }
+
     /// What the person reads before an export.
     fn notes(&self, lang: &Lang, marked: usize) -> Vec<String> {
         let Step::Export {

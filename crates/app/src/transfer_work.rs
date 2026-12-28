@@ -441,6 +441,13 @@ pub fn back_up(
     if store.is_at(to) {
         return Err(Failure::OwnHistory.into());
     }
+    // The backup would get the same key file.
+    if let Some(key) = store.key()
+        && lock::unlock_with_login(history, key.bytes()).is_ok()
+        && lock::check_key_file(history).is_err()
+    {
+        return Err(Failure::NoPassword.into());
+    }
     let mut rest = || {
         thread::sleep(Duration::from_millis(1));
         if goes_on(0, None) {
