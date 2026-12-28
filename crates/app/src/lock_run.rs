@@ -8,7 +8,7 @@ use crate::screens::commands::answer;
 use crate::screens::{editor, status::recovery, unlock};
 use crate::transfer_view::{BackupFile, Failure};
 use crate::unlock_view::{
-    self, Facts, OpenedBy, Other, Questions, Reader, Refused, State, left_copy,
+    self, Facts, Failed, Left, OpenedBy, Other, Questions, Reader, Refused, State, left_copy,
 };
 use crate::view::{Call, View};
 use crate::worker::Job;
@@ -505,11 +505,35 @@ fn work(
 ) {
     begin(view);
     let (lock, began) = (work_of(view), SystemTime::now());
-    view.send(Job::Vault(Box::new(move |mut vault| {
+    let work = Job::Vault(Box::new(move |mut vault| {
         let went = work(&lock, &mut vault);
         let then: Call = Box::new(move |view: &Rc<View>| came(view, went, began));
         (vault, then)
-    })));
+    }));
+    view.send(Job::OrElse(Box::new(work), Box::new(not_begun)));
+}
+
+/// The system had no thread for the work, so the history is as it was. The worker has said that.
+fn not_begun(view: &Rc<View>) {
+    let is_changing = matches!(
+        view.lock.state(),
+        Some(State::Encrypting | State::Decrypting)
+    );
+    if is_changing {
+        let left = Left {
+            is_open: !view.no_history.get(),
+            last_key: false,
+            is_away: false,
+        };
+        turn_to(view, State::Failed(Failed::Unexpected, left), None);
+    }
+    let begun = |locking: &mut Locking| locking.has_begun;
+    let locking = view.lock.locking.borrow_mut().take_if(begun);
+    let was_locking = locking.is_some();
+    came(view, Went::default(), SystemTime::now());
+    if was_locking {
+        stay_open(view, locking);
+    }
 }
 
 /// Work with the open history, which goes on.
@@ -733,7 +757,7 @@ fn try_other(view: &Rc<View>, password: Zeroizing<String>) {
         None => return,
     };
     unlock::start_check(view);
-    aside(view, move || {
+    let has_begun = aside(view, move || {
         let tried = lock::unlock(&path, &password);
         Box::new(move |view| {
             let is_same = |other: &mut OtherFile| other.path == path;
@@ -758,6 +782,9 @@ fn try_other(view: &Rc<View>, password: Zeroizing<String>) {
             (other.then)(view, password.map_err(|e| Failure::from_store(&e.into())));
         })
     });
+    if !has_begun {
+        unlock::end_check(view, "");
+    }
 }
 
 pub(crate) fn set_login(view: &Rc<View>, on: bool) {
@@ -834,10 +861,11 @@ fn count_backups(view: &View) {
     });
 }
 
-fn delete_backups(view: &View) {
+fn delete_backups(view: &Rc<View>) {
     begin(view);
     let files = mem::take(&mut view.lock.backups.borrow_mut().readable);
-    aside(view, move || {
+    let all = files.clone();
+    let has_begun = aside(view, move || {
         let left = lock_work::delete(files);
         Box::new(move |view| {
             view.lock.at_work.set(false);
@@ -851,14 +879,21 @@ fn delete_backups(view: &View) {
             work_ended(view);
         })
     });
+    if !has_begun {
+        view.lock.backups.borrow_mut().readable = all;
+        not_begun(view);
+    }
 }
 
-fn aside(view: &View, work: impl FnOnce() -> Call + Send + 'static) {
+/// Whether the work has begun. If not, whoever waits for it has to be told.
+fn aside(view: &View, work: impl FnOnce() -> Call + Send + 'static) -> bool {
     let post = view.post.clone();
     let thread = thread::Builder::new().name("lock".into());
-    if let Err(e) = thread.spawn(move || post(work())) {
+    let begun = thread.spawn(move || post(work()));
+    if let Err(e) = &begun {
         log::note("history", &format!("no thread for the lock: {e}"));
     }
+    begun.is_ok()
 }
 
 // The reader
@@ -897,8 +932,9 @@ pub(crate) fn ask(view: &Rc<View>) {
         }),
     };
     let lock = work_of(view);
+    let no_thread = || PresenceError::Other("it was not asked".into());
     if view.lock.state() != Some(State::Home) {
-        return aside(view, move || {
+        let has_begun = aside(view, move || {
             let line = lock::presence_blob(&lock.history).ok().flatten();
             let missing = || PresenceError::Gone("it is not in the key file".into());
             let key = line.as_deref().ok_or_else(missing);
@@ -913,18 +949,25 @@ pub(crate) fn ask(view: &Rc<View>) {
                 answered(view, Answer::Key(key));
             })
         });
+        if !has_begun {
+            answered(view, Answer::Key(Err(no_thread())));
+        }
+        return;
     }
     view.send(Job::Read(Box::new(move |store| {
         let key = store.and_then(Store::key);
         let key = key.map(|key| Zeroizing::new(key.bytes().to_vec()));
         Box::new(move |view| {
-            aside(view, move || {
+            let has_begun = aside(view, move || {
                 let line = match key {
                     Some(key) => keep(&lock, &key, &ask),
                     None => Err(PresenceError::Other("the history is not open".into())),
                 };
                 Box::new(move |view| answered(view, Answer::Line(line)))
             });
+            if !has_begun {
+                answered(view, Answer::Line(Err(no_thread())));
+            }
         })
     })));
 }
@@ -1059,7 +1102,7 @@ fn close_history(view: &Rc<View>) {
     view.lock.at_work.set(true);
     before_lock(view);
     let (lock, began) = (work_of(view), SystemTime::now());
-    view.send(Job::Vault(Box::new(move |mut vault| {
+    let work = Job::Vault(Box::new(move |mut vault| {
         let went = lock.lock(&mut vault);
         let then = move |view: &Rc<View>| {
             let locking = view.lock.locking.take();
@@ -1071,7 +1114,8 @@ fn close_history(view: &Rc<View>) {
             }
         };
         (vault, Box::new(then) as Call)
-    })));
+    }));
+    view.send(Job::OrElse(Box::new(work), Box::new(not_begun)));
 }
 
 /// The history was not locked, and the page says why.
@@ -1148,11 +1192,12 @@ fn unless_last_key(view: &Rc<View>, then: Then) {
     }
     match view.lock.state() {
         Some(State::Failed(_, left)) if !left.is_open => {
-            view.send(Job::Vault(Box::new(move |vault| {
+            let look = Job::Vault(Box::new(move |vault| {
                 let shut = vault.shut.as_ref();
                 let is_last = shut.is_some_and(|store| lock.has_last_key(store, false));
                 (vault, ask(is_last))
-            })));
+            }));
+            view.send(Job::OrElse(Box::new(look), ask(true)));
         }
         _ => then(view),
     }
@@ -1198,6 +1243,7 @@ pub(crate) fn look_after_key(view: &Rc<View>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::desk::{App, HOTKEY};
 
     /// The settings and the status show it as the page does.
     #[test]
@@ -1208,6 +1254,36 @@ pub(crate) mod tests {
         assert_eq!(lock.ways()[2], ("presence-unlock", true));
         lock.reader_gives(None);
         assert_eq!(lock.ways()[2], ("presence-unlock", false));
+    }
+
+    #[test]
+    fn work_for_which_the_system_has_no_thread_lets_the_lock_go_on() {
+        let app = App::new();
+        app.view.on_event(HOTKEY);
+        app.view.go(Screen::Unlock, "");
+        app.wait();
+        let lock = &app.view.lock;
+        for state in [State::Encrypting, State::Decrypting] {
+            begin(&app.view);
+            turn_to(&app.view, state, None);
+            not_begun(&app.view);
+            assert!(!lock.is_at_work());
+            let said = view_of(&app.view).unwrap();
+            let unchanged = app.view.lang().say("unlock.fail.unchanged", &[]);
+            assert!(said.failed && said.lines.contains(&unchanged));
+        }
+
+        // The person wants it locked, and copies are not recorded from then on.
+        let since = Some(app.view.platform.clipboard().number());
+        lock.locking.replace(Some(Locking {
+            since,
+            has_begun: true,
+            stopped: Vec::new(),
+        }));
+        begin(&app.view);
+        not_begun(&app.view);
+        assert!(!lock.is_at_work() && !lock.is_locking());
+        assert!(app.view.is_open());
     }
 
     /// As the page does it.

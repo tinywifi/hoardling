@@ -887,9 +887,14 @@ impl<F: Fn(Reply)> Worker<F> {
         let (give, get) = mpsc::channel();
         let thread = thread::Builder::new().name("history-work".into());
         // The history follows only once the thread is there: its key can be the last one.
-        let done = thread
-            .spawn(move || work(get.recv().unwrap_or_default()))
-            .map_err(|e| format!("This was not done: {e}"))?;
+        let done = match thread.spawn(move || work(get.recv().unwrap_or_default())) {
+            Ok(done) => done,
+            Err(e) => {
+                // The window has already taken the clips away.
+                (self.reply)(Reply::Changed);
+                return Err(format!("This was not done: {e}"));
+            }
+        };
         if let Some(store) = &self.store {
             let added_to = self.added_to.iter().map(|(id, _)| *id);
             let new = self.fresh.iter().map(|one| one.id).chain(added_to);
