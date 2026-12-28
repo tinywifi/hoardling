@@ -115,9 +115,10 @@ pub fn look(path: &Path, ditto: bool) -> Result<Found, Failure> {
     }
 }
 
-/// Nothing opens an encrypted history without it.
+/// Nothing opens an encrypted history without it. Whose file it is does not matter here: the person has
+/// picked the history, and on a drive from another computer everything belongs to another account.
 fn has_key_file(history: &Path) -> bool {
-    matches!(backup_plan::is_foreign(&key_file(history)), Ok(false))
+    key_file(history).is_file()
 }
 
 fn kind_of(path: &Path) -> Result<FileKind, Failure> {
@@ -546,8 +547,8 @@ fn kept_beside(history: &Path) -> Vec<PathBuf> {
 /// `key` is that of the history. It opens the encrypted ones.
 pub fn check(path: &Path, look: Look, key: Option<&DbKey>) -> Option<u64> {
     // Those from before the history was encrypted have no key file.
-    let fits =
-        |key: &&DbKey| has_key_file(path) && lock::unlock_with_login(path, key.bytes()).is_ok();
+    let is_ours = || matches!(backup_plan::is_foreign(&key_file(path)), Ok(false));
+    let fits = |key: &&DbKey| is_ours() && lock::unlock_with_login(path, key.bytes()).is_ok();
     let key = key.filter(fits);
     match look {
         Look::Whole => check_backup(path, key).ok(),

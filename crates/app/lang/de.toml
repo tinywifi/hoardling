@@ -906,7 +906,7 @@ label = "Zwischenablage des Systems leeren"
 text = "Leert die Zwischenablage des Systems einige Sekunden nach dem Kopieren oder Einfügen, auch nach einer Kopie, die nicht aufgezeichnet wird, außer es wurde inzwischen etwas anderes kopiert. Bei angehaltener Aufzeichnung geschieht nichts, und der Verlauf bleibt unberührt."
 [help.encrypted-database]
 label = "Verlauf verschlüsseln"
-text = "Schützt die Verlaufsdatei mit einem Passwort, das beim Start abgefragt wird, sofern Ihre Anmeldung sie nicht entsperrt; bis dahin wird nichts aufgezeichnet. Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, ist er endgültig verloren; Exporte, frühere Sicherungen, Dateien von anderen Computern und beiseitegelegte Verläufe bleiben ohne Passwort lesbar."
+text = "Schützt die Verlaufsdatei mit einem Passwort, das beim Start abgefragt wird, sofern Ihre Anmeldung sie nicht entsperrt; bis dahin wird nichts aufgezeichnet. Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, ist er endgültig verloren; ohne Passwort lesbar bleiben Exporte, frühere Sicherungen, Ihre Einstellungen, Dateien von anderen Computern, beiseitegelegte Verläufe und bis zum Sperren auch Bilder, deren Pfad Sie eingefügt haben."
 [help.login-unlock]
 label = "Bei der Anmeldung entsperren"
 text = "Öffnet den verschlüsselten Verlauf beim Start ohne Nachfrage, weil Sie angemeldet sind. Wer in Ihr Konto gelangt, kann ihn dann lesen, und Touch ID oder Windows Hello wird ausgeschaltet."
@@ -2025,7 +2025,7 @@ no-tpm = "Dieser PC hat kein TPM. Wer seine Festplatte mitnimmt, könnte Ihre PI
 
 [say.unlock.on]
 about = "Ohne Ihr Passwort kann niemand die Verlaufsdatei lesen, etwa auf einem verlorenen Computer. Hoardling fragt beim Start nach dem Passwort und zeichnet bis dahin nichts auf."
-not-protected = "Nicht geschützt sind Exporte, frühere Sicherungen, Dateien, die Ihnen ein anderer Computer geschickt hat, und Verläufe, die Sie beiseitegelegt haben. Teile der lesbaren Datei können auf dem Laufwerk zurückbleiben. Andere Programme unter Ihrer Anmeldung können den Verlauf lesen, solange er offen ist."
+not-protected = "Nicht geschützt sind Exporte, frühere Sicherungen, Ihre Einstellungen, Dateien von anderen Computern, beiseitegelegte Verläufe und bis zum Sperren auch Bilder, deren Pfad Sie eingefügt haben. Teile der lesbaren Datei können auf dem Laufwerk zurückbleiben. Andere Programme unter Ihrer Anmeldung können den Verlauf lesen, solange er offen ist."
 hint = "Länge zählt mehr als Sonderzeichen und Ziffern. Vier oder fünf Wörter, die nichts miteinander zu tun haben, sind leicht zu merken und schwer zu erraten. Mit „Anzeigen“ prüfen Sie, was Sie eingegeben haben."
 repeat = "Dasselbe Passwort noch einmal"
 forget = "Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, sind die Clips endgültig verloren."
@@ -2187,6 +2187,7 @@ last = "Letzte Sicherung: {age}, mit {clips}."
 never = "In diesem Ordner gibt es noch keine Sicherung."
 backing-up = "Die Sicherung wird geschrieben."
 backed-up = "Die Sicherung ist fertig."
+backed-up-key = "Ihre Schlüsseldatei liegt daneben: {file}. Kopieren Sie immer beide, denn ohne die Schlüsseldatei öffnet kein Passwort die Sicherung."
 section-import = "Import"
 section-export = "Export"
 section-backups = "Sicherungen"

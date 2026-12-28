@@ -3,7 +3,7 @@ use crate::data_folder::HISTORY;
 use crate::health::OpenFolder;
 use crate::instance::{self, Answer, Claim, Client, Server};
 use crate::keeper::Keeper;
-use crate::lock_work::{LockWork, Went};
+use crate::lock_work::{LockWork, Tried, Went};
 use crate::log;
 use crate::settings::{self, Settings};
 use crate::update::{Fetch, Update, UpdateError, latest};
@@ -223,6 +223,7 @@ pub fn open_history(path: &Path, until: Instant, keeper: Arc<dyn Keeper>) -> (Va
     let lock = LockWork {
         history: path.into(),
         keeper,
+        tried: Tried::default(),
     };
     loop {
         let went = lock.open(&mut vault);

@@ -69,6 +69,7 @@ jobs:
           data_folder::tests::a_mark_that_is_taken_away_comes_back
           transfer_view::tests::a_backup_with_its_key_file_is_encrypted
           transfer_view::tests::a_file_of_another_account_is_not_even_opened
+          transfer_view::tests::a_file_that_was_picked_opens_although_it_belongs_to_another_account
           volume::tests::what_belongs_to_another_account_is_told_apart_and_can_be_taken_over
       - run: cargo test --locked -p hoardling-sys --test https -- --ignored --nocapture
         if: ${{ !cancelled() && runner.os != 'Linux' }}

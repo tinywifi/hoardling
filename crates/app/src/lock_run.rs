@@ -2,13 +2,13 @@
 //! click or an answer. `lock_work` does what takes long.
 
 use crate::keeper::{Ask, Keeper, System};
-use crate::lock_work::{Known, LockWork, Present, Went, With};
+use crate::lock_work::{Known, LockWork, Present, Tried, Went, With};
 use crate::notice_queue::Cause;
 use crate::screens::commands::answer;
 use crate::screens::{editor, status::recovery, unlock};
 use crate::transfer_view::{BackupFile, Failure};
 use crate::unlock_view::{
-    self, Facts, OpenedBy, Other, Questions, Reader, Refused, State, left_copy,
+    self, Facts, Failed, Left, OpenedBy, Other, Questions, Reader, Refused, State, left_copy,
 };
 use crate::view::{Call, View};
 use crate::worker::Job;
@@ -47,8 +47,7 @@ pub struct LockRun {
     new_password: RefCell<Option<Zeroizing<String>>>,
     /// What this computer has, and whether only the PIN protects it. `None` until the system has said so.
     reader: Cell<Option<(Option<Reader>, bool)>>,
-    /// What it kept does not open the history, as far as this run knows.
-    reader_gone: Cell<bool>,
+    tried: RefCell<Tried>,
     backups: RefCell<Found>,
     /// Hoardling ends once the change is made.
     then: Cell<Option<Then>>,
@@ -109,7 +108,7 @@ impl Default for LockRun {
             questions: RefCell::default(),
             new_password: RefCell::default(),
             reader: Cell::default(),
-            reader_gone: Cell::default(),
+            tried: RefCell::default(),
             backups: RefCell::default(),
             then: Cell::default(),
             asked_to_end: RefCell::default(),
@@ -153,7 +152,10 @@ impl LockRun {
         [
             ("encrypted-database", is_encrypted),
             ("login-unlock", is_encrypted && self.login_on.get()),
-            ("presence-unlock", is_encrypted && self.reader_on.get()),
+            (
+                "presence-unlock",
+                is_encrypted && self.reader_on.get() && !self.is_reader_gone(),
+            ),
         ]
     }
 
@@ -210,7 +212,18 @@ impl LockRun {
 
     fn reader_is_on(&self) -> bool {
         let is_on = |shown: &Shown| shown.known.reader_on;
-        !self.reader_gone.get() && self.shown.borrow().as_ref().is_some_and(is_on)
+        !self.is_reader_gone() && self.shown.borrow().as_ref().is_some_and(is_on)
+    }
+
+    fn is_reader_gone(&self) -> bool {
+        self.tried.borrow().reader_gone
+    }
+
+    /// Whether the reader has given the key back for this line, or cannot any more.
+    fn reader_gives(&self, line: Option<Vec<u8>>) {
+        let mut tried = self.tried.borrow_mut();
+        tried.reader_gone = line.is_none();
+        tried.reader_line = line;
     }
 }
 
@@ -248,7 +261,7 @@ pub(crate) fn view_of(view: &View) -> Option<unlock_view::View> {
         password_damaged: known.password_damaged,
         login_on: known.login_on,
         reader: reader.or(known.reader_on.then_some(own)),
-        reader_on: known.reader_on && !lock.reader_gone.get(),
+        reader_on: known.reader_on && !lock.is_reader_gone(),
         no_tpm,
         refused: shown.refused,
     };
@@ -264,6 +277,7 @@ pub(crate) fn work_of(view: &View) -> LockWork {
     LockWork {
         history: view.history(),
         keeper: view.lock.keeper.borrow().clone(),
+        tried: view.lock.tried.borrow().clone(),
     }
 }
 
@@ -296,8 +310,11 @@ pub fn came(view: &Rc<View>, went: Went, began: SystemTime) {
         // Nobody waits for the reader any more.
         end_question(view);
     }
-    if went.refused == Some(Refused::ReaderGone) {
-        lock.reader_gone.set(true);
+    match went.refused {
+        Some(Refused::ReaderGone) => lock.reader_gives(None),
+        // While the history is open, this says that it was not turned on.
+        Some(Refused::Login) if !went.is_open => lock.tried.borrow_mut().login_failed = true,
+        _ => {}
     }
     let left = went.known.damaged.first().cloned();
     let wrong = went.wrong;
@@ -488,11 +505,35 @@ fn work(
 ) {
     begin(view);
     let (lock, began) = (work_of(view), SystemTime::now());
-    view.send(Job::Vault(Box::new(move |mut vault| {
+    let work = Job::Vault(Box::new(move |mut vault| {
         let went = work(&lock, &mut vault);
         let then: Call = Box::new(move |view: &Rc<View>| came(view, went, began));
         (vault, then)
-    })));
+    }));
+    view.send(Job::OrElse(Box::new(work), Box::new(not_begun)));
+}
+
+/// The system had no thread for the work, so the history is as it was. The worker has said that.
+fn not_begun(view: &Rc<View>) {
+    let is_changing = matches!(
+        view.lock.state(),
+        Some(State::Encrypting | State::Decrypting)
+    );
+    if is_changing {
+        let left = Left {
+            is_open: !view.no_history.get(),
+            last_key: false,
+            is_away: false,
+        };
+        turn_to(view, State::Failed(Failed::Unexpected, left), None);
+    }
+    let begun = |locking: &mut Locking| locking.has_begun;
+    let locking = view.lock.locking.borrow_mut().take_if(begun);
+    let was_locking = locking.is_some();
+    came(view, Went::default(), SystemTime::now());
+    if was_locking {
+        stay_open(view, locking);
+    }
 }
 
 /// Work with the open history, which goes on.
@@ -716,7 +757,7 @@ fn try_other(view: &Rc<View>, password: Zeroizing<String>) {
         None => return,
     };
     unlock::start_check(view);
-    aside(view, move || {
+    let has_begun = aside(view, move || {
         let tried = lock::unlock(&path, &password);
         Box::new(move |view| {
             let is_same = |other: &mut OtherFile| other.path == path;
@@ -741,6 +782,9 @@ fn try_other(view: &Rc<View>, password: Zeroizing<String>) {
             (other.then)(view, password.map_err(|e| Failure::from_store(&e.into())));
         })
     });
+    if !has_begun {
+        unlock::end_check(view, "");
+    }
 }
 
 pub(crate) fn set_login(view: &Rc<View>, on: bool) {
@@ -748,7 +792,6 @@ pub(crate) fn set_login(view: &Rc<View>, on: bool) {
 }
 
 pub(crate) fn set_reader(view: &Rc<View>, on: bool) {
-    view.lock.reader_gone.set(false);
     match on {
         true => ask(view),
         false => look(view, |lock, store| lock.set_reader(store, None)),
@@ -818,10 +861,11 @@ fn count_backups(view: &View) {
     });
 }
 
-fn delete_backups(view: &View) {
+fn delete_backups(view: &Rc<View>) {
     begin(view);
     let files = mem::take(&mut view.lock.backups.borrow_mut().readable);
-    aside(view, move || {
+    let all = files.clone();
+    let has_begun = aside(view, move || {
         let left = lock_work::delete(files);
         Box::new(move |view| {
             view.lock.at_work.set(false);
@@ -835,14 +879,21 @@ fn delete_backups(view: &View) {
             work_ended(view);
         })
     });
+    if !has_begun {
+        view.lock.backups.borrow_mut().readable = all;
+        not_begun(view);
+    }
 }
 
-fn aside(view: &View, work: impl FnOnce() -> Call + Send + 'static) {
+/// Whether the work has begun. If not, whoever waits for it has to be told.
+fn aside(view: &View, work: impl FnOnce() -> Call + Send + 'static) -> bool {
     let post = view.post.clone();
     let thread = thread::Builder::new().name("lock".into());
-    if let Err(e) = thread.spawn(move || post(work())) {
+    let begun = thread.spawn(move || post(work()));
+    if let Err(e) = &begun {
         log::note("history", &format!("no thread for the lock: {e}"));
     }
+    begun.is_ok()
 }
 
 // The reader
@@ -881,26 +932,42 @@ pub(crate) fn ask(view: &Rc<View>) {
         }),
     };
     let lock = work_of(view);
+    let no_thread = || PresenceError::Other("it was not asked".into());
     if view.lock.state() != Some(State::Home) {
-        return aside(view, move || {
+        let has_begun = aside(view, move || {
             let line = lock::presence_blob(&lock.history).ok().flatten();
             let missing = || PresenceError::Gone("it is not in the key file".into());
-            let key = line.ok_or_else(missing);
-            let key = key.and_then(|line| lock.keeper.reader_key(&line, &ask));
-            Box::new(move |view| answered(view, Answer::Key(key)))
+            let key = line.as_deref().ok_or_else(missing);
+            let key = key.and_then(|line| lock.keeper.reader_key(line, &ask));
+            let fits =
+                |key: &Zeroizing<Vec<u8>>| lock::unlock_with_login(&lock.history, key).is_ok();
+            let gave = line.filter(|_| key.as_ref().is_ok_and(fits));
+            Box::new(move |view| {
+                if gave.is_some() {
+                    view.lock.reader_gives(gave);
+                }
+                answered(view, Answer::Key(key));
+            })
         });
+        if !has_begun {
+            answered(view, Answer::Key(Err(no_thread())));
+        }
+        return;
     }
     view.send(Job::Read(Box::new(move |store| {
         let key = store.and_then(Store::key);
         let key = key.map(|key| Zeroizing::new(key.bytes().to_vec()));
         Box::new(move |view| {
-            aside(view, move || {
+            let has_begun = aside(view, move || {
                 let line = match key {
                     Some(key) => keep(&lock, &key, &ask),
                     None => Err(PresenceError::Other("the history is not open".into())),
                 };
                 Box::new(move |view| answered(view, Answer::Line(line)))
             });
+            if !has_begun {
+                answered(view, Answer::Line(Err(no_thread())));
+            }
         })
     })));
 }
@@ -956,6 +1023,7 @@ fn answered(view: &Rc<View>, answer: Answer) {
             return unlock::show_asking(view);
         }
         Answer::Line(Ok(line)) => {
+            view.lock.reader_gives(Some(line.clone()));
             look(view, |lock, store| lock.set_reader(store, Some(line)));
             return unlock::show_asking(view);
         }
@@ -970,7 +1038,7 @@ fn answered(view: &Rc<View>, answer: Answer) {
         log::note("history", &format!("the reader: {failed}"));
     }
     if refused == Some(Refused::ReaderGone) {
-        view.lock.reader_gone.set(true);
+        view.lock.reader_gives(None);
     }
     if matches!(state, Some(State::Change | State::Off)) {
         // From here on the password tells who it is.
@@ -1034,7 +1102,7 @@ fn close_history(view: &Rc<View>) {
     view.lock.at_work.set(true);
     before_lock(view);
     let (lock, began) = (work_of(view), SystemTime::now());
-    view.send(Job::Vault(Box::new(move |mut vault| {
+    let work = Job::Vault(Box::new(move |mut vault| {
         let went = lock.lock(&mut vault);
         let then = move |view: &Rc<View>| {
             let locking = view.lock.locking.take();
@@ -1046,7 +1114,8 @@ fn close_history(view: &Rc<View>) {
             }
         };
         (vault, Box::new(then) as Call)
-    })));
+    }));
+    view.send(Job::OrElse(Box::new(work), Box::new(not_begun)));
 }
 
 /// The history was not locked, and the page says why.
@@ -1123,11 +1192,12 @@ fn unless_last_key(view: &Rc<View>, then: Then) {
     }
     match view.lock.state() {
         Some(State::Failed(_, left)) if !left.is_open => {
-            view.send(Job::Vault(Box::new(move |vault| {
+            let look = Job::Vault(Box::new(move |vault| {
                 let shut = vault.shut.as_ref();
                 let is_last = shut.is_some_and(|store| lock.has_last_key(store, false));
                 (vault, ask(is_last))
-            })));
+            }));
+            view.send(Job::OrElse(Box::new(look), ask(true)));
         }
         _ => then(view),
     }
@@ -1173,6 +1243,48 @@ pub(crate) fn look_after_key(view: &Rc<View>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::desk::{App, HOTKEY};
+
+    /// The settings and the status show it as the page does.
+    #[test]
+    fn a_reader_that_is_gone_is_off_in_the_settings_too() {
+        let lock = LockRun::default();
+        lock.is_encrypted.set(true);
+        lock.reader_on.set(true);
+        assert_eq!(lock.ways()[2], ("presence-unlock", true));
+        lock.reader_gives(None);
+        assert_eq!(lock.ways()[2], ("presence-unlock", false));
+    }
+
+    #[test]
+    fn work_for_which_the_system_has_no_thread_lets_the_lock_go_on() {
+        let app = App::new();
+        app.view.on_event(HOTKEY);
+        app.view.go(Screen::Unlock, "");
+        app.wait();
+        let lock = &app.view.lock;
+        for state in [State::Encrypting, State::Decrypting] {
+            begin(&app.view);
+            turn_to(&app.view, state, None);
+            not_begun(&app.view);
+            assert!(!lock.is_at_work());
+            let said = view_of(&app.view).unwrap();
+            let unchanged = app.view.lang().say("unlock.fail.unchanged", &[]);
+            assert!(said.failed && said.lines.contains(&unchanged));
+        }
+
+        // The person wants it locked, and copies are not recorded from then on.
+        let since = Some(app.view.platform.clipboard().number());
+        lock.locking.replace(Some(Locking {
+            since,
+            has_begun: true,
+            stopped: Vec::new(),
+        }));
+        begin(&app.view);
+        not_begun(&app.view);
+        assert!(!lock.is_at_work() && !lock.is_locking());
+        assert!(app.view.is_open());
+    }
 
     /// As the page does it.
     pub(crate) fn unlock(view: &Rc<View>, password: &str) {
