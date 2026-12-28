@@ -55,6 +55,9 @@ A small script can change, file or leave out a clip when you copy it, paste it o
 Scripts are off until you turn them on. They cannot reach files or the network, unless you let them
 start programs from a list that you make. [How to write one](docs/scripts.md)
 
+Other programs can use your history through [commands](docs/guide.md#from-the-command-line) such as
+`hoardling search`, once you allow that.
+
 ## Coming from Ditto
 
 Type `>import from ditto` in the search box. Hoardling reads a copy of the database.
@@ -70,8 +73,11 @@ Choose a look the first time you open Hoardling. You can change it and the accen
 
 Hoardling needs no account and no server. It sends clips only if you pair your own computers for
 [sync](docs/guide.md#sync), which is off by default, as are [update checks](docs/updates.md).
-Your [history](docs/data-folder.md) is stored unencrypted. System clipboard sharing
-and backups to a shared folder can still put copies elsewhere.
+System clipboard sharing and backups to a shared folder can still put copies elsewhere.
+
+Your [history](docs/data-folder.md) is not encrypted at first. “Encrypt the history” in the settings
+[locks it with a password](docs/guide.md#lock-the-history-with-a-password), and Touch ID or Windows
+Hello can open it then if you turn that on. Nobody can open it without the password, so write it down.
 
 Hoardling skips copies marked private. Some password managers leave that mark out.
 Add yours to “Apps to leave out” and [test the rule](docs/guide.md#what-is-not-recorded) with dummy text.
@@ -98,9 +104,6 @@ page of their own.
 
 Version 0.1.0 was tried by hand on one Windows PC, but not with every point of the
 [list](docs/manual-checks.md). Nobody has used it by hand on a Mac yet.
-
-Planned for later releases, and not part of this one: a history locked with a password, Touch ID or
-Windows Hello, and more control from the command line.
 
 ## Build from source
 
