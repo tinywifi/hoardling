@@ -1683,6 +1683,72 @@ fn a_restore_does_not_turn_the_login_on_again() {
 }
 
 #[test]
+fn a_restore_asks_before_it_gives_up_the_only_key() {
+    let other = encrypted(&["other"]);
+    let backup = other.path().join(HISTORY);
+    let app = start(encrypted(&["mine"]));
+    app.unlock();
+    damage_password(&app.history());
+    let is_asked = |app: &App| {
+        app.view.go(Screen::Transfer, "");
+        app.transfers(TransferPage::Home);
+        app.asks_to_restore(backup.clone());
+        let asked = app.transfer(|data| data.get_asked());
+        app.transfer(|data| data.invoke_restore(asked, "".into()));
+        app.gives(PASSWORD);
+        app.transfers(TransferPage::Ask);
+        assert_eq!(app.said(), app.say("transfer.screen.lose-key"));
+    };
+
+    is_asked(&app);
+    app.transfer(|data| data.invoke_no());
+    app.comes_to(UnlockPage::Home);
+    assert!(app.line(0).contains("is damaged"));
+    assert_eq!(app.kept(), None);
+    assert!(!app.view.is_paused());
+    app.view.go(Screen::Clips, "");
+    app.lists(&["mine"]);
+
+    is_asked(&app);
+    app.transfer(|data| data.invoke_yes());
+    let said = app.outcome();
+    assert!(said.starts_with("The history was restored."), "{said}");
+    assert!(app.kept().is_some());
+    app.view.go(Screen::Clips, "");
+    app.lists(&["other"]);
+}
+
+/// The lock ends the restore, and the history stays open for its only key.
+#[test]
+fn a_restore_that_a_lock_has_stopped_asks_nothing() {
+    let theirs = encrypted(&["of the backup"]);
+    let app = start(encrypted(&["mine"]));
+    app.unlock();
+    damage_password(&app.history());
+    app.view.go(Screen::Transfer, "");
+    app.transfers(TransferPage::Home);
+    app.asks_to_restore(theirs.path().join(HISTORY));
+    let go = app.held_up();
+    let asked = app.transfer(|data| data.get_asked());
+    app.transfer(|data| data.invoke_restore(asked, "".into()));
+    app.gives(PASSWORD);
+    app.arrives(Screen::Transfer);
+    app.until("the restore", |app| {
+        app.transfer(|data| data.get_restoring())
+    });
+    app.view.on_event(Event::TrayLock);
+    app.wait();
+    drop(go);
+    app.comes_to(UnlockPage::Home);
+    assert!(app.line(0).contains("is damaged"));
+    app.wait();
+    assert_ne!(app.transfer(|data| data.get_page()), TransferPage::Ask);
+    app.view.go(Screen::Clips, "");
+    app.lists(&["mine"]);
+    assert_eq!(app.kept(), None);
+}
+
+#[test]
 fn no_backup_is_made_that_no_password_would_open() {
     let folder = tempfile::tempdir().unwrap();
     let backup = folder.path().join("mine.db");
