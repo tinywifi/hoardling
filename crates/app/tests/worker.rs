@@ -1026,6 +1026,95 @@ fn a_lock_is_not_refused_for_a_private_clip_and_that_goes_once_the_history_is_op
     assert!(worker.lines("").is_empty());
 }
 
+/// The text also waits in the memory while the history is locked, and must not come out of it then.
+#[test]
+fn a_lock_keeps_back_the_cleaned_text_of_the_last_copy() {
+    let settings = Settings {
+        clean_line_ends: true,
+        clean_clipboard: true,
+        ..Settings::default()
+    };
+    let formats = [("text/plain", &b"a  "[..])];
+    let copy = || copy_with(settings.clone(), &["Mail"], &formats, Instant::now());
+    let worker = Worker::new(&settings);
+    worker.send(copy());
+    assert!(matches!(worker.next(), Reply::Saved));
+    // That is how it leaves.
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    worker.send(copy());
+    assert!(matches!(worker.next(), Reply::Saved));
+    worker.send(on_the_lock(|vault| {
+        thread::sleep(Duration::from_secs(2));
+        vault
+    }));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    let more = worker.replies.recv_timeout(Duration::from_secs(1));
+    assert!(more.is_err());
+}
+
+/// A private copy was cleaned and became a clip that was there. Only after the lock its program marks it.
+fn marked_after_the_lock(path: &Path) -> Worker {
+    let settings = Settings {
+        clean_replace: vec![CleanReplace {
+            pattern: SECRET.into(),
+            replace: "one".into(),
+            app: None,
+        }],
+        ..Settings::default()
+    };
+    let worker = Worker::with(Store::open(path).unwrap().store, &settings);
+    worker.store(&[("text/plain", b"one")]);
+    let start = Instant::now() + Duration::from_secs(1);
+    let formats = [("text/plain", SECRET.as_bytes())];
+    worker.send(copy_with(settings, &["Vault"], &formats, start));
+    assert!(matches!(worker.next(), Reply::Saved));
+    worker.send(on_the_lock(|_| Vault::default()));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    worker.send(marked_by("Vault", start));
+    worker
+}
+
+#[test]
+fn a_mark_after_the_lock_takes_out_what_the_private_copy_left_in_an_older_clip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = marked_after_the_lock(&path);
+    assert!(holds_secret(dir.path()));
+    worker.send(opens(&path));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    for _ in 0..2 {
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    wait_until_gone(dir.path());
+    assert_eq!(worker.lines(""), ["one"]);
+}
+
+/// There the same number stands for another clip, which was cleaned as well.
+#[test]
+fn a_mark_after_the_lock_takes_nothing_out_of_another_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let another = dir.path().join("another.db");
+    let mut store = Store::open(&another).unwrap().store;
+    let theirs = capture(&[("text/plain", b"as it was")]);
+    let added = store.add_cleaned(&theirs, "cleaned").unwrap();
+    assert!(matches!(added, Added::New(ClipId(1))));
+    drop(store);
+    let worker = marked_after_the_lock(&dir.path().join("clips.db"));
+    worker.send(opens(&another));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    let (tell, told) = mpsc::channel();
+    worker.send(Job::Read(Box::new(move |store| {
+        tell.send(store.unwrap().original(ClipId(1)).unwrap())
+            .unwrap();
+        nothing()
+    })));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert_eq!(told.recv().unwrap()[0].data, b"as it was");
+}
+
 /// The store has the key, and it can be the only one that is left.
 #[test]
 fn a_history_that_did_not_open_again_keeps_its_store_and_the_copies() {

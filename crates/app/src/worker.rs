@@ -17,7 +17,8 @@ use crate::vault::{Vault, VaultWork};
 use crate::view::Call;
 use hoardling_core::script::{Outcome, ScriptClip};
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Format, GroupId, Kind, Limits, Origin, Source, Store,
+    Added, Capture, CleanUp, ClipId, Error, Format, GroupId, Kind, Limits, Origin, Seen, Source,
+    Store,
 };
 use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
@@ -272,9 +273,22 @@ fn spawn_with(
     pace: Pace,
     reply: impl Fn(Reply) + Send + 'static,
 ) -> io::Result<Sender<Job>> {
-    let mut vault = vault.into();
-    let store = vault.store.take();
-    let mut worker = Worker {
+    let mut worker = worker(vault.into(), settings, pace, reply);
+    let (jobs, queue) = mpsc::channel();
+    thread::Builder::new()
+        .name("history".into())
+        .spawn(move || {
+            if let Some(store) = worker.vault.store.take() {
+                worker.go_on_with(store);
+            }
+            worker.run(&queue);
+        })?;
+    Ok(jobs)
+}
+
+/// It has not begun, so its store is still in the vault.
+fn worker<F: Fn(Reply)>(vault: Vault, settings: &Settings, pace: Pace, reply: F) -> Worker<F> {
+    Worker {
         store: None,
         vault,
         at_work: None,
@@ -311,17 +325,7 @@ fn spawn_with(
         collects: None,
         picture_files: None,
         quits: false,
-    };
-    let (jobs, queue) = mpsc::channel();
-    thread::Builder::new()
-        .name("history".into())
-        .spawn(move || {
-            if let Some(store) = store {
-                worker.go_on_with(store);
-            }
-            worker.run(&queue);
-        })?;
-    Ok(jobs)
+    }
 }
 
 fn new_tidy(pace: &Pace, settings: &Settings) -> Tidy {
@@ -868,6 +872,8 @@ impl<F: Fn(Reply)> Worker<F> {
             self.save();
         }
         self.save_by(NewCopy::add, false);
+        // No text of a clip goes to the clipboard any more.
+        (self.replaces, self.replaced) = (None, None);
         self.hand_over(work, true)
     }
 
@@ -972,6 +978,15 @@ impl<F: Fn(Reply)> Worker<F> {
             match one.what {
                 Waiting::Copy(_) => self.not_kept += 1,
                 Waiting::Arrived(arrived) => (self.reply)(Reply::Then(arrived.lost(NOT_OPEN))),
+            }
+        }
+        // A copy can still be marked as private, but that needs only its number and its program.
+        let fresh = self.fresh.iter_mut().map(|one| &mut one.made);
+        let there = self.older.iter_mut().chain(&mut self.added_to);
+        for made in fresh.chain(there.map(|(_, made)| made)) {
+            (made.hash, made.cleaned) = ([0; 32], [0; 32]);
+            for by in &mut made.by {
+                (by.window_title, by.page_address) = (Seen::Missing, Seen::Missing);
             }
         }
     }
@@ -2242,9 +2257,11 @@ mod tests {
     use crate::lang::Lang;
     use crate::script_thread::tests::with_scripts;
     use crate::settings::PatternRule;
+    use crate::view::View;
     use hoardling_core::{Origin, Source};
     use hoardling_sys::TooLarge;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
 
     fn copy(text: &str) -> Job {
         let loaded = Settings::load(Path::new("no such folder"));
@@ -2266,6 +2283,49 @@ mod tests {
             missing: Vec::new(),
         };
         Job::Capture(Box::new(copied), Arc::new(recording), Instant::now())
+    }
+
+    #[test]
+    fn a_lock_leaves_of_the_last_copies_only_what_a_mark_needs() {
+        let mut loaded = Settings::load(Path::new("no such folder"));
+        loaded.settings.clean_line_ends = true;
+        loaded.settings.clean_clipboard = true;
+        let recording = Arc::new(Recording::new(&loaded, Arc::new(Lang::new("en", &[]))));
+        let store = Store::in_memory().unwrap();
+        let mut worker = worker(store.into(), &loaded.settings, Pace::default(), |_| {});
+        let store = worker.vault.store.take().unwrap();
+        worker.go_on_with(store);
+        // The second one adds what it was to the clip of the first.
+        for text in ["a ", "a  "] {
+            let Job::Capture(mut copied, ..) = copy(text) else {
+                unreachable!()
+            };
+            copied.source.program = Some("Mail".into());
+            copied.source.window_title = Seen::Text("a letter".into());
+            copied.source.page_address = Seen::Text("https://example.com".into());
+            let at = Instant::now() - REPLACE_AFTER;
+            worker.replace_copy();
+            worker
+                .work(Job::Capture(copied, recording.clone(), at))
+                .unwrap();
+        }
+        assert!(worker.replaces.is_some() && worker.replaced.is_some());
+
+        let lock = |_| (Vault::default(), Box::new(|_: &Rc<View>| {}) as Call);
+        worker.begin_vault_work(Box::new(lock)).unwrap();
+        worker.end_work();
+        assert!(worker.replaces.is_none() && worker.replaced.is_none());
+        let fresh = worker.fresh.iter().map(|one| &one.made);
+        let there = worker.older.iter().chain(&worker.added_to);
+        let made: Vec<_> = fresh.chain(there.map(|(_, made)| made)).collect();
+        assert_eq!(made.len(), 3);
+        let mail = Source {
+            program: Some("Mail".into()),
+            ..Source::default()
+        };
+        assert!(made.iter().all(|made| made.by == [mail.clone()]));
+        let hashes = made.iter().flat_map(|made| [made.hash, made.cleaned]);
+        assert!(hashes.eq([[0; 32]; 6]));
     }
 
     fn after(idle: Duration) -> Pace {

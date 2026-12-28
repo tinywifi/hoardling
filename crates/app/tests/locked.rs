@@ -877,6 +877,27 @@ fn a_copy_right_after_the_person_locks_is_not_read() {
 }
 
 #[test]
+fn a_cleaned_text_does_not_reach_the_clipboard_after_the_lock() {
+    let settings = Settings {
+        clean_links: true,
+        clean_clipboard: true,
+        ..sheet()
+    };
+    let app = start_with(encrypted(&[]), settings, Arc::default());
+    app.unlock();
+    app.copy("https://example.com/?utm_source=mail&id=7");
+    app.lists(&["https://example.com/?id=7"]);
+    app.lock();
+    // On a slow computer it was there before the lock.
+    let written = app.fake.written();
+    // Also not when the recording goes on, although the copy is still there.
+    app.unlock();
+    let end = Instant::now() + Duration::from_secs(2);
+    app.until("some time", |_| Instant::now() > end);
+    assert!(app.fake.written() == written);
+}
+
+#[test]
 fn a_picture_is_not_read_any_further_once_the_history_is_locked() {
     let dir = readable(&["one"]);
     let path = dir.path().join(HISTORY);

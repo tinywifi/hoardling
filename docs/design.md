@@ -135,7 +135,10 @@ first. Then rows, previews, pictures and undo go from memory, the reading of pic
 the clipboard is not read until the history is open again. A copy from that time could be the
 password itself. A clip that is open in another program is taken over a last time, and
 its file goes. A text that could not be saved, for example because it is too large, stays in memory and
-comes back with its clip. Sync refuses clips, and the command line answers with an exit code of
+comes back with its clip. A cleaned text that was still to go on the clipboard is dropped. A script has
+one second to finish, and no other one runs after it. Of a copy that its program can still mark as
+private, only numbers and the name of its program stay, so that a mark is not lost. Sync refuses
+clips and drops what it was still to send, and the command line answers with an exit code of
 its own. Nothing locks if nobody could open the history again, because the key file is gone.
 
 A change that was cut short can leave a readable copy. It stays until the key has

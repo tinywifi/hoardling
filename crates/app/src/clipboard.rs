@@ -686,14 +686,12 @@ impl<F: Fn(Done)> Turn<F> {
         self.is_of_buffers();
         self.let_take();
         let number = self.number_now(number);
-        if self.shared.pauses.load(Ordering::SeqCst) % 2 == 1 {
-            return;
-        }
         let before = self.clipboard.same_since();
-        // Its program can have delivered more of it since, which gives the same copy another number.
         let replace = || {
+            let is_paused = self.shared.pauses.load(Ordering::SeqCst) % 2 == 1;
+            // Its program can have delivered more of it since, which gives the same copy another number.
             let now = self.clipboard.number();
-            Ok(self.is_there(number) && self.clipboard.write_over(now, formats)?)
+            Ok(!is_paused && self.is_there(number) && self.clipboard.write_over(now, formats)?)
         };
         match patiently(replace) {
             Ok(true) => self.wrote(before, formats, None),
@@ -1472,6 +1470,7 @@ mod tests {
         }
 
         fn write_over(&self, number: i64, formats: &[Format]) -> Result<bool, Error> {
+            self.2(&self.0)?;
             self.0.write_over(number, formats)
         }
 
@@ -1577,6 +1576,34 @@ mod tests {
         while !matches!(desk.next(), Done::Written(Ok(()))) {}
         assert_eq!(desk.saved().as_deref(), Some("theirs"));
         assert_eq!(desk.fake.written(), clip("ours"));
+    }
+
+    /// Also of the lock, which begins with a pause.
+    #[test]
+    fn a_cleaned_text_does_not_reach_the_clipboard_once_a_pause_begins_between_two_tries() {
+        static TRIED: AtomicBool = AtomicBool::new(false);
+        static PAUSED: AtomicBool = AtomicBool::new(false);
+        let desk = Restless::desk(|_| {
+            if TRIED.swap(true, Ordering::SeqCst) {
+                return Ok(());
+            }
+            while !PAUSED.load(Ordering::SeqCst) {
+                thread::yield_now();
+            }
+            Err(Error::Busy)
+        });
+        copy(&desk.fake, "as it was", "Mail");
+        let number = desk.fake.number();
+        desk.requests.replace(number, clip("cleaned").to_vec());
+        while !TRIED.load(Ordering::SeqCst) {
+            thread::yield_now();
+        }
+        desk.requests.pause();
+        PAUSED.store(true, Ordering::SeqCst);
+        // Its answer comes after all tries, and only if the copy is still there.
+        desk.requests.clear(number);
+        assert_eq!(desk.filled.recv_timeout(PATIENCE), Ok(number));
+        assert!(desk.fake.written().is_empty());
     }
 
     #[test]
