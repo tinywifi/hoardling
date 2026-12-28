@@ -588,6 +588,7 @@ impl<F: Fn(Reply)> Worker<F> {
 
     fn go_on_with(&mut self, mut store: Store) {
         store.set_max_clip_bytes(max_clip_bytes(&self.settings));
+        store.set_max_total_bytes(self.settings.max_history_mb.map(bytes));
         // The copies that wait are newer than a clearing before this.
         store.take_cleared();
         match self.undo_ended {
@@ -874,6 +875,7 @@ impl<F: Fn(Reply)> Worker<F> {
             Job::Settings(settings) => {
                 if let Some(store) = &mut self.store {
                     store.set_max_clip_bytes(max_clip_bytes(&settings));
+                    store.set_max_total_bytes(settings.max_history_mb.map(bytes));
                 }
                 self.tidy
                     .limits_changed(has_age_limit(&settings), Instant::now());
