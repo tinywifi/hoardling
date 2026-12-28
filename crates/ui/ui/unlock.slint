@@ -329,12 +329,10 @@ export component Password inherits Rectangle {
                 alignment: start;
 
                 said := HorizontalLayout {
-                    alignment: end;
                     padding-left: Theme.gap;
                     padding-right: Theme.gap;
 
                     if !root.why.is-empty || !root.busy.is-empty: QuietLabel {
-                        width: root.wide;
                         height: self.preferred-height + 6px;
                         vertical-alignment: top;
                         text: root.why.is-empty ? root.busy : root.why;

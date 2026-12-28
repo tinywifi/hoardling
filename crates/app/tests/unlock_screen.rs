@@ -2392,6 +2392,21 @@ fn pixels(screen: &MinimalSoftwareWindow, part: &ElementHandle) -> Vec<Rgb8Pixel
 }
 
 #[test]
+fn the_wrong_password_message_fits_in_the_space_reserved_for_it() {
+    let screen = screen();
+    let fixture = Fixture::on_this_platform("de", 1);
+    screen.set_size(PhysicalSize::new(480, 440));
+    fixture.appear("locked");
+    settle(&screen);
+    let button = fixture.button("unlock");
+    let before = button.absolute_position().y;
+    fixture.type_for("wrong");
+    settle(&screen);
+    assert!(fixture.reads(&fixture.say("wrong")));
+    assert_eq!(button.absolute_position().y, before);
+}
+
+#[test]
 fn colours_warn_and_do_not_recommend() {
     let screen = screen();
     screen.set_size(PhysicalSize::new(720, 440));
