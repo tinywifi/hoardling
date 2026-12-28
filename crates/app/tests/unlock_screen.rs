@@ -2393,24 +2393,26 @@ fn pixels(screen: &MinimalSoftwareWindow, part: &ElementHandle) -> Vec<Rgb8Pixel
 }
 
 #[test]
-fn recovery_buttons_wrap_before_their_words_break() {
+fn recovery_buttons_share_a_row_only_when_their_labels_fit() {
     let screen = screen();
     let fixture = Fixture::on_this_platform("de", 1);
     fixture.sheet.global::<Theme>().set_look(LookName::Menu);
-    screen.set_size(PhysicalSize::new(380, 460));
-    for state in ["gone", "key-missing", "key-lost"] {
+    for (state, left, right, wide) in [
+        ("gone", "shut.folder", "shut.again", 860),
+        ("key-missing", "shut.folder", "shut.again", 680),
+        ("key-lost", "shut.folder", "off.start", 680),
+        ("readable", "readable.go-on", "readable.encrypt", 492),
+    ] {
+        screen.set_size(PhysicalSize::new(380, 460));
         fixture.appear(state);
         settle(&screen);
-        let first = fixture.button("shut.folder");
-        let last = fixture.button(if state == "key-lost" {
-            "off.start"
-        } else {
-            "shut.again"
-        });
-        assert!(
-            last.absolute_position().y > first.absolute_position().y,
-            "{state}"
-        );
+        let first = fixture.button(left);
+        let last = fixture.button(right);
+        let offset = || last.absolute_position().y - first.absolute_position().y;
+        assert!(offset() > 0.0, "{state}");
+        screen.set_size(PhysicalSize::new(wide, 460));
+        settle(&screen);
+        assert_eq!(offset(), 0.0, "{state}");
     }
 }
 
