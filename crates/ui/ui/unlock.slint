@@ -755,7 +755,7 @@ component Locked inherits Page {
 
     Lines { }
 
-    if !Unlock.folder-help.label.is-empty || !Unlock.again-help.label.is-empty || !Unlock.use-presence-help.label.is-empty: Buttons {
+    if !Unlock.folder-help.label.is-empty || !Unlock.backup-help.label.is-empty: Buttons {
         alignment: start;
         padding-top: 0;
         padding-bottom: Theme.gap;
@@ -770,6 +770,12 @@ component Locked inherits Page {
             locked: Unlock.checking;
             chosen => { Unlock.choose-backup(); }
         }
+    }
+
+    if !Unlock.again-help.label.is-empty || !Unlock.use-presence-help.label.is-empty: Buttons {
+        alignment: start;
+        padding-top: 0;
+        padding-bottom: Theme.gap;
 
         if !Unlock.again-help.label.is-empty: Button {
             help: Unlock.again-help;
@@ -831,7 +837,8 @@ component Shut inherits Page {
         }
     }
 
-    Buttons {
+    if !Unlock.folder-help.label.is-empty || !Unlock.backup-help.label.is-empty || !Unlock.aside-help.label.is-empty: Buttons {
+        alignment: start;
         if !Unlock.folder-help.label.is-empty: Button {
             help: Unlock.folder-help;
             chosen => { Unlock.open-folder(); }
@@ -854,7 +861,9 @@ component Shut inherits Page {
             locked: Unlock.checking;
             chosen => { Unlock.ask-aside(); }
         }
+    }
 
+    Buttons {
         Gap { }
 
         again := Button {
@@ -884,6 +893,7 @@ component Choice inherits Page {
     Lines { }
 
     Buttons {
+        alignment: start;
         first := Button {
             help: Unlock.back-help;
             locked: Unlock.checking;
@@ -895,7 +905,9 @@ component Choice inherits Page {
             locked: Unlock.checking;
             chosen => { Unlock.again(); }
         }
+    }
 
+    Buttons {
         Gap { }
 
         second := Button {
@@ -985,6 +997,7 @@ component On inherits Page {
 
     Buttons {
         Button {
+            min-width: 76px;
             help: Unlock.back-help;
             chosen => { Unlock.back(); }
         }
@@ -1037,6 +1050,7 @@ component Change inherits Page {
 
     Buttons {
         Button {
+            min-width: 76px;
             help: Unlock.back-help;
             locked: Unlock.checking;
             chosen => { Unlock.back(); }
@@ -1088,6 +1102,7 @@ component Off inherits Page {
 
     Buttons {
         back := Button {
+            min-width: 76px;
             help: Unlock.back-help;
             locked: Unlock.checking;
             chosen => { Unlock.back(); }

@@ -2392,6 +2392,28 @@ fn pixels(screen: &MinimalSoftwareWindow, part: &ElementHandle) -> Vec<Rgb8Pixel
 }
 
 #[test]
+fn recovery_buttons_wrap_before_their_words_break() {
+    let screen = screen();
+    let fixture = Fixture::on_this_platform("de", 1);
+    fixture.sheet.global::<Theme>().set_look(LookName::Menu);
+    screen.set_size(PhysicalSize::new(380, 460));
+    for state in ["gone", "key-missing", "key-lost"] {
+        fixture.appear(state);
+        settle(&screen);
+        let first = fixture.button("shut.folder");
+        let last = fixture.button(if state == "key-lost" {
+            "off.start"
+        } else {
+            "shut.again"
+        });
+        assert!(
+            last.absolute_position().y > first.absolute_position().y,
+            "{state}"
+        );
+    }
+}
+
+#[test]
 fn the_wrong_password_message_fits_in_the_space_reserved_for_it() {
     let screen = screen();
     let fixture = Fixture::on_this_platform("de", 1);
