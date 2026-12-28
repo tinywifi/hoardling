@@ -17,6 +17,14 @@ trap 'rm -rf "$logs"' EXIT
 
 cargo test --workspace --locked --no-fail-fast --no-run || { echo "error: the tests do not compile"; exit 101; }
 
+# On macOS every call of cargo deletes this file and copies it once more, so a test that starts it
+# beside another call can find nothing there. A hard link to its own file is left alone.
+if [ "$(uname)" = Darwin ]; then
+  program=target/debug/hoardling
+  find target/debug/build/hoardling -type f -name hoardling \
+    -exec cmp -s "$program" {} \; -exec ln -f {} "$program" \;
+fi
+
 run() {
   cargo test --workspace --locked --no-fail-fast "${@:2}" -- --test-threads=1 > "$logs/$1.log" 2>&1
   echo $? > "$logs/$1.code"
@@ -24,7 +32,7 @@ run() {
 passed() { [ "$(cat "$logs/$1.code")" = 0 ]; }
 
 desktop=(--lib --bins)
-for file in crates/sys/tests/*.rs crates/app/tests/{delivery,private_mark,start,console,end,quit,release}.rs; do
+for file in crates/sys/tests/*.rs crates/app/tests/{delivery,private_mark,start,console,end,quit,release,real_window}.rs; do
   desktop+=(--test "$(basename "$file" .rs)")
 done
 run desktop "${desktop[@]}" &

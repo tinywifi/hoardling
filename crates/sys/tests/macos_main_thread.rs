@@ -520,9 +520,8 @@ mod macos {
     }
 
     /// What is read of a copy that is only promised, if its app is asked for nothing but
-    /// these. Another program on the computer may use the clipboard at the same moment, as
-    /// the one that comes with the virtual Macs of GitHub does. What Hoardling does itself
-    /// happens every time.
+    /// these. Another program on the computer may use the clipboard at the same moment. What
+    /// Hoardling does itself happens every time.
     fn read_asking(
         wanted: &Wanted,
         address: bool,
