@@ -101,8 +101,8 @@ When you paste it, Hoardling asks for the name and fills in the date.
 Hoardling can clean what you copy before it stores it, for example with "Remove trackers on copy",
 which takes the parts out of a web address that only follow you around. This is off until you turn
 it on. "Bring back the original" returns a clip to what it was. Other apps paste the copy as it was,
-unless you turn on "Use cleaned text everywhere". [Cleaning copied text](cleaning.md) says what
-exactly is removed.
+unless you turn on "Use cleaned text everywhere". What you copy with "Copy to buffer 1, 2 or 3" is
+never cleaned. [Cleaning copied text](cleaning.md) says what exactly is removed.
 
 ## What is not recorded
 
