@@ -15,10 +15,10 @@ use hoardling::settings::{Every, ScheduledBackup, Settings};
 use hoardling::startup::open_history;
 use hoardling::worker::Job;
 use hoardling::{
-    Commands, Condition, Editor, EditorAct, Frame, Screen, Transfer, TransferAction, TransferPage,
-    Unlock, UnlockPage,
+    Commands, Condition, Editor, EditorAct, Frame, KeyList, Screen, Transfer, TransferAction,
+    TransferPage, Unlock, UnlockPage,
 };
-use hoardling_core::{Capture, ClipId, Format, Origin, Rescue, Source, Store, lock};
+use hoardling_core::{Capture, ClipId, Format, HotkeyTarget, Origin, Rescue, Source, Store, lock};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::presence::PresenceError;
 use hoardling_sys::{Event, Platform, notice};
@@ -936,6 +936,43 @@ fn neither_the_system_nor_the_page_shows_a_clip_once_the_history_is_locked() {
     }));
     assert!(!shown.join("\n").contains("mine"), "{shown:?}");
     assert!(app.lines().is_empty());
+}
+
+/// Both screens work without a history, too.
+#[test]
+fn the_keys_and_the_footer_forget_the_clips_once_the_history_is_locked() {
+    let dir = readable(&["one", "two"]);
+    let path = dir.path().join(HISTORY);
+    let mut store = Store::open(&path).unwrap().store;
+    let clip = HotkeyTarget::Clip(ClipId(1));
+    store.set_title(ClipId(1), Some("a title of mine")).unwrap();
+    store.set_hotkey(clip, Some("Ctrl+Alt+K")).unwrap();
+    drop(store);
+    lock::encrypt(&path, PASSWORD).unwrap();
+    let app = start(dir);
+    app.unlock();
+    let names_it = |app: &App| {
+        let rows = app.window().global::<KeyList>().get_rows();
+        rows.iter().any(|row| row.help.label.contains("of mine"))
+    };
+    app.view.go(Screen::Keys, "");
+    app.arrives(Screen::Keys);
+    app.until("the title", names_it);
+    app.view.go(Screen::Clips, "");
+    app.arrives(Screen::Clips);
+    app.until("the clips", |app| app.lines().len() == 2);
+    app.select(0);
+    assert!(app.view.run_on("delete", &app.view.marked()));
+    app.until("the offer to undo it", |app| {
+        !app.window().get_notice().is_empty()
+    });
+
+    app.lock();
+    app.opens();
+    assert_eq!(app.window().get_notice(), "");
+    app.view.go(Screen::Keys, "");
+    app.arrives(Screen::Keys);
+    assert!(!names_it(&app));
 }
 
 // The editor.

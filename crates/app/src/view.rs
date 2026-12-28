@@ -2399,7 +2399,7 @@ impl View {
             Reply::Open(open) => self.sync.set_history_open(open),
             // The page says that it is closed, and why.
             Reply::Problem(Cause::HistoryTrouble, text)
-                if self.no_history.get()
+                if (self.no_history.get() || self.lock.is_locking())
                     && text == worker::not_done()
                     && (!self.is_open() || self.shown() == Screen::Unlock) => {}
             Reply::Problem(cause, text) => {
