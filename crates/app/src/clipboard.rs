@@ -376,8 +376,9 @@ struct Turn<F> {
     last: Cell<Option<(i64, Instant)>>,
     /// The copy that is looked at again because of a pause, and what `Shared::looked` is after that.
     looks: Cell<Option<((i64, Instant), u64)>>,
-    /// The number of what the last look has found, and when the first look at that began.
-    found: Cell<Option<(i64, Instant)>>,
+    /// The number of what the last look has found, since when that can have been there, and when that
+    /// look began.
+    found: Cell<Option<(i64, Instant, Instant)>>,
     /// `LOOK_FOR_MARK`, but a test can have its own.
     look_for_mark: Duration,
     /// The numbers from before and after our own last changes, with nobody else's in between.
@@ -547,10 +548,14 @@ impl<F: Fn(Done)> Turn<F> {
             self.settle();
         }
         let marked = self.clipboard.marked_by(waits).ok().flatten();
-        // An answer can take longer than a mark has, and what is there now came before that.
-        let is_known = |(found, _): &(i64, Instant)| self.is_there(*found);
-        let at = self.found.get().filter(is_known).map_or(now, |(_, at)| at);
-        self.found.set(Some((self.clipboard.number(), at)));
+        // An answer can take longer than a mark has, and what is there now came before that. It can
+        // have come right after the look before this one, which on macOS is half the time of a mark.
+        let at = match self.found.get() {
+            Some((found, at, _)) if self.is_there(found) => at,
+            Some((_, _, before)) => before,
+            None => now,
+        };
+        self.found.set(Some((self.clipboard.number(), at, now)));
         // Something else without a mark ends it. Without an answer that is not known yet.
         if marked.as_ref().is_none_or(|by| by.is_empty() && stays) && now < until {
             return Some(until - now);
@@ -2100,6 +2105,25 @@ mod tests {
             fake.clipboard().text(100).unwrap().as_deref(),
             Some("before")
         );
+    }
+
+    /// The time between two looks is not taken from the time that a mark has.
+    #[test]
+    fn a_mark_counts_from_the_look_before_the_one_that_finds_it() {
+        let fake = Fake::default();
+        copy(&fake, "secret", "Safe");
+        let (jobs, marks) = mpsc::channel();
+        let turn = Turn::new(fake.clipboard(), recording(), jobs, |_| {});
+        turn.looks.set(Some(((fake.number(), Instant::now()), 1)));
+        assert!(turn.look_for_a_mark(true).is_some());
+        let looked = Instant::now();
+        thread::sleep(MARK_WAIT / 2);
+        fake.mark_private(safe());
+        assert!(turn.look_for_a_mark(true).is_none());
+        let Ok(Job::MarkedPrivate(_, at, None)) = marks.try_recv() else {
+            panic!("no mark");
+        };
+        assert!(at <= looked);
     }
 
     /// Without an event, as on macOS. It does not wait for one that comes later.
