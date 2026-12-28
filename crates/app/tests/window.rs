@@ -471,6 +471,8 @@ fn only_a_person_moves_the_selection() {
         text: Key::Control.into(),
     });
     click(0);
+    // Long enough for no double click.
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
     click(0);
     fixture.send(WindowEvent::KeyReleased {
         text: Key::Control.into(),
@@ -909,7 +911,7 @@ fn footer_follows_the_selected_clip() {
         (Code, false, "Paste plain, Keep, Remove"),
         (Colour, false, "Paste plain, Keep, Remove"),
         (Files, false, "Paste paths, Keep, Remove"),
-        (Image, false, "Keep, Remove"),
+        (Image, false, "Paste path, Keep, Remove"),
         (Nothing, false, "Keep, Remove"),
     ] {
         let mut row = of_kind(kind);
@@ -944,7 +946,7 @@ fn footer_says_what_enter_does() {
         let actions: Vec<_> = actions.map(|hint| hint.action).collect();
         actions.join(", ")
     };
-    use PreviewKind::{Image, Prose};
+    use PreviewKind::{Files, Image, Prose};
     let plain: fn(&mut Settings) = |s| s.enter_does = EnterDoes::PastePlain;
     let enter: fn(&mut Settings) = |s| s.enter_does = EnterDoes::PasteEnter;
     let copy: fn(&mut Settings) = |s| s.enter_does = EnterDoes::CopyOnly;
@@ -957,11 +959,14 @@ fn footer_says_what_enter_does() {
             &[Prose; 2],
             "Paste 2, then Enter, Paste 2 plain, Keep 2",
         ),
-        (copy, &[Image], "Copy, Keep"),
+        (copy, &[Image], "Copy, Paste path, Keep"),
         // Only one clip can be copied, which the command says.
-        (copy, &[Image; 2], "Copy, Keep 2"),
+        (copy, &[Image; 2], "Copy, Paste paths of 2, Keep 2"),
         (swapped, &[Prose], "Paste plain, Paste formatted, Keep"),
-        (swapped, &[Image], "Paste, Keep"),
+        (swapped, &[Image], "Paste, Paste path, Keep"),
+        (plain, &[Files], "Paste paths, Keep"),
+        // Enter would paste no picture any more.
+        (plain, &[Image], "Paste, Paste path, Keep"),
     ] {
         let all = actions(change, kinds);
         assert!(all.starts_with(start), "{all}");
@@ -982,6 +987,11 @@ fn footer_speaks_of_all_selected_clips() {
             [Files; 3],
             [true; 3],
             "Paste paths of 3, Stop keeping 3, Remove 3",
+        ),
+        (
+            [Files, Image, Image],
+            [false; 3],
+            "Paste paths of 3, Keep 3, Remove 3",
         ),
         ([Prose, Files, Prose], [true, true, false], "Remove 3"),
         ([Prose, Image, Prose], [false; 3], "Keep 3, Remove 3"),
@@ -2584,6 +2594,8 @@ fn clicks_with_control_only_mark() {
         assert_eq!(rows.row_data(index).unwrap().marked, marked);
         assert_eq!(fixture.window.get_selected(), selected as i32);
         assert_eq!(fixture.top_of(&label), top, "the list stays");
+        // Long enough for no double click.
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
     }
     fixture.key_up(Key::Control);
     assert_eq!(fixture.calls(), [], "nothing is pasted");

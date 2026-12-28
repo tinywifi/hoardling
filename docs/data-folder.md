@@ -148,6 +148,27 @@ in the data folder as `hoardling.db.kept-` and a time. Files that begin with `ho
 are there while a backup is restored. If Hoardling was ended in the middle, the next start finishes
 the restore or deletes them.
 
+## Pictures pasted as a path
+
+When you paste the path of a picture, Hoardling first writes the picture to a PNG file in a
+folder of its own. Only your account can open that folder.
+
+| Copy | Folder |
+| --- | --- |
+| Installed on Windows | `%USERPROFILE%\.hoardling\pasted` |
+| Installed on macOS | `~/Library/Caches/cc.tinywifi.hoardling/pasted` |
+| Portable, or with `HOARDLING_DATA` set | `pasted`, in the data folder |
+
+The file goes when its clip is gone for good, when you clear the history, and at the latest 7 days
+after you last pasted it. If the clip is one that goes after one paste, the file stays for an hour,
+so that the other app can read it, unless you clear the history or quit Hoardling before that. Files
+are only removed while Hoardling runs.
+
+A file that you change, for example in a picture editor, is yours: Hoardling leaves it there, and
+pasting the same picture again makes a new file. Only uninstalling Hoardling together with your clips
+removes the whole folder. On a drive that cannot keep files private no such file is written, and
+Hoardling tells you.
+
 ## Files you export
 
 A file that you export to a place you chose gets the permissions of any new file there. This

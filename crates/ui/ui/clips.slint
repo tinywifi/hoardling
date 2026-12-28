@@ -223,6 +223,8 @@ export global Clips {
     callback moved(index: int, modifiers: KeyboardModifiers);
     // After `moved`, for a plain click that is not the second half of a double click.
     callback clicked(index: int);
+    // The second half of a double click with Shift, Control or Cmd on this clip. The first half was `moved`.
+    callback held-twice(id: string);
     // A button was pressed that stands for this command.
     callback command(id: string);
     // Breaks the lines of a preview of code. The app answers with cues::wrap_code.
@@ -255,11 +257,14 @@ export global Clips {
     private property <string> pressed-id;
     private property <duration> clicked-at;
     private property <string> clicked-id;
+    // The same for a click with Shift, Control or Cmd.
+    private property <string> held-id;
     private property <Point> clicked-where;
 
     changed rows => {
         if root.rows.length == 0 {
             root.clicked-id = "";
+            root.held-id = "";
         }
     }
 
@@ -279,7 +284,14 @@ export global Clips {
         if plain && (same || id == root.clicked-id) && root.second-click() {
             return;
         }
+        if !plain && !root.held-id.is-empty && (same || id == root.held-id) && animation-tick() - root.clicked-at < root.interval {
+            let twice = root.held-id;
+            root.held-id = "";
+            root.held-twice(twice);
+            return;
+        }
         root.clicked-id = plain ? id : "";
+        root.held-id = plain ? "" : id;
         root.clicked-at = animation-tick();
         root.clicked-where = at;
         root.pick(index, modifiers);
@@ -304,6 +316,7 @@ export global Clips {
     public function leave-selection() {
         root.follow = false;
         root.clicked-id = "";
+        root.held-id = "";
     }
 
     // Also for a right click. The clips that are picked stay picked.
@@ -355,6 +368,7 @@ export global Clips {
         root.picking = false;
         root.pointer-down = false;
         root.clicked-id = "";
+        root.held-id = "";
     }
 
     // How many lines of a clip a row shows, and how much higher that makes it than one line does.

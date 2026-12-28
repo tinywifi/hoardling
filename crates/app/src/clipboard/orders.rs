@@ -1,18 +1,20 @@
 //! What the thread of the clipboard does for a command that pastes, copies or types clips.
 
-use super::{Aim, Chosen, Done, LATEST, LOOK, Turn, lock};
+use super::{Aim, Chosen, Done, LATEST, LOOK, Turn, lock, wait_for};
 use crate::buffers::{Front, blocked};
 use crate::help;
 use crate::instance::Answer;
 use crate::lang::Lang;
+use crate::log;
 use crate::notice_queue::Cause;
 use crate::paste_run::{
     self, Filled, JoinError, MODIFIERS_HELD, Outcome, Queue, System, Then, Typing, Why, as_chosen,
-    fill, questions, takes_clipboard, text_of,
+    fill, questions, take_picture, takes_clipboard, text_of,
 };
 use crate::script_thread::{ScriptThread, told};
 use crate::scripts::{Report, Said, Use};
 use crate::settings::Settings;
+use crate::sync_net::to_uri;
 use crate::view::only_copied;
 use crate::worker::{Job, Wipe, now_ms};
 use hoardling_core::script::{self, ScriptClip};
@@ -22,12 +24,12 @@ use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Fields, Pasted, Target, utc_offset_minutes};
 use std::cell::{Cell, RefCell};
-use std::mem;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{io, mem};
 
 /// So long a paste waits for the scripts. After that the person may be somewhere else in the same window,
 /// and nobody could see that.
@@ -276,7 +278,8 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 self.paste_together(joined, &target)
             }
             What::Paths => {
-                let clips = self.order.clips.iter().map(|id| self.formats(*id));
+                let clips = self.order.clips.iter();
+                let clips = clips.map(|id| self.with_file(self.formats(*id)?));
                 self.paste_together(paste_run::file_paths(clips)?, &target)
             }
             What::Names => {
@@ -308,12 +311,20 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let clips = &self.order.clips;
         let mut left_out = 0;
         let mut cursor_stays = false;
+        let mut after_paths = false;
         for (at, id) in clips.iter().enumerate() {
             let mut pasted = at;
             let is_only = clips.len() == 1;
             let one = self.filled(*id, &self.order.answers).and_then(|filled| {
-                let filled = filled.map_err(|why| self.told(why))?;
-                let chosen = as_chosen(filled.formats, plain, &self.order.settings);
+                let mut filled = filled.map_err(|why| self.told(why))?;
+                if plain {
+                    filled.formats = self.with_file(filled.formats)?;
+                }
+                let mut chosen = as_chosen(filled.formats, plain, &self.order.settings);
+                if after_paths && chosen.are_paths {
+                    chosen.on_a_new_line();
+                }
+                after_paths = chosen.are_paths;
                 left_out += chosen.left_out;
                 cursor_stays = is_only && !enter && filled.cursor_stays;
                 let then = Then {
@@ -368,6 +379,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let all = paste_run::Combined {
             formats: scripted.map_err(|why| self.told(why))?.formats,
             left_out: 0,
+            are_paths: false,
         };
         self.paste_together(all, target)
     }
@@ -663,18 +675,49 @@ impl<F: Fn(Done)> Desk<'_, F> {
     }
 
     fn stored(&self, id: ClipId) -> Result<Stored, Done> {
+        let stored = self.ask(|to| Job::Fetch { id, to })?;
+        let mut clip = stored.map_err(|why| self.not_done(&why))?;
+        self.marked.borrow_mut().extend(clip.wipe.take());
+        Ok(clip)
+    }
+
+    /// The late answer of an app to a buffer copy can come meanwhile, and is known only for a short time.
+    fn ask<T>(&self, job: impl FnOnce(mpsc::Sender<T>) -> Job) -> Result<T, Done> {
         let (to, answer) = mpsc::channel();
-        let _ = self.turn.jobs.send(Job::Fetch { id, to });
-        let now = Instant::now();
-        let until = self.until.get().unwrap_or(now + LATEST);
-        match answer.recv_timeout(until.saturating_duration_since(now)) {
-            Ok(Ok(mut clip)) => {
-                self.marked.borrow_mut().extend(clip.wipe.take());
-                Ok(clip)
-            }
-            Ok(Err(why)) => Err(self.not_done(&why)),
-            Err(_) => Err(self.given_up("late")),
-        }
+        let _ = self.turn.jobs.send(job(to));
+        let until = self.until.get().unwrap_or(Instant::now() + LATEST);
+        let answer = wait_for(&answer, until, || self.turn.read_what_nobody_has(false));
+        answer.map_err(|_| self.given_up("late"))
+    }
+
+    /// In place of a picture the address of a file with it, for a paste of paths.
+    fn with_file(&self, mut clip: Vec<Format>) -> Result<Vec<Format>, Done> {
+        let Some(png) = take_picture(&mut clip) else {
+            return Ok(clip);
+        };
+        let path = self.ask(|to| Job::PictureFile { png, to })?;
+        let path = path.map_err(|e| self.not_done(&self.no_file(&e)))?;
+        Ok(vec![Format {
+            name: "text/uri-list".into(),
+            data: to_uri(&path).into(),
+        }])
+    }
+
+    fn no_file(&self, e: &io::Error) -> String {
+        use io::ErrorKind::{
+            InvalidInput, PermissionDenied, QuotaExceeded, ReadOnlyFilesystem, StorageFull,
+            Unsupported,
+        };
+        // Only the kind: the error itself can name a file.
+        log::note("history", &format!("no file for a picture: {}", e.kind()));
+        self.order.why(match e.kind() {
+            StorageFull | QuotaExceeded => "no-room",
+            // The two that `NotPrivate` turns into.
+            Unsupported => "not-private",
+            InvalidInput => "folder-linked",
+            PermissionDenied | ReadOnlyFilesystem => "no-rights",
+            _ => "no-file",
+        })
     }
 
     /// What `{=clipboard}` stands for. Our own copy cannot be read back, and after a template it is

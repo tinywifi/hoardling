@@ -709,6 +709,21 @@ fn patiently<T>(work: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
     work()
 }
 
+/// Waits until then for the history, which can be busy for long. `look` sees what happens meanwhile.
+fn wait_for<T>(
+    answer: &Receiver<T>,
+    until: Instant,
+    look: impl Fn(),
+) -> Result<T, RecvTimeoutError> {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match answer.recv_timeout(left.min(LOOK)) {
+            Err(RecvTimeoutError::Timeout) if !left.is_zero() => look(),
+            came => return came,
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }

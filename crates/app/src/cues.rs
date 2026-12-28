@@ -2,7 +2,7 @@ use crate::direction::is_rtl;
 use crate::help;
 use crate::keymap::{Keymap, readable};
 use crate::lang::Lang;
-use crate::paste_run::{Form, form_of};
+use crate::paste_run::{Form, enter_for, form_of};
 use crate::settings::{EnterDoes, Settings};
 use crate::{ClipRow, KeyHint, LookName, PreviewKind, Span, WrappedCode, wrap};
 use hoardling_core::Kind;
@@ -22,7 +22,7 @@ pub fn hints(
 ) -> ModelRc<KeyHint> {
     let keys = &settings.keys;
     let all = |test: fn(&ClipRow) -> bool| !picked.is_empty() && picked.iter().all(test);
-    let (text, files) = (all(is_text), all(is_files));
+    let (text, files) = (all(is_text), all(gives_paths));
     let kept = all(|row| row.pinned);
     let plain = pastes(picked, true, settings);
     let keep = if kept { "stop-keeping" } else { "keep" };
@@ -105,7 +105,7 @@ pub fn primary(
         (does, ..) => lang.say(&format!("do.{does}"), &[]),
     };
     let hint = translated("paste", &does, &settings.keys, lang);
-    match help::entry(settings.enter_does.name()) {
+    match help::entry(enter_chosen(picked, settings).name()) {
         Some(entry) => KeyHint {
             label: lang.label(entry).into(),
             description: lang.text(entry).into(),
@@ -120,8 +120,12 @@ fn is_text(row: &ClipRow) -> bool {
     matches!(row.kind, Prose | Code | Colour)
 }
 
-fn is_files(row: &ClipRow) -> bool {
-    row.kind == PreviewKind::Files
+fn is_picture(row: &ClipRow) -> bool {
+    row.kind == PreviewKind::Image
+}
+
+fn gives_paths(row: &ClipRow) -> bool {
+    row.kind == PreviewKind::Files || is_picture(row)
 }
 
 /// What one of the two paste commands makes of the picked clips, as the last part of a key of the
@@ -130,19 +134,25 @@ fn pastes(picked: &[ClipRow], plain: bool, settings: &Settings) -> &'static str 
     let kind = match picked {
         [] => Kind::Other,
         _ if picked.iter().all(is_text) => Kind::Text,
-        _ if picked.iter().all(is_files) => Kind::Files,
+        _ if picked.iter().all(gives_paths) => Kind::Files,
         _ => Kind::Other,
     };
     match form_of(kind, plain, settings) {
         Form::PlainText => "paste-plain",
+        Form::Paths if matches!(picked, [row] if is_picture(row)) => "paste-path",
         Form::Paths => "paste-paths",
         Form::AsCopied if plain && kind == Kind::Text => "paste-formatted",
         Form::AsCopied => "paste",
     }
 }
 
+fn enter_chosen(picked: &[ClipRow], settings: &Settings) -> EnterDoes {
+    let only_pictures = !picked.is_empty() && picked.iter().all(is_picture);
+    enter_for(settings.enter_does, only_pictures)
+}
+
 fn enter_does(picked: &[ClipRow], settings: &Settings) -> &'static str {
-    match settings.enter_does {
+    match enter_chosen(picked, settings) {
         EnterDoes::Paste => pastes(picked, false, settings),
         EnterDoes::PastePlain => pastes(picked, true, settings),
         EnterDoes::PasteEnter => "paste-enter",

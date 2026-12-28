@@ -151,7 +151,7 @@ pub(crate) const NO_LIMIT: u32 = i32::MAX as u32;
 
 pub const ALL: &[Entry] = &[
     command(Area::Clips, "paste", "Paste", "Pastes the selected clips into the app you came from, with their formatting."),
-    command(Area::Clips, "paste-plain", "Paste as plain text", "Pastes only the text, without fonts, colours or links. For copied files it pastes their paths."),
+    command(Area::Clips, "paste-plain", "Paste as plain text", "Pastes only the text, without fonts, colours or links. For copied files and for pictures it pastes the path of the file."),
     command(Area::Clips, "paste-enter", "Paste and press Enter", "Pastes the clip and then presses Enter. That can send a message or run a command in a terminal."),
     command(Area::Clips, "paste-row", "Paste by number", "Pastes one of the first nine clips on screen. Their numbers show while you hold Ctrl (Cmd on macOS)."),
     command(Area::Clips, "copy-only", "Copy without pasting", "Puts the clip on the system clipboard and leaves the other app alone."),
@@ -211,7 +211,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Pasting, "paste-next", "Paste the next clip", "Pastes the next clip in the line, in its own format, and says when the line is finished."),
     command(Area::Pasting, "type-out", "Type the clip", "Types the text as keystrokes where pasting is refused, and Esc or another window stops it. It asks first if the text is long or has line breaks, which press Enter."),
     setting(Area::Pasting, "type-delay", "Pause between typed keys", "A longer pause helps slow remote consoles that lose letters.", Control::Number { min: 0, max: 1000, zero_means_none: false }),
-    command(Area::Pasting, "paste-paths", "Paste file paths", "Pastes the full paths of copied files as text, one per line."),
+    command(Area::Pasting, "paste-paths", "Paste file paths", "Pastes the full paths of copied files as text, one per line. A picture is saved as a file first, and its path is pasted."),
     command(Area::Pasting, "paste-names", "Paste file names", "Pastes only the names of copied files as text, one per line."),
     setting(Area::Pasting, "plain-by-default", "Paste as plain text by default", "Swaps the two paste keys for text, so that the normal one pastes without formatting.", Control::Switch),
     setting(Area::Pasting, "paste-moves-up", "Move a pasted clip to the top", "When this is off, pasting leaves the order of the list alone.", Control::Switch),

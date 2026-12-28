@@ -1,7 +1,7 @@
 //! The copy buffers at work: `crate::buffers` with the clipboard, the rules and the history that this
 //! thread has.
 
-use super::{Chosen, Done, LATEST, LOOK, TRIES, Turn, lock};
+use super::{Chosen, Done, LATEST, TRIES, Turn, lock, wait_for};
 use crate::buffers::{Buffers, Change, Content, Front, Refused, Slots, System, Taken};
 use crate::recording::{Judged, Recording};
 use crate::worker::Job;
@@ -171,22 +171,15 @@ impl<F: Fn(Done)> Turn<F> {
 }
 
 impl<F: Fn(Done)> Glue<'_, F> {
-    /// Waits for the history, which can be busy for long. What the person copies meanwhile is read, or
-    /// the next copy would take its place unseen.
+    /// What the person copies meanwhile is read, or the next copy would take its place unseen.
     fn wait_for<T>(&self, answer: &mpsc::Receiver<T>) -> Result<T, RecvTimeoutError> {
-        let until = Instant::now() + LATEST;
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            match answer.recv_timeout(left.min(LOOK)) {
-                Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
-                came => return came,
-            }
+        wait_for(answer, Instant::now() + LATEST, || {
             // What was taken and could not be replaced yet is no copy of theirs.
             let is_taken = self.taken.get().is_some_and(|number| self.same(number));
             if !is_taken && !self.holds_own_copy() {
                 self.turn.read_what_nobody_has(false);
             }
-        }
+        })
     }
 }
 
