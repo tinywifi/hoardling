@@ -1481,13 +1481,19 @@ fn a_restore_that_has_not_begun_does_not_open_the_locked_history() {
         app.transfer(|data| data.get_restoring())
     });
     app.view.on_event(Event::TrayLock);
+    // The lock is behind the restore by then, and that has not begun.
+    app.until("the page to be left", |app| {
+        app.view.shown() == Screen::Clips
+    });
+    app.wait();
     drop(go);
     app.until("the lock", |app| app.fake.tray_lock().is_none());
     app.catch_up();
-    let said = ["screens.locked", "transfer.screen.restore-cancelled"].map(|key| app.say(key));
-    assert!(last_notice().is_none_or(|last| last == said.join(" ")));
+    let last = last_notice();
     assert!(app.view.is_paused());
     assert_eq!(app.unlock(), ["mine"]);
+    let said = ["screens.locked", "transfer.screen.restore-cancelled"].map(|key| app.say(key));
+    assert!(last.is_none_or(|last| last == said.join(" ")));
 }
 
 /// As after a power cut in the middle of "Begin a new history".
