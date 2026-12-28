@@ -2185,9 +2185,11 @@ mod tests {
             let (_dir, scripts) = scripts(&[MARKS]);
             let thread = Thread::new(vec![text("one")]);
             let busy = busy(&scripts);
+            let start = Instant::now();
             thread.begin(scripted(PASTE, &[1], &scripts));
             goes_on(&thread);
             assert_eq!(thread.said(), [format!("Not pasted: {why}")]);
+            assert!(start.elapsed() < SCRIPTS_WITHIN);
             drop(busy);
             assert!(thread.sent().is_empty());
         }
