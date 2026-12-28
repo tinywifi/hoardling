@@ -39,6 +39,8 @@ pub struct LockRun {
     reader_on: Cell<bool>,
     /// A click is on its way to the history, and no other one may overtake it.
     at_work: Cell<bool>,
+    /// From the moment the person wants the history locked until that is done or has failed.
+    locking: RefCell<Option<Locking>>,
     opened_by: Cell<OpenedBy>,
     questions: RefCell<Questions>,
     /// Waits until the reader has seen the person.
@@ -57,6 +59,13 @@ pub struct LockRun {
 }
 
 type Then = fn(&Rc<View>);
+
+struct Locking {
+    /// The number of the clipboard when the lock stopped the recording. `None` if nothing was recorded.
+    since: Option<i64>,
+    /// The history has been told. Until then other work on the lock can be in the way.
+    has_begun: bool,
+}
 
 struct OtherFile {
     path: PathBuf,
@@ -93,6 +102,7 @@ impl Default for LockRun {
             login_on: Cell::default(),
             reader_on: Cell::default(),
             at_work: Cell::default(),
+            locking: RefCell::default(),
             opened_by: Cell::new(OpenedBy::Password),
             questions: RefCell::default(),
             new_password: RefCell::default(),
@@ -147,6 +157,16 @@ impl LockRun {
 
     pub(crate) fn is_at_work(&self) -> bool {
         self.at_work.get()
+    }
+
+    /// The history is about to be locked, and nobody has heard yet that it is.
+    pub(crate) fn is_locking(&self) -> bool {
+        self.locking.borrow().is_some()
+    }
+
+    fn waits_to_lock(&self) -> bool {
+        let locking = self.locking.borrow();
+        locking.as_ref().is_some_and(|locking| !locking.has_begun)
     }
 
     /// The system asks for the person, in a window that takes the keyboard from ours.
@@ -241,9 +261,11 @@ pub(crate) fn work_of(view: &View) -> LockWork {
 /// Goes by what some work on the lock has led to. `began` is when it went to the history.
 pub fn came(view: &Rc<View>, went: Went, began: SystemTime) {
     let lock = &view.lock;
-    lock.at_work.set(false);
+    // An import that ends on the way to the lock comes here as well.
+    lock.at_work.set(lock.is_locking() && !lock.waits_to_lock());
     if !went.is_open && went.page.is_none() {
-        return unlock::end_check(view, "");
+        unlock::end_check(view, "");
+        return work_ended(view);
     }
     let was_closed = view.no_history.get();
     lock.is_encrypted.set(went.has_key);
@@ -306,7 +328,22 @@ pub fn came(view: &Rc<View>, went: Went, began: SystemTime) {
         // Nothing could be copied out of it until now.
         backups::look(view);
     }
-    if let Some(then) = lock.then.take() {
+    work_ended(view);
+}
+
+/// Does what the person has asked for while something was at work on the lock.
+fn work_ended(view: &Rc<View>) {
+    if view.lock.waits_to_lock() {
+        if view.lock.is_encrypted.get() && !view.no_history.get() {
+            return lock(view);
+        }
+        // There is nothing to lock any more.
+        let locking = view.lock.locking.take();
+        if !view.no_history.get() {
+            stay_open(view, locking);
+        }
+    }
+    if let Some(then) = view.lock.then.take() {
         unless_last_key(view, then);
     }
 }
@@ -472,6 +509,7 @@ fn look_first(
     let refused: Call = Box::new(|view| {
         view.lock.at_work.set(false);
         unlock::end_check(view, "");
+        work_ended(view);
     });
     view.send(Job::OrElse(Box::new(work), refused));
 }
@@ -785,6 +823,7 @@ fn delete_backups(view: &View) {
             view.lock.backups.borrow_mut().readable = left;
             turn_to(view, state, None);
             unlock::end_check(view, "");
+            work_ended(view);
         })
     });
 }
@@ -951,38 +990,62 @@ fn end_question(view: &View) {
 
 // Locking and quitting
 
-/// "Lock the history now".
+/// "Lock the history now". If something is at work on the lock, that ends first and nothing is recorded
+/// meanwhile.
 pub(crate) fn lock(view: &Rc<View>) {
-    if !view.lock.is_encrypted.get() || view.no_history.get() || view.lock.at_work.get() {
+    if !view.lock.is_encrypted.get() || view.no_history.get() {
         return;
     }
-    let number = view.platform.clipboard().number();
-    let was_recording = !view.is_paused();
+    if !view.lock.is_locking() {
+        let number = view.platform.clipboard().number();
+        view.lock.locking.replace(Some(Locking {
+            since: (!view.is_paused()).then_some(number),
+            has_begun: false,
+        }));
+    }
     view.stop_recording();
     // What the open page saves when it is left goes to the history before that is closed.
     view.close();
-    view.once_left_for_sure(move |view| {
-        view.put_window_away();
-        view.lock.at_work.set(true);
-        before_lock(view);
-        let (lock, began) = (work_of(view), SystemTime::now());
-        view.send(Job::Vault(Box::new(move |mut vault| {
-            let went = lock.lock(&mut vault);
-            let then = move |view: &Rc<View>| {
-                let is_locked = !went.is_open;
-                came(view, went, began);
-                if is_locked {
-                    return after_lock(view);
-                }
-                if was_recording {
-                    view.record_since(Some(number));
-                }
-                // The page says why it was not locked.
-                view.open();
-            };
-            (vault, Box::new(then) as Call)
-        })));
-    });
+    view.once_left_for_sure(close_history);
+}
+
+fn close_history(view: &Rc<View>) {
+    // `work_ended` comes back here.
+    if view.lock.at_work.get() {
+        return;
+    }
+    match &mut *view.lock.locking.borrow_mut() {
+        Some(locking) => locking.has_begun = true,
+        None => return,
+    }
+    view.put_window_away();
+    view.lock.at_work.set(true);
+    before_lock(view);
+    let (lock, began) = (work_of(view), SystemTime::now());
+    view.send(Job::Vault(Box::new(move |mut vault| {
+        let went = lock.lock(&mut vault);
+        let then = move |view: &Rc<View>| {
+            let locking = view.lock.locking.take();
+            let is_locked = !went.is_open;
+            came(view, went, began);
+            match is_locked {
+                true => after_lock(view),
+                false => stay_open(view, locking),
+            }
+        };
+        (vault, Box::new(then) as Call)
+    })));
+}
+
+/// The history was not locked, and the page says why.
+fn stay_open(view: &Rc<View>, locking: Option<Locking>) {
+    // The person can have paused it since.
+    if let Some(since) = locking.and_then(|locking| locking.since)
+        && !view.held.borrow().paused
+    {
+        view.record_since(Some(since));
+    }
+    view.open();
 }
 
 /// What lies outside the history and still goes into it. A new way for a clip to leave the history gets a

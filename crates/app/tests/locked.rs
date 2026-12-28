@@ -703,6 +703,73 @@ fn a_lock_from_a_page_holds_although_the_window_is_told_to_close_again() {
     }
 }
 
+impl App {
+    /// The history comes to nothing until the sender says so or goes.
+    fn held_up(&self) -> mpsc::Sender<()> {
+        let (go, wait) = mpsc::channel::<()>();
+        self.view.send(Job::With(Box::new(move |_| {
+            let _ = wait.recv_timeout(PATIENCE);
+            Box::new(|_| {})
+        })));
+        go
+    }
+
+    /// Asks for the lock while something else is at work on it.
+    fn locks_after(&self, go: mpsc::Sender<()>) {
+        let _ = notice::show("nothing");
+        self.view.on_event(Event::TrayLock);
+        assert!(self.view.is_paused() && !self.view.is_open());
+        assert!(self.fake.tray_lock().is_some());
+        drop(go);
+        self.until("the lock", |app| app.fake.tray_lock().is_none());
+        self.catch_up();
+        let locked = self.say("screens.locked");
+        assert!(last_notice().is_none_or(|said| said == locked));
+    }
+}
+
+#[test]
+fn a_lock_that_comes_during_other_work_on_the_encryption_is_done_after_it() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    // The page asks what stands in the key file.
+    let go = app.held_up();
+    app.view.go(Screen::Unlock, "");
+    app.until("the page", |app| {
+        app.view.is_open() && app.shows(UnlockPage::Home)
+    });
+    app.locks_after(go);
+
+    // Work that fails.
+    app.unlock();
+    app.goes_to(UnlockPage::Home);
+    app.page(|data| data.invoke_open(UnlockPage::Change));
+    app.comes_to(UnlockPage::Change);
+    let go = app.held_up();
+    app.page(|data| data.invoke_change("not this one".into(), ANOTHER.into()));
+    app.locks_after(go);
+    assert_eq!(app.unlock(), ["one"]);
+}
+
+/// The person has asked for both, and there is nothing to lock after the first.
+#[test]
+fn a_lock_that_comes_while_the_encryption_is_turned_off_leaves_the_history_open() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    app.goes_to(UnlockPage::Home);
+    app.page(|data| data.invoke_open(UnlockPage::Off));
+    app.comes_to(UnlockPage::Off);
+    let go = app.held_up();
+    app.page(|data| data.invoke_decrypt(PASSWORD.into()));
+    let _ = notice::show("nothing");
+    app.view.on_event(Event::TrayLock);
+    assert!(app.view.is_paused());
+    drop(go);
+    app.comes_to(UnlockPage::Message);
+    assert!(!app.view.is_paused() && is_readable(&app.history()));
+    assert!(last_notice().is_none_or(|said| said == "nothing"));
+}
+
 #[test]
 fn the_command_line_tells_a_locked_history_from_a_clip_that_is_not_there() {
     let app = start(encrypted(&["one"]));
