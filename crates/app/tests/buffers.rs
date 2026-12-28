@@ -833,10 +833,9 @@ fn a_late_answer_with_rules_that_cannot_be_used_goes_into_no_buffer() {
     app.view.change_settings(settings);
     app.answers_late("notepad.exe", "hunter2");
     app.hears();
-    assert_eq!(
-        (app.clipboard(), app.buffer(1)),
-        ("before".into(), String::new())
-    );
+    // A Mac looks for the answer only now and then.
+    app.until("the clipboard", |app| app.clipboard() == "before");
+    assert_eq!(app.buffer(1), "");
 }
 
 /// As apps do that show pages with WebView2.
