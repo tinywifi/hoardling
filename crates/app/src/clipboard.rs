@@ -73,6 +73,8 @@ enum Request {
     Text(usize, Then<Option<String>>),
     /// Empties the clipboard if it still holds what it held at this number.
     Clear(i64),
+    /// Puts this in its place on the same condition.
+    Replace(i64, Vec<Format>),
     /// Whether the main thread waits for it.
     Stop(bool),
 }
@@ -94,6 +96,8 @@ pub enum Done {
     Filled(i64),
     /// What was to go from the clipboard is still there.
     NotCleared(Error),
+    /// The cleaned text of a copy could not take its place.
+    NotReplaced(Error),
     /// The copy that `Requests::skip_next` was for has come.
     Skipped,
     /// A copy went to the worker, or had gone there before.
@@ -301,6 +305,12 @@ impl Requests {
         let _ = self.queue.send(Request::Clear(number));
     }
 
+    /// Puts the cleaned text of a copy in the place of that copy, if it is still there and not marked as
+    /// private. Not during a pause.
+    pub fn replace(&self, number: i64, formats: Vec<Format>) {
+        let _ = self.queue.send(Request::Replace(number, formats));
+    }
+
     /// Ends this thread and then the worker, once both have done what they were given before. Only a
     /// paste ends on its way, since it can take minutes and types into another program.
     /// `main_waits` says that the main thread does nothing else until then.
@@ -417,6 +427,7 @@ impl<F: Fn(Done)> Turn<F> {
                     (self.done)(Done::Then(then(text)));
                 }
                 Request::Clear(number) => self.clear(number),
+                Request::Replace(number, formats) => self.replace(number, &formats),
                 Request::Stop(main_waits) => {
                     self.read_what_nobody_has(main_waits);
                     if let Err(why) = self.end_buffers() {
@@ -667,6 +678,27 @@ impl<F: Fn(Done)> Turn<F> {
             }
             Ok(false) => {}
             Err(e) => (self.done)(Done::NotCleared(e)),
+        }
+    }
+
+    fn replace(&self, number: i64, formats: &[Format]) {
+        // As in `clear`.
+        self.is_of_buffers();
+        self.let_take();
+        let number = self.number_now(number);
+        if self.shared.pauses.load(Ordering::SeqCst) % 2 == 1 {
+            return;
+        }
+        let before = self.clipboard.same_since();
+        // Its program can have delivered more of it since, which gives the same copy another number.
+        let replace = || {
+            let now = self.clipboard.number();
+            Ok(self.is_there(number) && self.clipboard.write_over(now, formats)?)
+        };
+        match patiently(replace) {
+            Ok(true) => self.wrote(before, formats, None),
+            Ok(false) => {}
+            Err(e) => (self.done)(Done::NotReplaced(e)),
         }
     }
 
@@ -1437,6 +1469,10 @@ mod tests {
 
         fn clear(&self, number: i64) -> Result<bool, Error> {
             self.0.clear(number)
+        }
+
+        fn write_over(&self, number: i64, formats: &[Format]) -> Result<bool, Error> {
+            self.0.write_over(number, formats)
         }
 
         fn holds_own_copy(&self) -> bool {

@@ -120,6 +120,21 @@ struct State {
 }
 
 impl State {
+    fn write(&mut self, formats: &[Format]) -> Result<(), Error> {
+        self.calls.push("write");
+        if self.busy > 0 {
+            self.busy -= 1;
+            return Err(Error::Busy);
+        }
+        self.written = formats.to_vec();
+        self.is_marked = false;
+        self.copied = None;
+        self.private.clear();
+        self.number += 1;
+        self.own = (!formats.is_empty()).then_some(self.number);
+        Ok(())
+    }
+
     fn same_since(&self) -> i64 {
         let (first, last) = self.same;
         if last == self.number {
@@ -649,19 +664,7 @@ impl Clipboard for Fake {
     }
 
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
-        self.note("write");
-        let mut state = self.state();
-        if state.busy > 0 {
-            state.busy -= 1;
-            return Err(Error::Busy);
-        }
-        state.written = formats.to_vec();
-        state.is_marked = false;
-        state.copied = None;
-        state.private.clear();
-        state.number += 1;
-        state.own = (!formats.is_empty()).then_some(state.number);
-        Ok(())
+        self.state().write(formats)
     }
 
     fn write_private(&self, formats: &[Format]) -> Result<(), Error> {
@@ -680,6 +683,17 @@ impl Clipboard for Fake {
             self.write(&[])?;
         }
         Ok(is_same)
+    }
+
+    fn write_over(&self, number: i64, formats: &[Format]) -> Result<bool, Error> {
+        // Nobody can copy anything in between, as on Windows.
+        let mut state = self.state();
+        let same = state.same_since()..=state.number;
+        let may = number != 0 && same.contains(&number) && state.private.is_empty();
+        if may {
+            state.write(formats)?;
+        }
+        Ok(may)
     }
 
     fn holds_own_copy(&self) -> bool {
@@ -896,6 +910,23 @@ mod tests {
             at: 1,
             origin: Origin::default(),
         }
+    }
+
+    #[test]
+    fn only_the_copy_with_that_number_is_written_over() {
+        let fake = Fake::default();
+        assert!(!fake.write_over(fake.number(), &[text()]).unwrap());
+        fake.copy(capture(), vec![source("Mail")]);
+        let first = fake.number();
+        fake.deliver();
+        assert!(fake.write_over(first, &[text()]).unwrap());
+        assert_eq!(fake.written(), [text()]);
+        assert!(fake.holds_own_copy());
+        assert!(!fake.write_over(first, &[]).unwrap());
+
+        fake.copy(capture(), vec![source("Mail")]);
+        fake.add_mark(vec![source("Mail")]);
+        assert!(!fake.write_over(fake.number(), &[text()]).unwrap());
     }
 
     #[test]

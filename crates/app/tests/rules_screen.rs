@@ -509,7 +509,7 @@ fn a_ready_made_rule_needs_one_key() {
     );
     assert_eq!(fixture.listed(), ["Card numbers"]);
     // It is offered no more, and the keys are on the new rule.
-    assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 5);
+    assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 6);
     // One says before and after that it takes more than its name tells.
     let offer = fixture.part(AccessibleRole::Button, "Passwords with a label");
     let sample = offer.accessible_description().unwrap();
@@ -520,12 +520,12 @@ fn a_ready_made_rule_needs_one_key() {
     fixture.click(&fixture.part(AccessibleRole::Button, "Remove"));
     fixture.press(Key::Delete);
     assert!(fixture.settings().skip_patterns.is_empty());
-    assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 6);
+    assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 7);
 }
 
 /// Invented texts in the shapes that a ready-made rule is for. Those that look like keys are in two
 /// pieces, because the file would be refused wherever somebody searches for leaked keys.
-const FOUND: [(&str, &[&str]); 9] = [
+const FOUND: [(&str, &[&str]); 10] = [
     (
         "cards",
         &[
@@ -588,6 +588,26 @@ const FOUND: [(&str, &[&str]); 9] = [
         ],
     ),
     (
+        "discord",
+        &[
+            concat!(
+                "DISCORD_TOKEN=ODAzNTExMTAyMjQ2Nzg5MTI",
+                ".X7dK2a.",
+                "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ"
+            ),
+            concat!(
+                "Authorization: Bot MTA5ODc2NTQzMjEwOTg3NjU0Mw",
+                ".GhT4_x.",
+                "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0123456789_"
+            ),
+            concat!(
+                "mfa",
+                ".Ab3dEf6hIj9kLmNoPqRsTuVwXyZ012345678901234",
+                "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ012345678901234"
+            ),
+        ],
+    ),
+    (
         "private-keys",
         &[
             concat!("-----BEGIN ", "RSA PRIVATE KEY-----"),
@@ -617,7 +637,7 @@ const FOUND: [(&str, &[&str]); 9] = [
 ];
 
 /// Ordinary texts that no ready-made rule touches.
-const LEFT_ALONE: [&str; 35] = [
+const LEFT_ALONE: [&str; 38] = [
     "Could we move Thursday's call to 3 pm? The room is booked until half past two.",
     "Order 492817 arrives on 2026-12-28",
     "2026-12-25 14:02:11.482915",
@@ -647,6 +667,9 @@ const LEFT_ALONE: [&str; 35] = [
     "npm_config_user_agent_is_set",
     "hf_text_generation_pipeline",
     "ASIA-PACIFIC-REGION-2026.xlsx",
+    "MTk4NjIyNDgzNDcxOTI1MjQ4",
+    "NTUSER_backup_of_the_old_computer.tar.gz",
+    "discord.com/channels/80351110224678912/98765432109876543",
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7e mira@desk",
     "-----BEGIN PUBLIC KEY-----",
     "DE0007164600",
@@ -1033,7 +1056,7 @@ fn only_the_rules_in_view_are_drawn() {
     let last = fixture.part(AccessibleRole::Button, "Bank account numbers (IBAN)");
     let end = last.absolute_position().y + last.size().height;
     assert!(end < 440.0 - 32.0, "{end}");
-    fixture.times(10, Key::UpArrow);
+    fixture.times(11, Key::UpArrow);
     let rule = fixture.part(AccessibleRole::ListItem, "customer 395\\b");
     let top = rule.absolute_position().y;
     assert!((49.0..380.0).contains(&top), "{top}");
@@ -1229,8 +1252,8 @@ fn a_screen_reader_gets_lists_with_their_rows() {
     assert_eq!(left.accessible_item_count(), Some(TEST + 1));
     fixture.enter("text");
     let list = fixture.part(AccessibleRole::List, "Text to leave out");
-    // Three rules, the line that adds one, and four that are ready-made.
-    assert_eq!(list.accessible_item_count(), Some(3 + 1 + 4));
+    // Three rules, the line that adds one, and five that are ready-made.
+    assert_eq!(list.accessible_item_count(), Some(3 + 1 + 5));
     assert!(
         list.accessible_description()
             .unwrap()

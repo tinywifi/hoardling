@@ -417,26 +417,20 @@ fn an_app_that_is_left_out_fills_no_buffer() {
     assert_eq!(app.texts(), ["before"]);
 }
 
+/// It could not give the original back.
 #[test]
-fn a_rule_that_could_not_clean_a_buffer_copy_in_time_is_told() {
-    // It is stopped once the text is more than 4 MiB longer.
+fn a_buffer_holds_what_was_copied_and_not_what_a_rule_would_make_of_it() {
     let settings = with(|s| {
         s.clean_replace = vec![CleanReplace {
             pattern: "x".into(),
-            replace: "y".repeat(4096),
+            replace: "y".into(),
             ..CleanReplace::default()
         }];
     });
     let app = begin("before", settings);
-    let long = "x".repeat(2000);
-    app.selects(&long);
+    app.selects("a box");
     app.hotkey("buffer-copy:1");
-    app.holds(1, &long);
-    // The window is closed, so the system shows it and the window does not say it again.
-    #[cfg(not(any(windows, target_os = "macos")))]
-    app.until("the notice", |_| {
-        hoardling_sys::notice::last().contains("A copy was saved as it was")
-    });
+    app.holds(1, "a box");
 }
 
 /// Nothing can be told apart then, so not even the keys are sent.

@@ -965,6 +965,20 @@ pub fn write(formats: &[Format]) -> Result<(), Error> {
     put(Arc::new(items_for(formats)?), None).map(drop)
 }
 
+/// `write`, but only over the copy that the clipboard held at this number, and says whether
+/// it did. Nobody can copy anything between the check and the write. A program that marks its
+/// copy as private later raises the number, so that one is not touched either.
+pub fn write_over(number: i64, formats: &[Format]) -> Result<bool, Error> {
+    let known = u32::try_from(number).ok().filter(|number| *number != 0);
+    let Some(number) = known.filter(|number| is_same_copy(*number)) else {
+        return Ok(false);
+    };
+    match put(Arc::new(items_for(formats)?), Some(number)) {
+        Err(Error::Busy) if !is_same_copy(number) => Ok(false),
+        written => written.map(|_| true),
+    }
+}
+
 /// The formats of the system and their bytes.
 pub(super) type Items = Vec<(u32, Vec<u8>)>;
 

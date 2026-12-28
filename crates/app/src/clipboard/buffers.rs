@@ -240,8 +240,8 @@ impl<F: Fn(Done)> System for Glue<'_, F> {
         self.taken.set(Some(taken.number));
         let content = match taken.content {
             keep::Content::Copied(copied) => match self.recording.judge(*copied) {
-                Judged::Save(clip, mut remarks, uncleaned) => {
-                    remarks.extend(uncleaned);
+                // Nothing is cleaned here, since a buffer could not give the original back.
+                Judged::Save(clip, remarks, _) => {
                     self.remarks.replace(remarks);
                     Content::Formats(clip.formats)
                 }

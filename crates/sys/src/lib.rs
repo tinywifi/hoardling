@@ -281,6 +281,9 @@ pub trait Clipboard: Send {
     /// Empties the clipboard, but only if it still holds the copy it held at that
     /// number. Says whether it did.
     fn clear(&self, number: i64) -> Result<bool, Error>;
+    /// `write`, but only if the clipboard still holds the copy it held at that number, and nobody
+    /// has marked that as private since. Says whether it did.
+    fn write_over(&self, number: i64, formats: &[Format]) -> Result<bool, Error>;
     /// Whether the clipboard still holds what `write` put there last. It
     /// goes by the number after that write, so our own clip copied back by another
     /// program does not count. In doubt it says no.

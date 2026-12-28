@@ -212,7 +212,7 @@ last = "Dort, wo es zuletzt war"
 
 [say.choice.open-on]
 newest = "Der neueste Clip"
-last = "Zuletzt benutzt: Clip oder Gruppe"
+last = "Der zuletzt benutzte Clip"
 
 [say.choice.enter-does]
 paste = "Einfügen"
@@ -273,6 +273,9 @@ moment = "{day}.{month}.{year}, {time}"
 [say.note]
 spared = "Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 windows-only = "Nur unter Windows."
+icon-only-way = "Bleibt an, solange kein Tastenkürzel das Fenster öffnet, denn dann öffnet es nur das Symbol."
+file-colours = "Wirkt nicht, solange „Farben aus einer Datei“ verwendet wird."
+high-contrast = "Wirkt nicht, solange das System hohen Kontrast zeigt."
 admin-command-line = "Hoardling läuft als Administrator und nimmt deshalb von der Befehlszeile nur show, hide und quit an."
 admin-programs = "Hoardling läuft als Administrator. Deshalb können Skripte keine Programme starten, und „In anderem Programm bearbeiten“ wird abgelehnt."
 admin-backup = "Regelmäßige Sicherungen laufen nicht, solange Hoardling als Administrator läuft. Sichern Sie von Hand, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
@@ -468,10 +471,6 @@ other = "ms"
 one = "MB"
 other = "MB"
 
-[say.unit.percent]
-one = "%"
-other = "%"
-
 [say.unit.lines]
 one = "Zeile"
 other = "Zeilen"
@@ -568,10 +567,10 @@ label = "Im Verlauf anzeigen"
 text = "Leert die Suche, lässt diesen Clip aber ausgewählt, damit Sie sehen, was Sie kurz davor und danach kopiert haben."
 [help.clear]
 label = "Suche leeren, dann schließen"
-text = "Leert das Suchfeld. Ist es schon leer, wird das Fenster geschlossen."
+text = "Geht einen Schritt zurück: aus der großen Vorschau, der Auswahl mehrerer Clips, der Suche. Ist nichts mehr übrig, wird das Fenster geschlossen."
 [help.commands]
 label = "Befehle"
-text = "Listet alles auf, was Hoardling kann. Geben Sie > in das Suchfeld ein."
+text = "Findet Befehle und Einstellungen über ihren Namen und zeigt nur Befehle, für die es gerade etwas zu tun gibt. Geben Sie > in das Suchfeld ein."
 [help.up]
 label = "Vorheriger Clip"
 text = "Bewegt die Auswahl um eins nach oben."
@@ -601,7 +600,7 @@ label = "Mehrere auswählen"
 text = "Nimmt Clips zur Auswahl hinzu, damit Sie sie zusammen einfügen, verschieben oder löschen können."
 [help.preview]
 label = "Große Vorschau"
-text = "Zeigt den ausgewählten Clip im ganzen Fenster. Erneut ausführen, um zurückzukehren."
+text = "Zeigt den ausgewählten Clip groß. In Blatt und Werkbank ist er immer groß zu sehen."
 [help.scroll-up]
 label = "Vorschau nach oben"
 text = "Zeigt frühere Zeilen des Clips in der Vorschau."
@@ -637,7 +636,7 @@ label = "Aus der Gruppe nehmen"
 text = "Legt die ausgewählten Clips zurück in den Verlauf, wo sie wieder automatisch gelöscht werden können."
 [help.active-group]
 label = "Gruppe für neue Clips"
-text = "Alles, was Sie kopieren, kommt in diese Gruppe, bis Sie das ausschalten. Gruppierte Clips werden auch dann nicht gelöscht, wenn der Verlauf seine Grenzen erreicht; er wächst also immer weiter."
+text = "Alles, was Sie kopieren, kommt in diese Gruppe, bis Sie das ausschalten, außer eine Regel unter „Clips in Gruppen einsortieren“ legt es in eine andere. Gruppierte Clips werden auch dann nicht gelöscht, wenn der Verlauf seine Grenzen erreicht; er wächst also immer weiter."
 [help.group-hotkey]
 label = "Tastenkürzel für diese Gruppe"
 text = "Öffnet das Fenster mit dieser Gruppe, egal in welcher App Sie gerade sind."
@@ -790,7 +789,7 @@ label = "Datum und Uhrzeit einfügen"
 text = "Fügt das aktuelle Datum und die Uhrzeit im gewählten Format ein."
 [help.timestamp-format]
 label = "Format für Datum und Uhrzeit"
-text = "Wie Datum und Uhrzeit beim Einfügen geschrieben werden. YYYY, MM, DD, HH, mm und ss stehen für Jahr, Monat, Tag, Stunde, Minute und Sekunde."
+text = "Wie Datum und Uhrzeit beim Einfügen geschrieben werden. YYYY, MM, DD, HH, mm und ss stehen für Jahr, Monat, Tag, Stunde, Minute und Sekunde, auch mitten in Wörtern."
 [help.edit]
 label = "Bearbeiten"
 text = "Öffnet den Text des Clips im eingebauten Editor. Beim Speichern bleibt nur reiner Text, und die alte Formatierung lässt sich nicht zurückholen."
@@ -811,7 +810,7 @@ label = "HTML-Quelltext anzeigen"
 text = "Zeigt das HTML hinter einem formatierten Clip anstelle seines Textes."
 [help.fixed-width]
 label = "Schrift mit fester Breite"
-text = "Zeigt Text in einer Schrift, in der jeder Buchstabe gleich breit ist, damit Spalten untereinander stehen."
+text = "Zeigt Text in der Vorschau in einer Schrift, in der jeder Buchstabe gleich breit ist, damit Spalten untereinander stehen."
 [help.qr-code]
 label = "Als QR-Code anzeigen"
 text = "Zeigt den Text als Code, den ein Smartphone scannen kann, wenn der Text nicht zu lang ist. Es wird nichts gesendet."
@@ -850,13 +849,13 @@ label = "Gespeicherte Formate je App"
 text = "Speichert für die aufgeführten Apps nur die Formate Ihrer Wahl, etwa Text ohne RTF, und liest die anderen nicht einmal. Für eine App gilt die erste Regel, die passt, und eine neue steht an letzter Stelle."
 [help.record-origin]
 label = "Fenstertitel und Webadressen"
-text = "Speichert Fenstertitel und Webadresse mit jedem Clip, damit Sie danach suchen können. Diese Angaben können Privates enthalten und bleiben, bis der Clip gelöscht ist."
+text = "Speichert mit jedem Clip den Fenstertitel und, wenn der Browser sie nennt, die Webadresse, damit Sie danach suchen können. Diese Angaben können Privates enthalten, und unter macOS braucht der Titel die Berechtigung „Bedienungshilfen“."
 [help.file-rules]
 label = "Clips in Gruppen einsortieren"
-text = "Legt neue Clips, die zu einer App oder einem Muster passen, in eine Gruppe, in der sie erhalten bleiben, auch wenn der Verlauf seine Grenzen erreicht oder geleert wird. Für einen Clip gilt die erste Regel, die passt, und eine neue steht an letzter Stelle."
+text = "Legt neue Clips, die zu einer App oder einem Muster passen, in eine Gruppe, in der sie erhalten bleiben, auch wenn der Verlauf seine Grenzen erreicht oder geleert wird. Für einen Clip gilt die erste Regel, die passt, auch wenn es eine Gruppe für neue Clips gibt."
 [help.clean-links]
 label = "Tracker beim Kopieren entfernen"
-text = "Entfernt bekannte Tracking-Parameter aus Links in dem reinen Text, den Hoardling speichert, und bewahrt das Original beim Clip auf. Ein normales Einfügen in anderen Apps ändert sich nur, wenn „Bereinigten Text überall verwenden“ eingeschaltet ist."
+text = "Entfernt bekannte Tracking-Parameter aus Links in dem Text, den Hoardling speichert und der dabei seine Formatierung verliert, und bewahrt das Original beim Clip auf. Ein normales Einfügen in anderen Apps ändert sich nur, wenn „Bereinigten Text überall verwenden“ eingeschaltet ist."
 [help.clean-empty-lines]
 label = "Leerzeilen beim Kopieren entfernen"
 text = "Entfernt Leerzeilen aus dem Text, den Hoardling speichert; die Formatierung geht dabei verloren. Das Original bleibt beim Clip erhalten."
@@ -868,7 +867,7 @@ label = "Text beim Kopieren ersetzen"
 text = "Wendet Ihre Muster zum Suchen und Ersetzen, für alle Apps oder für eine, auf den Text an, den Hoardling speichert; die Formatierung geht dabei verloren. Das Original bleibt beim Clip erhalten."
 [help.clean-clipboard]
 label = "Bereinigten Text überall verwenden"
-text = "Legt den bereinigten Text auch in die Zwischenablage des Systems, sodass ein normales Einfügen ihn verwendet. Die Formatierung geht verloren."
+text = "Legt den bereinigten Text ohne Formatierung auch in die Zwischenablage des Systems, sodass ein normales Einfügen ihn verwendet. Das dauert nach dem Kopieren bis zu 2 Sekunden, weil ein Programm die Kopie bis dahin noch als privat kennzeichnen kann."
 [help.max-clips]
 label = "Anzahl der Clips"
 text = "Löscht die ältesten Clips oberhalb dieser Anzahl endgültig, solche von anderen Computern oberhalb der Hälfte, und zählt nur Clips, die gelöscht werden dürfen. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
@@ -886,7 +885,7 @@ label = "Maximale Clipgröße"
 text = "Kopien über dieser Größe werden nicht gespeichert. Sie werden benachrichtigt, wenn das passiert."
 [help.clear-on-quit]
 label = "Verlauf beim Beenden leeren"
-text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird, außer er ist gesperrt, aber nicht den alten, den eine Wiederherstellung daneben aufbewahrt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
+text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird, aber nicht den alten, den eine Wiederherstellung daneben aufbewahrt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.history-size]
 label = "Größe auf dem Datenträger"
 text = "Zeigt, wo der Verlauf gespeichert ist, wie groß er ist und welche Clips den meisten Platz belegen."
@@ -895,7 +894,7 @@ label = "Verlaufsdatei verkleinern"
 text = "Gibt den Speicherplatz gelöschter Clips wieder frei. Bei großem Verlauf kann das eine Weile dauern."
 [help.kept-first]
 label = "Behaltene Clips zuerst"
-text = "Zeigt alle behaltenen Clips oben in der Liste, nicht nur die angehefteten."
+text = "Zeigt alle behaltenen Clips oben in der Liste aller Clips, nicht nur die angehefteten."
 [help.private-copies]
 label = "Private Inhalte auslassen"
 text = "Speichert nichts, was ein Passwortmanager oder Browser als privat kennzeichnet; das tun aber nicht alle. Das ist immer an."
@@ -919,10 +918,10 @@ label = "Tastenkürzel erneut drücken"
 text = "Schließt das Fenster oder geht zum nächsten Clip, wenn Sie das wählen. Dann führt die zusätzlich gedrückte Umschalttaste zurück, außer das Tastenkürzel enthält sie bereits."
 [help.open-at]
 label = "Wo sich das Fenster öffnet"
-text = "An der Einfügemarke, am Mauszeiger, in der Bildschirmmitte oder dort, wo es zuletzt war. Meldet eine App ihre Einfügemarke nicht, wird der Mauszeiger verwendet."
+text = "An der Einfügemarke, am Mauszeiger, in der Bildschirmmitte oder dort, wo es auf diesem Bildschirm zuletzt war. Meldet eine App ihre Einfügemarke nicht, wird der Mauszeiger verwendet."
 [help.open-on]
 label = "Was zuerst ausgewählt ist"
-text = "Beginnt beim neuesten Clip oder bei dem Clip oder der Gruppe, die Sie zuletzt benutzt haben."
+text = "Beginnt beim neuesten Clip oder bei dem Clip, den Sie zuletzt benutzt haben. Beim Beenden vergisst Hoardling, welcher das war."
 [help.reset-place]
 label = "Fenster zurücksetzen"
 text = "Setzt das Fenster in normaler Größe zurück in die Mitte dieses Bildschirms."
@@ -946,7 +945,7 @@ label = "Zeilenhöhe"
 text = "Legt fest, wie viele Zeilen jedes Clips die Liste zeigt."
 [help.preview-width]
 label = "Größe der Vorschau"
-text = "Legt fest, wie viel Platz die Vorschau in Menü, Blatt und Werkbank einnimmt."
+text = "Eine höhere Zahl gibt der Vorschau in Menü, Blatt und Werkbank mehr Platz."
 [help.image-zoom]
 label = "Zoom"
 text = "Macht ein Bild in der Vorschau größer oder kleiner. Ein vergrößertes Bild verschieben Sie mit den Pfeiltasten links und rechts."
@@ -976,7 +975,7 @@ label = "Tasten im Fenster"
 text = "Ändert die Taste eines beliebigen Befehls. Auf eine schon belegte Taste werden Sie hingewiesen."
 [help.command-hotkeys]
 label = "Tastenkürzel für Befehle"
-text = "Führt einen Befehl aus, egal in welcher App Sie gerade sind und ohne das Fenster zu öffnen, zum Beispiel ein Textwerkzeug für den neuesten Clip."
+text = "Führt einen Befehl aus, egal in welcher App Sie gerade sind, und fügt zum Beispiel den neuesten Clip als reinen Text ein, ohne das Fenster zu öffnen. Die meisten Textwerkzeuge öffnen das Fenster und zeigen zuerst ihr Ergebnis."
 [help.hotkeys-off-in]
 label = "Apps ohne Tastenkürzel"
 text = "Schaltet die Tastenkürzel von Hoardling aus, solange eine dieser Apps im Vordergrund ist, damit ein Remotedesktop die Tasten bekommt."
@@ -1054,7 +1053,7 @@ label = "Beim Anmelden starten"
 text = "Startet Hoardling beim Anmelden im Hintergrund. Es geht kein Fenster auf."
 [help.tray-icon]
 label = "Programmsymbol anzeigen"
-text = "Zeigt das Symbol im Infobereich der Taskleiste oder, auf einem Mac, in der Menüleiste. Ist es ausgeblendet, öffnet das Tastenkürzel weiterhin das Fenster, und ein erneuter Start von Hoardling ebenso."
+text = "Zeigt das Symbol im Infobereich der Taskleiste oder, auf einem Mac, in der Menüleiste. Ist es ausgeblendet, öffnet das Tastenkürzel weiterhin das Fenster, unter Windows auch ein erneuter Start von Hoardling."
 [help.ocr]
 label = "Text in Bildern lesen"
 text = "Stellt einen Befehl bereit, der mit der in Windows oder macOS eingebauten Texterkennung Wörter in einem Bild findet. Es wird nichts gesendet."
@@ -1454,6 +1453,8 @@ without-picture = "Eine Kopie wurde ohne ihr Bild gespeichert, weil die ganze Ko
 too-many-pixels = "Eine Kopie wurde ohne ihr Bild gespeichert, weil das Bild zu viele Pixel hat."
 partly = "Eine Kopie wurde gespeichert, obwohl Ihre Muster nur die ersten 256 KiB ihres Textes prüfen konnten."
 not-cleaned = "Eine Kopie wurde unverändert gespeichert, weil {place} zu lange gedauert hat."
+too-large-to-clean = "Eine Kopie wurde unverändert gespeichert, weil sie zusammen mit dem bereinigten Text größer als {limit} MB ist."
+not-replaced = "Der bereinigte Text einer Kopie wurde nicht in die Zwischenablage gelegt: {why}."
 setting = "„{setting}“"
 entry = "„{setting}“, Eintrag {row}"
 rule-pauses = "Es wird nichts aufgezeichnet, und zwar wegen {place}. {why} Wenn Sie das in der Datei settings.toml tun, starten Sie Hoardling danach neu."
@@ -1515,7 +1516,7 @@ note-app-only = "Der Pfad der App und die App im Vordergrund sind nicht bekannt,
 [say.keys]
 no-key-since = "Ohne Tastenkürzel, seit {keys} an „{command}“ ging."
 window-other = "Öffnen Sie Hoardling über das Symbol im Infobereich, oder starten Sie es erneut."
-window-other-mac = "Öffnen Sie Hoardling über das Symbol in der Menüleiste, oder starten Sie es erneut."
+window-other-mac = "Öffnen Sie Hoardling über das Symbol in der Menüleiste."
 used-here = "{keys} ist für {holder} vergeben und bewirkt hier daher nichts."
 replace = "Ersetzen"
 clips = "Clips und Gruppen"
@@ -1595,6 +1596,7 @@ system = "Das System konnte {keys} nicht einrichten. Versuchen Sie es noch einma
 still-held = "{keys} wird noch von Hoardling gehalten. Starten Sie Hoardling neu, um die Taste zu verwenden."
 lost = "Das System konnte {new} nicht einrichten, und {old} wirkt nicht mehr. Starten Sie Hoardling neu und versuchen Sie es noch einmal."
 not-released = "{keys} konnte nicht freigegeben werden. Starten Sie Hoardling neu, um die Taste freizugeben."
+only-way = "Das Symbol in der Menüleiste ist ausgeblendet, deshalb öffnet nur dieses Tastenkürzel das Fenster. Schalten Sie zuerst „Programmsymbol anzeigen“ ein."
 twice = "Es gibt zwei Tastenkürzel für {holder}. Nur das erste wirkt, entfernen Sie also eines."
 typing = "{keys} wird zum Schreiben gebraucht; halten Sie dazu Strg, Alt oder die Befehlstaste gedrückt."
 editing = "{keys} wird zum Schreiben gebraucht. Wählen Sie eine andere Taste."
@@ -2226,6 +2228,7 @@ codes = "Codes aus sechs Ziffern"
 passwords = "Passwörter mit Beschriftung"
 passwords-also = "auch in Code"
 keys = "Gängige Zugangsschlüssel"
+discord = "Discord-Token"
 private-keys = "Private Schlüssel"
 accounts = "Kontonummern (IBAN)"
 links = "Weblinks"
@@ -2254,6 +2257,7 @@ spaces = "Leerzeichen und Zeilen"
 paths = "Pfade und Adressen"
 codes = "JSON und Base64"
 nothing = "Kein Werkzeug hat das im Namen oder in der Beschreibung."
+no-clip = "Es gibt noch keinen Clip mit Text. Kopieren Sie einen Text, und stellen Sie dann hier die Schritte zusammen."
 hint = "Wählen Sie ein Werkzeug aus, um zu sehen, was es aus diesem Text macht."
 empty = "Dieser Clip enthält keinen Text, der sich bearbeiten lässt."
 original = "wie kopiert"
@@ -2840,7 +2844,7 @@ no-rights = "Hoardling darf nicht in seinen Ordner „pasted“ für Dateien mit
 no-room = "auf dem Datenträger ist kein Platz für eine Datei mit dem Bild"
 not-private = "auf dem Laufwerk des Datenordners lässt sich eine Datei mit dem Bild nicht vor anderen schützen"
 rules = "Ihre Regeln lassen sich gerade nicht verwenden, deshalb weiß Hoardling nicht, was sie auslassen"
-no-copy-keys = "für diese App sind keine Kopiertasten bekannt. Tragen Sie sie in den Einstellungen unter „{setting}“ ein"
+no-copy-keys = "für diese App sind keine Kopiertasten bekannt"
 
 [say.history]
 no-clip = "Es ist kein Clip ausgewählt. Wählen Sie zuerst einen Clip aus."
@@ -2862,6 +2866,7 @@ kept-first-on = "Behaltene Clips stehen oben."
 kept-first-off = "Behaltene Clips stehen an ihrem gewohnten Platz."
 expiry-never = "Nie"
 expires-now = "Läuft jetzt ab"
+goes-after-paste = "Wird nach einem Einfügen gelöscht"
 time-empty = "Geben Sie eine Zeit ein, zum Beispiel „3 Tage“ oder „2 Std“."
 time-unknown = "Das ist keine Zeit. Geben Sie eine ganze Zahl und eine Einheit ein, zum Beispiel „3 Tage“ oder „2 Std“."
 time-m = "„m“ kann Minuten oder Monate bedeuten. Geben Sie „min“ für Minuten ein, oder verwenden Sie Tage oder Wochen."

@@ -3,11 +3,11 @@
 This page says how to do things with Hoardling, in the order in which most people need them. A
 clip is one thing that you copied.
 
-Everything that Hoardling can do is found in the same way. Open its window, type `>` in the search
-field and then a word for what you want, such as `>backup`. Pick a command and press Enter. The
-names in quotes on this page are the names of commands and settings, so you can type a part of
+Nearly everything that Hoardling can do is found in the same way. Open its window, type `>` in the
+search field and then a word for what you want, such as `>backup`. Pick a command and press Enter.
+The names in quotes on this page are the names of commands and settings, so you can type a part of
 them after the `>`. Each one explains itself. A command that does not fit the selected clip is not
-shown.
+shown, and what moves the selection or closes the window has only its key.
 
 The keys on this page are the ones that are set at the start. On a Mac, press Cmd where it says
 Ctrl, and Option where it says Alt.
@@ -30,12 +30,11 @@ into the app you came from. Escape closes the window without pasting.
 
 If you want a clip on the clipboard and paste it yourself, use "Copy without pasting". Some places
 refuse a paste, such as the window of a remote computer. "Type the clip" types the text there as if
-you did it on the keyboard. If an app pastes with other keys than the usual ones, tell Hoardling
-under "Copy and paste keys per app". If an app sometimes pastes what you had copied before, raise
-"Wait before pasting".
+you did it on the keyboard. If an app sometimes pastes what you had copied before, raise "Wait
+before pasting".
 
 On a Mac, Hoardling needs your permission to paste. The
-[page about installing](../README.md#macos) says where to give it. On Windows it cannot paste into
+[page about installing](installing.md#macos) says where to give it. On Windows it cannot paste into
 a program that runs as administrator, unless you turn on "Paste into administrator windows". Read
 what that setting says first, because it switches several other things off.
 
@@ -66,10 +65,12 @@ and for long texts that begin alike.
 Groups are for clips that belong together. Make one with "New group" and fill it with "Move to a
 group". A group can hold other groups. While you work on one thing, "Group for new clips" puts
 everything you copy into its group until you turn that off. "File clips into groups" does it by
-rules, for example for all that comes from one app.
+rules, for example for all that comes from one app. A rule that fits goes before the group for
+new clips, makes its group if there is none, and leaves a clip alone that is in a group already.
 
 Two commands do the opposite. "Expire at a set time" removes a clip at a time that you pick, and
-"Wipe after one paste" removes it once Hoardling has pasted it. Neither can be undone.
+"Wipe after one paste" removes it once Hoardling has pasted it. Neither can be undone. The preview
+says of such a clip that it will go.
 
 ## Several clips at once
 
@@ -99,8 +100,9 @@ When you paste it, Hoardling asks for the name and fills in the date.
 
 Hoardling can clean what you copy before it stores it, for example with "Remove trackers on copy",
 which takes the parts out of a web address that only follow you around. This is off until you turn
-it on. "Bring back the original" returns a clip to what it was. [Cleaning copied text](cleaning.md)
-says what exactly is removed.
+it on. "Bring back the original" returns a clip to what it was. Other apps paste the copy as it was,
+unless you turn on "Use cleaned text everywhere". [Cleaning copied text](cleaning.md) says what
+exactly is removed.
 
 ## What is not recorded
 
@@ -110,9 +112,10 @@ add the app to "Apps to leave out". If such an app is to clear a password from t
 while, do not use "Copy to buffer 1, 2 or 3" before it has done so, or the password can stay there.
 
 There are more rules of this kind. "Windows to leave out" goes by the title of the window, "Web
-pages to leave out" by the address of the page, and "Text to leave out" by the text itself, for
-example for card numbers. "Only these apps" turns it around and records nothing from any other app.
-With "Test the rules" you see what your rules would do with the selected clip.
+pages to leave out" by the address of the page, and "Text to leave out" by the text itself. For
+that one there are ready-made rules, for example for card numbers, access keys and Discord tokens.
+None of them is on until you add it. "Only these apps" turns it around and records nothing from any
+other app. With "Test the rules" you see what your rules would do with the selected clip.
 
 The rules have limits. A page is recognised only if the browser says which page a copy came from.
 Patterns look only at the first 256 KB of the plain text. A copy that arrives from your phone or
@@ -195,8 +198,9 @@ gives a command a key that works in every app, for example to paste the newest c
 "Set a hotkey for this clip" does that for a single clip, and "Set a hotkey for this group" opens
 the window on a group.
 
-A hotkey needs Ctrl, Alt or the Windows key, or one of the keys F1 to F24. On a Mac it needs
-Control, Option or Command, or an F key. If another command has the key already, Hoardling says so.
+A hotkey needs Ctrl, Alt or the Windows key, or one of the keys F1 to F24, but not F12 alone on
+Windows. On a Mac it needs Control, Option or Command, or an F key. If another command has the key
+already, Hoardling says so.
 If a hotkey gets in the way in one app, such as a game or a remote computer, add that app to "Apps
 without hotkeys".
 

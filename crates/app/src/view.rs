@@ -9,9 +9,10 @@ use crate::groups_view::{self, Groups, Pick};
 use crate::hands;
 use crate::health::{self, Action, Health, ListenerFault, NotSaved, OpenFolder, Problem};
 use crate::help;
+use crate::history_view::{Say, expires};
 use crate::hotkeys::{Press, window_chord};
 use crate::instance::{Answer, elevated, wait_for_the_end};
-use crate::keymap::{global_hotkey, readable};
+use crate::keymap::{global_hotkey, readable, window_warning};
 use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
 use crate::limits;
@@ -24,7 +25,7 @@ use crate::palette::{Applies, MOST_RECENT};
 use crate::paste_run::enter_for;
 use crate::picture_files;
 use crate::pictures::Pictures;
-use crate::preview::{Content, Picture, Preview, Size};
+use crate::preview::{Content, Ends, Picture, Preview, Size};
 use crate::recording::Recording;
 use crate::rows::{Rows, Shows, Style, app_name, pixels, source_name, when};
 use crate::screens::commands::Choice;
@@ -262,6 +263,10 @@ pub struct Gate {
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
     first: Cell<bool>,
+    /// What was chosen since the first start began. It counts and is saved once that has ended.
+    draft: RefCell<Option<Settings>>,
+    /// The keys for the window that were chosen before a detour from the first page, or none.
+    first_keys: RefCell<Option<String>>,
     pub(crate) platform: Box<dyn Platform>,
     system: System,
     images: Images,
@@ -459,6 +464,8 @@ impl View {
                 ending: AtomicBool::default(),
             }),
             first: Cell::new(false),
+            draft: RefCell::default(),
+            first_keys: RefCell::default(),
             loaded: RefCell::new(loaded),
             unsaved: Cell::default(),
             settings_screen: Lasting::with(held),
@@ -649,7 +656,8 @@ impl View {
     /// A copy. Whoever changes something in it hands it to `change_settings` right away, or it takes
     /// back what somebody else has changed since.
     pub fn settings(&self) -> Settings {
-        self.loaded.borrow().settings.clone()
+        let draft = self.draft.borrow().clone();
+        draft.unwrap_or_else(|| self.loaded.borrow().settings.clone())
     }
 
     /// A copy of the settings with what the app knows of the file that they came from.
@@ -674,8 +682,14 @@ impl View {
     /// The way in for every change that the person makes to the settings. It is saved, and
     /// everything that has read them at the start goes by the new ones from now on. `false` when they
     /// could not be saved, which is told here. Then the old limits stay in the place of stricter ones.
+    /// During the first start it waits for the end of that.
     pub fn change_settings(self: &Rc<Self>, settings: Settings) -> bool {
-        !self.first.get() && self.save_settings(settings)
+        if !self.first.get() {
+            return self.save_settings(settings);
+        }
+        self.draft.replace(Some(settings));
+        self.follow(News::Settings);
+        true
     }
 
     fn save_settings(self: &Rc<Self>, mut settings: Settings) -> bool {
@@ -703,6 +717,7 @@ impl View {
             }
             return false;
         }
+        self.draft.take();
         self.unsaved.set(unsaved);
         limits::keep(&self.dir, &settings);
         if let Err(e) = &saved {
@@ -1615,7 +1630,9 @@ impl View {
     }
 
     fn set_out(self: &Rc<Self>, going: Going) {
-        if screens::is_later(going.to) {
+        // The others have settings and clips to change, and the first page has to come before that.
+        let too_early = self.first.get() && !matches!(going.to, Screen::Start | Screen::Transfer);
+        if screens::is_later(going.to) || too_early {
             return;
         }
         if !self.is_open() {
@@ -1828,7 +1845,12 @@ impl View {
 
     fn one_back(&self) -> Going {
         let back = self.way_back.borrow_mut().pop();
-        let (screen, at) = back.unwrap_or((Screen::Clips, String::new()));
+        let home = if self.first.get() {
+            Screen::Start
+        } else {
+            Screen::Clips
+        };
+        let (screen, at) = back.unwrap_or((home, String::new()));
         Going::to(screen, &at)
     }
 
@@ -2437,6 +2459,11 @@ impl View {
                 let said = self.lang().say("privacy.not-cleared", &[("why", &why)]);
                 self.tell(Cause::NotDone, &said);
             }
+            Done::NotReplaced(e) => {
+                let why = e.to_string();
+                let said = self.lang().say("copy.not-replaced", &[("why", &why)]);
+                self.tell(Cause::NotDone, &said);
+            }
             Done::Copied {
                 change,
                 not_working,
@@ -2556,9 +2583,18 @@ impl View {
         if covered && id.starts_with("paste-row:") {
             return true;
         }
-        repeated && !MOVES.contains(&id.as_str())
+        let taken = repeated && !MOVES.contains(&id.as_str())
             || self.run(&id, repeated)
-            || self.type_in_search(text, held)
+            || self.type_in_search(text, held);
+        // The field has a use for some keys, and a screen has keys of its own.
+        let is_for_field = || {
+            let keys = &self.loaded.borrow().settings.keys;
+            window_warning(&id, keys.chord(&id)).is_some()
+        };
+        if !taken && self.rests_on(Screen::Clips) && !is_for_field() {
+            self.tell_nothing_to_do(&id);
+        }
+        taken
     }
 
     /// The same as Esc, for a person who clicks on it in the footer of a screen: whatever has the focus gets
@@ -2660,8 +2696,16 @@ impl View {
     /// The clips that a command for the list works on, in the order they were picked. None while a screen
     /// is in front of them.
     pub fn marked(&self) -> Here {
-        let list = self.window().filter(|_| self.shown() == Screen::Clips);
-        let clips = list.zip(self.rows()).map(|(window, rows)| {
+        if self.shown() == Screen::Clips {
+            self.marked_behind()
+        } else {
+            Here::default()
+        }
+    }
+
+    /// The same behind any screen.
+    pub(crate) fn marked_behind(&self) -> Here {
+        let clips = self.window().zip(self.rows()).map(|(window, rows)| {
             let picked = rows.picked();
             if picked.is_empty() {
                 return rows.get(selected(&window)).into_iter().collect();
@@ -2721,7 +2765,9 @@ impl View {
     fn run_late(self: &Rc<Self>, window: &MainWindow, id: &str, at: Instant) {
         if !self.run_in_window(window, id, at) {
             self.in_window.replace(Some((id.into(), at)));
-            self.run_on(id, &self.marked());
+            if !self.run_on(id, &self.marked()) {
+                self.tell_nothing_to_do(id);
+            }
             self.in_window.take();
         }
     }
@@ -2992,6 +3038,18 @@ impl View {
         self.go(Screen::Clips, "");
     }
 
+    /// Writes the beginning of a filter behind what is typed. Its value is still to come.
+    pub(crate) fn start_filter(self: &Rc<Self>, start: &str) {
+        let typed = self.search_text();
+        let typed = typed.strip_suffix(start).unwrap_or(&typed);
+        let gap = if typed.is_empty() || typed.ends_with(' ') {
+            ""
+        } else {
+            " "
+        };
+        self.search_clips(&format!("{typed}{gap}{start}"));
+    }
+
     fn on_search(self: &Rc<Self>) {
         if self.going.borrow().is_some() {
             return;
@@ -3244,6 +3302,9 @@ impl View {
                 let source = store.map(|store| {
                     let formats = store.formats(id).map_err(|e| e.to_string())?;
                     let mut source = Preview::source(&formats);
+                    if let Some(source) = &mut source {
+                        source.ends = Ends::of(store, id);
+                    }
                     if let Some((source, sought)) = source.as_mut().zip(sought) {
                         sought.mark(source);
                     }
@@ -3799,8 +3860,15 @@ fn preview_data(row: &Row, preview: Preview, fixed_width: bool, lang: &Lang) -> 
     let in_files = preview.file_matches.iter();
     let in_files = in_files.map(|(name, folder)| name.len() + folder.len());
     let matches = preview.matches.len() + in_files.sum::<usize>();
+    let expires = preview.ends.expires_at.map(|at| expires(at, now_ms()));
+    let wiped = preview
+        .ends
+        .after_paste
+        .then(|| Say::new("goes-after-paste"));
+    let ends = expires.into_iter().chain(wiped).map(|say| say.said(lang));
     let mut data = PreviewData {
         source: source_name(row),
+        ends: ends.collect::<Vec<_>>().join("   ·   ").into(),
         detail: size
             .map_or(when.clone(), |size| format!("{size}, {when}"))
             .into(),

@@ -2,7 +2,6 @@
 
 use super::{Aim, Chosen, Done, LATEST, LOOK, Turn, lock, wait_for};
 use crate::buffers::{Front, blocked};
-use crate::help;
 use crate::instance::Answer;
 use crate::lang::Lang;
 use crate::log;
@@ -198,11 +197,18 @@ impl<F: Fn(Done)> Turn<F> {
         };
         // That can hold a private copy, also one that is only marked in a moment.
         self.write(formats, clipboard.is_some(), is_wanted)?;
+        self.wrote(before.get(), formats, clipboard);
+        Ok(())
+    }
+
+    /// Follows every write of a clip. `before` is what `same_since` said right before it, and
+    /// `clipboard` as in `put`.
+    pub(super) fn wrote(&self, before: i64, formats: &[Format], clipboard: Option<String>) {
         // Taken before the question, or a copy made in between would never be read.
         let change = self.clipboard.number();
         if self.clipboard.holds_own_copy() {
             self.looked_at.set(change);
-            self.keep_ours(before.get(), change);
+            self.keep_ours(before, change);
             (self.done)(Done::NoCopy {
                 change,
                 own: true,
@@ -216,7 +222,6 @@ impl<F: Fn(Done)> Turn<F> {
         });
         self.text.replace(text);
         self.has_written();
-        Ok(())
     }
 
     /// Waits until the program has had its time to take the clip before, if that is still there.
@@ -391,9 +396,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
             return Err(self.not_done(&self.order.why("rules")));
         }
         let Some(keys) = paste_run::copy_keys(app, settings, self.order.own_keys) else {
-            let setting = help::entry("app-keystrokes").map_or("", |e| self.order.lang.label(e));
-            let why = self.say("why.no-copy-keys", &[("setting", setting)]);
-            return Err(self.not_done(&why));
+            return Err(self.not_done(&self.order.why("no-copy-keys")));
         };
         let keys = keys.map_err(|e| self.not_done(&e.to_string()))?;
         let front = match self.aim.target.clone() {

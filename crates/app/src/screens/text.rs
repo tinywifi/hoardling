@@ -1,6 +1,6 @@
 use super::{Head, News, Page};
 use crate::commands::Here;
-use crate::commands::text::{add_clips, paste_text};
+use crate::commands::text::{add_clips, has_text, paste_text};
 use crate::cues;
 use crate::help;
 use crate::keymap::{Keymap, readable};
@@ -11,10 +11,10 @@ use crate::view::View;
 use crate::{
     Help, KeyHint, MainWindow, MainWindow as Frame, NamePart, TextTools, ToolRow, ToolText,
 };
-use hoardling_core::ClipId;
 use hoardling_core::transform::{Transform, TransformError, chain};
+use hoardling_core::{ClipId, Store};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::mem;
 use std::ops::Range;
@@ -26,8 +26,10 @@ include!("text_bench.rs");
 /// The text tools, on the clip that was marked when they were asked for.
 #[derive(Default)]
 pub struct TextPage {
-    /// Without them the marked clip and no tool.
+    /// None from the settings, where steps are put together on any text.
     asked: Option<(Here, &'static str)>,
+    /// The clip whose text it is.
+    from: Cell<Option<ClipId>>,
     bench: RefCell<Option<Rc<RefCell<Bench>>>>,
 }
 
@@ -35,7 +37,7 @@ impl TextPage {
     pub(crate) fn on(here: Here, tool: &'static str) -> TextPage {
         TextPage {
             asked: Some((here, tool)),
-            bench: RefCell::default(),
+            ..TextPage::default()
         }
     }
 
@@ -44,7 +46,7 @@ impl TextPage {
     }
 
     /// What follows from a callback of the screen. The bench is free by now.
-    fn after(view: &Rc<View>, from: Option<ClipId>, bench: &Rc<RefCell<Bench>>) {
+    fn after(&self, view: &Rc<View>, bench: &Rc<RefCell<Bench>>) {
         let (chains, saved, pasted) = {
             let mut bench = bench.borrow_mut();
             let (saved, pasted) = (mem::take(&mut bench.saved), mem::take(&mut bench.pasted));
@@ -55,7 +57,7 @@ impl TextPage {
             settings.text_chain = chains;
             view.change_settings(settings);
         }
-        if let Some(from) = from {
+        if let Some(from) = self.from.get() {
             add_clips(view, from, saved);
         }
         // The last, since it closes the window.
@@ -64,19 +66,24 @@ impl TextPage {
         }
     }
 
-    fn read(&self, view: &Rc<View>, id: ClipId) {
+    fn read(&self, view: &Rc<View>, here: Here) {
         let tool = self.asked.as_ref().map(|(_, tool)| *tool);
         view.ask(
             self,
-            move |store| store.formats(id),
-            move |view, page: &TextPage, formats| {
+            move |store| {
+                let mut clips = here.clips.iter().map(|row| row.id);
+                let marked = clips.find_map(|id| Some((id, text_of(store, id)?)));
+                match tool {
+                    Some(_) => marked,
+                    None => marked.or_else(|| newest_text(store)),
+                }
+            },
+            move |view, page: &TextPage, found| {
                 let (Some(bench), Some(window)) = (page.bench(), view.window()) else {
                     return;
                 };
-                let plain = formats.and_then(Result::ok).and_then(|formats| {
-                    let plain = formats.into_iter().find(|f| f.name == "text/plain")?;
-                    String::from_utf8(plain.data).ok()
-                });
+                let (from, plain) = found.flatten().unzip();
+                page.from.set(from);
                 let screen = window.global::<TextTools>();
                 let at = {
                     let mut bench = bench.borrow_mut();
@@ -86,6 +93,9 @@ impl TextPage {
                         .is_some_and(cues::is_code);
                     bench.text = plain;
                     bench.show_original(&screen);
+                    if tool.is_none() && from.is_none() {
+                        screen.set_empty(say(&bench.lang, "no-clip"));
+                    }
                     bench.search(&screen, "");
                     tool.and_then(|tool| bench.tools.iter().position(|row| row.id == tool))
                 };
@@ -95,6 +105,25 @@ impl TextPage {
                 }
             },
         );
+    }
+}
+
+fn text_of(store: &Store, id: ClipId) -> Option<String> {
+    let formats = store.formats(id).ok()?;
+    let plain = formats.into_iter().find(|f| f.name == "text/plain")?;
+    String::from_utf8(plain.data).ok()
+}
+
+fn newest_text(store: &Store) -> Option<(ClipId, String)> {
+    let mut before = None;
+    loop {
+        let rows = store.recent(100, before).ok()?;
+        before = Some(rows.last()?.seq);
+        let mut texts = rows.iter().filter(|row| has_text(row));
+        let found = texts.find_map(|row| Some((row.id, text_of(store, row.id)?)));
+        if found.is_some() {
+            return found;
+        }
     }
 }
 
@@ -109,16 +138,17 @@ impl Page for TextPage {
         self.bench.replace(Some(bench.clone()));
         let here = match &self.asked {
             Some((here, _)) => here.clone(),
-            None => view.marked(),
+            None => view.marked_behind(),
         };
-        let from = here.clips.first().map(|row| row.id);
         let (weak, held) = (Rc::downgrade(view), Rc::downgrade(&bench));
+        let page = Rc::downgrade(&self);
         connect(
             window,
             &bench,
             Rc::new(move || {
-                if let (Some(view), Some(bench)) = (weak.upgrade(), held.upgrade()) {
-                    TextPage::after(&view, from, &bench);
+                let open = (weak.upgrade(), held.upgrade(), page.upgrade());
+                if let (Some(view), Some(bench), Some(page)) = open {
+                    page.after(&view, &bench);
                 }
             }),
         );
@@ -128,10 +158,7 @@ impl Page for TextPage {
                 view.keys_changed();
             }
         });
-        match here.clips.first() {
-            Some(row) => self.read(view, row.id),
-            None => bench.borrow().show_original(&window.global()),
-        }
+        self.read(view, here);
     }
 
     fn leave(&self, _: &Rc<View>, window: &MainWindow) {

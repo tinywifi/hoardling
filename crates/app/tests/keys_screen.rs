@@ -29,6 +29,13 @@ use slint::{
 
 const WIDTH: f32 = 720.0;
 
+/// What still opens the window when its hotkey is gone.
+const OTHER_WAY: &str = if cfg!(target_os = "macos") {
+    "icon in the menu bar"
+} else {
+    "start it again"
+};
+
 fn hotkey(command: &str, keys: &str) -> CommandHotkey {
     CommandHotkey {
         command: command.into(),
@@ -380,7 +387,20 @@ fn no_row_is_for_a_key_that_would_never_do_anything() {
     let fixture = Fixture::new();
     let rows = fixture.rows();
     assert!(rows.iter().any(|row| row.id == "window/paste"));
-    assert!(rows.iter().all(|row| !row.id.ends_with("/paste-row")));
+    assert!(rows.iter().any(|row| row.id == "window/filter-kind"));
+    assert!(rows.iter().any(|row| row.id == "global/command/edit"));
+    for id in [
+        "window/paste-row",
+        "global/command/paste-row",
+        // For the mouse.
+        "window/select-more",
+        // These need the window, or two clips.
+        "global/command/image-zoom",
+        "global/command/show-source",
+        "global/command/compare",
+    ] {
+        assert!(rows.iter().all(|row| row.id != id), "{id}");
+    }
 }
 
 #[test]
@@ -672,7 +692,7 @@ fn a_row_that_lost_its_key_says_so() {
     fixture.release();
     let said = note(&fixture, "global/window");
     assert!(said.contains("Skip the next copy"), "{said}");
-    assert!(said.contains("start it again"), "{said}");
+    assert!(said.contains(OTHER_WAY), "{said}");
 
     // A group is named.
     fixture.press(Key::Return);
@@ -1056,7 +1076,7 @@ fn the_window_row_says_how_to_open_it_once_its_key_is_removed() {
     let fixture = Fixture::new();
     fixture.press(Key::Delete);
     let said = note(&fixture, "global/window");
-    assert!(said.contains("start it again"), "{said}");
+    assert!(said.contains(OTHER_WAY), "{said}");
 }
 
 #[test]
@@ -1158,7 +1178,7 @@ fn the_window_row_stays_in_a_narrowed_list_when_it_loses_its_key() {
     let keys = fixture.key("global/window");
     fixture.search(&keys);
     fixture.press(Key::Delete);
-    assert!(note(&fixture, "global/window").contains("start it again"));
+    assert!(note(&fixture, "global/window").contains(OTHER_WAY));
 }
 
 #[test]
@@ -1179,7 +1199,7 @@ fn the_window_row_says_how_to_open_it_after_the_screen_was_left() {
     fixture.leave();
     fixture.open_at("");
     let said = note(&fixture, "global/window");
-    assert!(said.contains("start it again"), "{said}");
+    assert!(said.contains(OTHER_WAY), "{said}");
 }
 
 #[test]
@@ -1573,7 +1593,7 @@ fn another_language_changes_the_words_of_the_open_screen() {
     let window = fixture.row("global/window");
     assert_eq!(window.help.label, "Fenster öffnen");
     assert!(
-        window.note.contains("starten Sie es erneut"),
+        window.note.contains("Öffnen Sie Hoardling über das Symbol"),
         "{}",
         window.note
     );

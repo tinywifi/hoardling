@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.28.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
 
 PackageIdentifier: tinywifi.Hoardling
 PackageVersion: 0.1.0
@@ -16,4 +16,4 @@ Tags:
 - zwischenablage
 InstallationNotes: Öffnen Sie Hoardling über das Startmenü. Es zeichnet nur auf, während es läuft, und weder eine Installation noch ein Update mit winget startet es.
 ManifestType: locale
-ManifestVersion: 1.28.0
+ManifestVersion: 1.10.0

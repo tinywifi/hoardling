@@ -418,7 +418,7 @@ fn the_marked_command_is_described_in_the_place_of_the_preview() {
     assert!(fixture.row("preview").aside.is_empty());
     assert_eq!(
         fixture.beside(),
-        ["Shows the selected clip across the whole window. Use it again to go back."]
+        ["Shows the selected clip large. Sheet and Workbench show it at all times."]
     );
     // It starts where a preview does.
     let line = area_of(&fixture.by_id("CommandsScreen::line")[0]);

@@ -431,6 +431,7 @@ pub struct Opened {
 pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) max_clip_bytes: u64,
+    max_total_bytes: Option<u64>,
     pub(crate) search_budget: Duration,
     pub(crate) stop_at: StopAt,
     // The last delete that `end_undo` gave up.
@@ -631,9 +632,16 @@ impl Store {
         self.max_clip_bytes = n;
     }
 
+    /// The same as in the [`Limits`](crate::Limits) for `expire`. Two copies do not
+    /// become a clip that is too large for it.
+    pub fn set_max_total_bytes(&mut self, n: Option<u64>) {
+        self.max_total_bytes = n;
+    }
+
     /// A clip that is already stored moves to the top, and one that was deleted
-    /// comes back. What is known about its origin is replaced by that of the new
-    /// copy.
+    /// comes back. What it holds and what is known about its origin are replaced by
+    /// those of the new copy. An original beside a cleaned text stays, unless the clip
+    /// was deleted or would be too large with it.
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
         self.put(c, &c.hash(), &[], None)
     }
@@ -644,7 +652,8 @@ impl Store {
         self.at_once(|store| store.put(c, hash, &[], None))
     }
 
-    fn at_once<T>(
+    /// Runs `work` without waiting for another program that writes, like `try_add`.
+    pub fn at_once<T>(
         &mut self,
         work: impl FnOnce(&mut Store) -> Result<T, Error>,
     ) -> Result<T, Error> {
@@ -663,21 +672,21 @@ impl Store {
     }
 
     /// Stores a text that a tool made. A clip with this text keeps all it has and
-    /// only moves to the top, or comes back if it was deleted. If another computer
-    /// sent it, it counts as made here from now on.
+    /// only moves to the top. Of one that was deleted nothing comes back. If another
+    /// computer sent it, it counts as made here from now on.
     pub fn add_made(&mut self, c: &Capture) -> Result<Added, Error> {
         let hash = c.hash();
-        let known = self
-            .conn
-            .prepare_cached("SELECT 1 FROM clips WHERE hash = ?1")?
-            .exists([&hash[..]])?;
+        let known = self.has_hash(&hash)?;
         // With a sender a known clip is left as it is, and the sender is not stored.
         self.put(c, &hash, &[], known.then_some(""))
     }
 
-    /// Stores the cleaned text as the content of the clip and keeps the formats
-    /// as copied beside it. Those are neither shown, searched nor pasted, as
-    /// HTML or RTF would bring back what was cleaned away.
+    /// Stores [`Capture::cleaned`] as the content of the clip and keeps the formats
+    /// as copied beside it. Those are neither shown, searched nor pasted.
+    ///
+    /// A clip that already has the cleaned text keeps what it holds, with its HTML
+    /// and RTF, and only the formats beside it are replaced. As with `add` that does not
+    /// count for one that was deleted or would be too large.
     ///
     /// Does the same as `add` if the capture is not text, or if the text did not
     /// change or nothing is left of it.
@@ -687,13 +696,27 @@ impl Store {
         if !is_text || !changed || cleaned.trim().is_empty() {
             return self.add(copied);
         }
-        let shown = Capture {
-            formats: vec![plain_text(cleaned)],
-            source_app: copied.source_app.clone(),
-            at: copied.at,
-            origin: copied.origin.clone(),
-        };
+        let shown = copied.cleaned(cleaned);
         self.put(&shown, &shown.hash(), &copied.formats, None)
+    }
+
+    /// For clips that were there before a copy with the same text, when that copy turns
+    /// out to be private. The clips stay, also deleted ones, but without what only that
+    /// copy brought: the formats as copied beside a cleaned text, the window title and
+    /// the page address.
+    pub fn forget_copy(&mut self, ids: &[ClipId]) -> Result<(), Error> {
+        self.write(|tx| {
+            for id in ids {
+                delete_content(tx, "formats WHERE original = 1 AND clip_id", id.0)?;
+                tx.prepare_cached(
+                    "UPDATE clips SET window_title = NULL, page_address = NULL WHERE id = ?1",
+                )?
+                .execute([id.0])?;
+                correct_size(tx, id.0)?;
+                count_replaced(tx)?;
+            }
+            Ok(())
+        })
     }
 
     fn put(
@@ -706,8 +729,8 @@ impl Store {
         if total_size(&c.formats) + total_size(original) > self.max_clip_bytes {
             return Ok(Added::TooLarge);
         }
-        let (kind, preview) = (c.kind(), c.preview());
-        let added = self.write(|tx| Ok(add_in(tx, c, original, from, hash, kind, &preview)?))?;
+        let most = self.max_total_bytes;
+        let added = self.write(|tx| Ok(add_in(tx, c, original, from, hash, most)?))?;
         self.merge_a_little();
         Ok(added)
     }
@@ -855,6 +878,14 @@ impl Store {
             .conn
             .prepare_cached("SELECT 1 FROM clips WHERE id = ?1")?;
         Ok(find.exists([id.0])?)
+    }
+
+    /// Whether there is a clip with this [`Capture::hash`] that is not deleted.
+    pub fn has_hash(&self, hash: &[u8; 32]) -> Result<bool, Error> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT 1 FROM clips WHERE hash = ?1 AND deleted_at IS NULL")?
+            .exists([&hash[..]])?)
     }
 
     /// If a clip has a hash that begins with these bytes. Also while the clip is deleted, but only as
@@ -1567,6 +1598,7 @@ impl Store {
         let store = Store {
             conn,
             max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
+            max_total_bytes: None,
             search_budget: crate::search::DEFAULT_SEARCH_BUDGET,
             stop_at,
             undo_ended: i64::MIN,
@@ -1661,13 +1693,6 @@ pub(crate) fn path_of(conn: &Connection) -> Option<&Path> {
     conn.path().filter(|path| !path.is_empty()).map(Path::new)
 }
 
-pub(crate) fn plain_text(text: &str) -> Format {
-    Format {
-        name: "text/plain".into(),
-        data: text.into(),
-    }
-}
-
 pub(crate) fn total_size(formats: &[Format]) -> u64 {
     formats.iter().map(|f| f.data.len() as u64).sum()
 }
@@ -1698,10 +1723,9 @@ pub(crate) fn add_in(
     original: &[Format],
     from: Option<&str>,
     hash: &[u8],
-    kind: Kind,
-    preview: &str,
+    max_total_bytes: Option<u64>,
 ) -> rusqlite::Result<Added> {
-    let size = (total_size(&c.formats) + total_size(original)) as i64;
+    let (kind, preview) = (c.kind(), c.preview());
     let existing: Option<(i64, i64, bool)> = conn
         .prepare_cached("SELECT id, seq, deleted_at IS NOT NULL FROM clips WHERE hash = ?1")?
         .query_row([hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -1726,10 +1750,10 @@ pub(crate) fn add_in(
             index_clip(conn, id)?;
             return Ok(added(ClipId(id)));
         }
-        Some((id, ..)) => {
+        Some((id, _, was_deleted)) => {
             conn.prepare_cached(&format!(
                 "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK}, preview = ?4,
-                    source_app = ?5, size = ?6, window_title = ?7, page_address = ?8,
+                    source_app = ?5, window_title = ?6, page_address = ?7,
                     received_from = NULL
                  WHERE id = ?1"
             ))?
@@ -1739,7 +1763,6 @@ pub(crate) fn add_in(
                 c.at,
                 preview,
                 c.source_app,
-                size,
                 c.origin.window_title,
                 c.origin.page_address
             ])?;
@@ -1747,7 +1770,25 @@ pub(crate) fn add_in(
             // text beside it can differ between copies.
             let beside = matches!(kind, Kind::Files | Kind::Image);
             let same_text = !beside || has_text_of(conn, id, c)?;
-            delete_content(conn, "formats WHERE clip_id", id)?;
+            // A cleaned copy has the text that is there already, so it can only add the
+            // mark that keeps it off other devices.
+            let (replaced, new) = match original {
+                [] => (0, total_size(&c.formats)),
+                _ => (1, total_size(original) + total_size(&c.formats[1..])),
+            };
+            if was_deleted || !fits_beside(conn, id, replaced, new, max_total_bytes)? {
+                delete_content(conn, "formats WHERE clip_id", id)?;
+            } else {
+                let goes = format!("formats WHERE original = {replaced} AND clip_id");
+                delete_content(conn, &goes, id)?;
+                for mark in c.formats.iter().filter(|f| f.keeps_here()) {
+                    conn.prepare_cached(
+                        "DELETE FROM formats
+                         WHERE clip_id = ?1 AND original = 0 AND name = ?2 COLLATE NOCASE",
+                    )?
+                    .execute(params![id, mark.name])?;
+                }
+            }
             // The same file list again leaves nothing that is worth a clean-up.
             if !same_text {
                 count_deleted(conn, 1)?;
@@ -1769,7 +1810,7 @@ pub(crate) fn add_in(
                 preview,
                 c.source_app,
                 c.at,
-                size,
+                (total_size(&c.formats) + total_size(original)) as i64,
                 c.origin.window_title,
                 c.origin.page_address,
                 from
@@ -1777,10 +1818,46 @@ pub(crate) fn add_in(
             conn.last_insert_rowid()
         }
     };
+    // What has stayed of the clip wins.
     add_formats(conn, id, &c.formats, false)?;
     add_formats(conn, id, original, true)?;
+    if existing.is_some() {
+        correct_size(conn, id)?;
+    }
     index_clip(conn, id)?;
     Ok(added(ClipId(id)))
+}
+
+// Whether `new` bytes have room beside what the clip keeps when its formats with this
+// `original` go. Too large for the whole history, it would be the next to go.
+fn fits_beside(
+    conn: &Connection,
+    id: i64,
+    replaced: i64,
+    new: u64,
+    max_total_bytes: Option<u64>,
+) -> rusqlite::Result<bool> {
+    let Some(most) = max_total_bytes else {
+        return Ok(true);
+    };
+    let (can_go, stays): (bool, i64) = conn
+        .prepare_cached(&format!(
+            "SELECT {UNPROTECTED}, (SELECT COALESCE(SUM(length(data)), 0)
+                FROM formats WHERE clip_id = ?1 AND original <> ?2)
+             FROM clips WHERE id = ?1"
+        ))?
+        .query_row([id, replaced], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(!can_go || new + stays as u64 <= most)
+}
+
+fn correct_size(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.prepare_cached(
+        "UPDATE clips SET size =
+            (SELECT COALESCE(SUM(length(data)), 0) FROM formats WHERE clip_id = ?1)
+         WHERE id = ?1",
+    )?
+    .execute([id])?;
+    Ok(())
 }
 
 // Whether the clip has the same text in the search index as `c` would have.
@@ -2247,6 +2324,7 @@ pub(crate) fn with_ending(path: &Path, ending: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clip::plain_text;
     use rusqlite::functions::FunctionFlags;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::thread;

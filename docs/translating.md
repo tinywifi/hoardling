@@ -6,7 +6,8 @@ The names and descriptions of the commands and settings, the windows, the menu i
 the notices. A new language shows at once. Some reasons for a failure are still in English, among
 them those of the programs that scripts start and a key combination that cannot be read. So is
 whatever stops Hoardling before it has read the settings. The log, the answers of the command
-line, and what the system or another program reports stay as they are. The translations have not been checked by native speakers.
+line, and what the system or another program reports stay as they are. The translations have not
+been checked by native speakers.
 
 ## For translators
 

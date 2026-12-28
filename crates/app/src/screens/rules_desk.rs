@@ -63,7 +63,7 @@ const fn clean(
 
 /// Each knows common shapes and not all there are. `ready_made_rules_find_what_they_promise` has
 /// examples of what they find and what they leave alone.
-const READY: [Ready; 10] = [
+const READY: [Ready; 11] = [
     leave_out(
         "cards",
         // Only first digits that cards have, so that four years in a row are none.
@@ -98,6 +98,20 @@ const READY: [Ready; 10] = [
             r"|A[KS]IA[0-9A-Z]{16}\b|SG\.[0-9A-Za-z_-]{22}\.|eyJ[0-9A-Za-z_-]{8,}\.eyJ)",
         ),
         concat!("AKIA", "IOSFODNN7EXAMPLE"),
+    ),
+    leave_out(
+        "discord",
+        // It begins with the number of the account, and digits give only these letters there. The
+        // second shape is an older one.
+        concat!(
+            r"\b(?:[MNO][DTjz][0-9A-Za-z_-]{21,25}\.[0-9A-Za-z_-]{6}\.[0-9A-Za-z_-]{27}",
+            r"|mfa\.[0-9A-Za-z_-]{80})",
+        ),
+        concat!(
+            "MTk4NjIyNDgzNDcxOTI1MjQ4",
+            ".Cl2FMQ.",
+            "ZnCjm1XVW7vRze4b7Cq4se7kKWs"
+        ),
     ),
     leave_out(
         "private-keys",

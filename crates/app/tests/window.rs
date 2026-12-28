@@ -441,7 +441,8 @@ fn keys_can_be_changed() {
         button.accessible_description()
     };
     assert!(key_of("Paste").unwrap().starts_with("Ctrl+Insert "));
-    assert_eq!(key_of("Remove"), None);
+    // It is still there for the mouse.
+    assert!(key_of("Remove").unwrap().starts_with("Removes "));
     fixture.press_with(paste, Key::Insert);
     assert_eq!(fixture.calls(), [Call::Chosen(1, false)]);
 }
@@ -2721,6 +2722,12 @@ fn every_control_has_an_accessible_name() {
             text: "text".into(),
             source: "Notes".into(),
             detail: "4 characters".into(),
+            ends: if kind == PreviewKind::Code {
+                "Expires now"
+            } else {
+                ""
+            }
+            .into(),
             files: ModelRc::new(VecModel::from(vec![
                 PreviewFile {
                     name: "a.txt".into(),

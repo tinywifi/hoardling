@@ -255,6 +255,9 @@ fn apply(view: &View, change: Change) {
         move |store| made.apply(store),
         move |view, done| {
             footer(view, &change, done, done_at);
+            if matches!(change, Change::Expire { .. }) {
+                view.forget_preview();
+            }
             view.follow(News::Clips);
             if matches!(change, Change::Undo) {
                 // A group that is back has its hotkey again.

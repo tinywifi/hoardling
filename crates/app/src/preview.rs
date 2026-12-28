@@ -1,5 +1,5 @@
 use hoardling_core::transform::hex_colour;
-use hoardling_core::{Capture, Format, Kind, Origin, Row, percent_decode};
+use hoardling_core::{Capture, ClipId, Format, Kind, Origin, Row, Store, percent_decode};
 use png::Transformations;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::borrow::Cow;
@@ -27,6 +27,24 @@ pub struct Preview {
     pub file_matches: Vec<(Found, Found)>,
     /// There may be others than these.
     pub more_matches: bool,
+    pub ends: Ends,
+}
+
+/// What removes the clip by itself, also when it is kept.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ends {
+    pub expires_at: Option<i64>,
+    pub after_paste: bool,
+}
+
+impl Ends {
+    pub fn of(store: &Store, id: ClipId) -> Ends {
+        let details = store.details(id).ok().flatten();
+        details.map_or_else(Ends::default, |clip| Ends {
+            expires_at: clip.expires_at,
+            after_paste: clip.wipe_after_paste,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

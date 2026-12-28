@@ -513,7 +513,7 @@ pub fn expiry(ids: Vec<ClipId>, after: Option<Duration>, now: i64) -> Change {
     Change::Expire { ids, at }
 }
 
-/// What the row of a clip with an expiry time says.
+/// What the preview of a clip with an expiry time says.
 pub fn expires(at: i64, now: i64) -> Say {
     if at <= now {
         return Say::new("expires-now");

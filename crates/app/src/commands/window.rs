@@ -19,6 +19,36 @@ pub(super) const COMMANDS: &[Command] = &[
         run: |view, _| view.go(Screen::Clips, ""),
     },
     Command {
+        id: "filter-kind",
+        applies: always,
+        run: |view, _| view.start_filter("kind:"),
+    },
+    Command {
+        id: "filter-app",
+        applies: always,
+        run: |view, _| view.start_filter("app:"),
+    },
+    Command {
+        id: "filter-group",
+        applies: always,
+        run: |view, _| view.start_filter("in:"),
+    },
+    Command {
+        id: "filter-date",
+        applies: always,
+        run: |view, _| view.start_filter("since:"),
+    },
+    Command {
+        id: "filter-window",
+        applies: always,
+        run: |view, _| view.start_filter("window:"),
+    },
+    Command {
+        id: "filter-page",
+        applies: always,
+        run: |view, _| view.start_filter("page:"),
+    },
+    Command {
         id: "commands",
         applies: not_in_the_list,
         run: |view, here| view.go_with(Screen::Commands, Rc::new(Commands::on(here.clone()))),
@@ -44,12 +74,18 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         id: "image-zoom",
-        applies: one_image,
+        applies: |view, here| match &here.clips[..] {
+            [row] if row.kind == Kind::Image => in_the_window(view),
+            _ => Applies::No,
+        },
         run: |view, _| view.zoom(),
     },
     Command {
         id: "show-source",
-        applies: one_clip,
+        applies: |view, here| match here.clips[..] {
+            [_] => in_the_window(view),
+            _ => Applies::No,
+        },
         run: |view, here| view.show_source(here),
     },
     Command {
@@ -82,10 +118,12 @@ fn opens_a_preview(view: &View, here: &Here) -> Applies {
     }
 }
 
-fn one_image(_: &View, here: &Here) -> Applies {
-    match &here.clips[..] {
-        [row] if row.kind == Kind::Image => Applies::Yes,
-        _ => Applies::No,
+/// For what changes the preview. A hotkey can ask for it while there is none.
+fn in_the_window(view: &View) -> Applies {
+    if view.is_open() {
+        Applies::Yes
+    } else {
+        Applies::No
     }
 }
 
