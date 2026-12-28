@@ -3236,6 +3236,8 @@ mod tests {
         copy_unseen(&app, "one  ");
         until(&app, "the copy there", || other.texts() == ["one"]);
         copy_from(&app, "secret", "private.exe");
+        // Until then the two would be sent as one, by the apps of both.
+        long_after(&app);
         copy_unseen(&app, "secret  ");
         assert_eq!(app.lines(), ["secret", "one"]);
         long_after(&app);
