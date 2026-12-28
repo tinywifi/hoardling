@@ -655,6 +655,24 @@ fn hoardling_asks_before_it_ends_with_the_only_key() {
     app.until("the end", |app| !app.view.is_open());
 }
 
+/// Such as after the file with the settings was lost. The first page still comes then.
+#[test]
+fn a_password_and_a_question_go_before_the_first_page_that_has_no_answer_yet() {
+    let app = start(encrypted(&["one"]));
+    app.view.first_start();
+    app.view.open();
+    app.arrives(Screen::Start);
+    app.view.go(Screen::Unlock, "");
+    app.comes_to(UnlockPage::Locked);
+    app.enter(PASSWORD);
+    app.arrives(Screen::Start);
+
+    let key = app.dir.path().join(format!("{HISTORY}.key"));
+    fs::rename(key, app.dir.path().join("elsewhere")).unwrap();
+    app.view.quit();
+    app.arrives(Screen::Commands);
+}
+
 // What is closed together with the history.
 
 #[test]
