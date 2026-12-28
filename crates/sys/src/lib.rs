@@ -256,9 +256,10 @@ pub trait Clipboard: Send {
     }
     /// Whether what is there is marked private by now, and by which app: every one that can have made
     /// it, as `want` in `read` hears of them. Nobody if it has no mark, or is what we wrote ourselves.
-    /// It asks for nothing else, no text, picture or name of a file, and also works while nobody
-    /// listens for changes.
-    fn marked_by(&self) -> Result<Vec<Source>, Error>;
+    /// `None` if that is not known yet, because the clipboard is empty or has changed meanwhile. It
+    /// asks for nothing else, no text, picture or name of a file, and also works while nobody listens
+    /// for changes.
+    fn marked_by(&self) -> Result<Option<Vec<Source>>, Error>;
     /// The plain text that is there, for a field of ours that somebody pastes into. Unlike `read` it
     /// also gives what we wrote ourselves and what is marked private. `None` when there is no text. One
     /// of more than `most` bytes is an error.

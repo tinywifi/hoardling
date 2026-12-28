@@ -95,6 +95,9 @@ pub enum Job {
     /// saw it. New clips from right before that can be the same copy, so they are removed. With a
     /// number it is only the clip of the copy with that number, however old it is.
     MarkedPrivate(Box<Source>, Instant, Option<i64>),
+    /// Nobody can say whether the copy with this number was marked in time, so sync does not send it
+    /// by itself.
+    MarkNotKnown(i64),
     /// From another computer.
     Received(Box<Arrived>),
     /// Only the newest list that is waiting is made. The answer carries its ticket.
@@ -1048,6 +1051,24 @@ impl<F: Fn(Reply)> Worker<F> {
                     (self.reply)(Reply::Then(sync_run::taken_back(marked)));
                 }
                 self.save();
+                Ok(())
+            }
+            Job::MarkNotKnown(number) => {
+                let is_it = |made: &Made| made.number == number;
+                let unsaved = self.unsaved.iter_mut();
+                for copy in unsaved.filter_map(|one| one.what.copy_mut()) {
+                    if is_it(&copy.made) {
+                        // Its program can say the same.
+                        copy.made.by.iter_mut().for_each(|by| by.stays_here = true);
+                    }
+                }
+                let fresh = self.fresh.iter().map(|one| (one.id, &one.made));
+                let older = self.older.iter().map(|(id, made)| (*id, made));
+                let clips = fresh.chain(older).filter(|(_, made)| is_it(made));
+                let clips = clips.map(|(id, made)| (id, made.by.clone())).collect();
+                if self.synced {
+                    (self.reply)(Reply::Then(sync_run::mark_not_known(clips)));
+                }
                 Ok(())
             }
             Job::Received(arrived) => {

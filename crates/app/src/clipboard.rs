@@ -370,6 +370,7 @@ pub fn spawn(
         looked_at: Cell::default(),
         last: Cell::default(),
         looks: Cell::default(),
+        found: Cell::default(),
         ours: Cell::default(),
         text: RefCell::default(),
         taken: Cell::default(),
@@ -401,6 +402,8 @@ struct Turn<F> {
     last: Cell<Option<(i64, Instant)>>,
     /// The copy that is looked at again because of a pause, and what `Shared::looked` is after that.
     looks: Cell<Option<((i64, Instant), u64)>>,
+    /// The number of what the last look has found, and when the first look at that began.
+    found: Cell<Option<(i64, Instant)>>,
     /// The numbers from before and after our own last changes, with nobody else's in between.
     ours: Cell<(i64, i64)>,
     /// The number of a copy that could not be read, or not as a whole. If its program delivers it
@@ -506,6 +509,7 @@ impl<F: Fn(Done)> Turn<F> {
 
     fn end_looks(&self, looked: u64) {
         self.looks.take();
+        self.found.take();
         self.shared.looked.fetch_max(looked, Ordering::SeqCst);
     }
 
@@ -519,14 +523,28 @@ impl<F: Fn(Done)> Turn<F> {
             // Some programs mark their copy by making it once more.
             self.settle();
         }
-        let marked = self.clipboard.marked_by().unwrap_or_default();
-        if marked.is_empty() && stays && now < until {
+        let marked = self.clipboard.marked_by().ok().flatten();
+        // An answer can take longer than a mark has, and what is there now came before that.
+        let is_known = |(found, _): &(i64, Instant)| self.is_there(*found);
+        let at = self.found.get().filter(is_known).map_or(now, |(_, at)| at);
+        self.found.set(Some((self.clipboard.number(), at)));
+        // Something else without a mark ends it. Without an answer that is not known yet.
+        if marked.as_ref().is_none_or(|by| by.is_empty() && stays) && now < until {
             return Some(until - now);
         }
+        let Some(marked) = marked else {
+            log::note(
+                "clipboard",
+                "it could not be found out whether the last copy before a pause is private",
+            );
+            let _ = self.jobs.send(Job::MarkNotKnown(number));
+            self.end_looks(looked);
+            return None;
+        };
         let number = (self.clipboard.number() == number).then_some(number);
         // The last look comes a few milliseconds late, and is for a mark from before that.
-        let is_last = now.saturating_duration_since(until) <= LOOK;
-        let at = if is_last { now.min(until) } else { now };
+        let is_last = at.saturating_duration_since(until) <= LOOK;
+        let at = if is_last { at.min(until) } else { at };
         for source in marked {
             let marked = Job::MarkedPrivate(Box::new(source), at, number);
             let _ = self.jobs.send(marked);
@@ -1533,7 +1551,7 @@ mod tests {
             self.0.read(&asked, with)
         }
 
-        fn marked_by(&self) -> Result<Vec<Source>, Error> {
+        fn marked_by(&self) -> Result<Option<Vec<Source>>, Error> {
             self.0.marked_by()
         }
 
@@ -1924,6 +1942,83 @@ mod tests {
         desk.requests.resume(number - 1, recording());
         copy(&desk.fake, "two", "Safe");
         assert_eq!(desk.read().as_deref(), Some("two"));
+    }
+
+    /// Its program makes the marked copy in two steps. With a listener both of them are heard.
+    #[test]
+    fn a_look_at_an_emptied_clipboard_is_not_the_last_one() {
+        for pauses in [false, true] {
+            let desk = desk();
+            copy(&desk.fake, "secret", "Safe");
+            assert_eq!(desk.read().as_deref(), Some("secret"));
+            if pauses {
+                desk.requests.pause();
+            }
+            desk.fake.mark_private(Vec::new());
+            desk.requests.read();
+            thread::sleep(3 * LOOK_FOR_MARK);
+            desk.fake.mark_private(safe());
+            desk.requests.read();
+            assert_eq!(marks(&desk), [None], "with a pause: {pauses}");
+        }
+    }
+
+    /// Another program holds the clipboard open for a moment.
+    #[test]
+    fn a_look_that_failed_is_made_again() {
+        let desk = desk();
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        desk.fake.refuse("marked_by");
+        desk.requests.pause();
+        desk.fake.mark_private(safe());
+        thread::sleep(3 * LOOK_FOR_MARK);
+        desk.fake.refuse_nothing();
+        assert_eq!(marks(&desk), [None]);
+    }
+
+    /// The program that holds the clipboard does so for longer than a mark is waited for.
+    #[test]
+    fn a_late_answer_does_not_make_the_mark_late() {
+        let desk = desk();
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        let read_at = Instant::now();
+        desk.fake.refuse("marked_by");
+        let held = desk.fake.hold_reads();
+        desk.fake.mark_private(safe());
+        desk.requests.pause();
+        thread::sleep(MARKED_WITHIN + 3 * LOOK);
+        desk.fake.refuse_nothing();
+        drop(held);
+        let Ok(Job::MarkedPrivate(_, at, None)) = desk.jobs.recv_timeout(PATIENCE) else {
+            panic!("no mark");
+        };
+        assert!(at < read_at + MARK_WAIT);
+    }
+
+    #[test]
+    fn a_look_that_never_gets_an_answer_ends_in_time_and_says_so() {
+        type Happens = fn(&Fake);
+        let empties: Happens = |fake| fake.mark_private(Vec::new());
+        let refuses: Happens = |fake| fake.refuse("marked_by");
+        for happens in [empties, refuses] {
+            let desk = desk();
+            copy(&desk.fake, "one", "Safe");
+            assert_eq!(desk.read().as_deref(), Some("one"));
+            let (number, start) = (desk.fake.number(), Instant::now());
+            desk.requests.pause();
+            happens(&desk.fake);
+            let told = desk.jobs.recv_timeout(PATIENCE);
+            assert!(matches!(told, Ok(Job::MarkNotKnown(of)) if of == number));
+            assert!(start.elapsed() + 2 * LOOK > MARKED_WITHIN);
+            thread::sleep(2 * LOOK);
+            assert!(!desk.requests.looks_for_a_mark());
+            let looks = desk.fake.mark_looks();
+            thread::sleep(3 * LOOK_FOR_MARK);
+            assert_eq!(desk.fake.mark_looks(), looks);
+            assert_eq!(marks(&desk), []);
+        }
     }
 
     /// Without an event, as on macOS. It does not wait for one that comes later.

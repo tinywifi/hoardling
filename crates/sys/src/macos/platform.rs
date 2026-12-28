@@ -168,7 +168,7 @@ impl Clipboard for System {
         clipboard::read_last(want, with)
     }
 
-    fn marked_by(&self) -> Result<Vec<Source>, Error> {
+    fn marked_by(&self) -> Result<Option<Vec<Source>>, Error> {
         Ok(clipboard::marked_by())
     }
 

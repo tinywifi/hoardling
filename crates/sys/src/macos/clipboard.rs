@@ -224,20 +224,20 @@ pub(super) fn read_in_time(
 }
 
 /// See `Clipboard::marked_by`.
-pub fn marked_by() -> Vec<Source> {
+pub fn marked_by() -> Option<Vec<Source>> {
     let _in_use = in_use();
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         let count = pb.changeCount();
-        if !is_private_by_now(&pb) {
-            return Vec::new();
+        if has_no_types() {
+            return None;
         }
-        let sources = origin::sources_now(count, None, false);
-        // Another copy has perhaps another app.
-        match pb.changeCount() == count {
-            true => sources.into_iter().map(of_private).collect(),
+        let sources = match is_private_by_now(&pb) {
+            true => origin::sources_now(count, None, false),
             false => Vec::new(),
-        }
+        };
+        // Another copy has perhaps another app.
+        (pb.changeCount() == count).then(|| sources.into_iter().map(of_private).collect())
     })
 }
 

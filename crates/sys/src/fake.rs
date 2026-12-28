@@ -654,11 +654,18 @@ impl Clipboard for Fake {
         self.read(want, with)
     }
 
-    fn marked_by(&self) -> Result<Vec<Source>, Error> {
+    fn marked_by(&self) -> Result<Option<Vec<Source>>, Error> {
         self.state().mark_looks += 1;
+        // As it was when it was asked, however long that takes.
+        let is_refused = self.state().refused == Some("marked_by");
         let _slow = self.hold_reads();
+        if is_refused {
+            return Err(Error::Busy);
+        }
         let private = self.state().private.clone();
-        Ok(private.into_iter().map(of_private).collect())
+        let is_empty = private.is_empty() && self.state().copied.is_none();
+        let is_known = !is_empty || self.holds_own_copy();
+        Ok(is_known.then(|| private.into_iter().map(of_private).collect()))
     }
 
     fn text(&self, most: usize) -> Result<Option<String>, Error> {

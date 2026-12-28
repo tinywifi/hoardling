@@ -408,15 +408,24 @@ pub(super) fn find(
 }
 
 /// See `Clipboard::marked_by`.
-pub fn marked_by() -> Result<Vec<Source>, Error> {
+pub fn marked_by() -> Result<Option<Vec<Source>>, Error> {
     let ids = ids()?;
     let look = look_at_copy(false);
     // SAFETY: plain query.
+    if unsafe { CountClipboardFormats() } == 0 {
+        return Ok(None);
+    }
+    // SAFETY: plain query.
     let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
-    let is_marked = !is_ours && is_private(ids, look.sequence)? == Some(true);
+    let Some(is_private) = is_private(ids, look.sequence)? else {
+        return Ok(None);
+    };
     // Of a newer copy nobody knows yet whose it is.
-    let source = (is_marked && is_same_copy(look.sequence)).then(|| look.source(false));
-    Ok(source.map(of_private).into_iter().collect())
+    if !is_same_copy(look.sequence) {
+        return Ok(None);
+    }
+    let source = (is_private && !is_ours).then(|| of_private(look.source(false)));
+    Ok(Some(source.into_iter().collect()))
 }
 
 /// See `Clipboard::text`.

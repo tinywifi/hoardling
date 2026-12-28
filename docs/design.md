@@ -140,8 +140,9 @@ one second to finish, and no other one runs after it. Of a copy that its program
 private, only numbers and the name of its program stay, so that a mark is not lost. For as long as
 such a mark is usually waited for, half a second on Windows and 1.5 seconds on macOS after the copy,
 the clipboard is still asked for the mark, and for nothing else. That ends early if something else
-is copied. It is the same with a pause. Quitting does not wait: it asks once, and what is marked
-later than that stays in the history. Sync refuses
+is copied. An empty clipboard or one that does not answer is asked again. If there is no answer by the
+end of that time, the copy stays, and sync sends it only by hand. It is the same with a pause. Quitting
+does not wait: it asks once, and what is marked later than that stays in the history. Sync refuses
 clips and drops what it was still to send, and the command line answers with an exit code of
 its own. Nothing locks if nobody could open the history again, because the key file is gone.
 

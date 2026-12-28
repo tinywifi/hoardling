@@ -1090,7 +1090,7 @@ fn go_after(view: &Rc<View>, clip: ClipId, number: u64, wait: Duration) {
         }
         young.remove(&clip);
         drop(young);
-        for (to, number) in view.sync.not_out(|one| one == clip) {
+        for (to, number) in view.sync.not_out(|one| one.clip == clip) {
             look(&view, to, number);
         }
     });
@@ -1162,11 +1162,11 @@ impl SyncRun {
     }
 
     /// Those that are next for their computer and have not left the history, with their numbers.
-    fn not_out(&self, is_meant: impl Fn(ClipId) -> bool) -> Vec<(PeerId, u64)> {
+    fn not_out(&self, is_meant: impl Fn(&Parcel) -> bool) -> Vec<(PeerId, u64)> {
         let lines = self.lines.borrow();
         let next = lines.iter().filter_map(|(to, line)| {
             let next = line.going.as_ref().filter(|next| next.out.is_none())?;
-            is_meant(next.parcel.clip).then_some((*to, next.number))
+            is_meant(&next.parcel).then_some((*to, next.number))
         });
         next.collect()
     }
@@ -1514,7 +1514,7 @@ pub(crate) fn taken_back(clips: Vec<(ClipId, Instant)>) -> Call {
                 going.stop(WhyNot::NotRead);
             }
         }
-        keep_here(view, is_one);
+        keep_here(view, |one| is_one(one.clip));
         let mut back = Vec::new();
         run.there.borrow_mut().retain_mut(|sent| {
             let Some(ended) = sent.ended else {
@@ -1546,16 +1546,32 @@ pub(crate) fn history_closed() -> Call {
     })
 }
 
-/// Nothing of these clips has gone out yet, and nothing will.
-fn keep_here(view: &Rc<View>, is_meant: impl Fn(ClipId) -> bool) {
+/// For the history: nobody knows whether these copies are private. The person can still send them.
+pub(crate) fn mark_not_known(clips: Vec<(ClipId, Vec<Source>)>) -> Call {
+    Box::new(move |view| {
+        for (clip, made_by) in clips {
+            // Of one that stays here anyway the person has heard already.
+            let is_it = |one: &Parcel| one.clip == clip && one.batch.is_none() && !one.unchecked;
+            if keep_here(view, is_it) {
+                let said = view.lang().say("copy.mark-not-known", &[]);
+                tell_not_sent(view, clip, made_by, vec![(Cause::CopyLeftOut, said)]);
+            }
+        }
+    })
+}
+
+/// Nothing of these clips has gone out yet, and nothing will. Says whether there were any.
+fn keep_here(view: &Rc<View>, is_meant: impl Fn(&Parcel) -> bool) -> bool {
     let going = view.sync.not_out(&is_meant);
     let mut waiting = Vec::new();
+    let mut any = !going.is_empty();
     for line in view.sync.lines.borrow_mut().values_mut() {
         line.waiting.retain(|parcel| {
-            let stays = is_meant(parcel.clip);
+            let stays = is_meant(parcel);
             if stays {
                 waiting.extend(parcel.batch);
             }
+            any |= stays;
             !stays
         });
     }
@@ -1566,6 +1582,7 @@ fn keep_here(view: &Rc<View>, is_meant: impl Fn(ClipId) -> bool) {
     for (to, number) in going {
         ended(view, to, number, Kind::Other, gone);
     }
+    any
 }
 
 fn take_back(view: &Rc<View>, sent: Sent) {
@@ -3607,6 +3624,122 @@ mod tests {
         long_after(&app);
         assert_eq!(other.texts(), nothing());
         assert_eq!(app.lines(), ["one"]);
+    }
+
+    /// The clipboard is emptied first, and the marked copy comes a moment later.
+    #[test]
+    fn a_copy_that_is_made_again_with_a_mark_in_two_steps_goes_nowhere() {
+        for pauses in [false, true] {
+            let app = on_with(&["one"]);
+            let other = Other::of(&app, "Laptop", true);
+            copy(&app, "secret");
+            if pauses {
+                app.view.pause(true);
+            }
+            for made_by in [Vec::new(), vec![desk::source("notepad.exe")]] {
+                app.fake.mark_private(made_by);
+                app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            long_after(&app);
+            let stays = app.lines().contains(&"secret".to_string());
+            assert_eq!(
+                (stays, other.texts()),
+                (false, nothing()),
+                "with a pause: {pauses}"
+            );
+        }
+    }
+
+    /// The clipboard is emptied, and nothing comes after that.
+    #[test]
+    fn a_copy_that_may_have_been_marked_goes_only_by_hand() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        app.view.pause(true);
+        app.fake.mark_private(Vec::new());
+        until(&app, "the end of the look", || {
+            !app.view.clipboard.looks_for_a_mark()
+        });
+        stays_here(&app, &other, "whether the last copy is private");
+        assert_eq!(app.lines(), ["secret", "one"]);
+        app.select(0);
+        let command = format!("send-to:{}", other.id);
+        assert!(app.view.run_on(&command, &app.view.marked()));
+        until(&app, "the clip there", || other.texts() == ["secret"]);
+
+        app.view.pause(false);
+        app.wait();
+        copy(&app, "two");
+        until(&app, "the next copy there", || {
+            other.texts() == ["secret", "two"]
+        });
+    }
+
+    #[test]
+    fn a_copy_that_may_have_been_marked_while_its_script_ran_stays_here() {
+        let app = on_with(&[]);
+        use_scripts(&app, &[("a.rhai", "// use: copy\nclip.text = clip.text;")]);
+        let other = Other::of(&app, "Laptop", true);
+        let held = hold_scripts(&app);
+        copy_unseen(&app, "secret");
+        app.view.pause(true);
+        app.fake.mark_private(Vec::new());
+        until(&app, "the end of the look", || {
+            !app.view.clipboard.looks_for_a_mark()
+        });
+        app.wait();
+        drop(held);
+        app.until("the copy", |app| app.lines() == ["secret"]);
+        long_after(&app);
+        assert_eq!(other.texts(), nothing());
+    }
+
+    /// What others copy during a pause, or its own program without a mark, takes nothing out.
+    #[test]
+    fn a_look_after_a_pause_takes_only_what_is_private() {
+        type Happens = fn(&Hoardling);
+        let cases: [(Happens, &[&str]); 4] = [
+            (
+                |app| app.fake.mark_private(vec![desk::source("vault.exe")]),
+                &["two", "one"],
+            ),
+            (
+                |app| {
+                    let by = vec![desk::source("notepad.exe")];
+                    app.fake.copy(desk::capture("three"), by);
+                },
+                &["two", "one"],
+            ),
+            // The next copy is recorded between two pauses, and only that one is marked.
+            (
+                |app| {
+                    app.view.pause(false);
+                    app.wait();
+                    copy(app, "three");
+                    app.view.pause(true);
+                    app.fake.add_mark(vec![desk::source("notepad.exe")]);
+                },
+                &["two", "one"],
+            ),
+            (
+                |app| {
+                    app.view.pause(false);
+                    app.view.pause(true);
+                },
+                &["two", "one"],
+            ),
+        ];
+        for (at, (happens, left)) in cases.into_iter().enumerate() {
+            let app = on_with(&["one"]);
+            copy(&app, "two");
+            app.view.pause(true);
+            happens(&app);
+            long_after(&app);
+            assert_eq!(app.lines(), left, "{at}");
+            assert!(!app.view.clipboard.looks_for_a_mark(), "{at}");
+        }
     }
 
     /// The clipboard is slow to answer, and nobody knows yet whether the copy has a mark.
