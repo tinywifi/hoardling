@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 const HOARDLING: &str = env!("CARGO_BIN_EXE_hoardling");
 
 /// Copies a text, waits until the file with its name is gone from the folder and adds the mark, or
-/// empties the clipboard and puts both there again. It answers others as long as it runs, like any
-/// program with a window.
+/// empties the clipboard and puts both there again. It can press the hotkey for a pause before that.
+/// It answers others as long as it runs, like any program with a window.
 #[cfg(windows)]
 const OTHER_PROGRAM: &str = r#"
-param([string]$Folder, [string]$Mark, [string]$Text, [switch]$Again)
+param([string]$Folder, [string]$Mark, [string]$Text, [switch]$Again, [switch]$Pause)
 $ErrorActionPreference = 'Stop'
 $Signal = Join-Path $Folder $Text
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
@@ -37,7 +37,15 @@ public static class Other {
     [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr memory);
     [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr memory);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     static readonly Form form = new Form();
+    // Ctrl+Alt+F9
+    static readonly byte[] keys = { 0x11, 0x12, 0x78 };
+    public static void Pause() {
+        foreach (byte key in keys) keybd_event(key, 0, 0, UIntPtr.Zero);
+        for (int at = keys.Length - 1; at >= 0; at--) keybd_event(keys[at], 0, 2, UIntPtr.Zero);
+        for (int start = Environment.TickCount; Environment.TickCount - start < 100;) Wait();
+    }
     public static void Open(bool empty) {
         for (int left = 100; !OpenClipboard(form.Handle); left--) {
             if (left == 0) throw new Exception("the clipboard is busy");
@@ -62,6 +70,7 @@ public static class Other {
 [Other]::Close()
 $end = (Get-Date).AddSeconds(20)
 while ((Test-Path $Signal) -and (Get-Date) -lt $end) { [Other]::Wait() }
+if ($Pause) { [Other]::Pause() }
 [Other]::Open([bool]$Again)
 if ($Again) { [Other]::Text($Text) }
 [Other]::Mark($Mark)
@@ -96,7 +105,7 @@ function run([folder, mark, how, ...texts]) {
 "#;
 
 /// A mark, whether the clipboard is emptied before it, and how many milliseconds after the copy is
-/// listed it comes, or the pause that comes before it.
+/// listed it comes.
 #[cfg(windows)]
 const MARKS: [(&str, bool, u64); 3] = [
     ("ExcludeClipboardContentFromMonitorProcessing", false, 0),
@@ -113,6 +122,30 @@ const MARKS: [(&str, bool, u64); 5] = [
     ("org.nspasteboard.ConcealedType", false, 700),
     ("org.nspasteboard.ConcealedType", true, 100),
 ];
+
+/// The same for marks that come right after a pause has begun, when nobody listens any more.
+#[cfg(windows)]
+const AFTER_A_PAUSE: [(&str, bool); 3] = [
+    ("ExcludeClipboardContentFromMonitorProcessing", false),
+    ("CanIncludeInClipboardHistory", false),
+    ("Clipboard Viewer Ignore", true),
+];
+#[cfg(target_os = "macos")]
+const AFTER_A_PAUSE: [(&str, bool); 2] = [
+    ("org.nspasteboard.ConcealedType", false),
+    ("org.nspasteboard.ConcealedType", true),
+];
+
+/// These settings and a way to pause. With administrator rights, which a test on Windows can have,
+/// Hoardling takes no `pause` from the command line.
+#[cfg(windows)]
+fn with_a_pause(settings: &str) -> String {
+    format!("{settings}\n[[command_hotkeys]]\ncommand = \"pause\"\nkeys = \"Ctrl+Alt+F9\"\n")
+}
+#[cfg(target_os = "macos")]
+fn with_a_pause(settings: &str) -> String {
+    format!("command_line = true\n{settings}")
+}
 
 #[cfg(windows)]
 const SCRIPT: &str = "other.ps1";
@@ -185,34 +218,46 @@ fn copy(text: &str) {
     clip.wait().unwrap();
 }
 
-#[test]
-fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
+fn tell(data: &Path, command: &str) {
+    let told = Command::new(HOARDLING)
+        .arg(command)
+        .env("HOARDLING_DATA", data)
+        .status();
+    assert!(told.unwrap().success(), "{command}");
+}
+
+/// Hoardling once it saves what is copied, and the text that shows it.
+fn start(data: &Path, name: &str) -> (Running, String) {
     let hoardling = Command::new(HOARDLING)
         .arg("--hidden")
-        .env("HOARDLING_DATA", &data)
+        .env("HOARDLING_DATA", data)
         .spawn();
-    let mut hoardling = Running(hoardling.unwrap());
-    let listed = |text: &str| is_listed(&data, text);
+    let hoardling = Running(hoardling.unwrap());
     // What was there before it listens is not saved.
-    let control = (0..40).map(|number| format!("control {number}"));
+    let control = (0..40).map(|number| format!("{name} {number}"));
     let control = control.into_iter().find(|text| {
         copy(text);
-        is_soon(1, || listed(text))
+        is_soon(1, || is_listed(data, text))
     });
     let control = control.expect("it saves nothing");
     // Its program has no name for us, so a mark right after it would take it along.
     thread::sleep(Duration::from_secs(1));
+    (hoardling, control)
+}
+
+fn quit(data: &Path, mut hoardling: Running) {
+    tell(data, "quit");
+    assert!(hoardling.0.wait().unwrap().success());
+}
+
+#[test]
+fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let listed = |text: &str| is_listed(&data, text);
+    let (hoardling, control) = start(&data, "control");
 
     fs::write(dir.path().join(SCRIPT), OTHER_PROGRAM).unwrap();
-    let tell = |command: &str| {
-        let told = Command::new(HOARDLING)
-            .arg(command)
-            .env("HOARDLING_DATA", &data)
-            .status();
-        assert!(told.unwrap().success(), "{command}");
-    };
     let is_forgotten = |text: &str, (mark, again, after): (&str, bool, u64), pauses: bool| {
         // An ordinary copy of the same program right before that has to stay. It can go as well where
         // the number rises with the mark, as on Windows or if the clipboard is emptied for it.
@@ -224,8 +269,11 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
         for text in texts {
             fs::write(signal(text), "").unwrap();
         }
-        let other = other_program(dir.path(), texts, mark, again).spawn();
-        let mut other = Running(other.unwrap());
+        let mut other = other_program(dir.path(), texts, mark, again);
+        if pauses && cfg!(windows) {
+            other.arg("-Pause");
+        }
+        let mut other = Running(other.spawn().unwrap());
         let mut copied_at = Instant::now();
         if has_ordinary {
             assert!(is_soon(30, || listed(&before)), "{before} was not saved");
@@ -234,8 +282,8 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
         }
         assert!(is_soon(30, || listed(text)), "{text} was not saved");
         thread::sleep(Duration::from_millis(after));
-        if pauses {
-            tell("pause");
+        if pauses && cfg!(target_os = "macos") {
+            tell(&data, "pause");
         }
         let start = Instant::now();
         fs::remove_file(signal(text)).unwrap();
@@ -246,26 +294,36 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
             assert!(listed(&before), "{before} is gone, too");
         }
         assert!(other.0.wait().unwrap().success());
-        if pauses {
-            tell("resume");
-        }
         is_gone
     };
-    let cases = MARKS.map(|case| (case, false));
-    // Nobody listens for changes during a pause.
-    let paused = MARKS.into_iter().filter(|(_, _, after)| *after <= 100);
-    for (case, pauses) in cases.into_iter().chain(paused.map(|case| (case, true))) {
+    for case in MARKS {
         // The machine can be too busy for the time that a program has.
         let (mark, again, after) = case;
-        let mut tries =
-            (0..4).map(|number| format!("secret {number} {again} {after} {pauses} {mark}"));
+        let mut tries = (0..4).map(|number| format!("secret {number} {again} {after} {mark}"));
         assert!(
-            tries.any(|text| is_forgotten(&text, case, pauses)),
-            "{case:?} {pauses}"
+            tries.any(|text| is_forgotten(&text, case, false)),
+            "{case:?}"
         );
     }
     assert!(listed(&control));
+    quit(&data, hoardling);
 
-    tell("quit");
-    assert!(hoardling.0.wait().unwrap().success());
+    let settings = data.join("settings.toml");
+    let before = fs::read_to_string(&settings).unwrap_or_default();
+    fs::write(&settings, with_a_pause(&before)).unwrap();
+    for (mark, again) in AFTER_A_PAUSE {
+        let mut tries = (0..4).map(|number| format!("paused {number} {again} {mark}"));
+        let is_forgotten = |text: String| {
+            let (hoardling, control) = start(&data, &format!("control {text}"));
+            let is_gone = is_forgotten(&text, (mark, again, 0), true);
+            // Without the pause it would say nothing.
+            let later = format!("later {text}");
+            copy(&later);
+            assert!(!is_soon(1, || listed(&later)), "it did not pause");
+            assert!(listed(&control));
+            quit(&data, hoardling);
+            is_gone
+        };
+        assert!(tries.any(is_forgotten), "{mark} {again} after a pause");
+    }
 }
