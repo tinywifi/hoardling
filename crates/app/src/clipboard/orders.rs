@@ -25,7 +25,7 @@ use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Fields, Pasted, Target, utc_offset_minutes};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -587,23 +587,26 @@ impl<F: Fn(Done)> Desk<'_, F> {
             ..about
         });
         let (start, before_it) = (Instant::now(), self.scripts_took.get());
-        let ran = loop {
-            if let Some(ran) = asked.answer(LOOK) {
-                break ran;
-            }
+        let over = Cell::new(None);
+        let look = || {
             self.turn.read_what_nobody_has(false);
             // Only the scripts have taken so long, not the person.
             let until = self.until.take();
-            let over = self.is_over().or_else(|| self.is_replaced());
+            over.set(self.is_over().or_else(|| self.is_replaced()));
             self.until.set(until);
-            let took = before_it + start.elapsed();
-            let is_late = took >= SCRIPTS_WITHIN;
-            if let Some(why) = over.or(is_late.then_some("scripts-late")) {
-                return Err(self.given_up(why));
-            }
-            if took >= SCRIPTS_TOLD && !self.is_told.replace(true) {
+            let is_long = before_it + start.elapsed() >= SCRIPTS_TOLD;
+            if over.get().is_none() && is_long && !self.is_told.replace(true) {
                 let still = Report(vec![Said::StillAtWork]);
                 (self.turn.done)(Done::Then(told(still)));
+            }
+            over.get().is_none()
+        };
+        let within = SCRIPTS_WITHIN.saturating_sub(before_it);
+        let ran = match wait_for(&asked.ran, start + within, look) {
+            Ok(ran) => ran,
+            Err(RecvTimeoutError::Disconnected) => asked.no_answer(),
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(self.given_up(over.get().unwrap_or("scripts-late")));
             }
         };
         let took = start.elapsed();
@@ -686,7 +689,10 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let (to, answer) = mpsc::channel();
         let _ = self.turn.jobs.send(job(to));
         let until = self.until.get().unwrap_or(Instant::now() + LATEST);
-        let answer = wait_for(&answer, until, || self.turn.read_what_nobody_has(false));
+        let answer = wait_for(&answer, until, || {
+            self.turn.read_what_nobody_has(false);
+            true
+        });
         answer.map_err(|_| self.given_up("late"))
     }
 

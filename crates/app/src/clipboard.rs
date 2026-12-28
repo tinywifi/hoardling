@@ -709,16 +709,17 @@ fn patiently<T>(work: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
     work()
 }
 
-/// Waits until then for the history, which can be busy for long. `look` sees what happens meanwhile.
+/// Waits until then for the history or the scripts, which can be busy for long. `look` sees what happens
+/// meanwhile, and ends the wait with `false`.
 fn wait_for<T>(
     answer: &Receiver<T>,
     until: Instant,
-    look: impl Fn(),
+    look: impl Fn() -> bool,
 ) -> Result<T, RecvTimeoutError> {
     loop {
         let left = until.saturating_duration_since(Instant::now());
         match answer.recv_timeout(left.min(LOOK)) {
-            Err(RecvTimeoutError::Timeout) if !left.is_zero() => look(),
+            Err(RecvTimeoutError::Timeout) if !left.is_zero() && look() => {}
             came => return came,
         }
     }

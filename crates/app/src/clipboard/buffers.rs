@@ -179,6 +179,7 @@ impl<F: Fn(Done)> Glue<'_, F> {
             if !is_taken && !self.holds_own_copy() {
                 self.turn.read_what_nobody_has(false);
             }
+            true
         })
     }
 }
