@@ -3210,6 +3210,20 @@ mod tests {
         until(&app, "the copy there", || other.texts() == ["next"]);
     }
 
+    #[test]
+    fn a_copy_that_is_too_large_to_clean_goes_only_by_hand() {
+        let app = on_with(&[]);
+        change_settings(&app, |settings| {
+            settings.clean_line_ends = true;
+            settings.max_clip_mb = 1;
+        });
+        let other = Other::of(&app, "Laptop", true);
+        copy_unseen(&app, &format!("{} ", "x".repeat(400_000)));
+        stays_here(&app, &other, "together with its cleaned text");
+        copy(&app, "fine");
+        until(&app, "the next copy there", || other.texts() == ["fine"]);
+    }
+
     /// Neither the text that a rule took out nor what an app on the list had copied.
     #[test]
     fn a_cleaned_copy_goes_cleaned_and_not_with_what_an_app_on_the_list_has_copied() {
@@ -3235,6 +3249,51 @@ mod tests {
         assert!(app.view.run_on(&command, &app.view.marked()));
         long_after(&app);
         assert_eq!(other.texts(), ["one", "two"]);
+    }
+
+    /// As from a program that takes what is on the clipboard and puts it there again.
+    #[test]
+    fn our_own_text_that_comes_back_is_given_to_no_script_and_not_sent_again() {
+        let app = on_with(&[]);
+        change_settings(&app, |settings| {
+            settings.clean_line_ends = true;
+            settings.clean_clipboard = true;
+        });
+        use_scripts(
+            &app,
+            &[("a.rhai", "// use: copy\nclip.text = \"!\" + clip.text;")],
+        );
+        let other = Other::of(&app, "Laptop", true);
+        copy_unseen(&app, "one  ");
+        until(&app, "the copy there", || other.texts() == ["!one"]);
+        let ours = [desk::format("text/plain", "!one")];
+        app.until("the text on the clipboard", |app| {
+            app.fake.written() == ours
+        });
+        let come_back = || {
+            let reads = app.fake.reads();
+            let same = Capture {
+                formats: ours.to_vec(),
+                ..desk::capture("")
+            };
+            app.fake.copy(same, vec![desk::source("helper.exe")]);
+            app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+            app.until("the copy", |app| app.fake.reads() > reads);
+            app.catch_up();
+        };
+        copy_unseen(&app, "!two");
+        until(&app, "the next copy there", || other.texts().len() == 2);
+        come_back();
+        app.until("the clip on top", |app| app.lines() == ["!one", "!!two"]);
+        long_after(&app);
+        assert_eq!(other.texts(), ["!one", "!!two"]);
+        // Without its clip it is a copy like any other.
+        let id = app.view.marked().clips[0].id;
+        app.view.send(Job::Delete(vec![id]));
+        app.until("the clip to go", |app| app.lines() == ["!!two"]);
+        come_back();
+        app.until("the copy", |app| app.lines() == ["!!one", "!!two"]);
+        until(&app, "that copy there", || other.texts().len() == 3);
     }
 
     #[test]
@@ -3434,6 +3493,32 @@ mod tests {
         // Not the first one. What the last one has brought there only the other computer knows.
         assert_eq!(other.back(), [last]);
         assert_eq!(app.lines(), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_private_copy_that_was_cleaned_leaves_nothing_here_and_is_taken_back_there() {
+        let app = on_with(&["one"]);
+        let id = app.view.marked().clips[0].id;
+        change_settings(&app, |settings| settings.clean_line_ends = true);
+        let other = Other::of(&app, "Laptop", true);
+        // Right after it, the next one could be a step of the same copy.
+        long_after(&app);
+        copy_unseen(&app, "one  ");
+        until(&app, "the copy there", || other.texts() == ["one"]);
+        until_all_ended(&app);
+        let original = || {
+            let (tell, told) = mpsc::channel();
+            in_store(&app, move |store| {
+                tell.send(store.original(id).unwrap()).unwrap();
+            });
+            told.recv().unwrap()
+        };
+        assert_eq!(original(), desk::capture("one  ").formats);
+        mark_the_last(&app);
+        until(&app, "the news there", || other.back().len() == 1);
+        app.catch_up();
+        assert_eq!(app.lines(), ["one"]);
+        assert_eq!(original(), []);
     }
 
     #[test]
