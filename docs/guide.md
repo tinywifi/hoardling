@@ -233,7 +233,8 @@ day or every week, in a folder that you choose, and keeps the newest few. It is 
 a folder on another drive if you can, because a backup on the same drive is lost together with it.
 
 "Restore a backup" puts a backup in the place of the history. What you have now is not thrown away
-but kept beside it.
+but kept beside it. An encrypted backup asks for the password that the history had when the backup was
+made. It opens on another computer too, if the file that ends in `.key` lies beside it there.
 
 A backup holds your clips but not your settings. "Export settings" writes those to a file of their
 own. To take only some clips along as a file use "Export clips", and to use them in another

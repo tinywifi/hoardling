@@ -1363,6 +1363,26 @@ impl App {
         self.transfers(TransferPage::Confirm);
     }
 
+    /// "Back up now" into this file. Gives what the page says after it.
+    fn backs_up(&self, to: &Path) -> String {
+        self.view.go(Screen::Transfer, "");
+        self.transfers(TransferPage::Home);
+        self.fake.choose(Some(to.into()));
+        self.transfer(|data| data.invoke_open(TransferAction::BackupNow));
+        self.outcome()
+    }
+
+    /// Goes from "Restore a backup" to the end of it, with this file and its password.
+    fn restores(&self, backup: &Path, password: &str) -> String {
+        self.view.go(Screen::Transfer, "");
+        self.transfers(TransferPage::Home);
+        self.asks_to_restore(backup.into());
+        let asked = self.transfer(|data| data.get_asked());
+        self.transfer(|data| data.invoke_restore(asked, "".into()));
+        self.gives(password);
+        self.outcome()
+    }
+
     /// Answers the page that asks for the password of a file, first with a wrong one.
     fn gives(&self, password: &str) {
         self.comes_to(UnlockPage::Off);
@@ -1373,17 +1393,77 @@ impl App {
     }
 }
 
+/// The whole way of somebody who is left with the two files of the backup and the password.
+#[test]
+fn an_encrypted_backup_brings_the_clips_back_after_the_folder_is_lost() {
+    let stick = tempfile::tempdir().unwrap();
+    let backup = stick.path().join("mine.db");
+    let old_computer = Arc::new(Keep::default());
+    let app = start_with(readable(&["one", "two"]), sheet(), old_computer.clone());
+    app.opens();
+    app.encrypt();
+    let said = app.backs_up(&backup);
+    assert!(said.starts_with("The backup was made."), "{said}");
+    assert!(said.contains("mine.db.key"), "{said}");
+    assert!(!is_readable(&backup));
+    let lost = app.dir.path().to_path_buf();
+    app.view.finish();
+    drop(app);
+    assert!(!lost.exists());
+
+    for keep in [old_computer, Arc::default()] {
+        let app = start_with(tempfile::tempdir().unwrap(), sheet(), keep.clone());
+        app.view.first_start();
+        app.view.open();
+        app.arrives(Screen::Start);
+        app.press(Key::Return);
+        app.press(Key::Return);
+        app.arrives(Screen::Clips);
+        app.copy("made here");
+        app.catch_up();
+        let said = app.restores(&backup, PASSWORD);
+        assert!(said.starts_with("The history was restored."), "{said}");
+        assert!(!is_readable(&app.history()));
+
+        let app = restart(app, &keep);
+        app.opens();
+        assert!(app.shows(UnlockPage::Locked));
+        assert_eq!(app.unlock(), ["two", "one"]);
+        app.copy("three");
+        app.lists(&["three", "two", "one"]);
+    }
+}
+
+/// Somebody has forgotten a new password and still knows the one of an earlier backup.
+#[test]
+fn an_encrypted_backup_is_restored_while_the_history_is_locked() {
+    let folder = tempfile::tempdir().unwrap();
+    let backup = folder.path().join("mine.db");
+    let app = start(encrypted(&["old"]));
+    app.unlock();
+    app.backs_up(&backup);
+    app.goes_to(UnlockPage::Home);
+    app.change_password(PASSWORD, ANOTHER);
+    app.comes_to(UnlockPage::Message);
+    app.lock();
+
+    app.opens();
+    assert!(app.shows(UnlockPage::Locked));
+    let said = app.restores(&backup, PASSWORD);
+    assert!(said.starts_with("The history was restored."), "{said}");
+    app.view.go(Screen::Clips, "");
+    app.lists(&["old"]);
+    app.lock();
+    assert_eq!(app.unlock(), ["old"]);
+}
+
 #[test]
 fn after_a_restore_the_password_of_the_backup_opens_the_history() {
     let folder = tempfile::tempdir().unwrap();
     let backup = folder.path().join("mine.db");
     let app = start(encrypted(&["old"]));
     app.unlock();
-    app.view.go(Screen::Transfer, "");
-    app.transfers(TransferPage::Home);
-    app.fake.choose(Some(backup.clone()));
-    app.transfer(|data| data.invoke_open(TransferAction::BackupNow));
-    assert_eq!(app.outcome(), "The backup was made.");
+    app.backs_up(&backup);
     assert!(!is_readable(&backup) && folder.path().join("mine.db.key").exists());
     app.goes_to(UnlockPage::Home);
     app.change_password(PASSWORD, ANOTHER);
@@ -1391,13 +1471,7 @@ fn after_a_restore_the_password_of_the_backup_opens_the_history() {
     app.copy("new");
     app.catch_up();
 
-    app.view.go(Screen::Transfer, "");
-    app.transfers(TransferPage::Home);
-    app.asks_to_restore(backup);
-    let asked = app.transfer(|data| data.get_asked());
-    app.transfer(|data| data.invoke_restore(asked, "".into()));
-    app.gives(PASSWORD);
-    let said = app.outcome();
+    let said = app.restores(&backup, PASSWORD);
     assert!(said.starts_with("The history was restored."), "{said}");
     assert!(said.contains(&app.say("transfer.screen.restored-password")));
 

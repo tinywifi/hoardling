@@ -710,10 +710,11 @@ pub(crate) fn size(lang: &Lang, bytes: u64) -> String {
 mod tests {
     use std::time::Duration;
 
-    use hoardling_core::{Capture, Origin};
+    use hoardling_core::{Capture, Origin, Store, lock};
 
     use super::*;
     use crate::data_folder::tests::give_away;
+    use crate::transfer_work::{Found, look, look_at_backup};
 
     fn en() -> Lang {
         Lang::new("en", &[])
@@ -1195,6 +1196,23 @@ mod tests {
         // Anybody could make a plain backup ask for a password with one.
         give_away(&key);
         assert!(!encrypted().unwrap().encrypted);
+    }
+
+    /// As on a drive that comes from another computer.
+    #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    fn a_file_that_was_picked_opens_although_it_belongs_to_another_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mine.db");
+        drop(Store::open(&path).unwrap());
+        lock::encrypt(&path, "password").unwrap();
+        for file in [path.clone(), key_file(&path)] {
+            give_away(&file);
+        }
+        assert!(look_at_backup(&path).unwrap().encrypted);
+        assert!(matches!(look(&path, false), Ok(Found::Encrypted(..))));
+        std::fs::remove_file(key_file(&path)).unwrap();
+        assert_eq!(look_at_backup(&path).unwrap_err(), Failure::Encrypted);
     }
 
     #[test]

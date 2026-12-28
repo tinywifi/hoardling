@@ -17,7 +17,7 @@ use crate::transfer_view::{
     export_name, export_notes, restore_list, restore_question,
 };
 use crate::transfer_work::{self as work, Export, Exported, Found, GoesOn, Stopped};
-use crate::unlock_view::{OpenedBy, Other};
+use crate::unlock_view::{OpenedBy, Other, key_file};
 use crate::vault::Vault;
 use crate::view::{Call, View, sentence};
 use crate::worker::{Job, max_clip_bytes, now_ms};
@@ -462,6 +462,12 @@ impl Transfer {
                 match work::back_up(store, &history, &to, goes_on) {
                     Ok(is_damaged) => {
                         lines.push(lang.say("transfer.screen.backed-up", &[]));
+                        if store.key().is_some() {
+                            let file = key_file(&to);
+                            let file = file.file_name().unwrap_or_default().to_string_lossy();
+                            let values = [("file", &*file)];
+                            lines.push(lang.say("transfer.screen.backed-up-key", &values));
+                        }
                         if is_damaged {
                             lines.push(lang.say("transfer.screen.backup-damaged", &[]));
                         }
@@ -1006,8 +1012,7 @@ impl Transfer {
         let to = with.clone();
         data.on_ask_restore(move |id| to(&|page, view| page.ask_restore(view, &id)));
         let to = with.clone();
-        // shortcut: the password is not used, since this version makes no encrypted backups. Hand it to
-        // `hoardling_core::restore` once it does.
+        // The page of the lock asks for the password of a backup, and the field for it here stays hidden.
         data.on_restore(move |id, _| to(&|page, view| page.restore(view, &id)));
         let to = with.clone();
         data.on_set_every(move |at| {
