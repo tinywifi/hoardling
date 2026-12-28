@@ -205,6 +205,27 @@ putting all links into one group. "Scripts" in the settings turns them on, and "
 folder for them and an example. A script does nothing until you have looked at it and said yes.
 [Scripts](scripts.md) says what they can do, and [what sync does with them](scripts.md#with-sync).
 
+## From the command line
+
+`hoardling show`, `hoardling hide` and `hoardling quit` always work. For the other commands turn on
+"Command line control" in the settings. It is off at first, because any program of your account can then
+read your clips and paste into the app in front.
+
+```sh
+hoardling list                 # the newest clips, each with its id
+hoardling search rehearsal     # the clips that match, as in the search box
+hoardling print 42             # one clip
+hoardling copy 42              # put it on the clipboard
+echo "a note" | hoardling add  # save a text as a clip
+```
+
+`hoardling --help` lists the rest, such as `paste`, `export` and `backup`. Hoardling has to be running.
+Other programs can see the words of a command, so give a secret to `add` as input and not as a word.
+
+Scoop makes `hoardling` known to the command line. Without it use the whole path:
+`%LOCALAPPDATA%\Programs\Hoardling\hoardling.exe` after the installer, and
+`/Applications/Hoardling.app/Contents/MacOS/hoardling` on a Mac.
+
 ## Backups
 
 "Back up now" writes the whole history to a file that you choose. "Back up regularly" does it every
