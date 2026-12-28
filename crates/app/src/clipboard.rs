@@ -1861,6 +1861,15 @@ mod tests {
             .collect()
     }
 
+    /// The worker hears of a mark before that, so whoever waits for a job can be faster.
+    fn until_looked(desk: &Desk) {
+        let start = Instant::now();
+        while desk.requests.looks_for_a_mark() {
+            assert!(start.elapsed() < PATIENCE);
+            thread::yield_now();
+        }
+    }
+
     /// Nobody listens any more then, neither during the pause nor for that copy after it.
     #[test]
     fn a_mark_is_heard_for_its_usual_time_although_a_pause_has_begun() {
@@ -1884,7 +1893,7 @@ mod tests {
             thread::sleep(MARKED_WITHIN / 2);
             mark(&desk.fake);
             assert_eq!(marks(&desk), [is_named.then_some(number)]);
-            assert!(!desk.requests.looks_for_a_mark());
+            until_looked(&desk);
             // Only the mark was asked for.
             assert_eq!(desk.fake.reads(), reads);
         }
@@ -1894,7 +1903,7 @@ mod tests {
     fn a_pause_costs_nothing_once_the_time_for_a_mark_is_over() {
         let desk = desk();
         let rests = |desk: &Desk| {
-            assert!(!desk.requests.looks_for_a_mark());
+            until_looked(desk);
             let looks = desk.fake.mark_looks();
             thread::sleep(4 * LOOK_FOR_MARK);
             assert_eq!(desk.fake.mark_looks(), looks);
@@ -1929,12 +1938,9 @@ mod tests {
         assert_eq!(desk.read().as_deref(), Some("one"));
         desk.requests.pause();
         copy(&desk.fake, "two", "Safe");
-        let (start, looks) = (Instant::now(), desk.fake.mark_looks());
-        while desk.requests.looks_for_a_mark() {
-            assert!(start.elapsed() < PATIENCE);
-            thread::yield_now();
-        }
-        let (before, looks) = (looks, desk.fake.mark_looks());
+        let before = desk.fake.mark_looks();
+        until_looked(&desk);
+        let looks = desk.fake.mark_looks();
         assert!(looks <= before + 2, "{before} looks, then {looks}");
         desk.fake.add_mark(safe());
         assert_eq!(marks(&desk), []);
@@ -2014,8 +2020,7 @@ mod tests {
             let told = desk.jobs.recv_timeout(PATIENCE);
             assert!(matches!(told, Ok(Job::MarkNotKnown(of)) if of == number));
             assert!(start.elapsed() + 2 * LOOK > MARKED_WITHIN);
-            thread::sleep(2 * LOOK);
-            assert!(!desk.requests.looks_for_a_mark());
+            until_looked(&desk);
             let looks = desk.fake.mark_looks();
             thread::sleep(3 * LOOK_FOR_MARK);
             assert_eq!(desk.fake.mark_looks(), looks);
