@@ -1362,6 +1362,7 @@ not-closed = "Dies ist die Kopie eines Verlaufs, der in Benutzung war, und seine
 not-encrypted = "Diese Sicherung ist nicht verschlüsselt, Ihr Verlauf aber schon. Schalten Sie zum Wiederherstellen die Verschlüsselung aus."
 not-encrypted-closed = "Diese Sicherung ist nicht verschlüsselt, der alte Verlauf war es aber. Beginnen Sie zuerst einen neuen Verlauf und fügen Sie die Clips dieser Sicherung dann mit „Hoardling-Datei importieren“ hinzu."
 key-lost = "Die zugehörige Schlüsseldatei fehlt, lässt sich nicht lesen oder gehört zu einem anderen Verlauf. Sie heißt genauso, mit „.key“ dahinter, und muss im selben Ordner liegen."
+no-password = "Es wurde keine Sicherung erstellt, weil das Passwort in der .key-Datei Ihres verschlüsselten Verlaufs beschädigt ist und auch die Sicherung nicht öffnen würde. Legen Sie es mit „Passwort ändern“ neu fest, bevor Sie Hoardling beenden, und erstellen Sie die Sicherung danach."
 not-a-backup = "Diese Datei ist kein Verlauf von Hoardling und lässt sich nicht wiederherstellen. Wählen Sie eine Sicherung oder einen aufbewahrten Verlauf."
 deleted-text = "Was Sie gelöscht haben, ließ sich noch nicht aus dem Verlauf entfernen, deshalb wurde keine Sicherung erstellt. Versuchen Sie es in einigen Minuten erneut."
 

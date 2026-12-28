@@ -698,6 +698,7 @@ not-closed = "This is a copy of a history that was in use, and its newest clips 
 not-encrypted = "This backup is not encrypted, but your history is. Turn off encryption to restore it."
 not-encrypted-closed = "This backup is not encrypted, but the old history was. Start a new history first, then add the clips of this backup with “Import a Hoardling file”."
 key-lost = "The key file that belongs to it is missing, cannot be read or belongs to another history. It has the same name with “.key” behind it and has to lie in the same folder."
+no-password = "No backup was made, because the password in the .key file of your encrypted history is damaged and would not open the backup either. Set it again with “Change the password” before you quit Hoardling, then make the backup."
 not-a-backup = "This file is not a Hoardling history, so it cannot be restored. Choose a backup, or a history that was kept."
 deleted-text = "What you deleted could not be cleaned out of the history yet, so no backup was made. Try again in a few minutes."
 

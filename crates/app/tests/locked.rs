@@ -1682,6 +1682,23 @@ fn a_restore_does_not_turn_the_login_on_again() {
     assert!(app.shows(UnlockPage::Locked));
 }
 
+#[test]
+fn no_backup_is_made_that_no_password_would_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let backup = folder.path().join("mine.db");
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    damage_password(&app.history());
+    assert_eq!(app.backs_up(&backup), app.say("transfer.fail.no-password"));
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+
+    app.goes_to(UnlockPage::Home);
+    app.change_password("", PASSWORD);
+    app.comes_to(UnlockPage::Message);
+    app.backs_up(&backup);
+    assert!(lock::unlock(&backup, PASSWORD).is_ok());
+}
+
 /// Somebody has forgotten a new password and still knows the one of an earlier backup.
 #[test]
 fn an_encrypted_backup_is_restored_while_the_history_is_locked() {

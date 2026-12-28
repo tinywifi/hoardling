@@ -124,6 +124,8 @@ pub enum Failure {
     Encrypted,
     /// The key file of the history, or of the backup, is missing or opens nothing.
     KeyLost,
+    /// The key file of the history fits, but no password opens anything with it.
+    NoPassword,
     DittoEncrypted,
     DittoUnknownVersion,
     /// The file is the history that is open here, or belongs to it.
@@ -225,6 +227,7 @@ impl Failure {
             Failure::TooSlow => "too-slow",
             Failure::Encrypted => "encrypted",
             Failure::KeyLost => "key-lost",
+            Failure::NoPassword => "no-password",
             Failure::DittoEncrypted => "ditto-encrypted",
             Failure::DittoUnknownVersion => "ditto-version",
             Failure::OwnHistory => "own-history",
@@ -1067,6 +1070,7 @@ mod tests {
             Altered,
             TooSlow,
             Encrypted,
+            NoPassword,
             DittoEncrypted,
             DittoUnknownVersion,
             Unexpected,
