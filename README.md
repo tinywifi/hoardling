@@ -84,22 +84,22 @@ Add yours to “Apps to leave out” and [test the rule](docs/guide.md#what-is-n
 
 ## Size and speed
 
-Measured on 27 December 2026 on a GitHub runner with Windows Server 2025. Lower is better.
+Measured on 28 December 2026 on a GitHub runner with Windows Server 2025. Lower is better.
 
 | | Hoardling | Ditto 3.25.113.0 | SparkClip 0.2.0 |
 |---|---|---|---|
-| Plain text copied until recorded | 3.0 ms | 107.0 ms | 1.2 ms |
-| Plain picture copied until recorded | 9.8 ms | 117.9 ms | 13.5 ms |
-| Window, first opening | 22.40 ms | 54.76 ms | 7.03 ms |
-| Window, next openings | 2.54 ms | 2.02 ms | 3.91 ms |
-| Memory after the start | 2.90 MB | 2.23 MB | 2.90 MB |
-| Memory with the window open | 13.01 MB | 11.63 MB | 14.25 MB |
-| Memory 65 s after closing the window | 1.07 MB | 11.15 MB | 12.97 MB |
-| Program on disk | 22.70 MB | 12.95 MB | 12.47 MB |
+| Plain text copied until recorded | 3.1 ms | 109.6 ms | 2.0 ms |
+| Plain picture copied until recorded | 12.5 ms | 121.7 ms | 17.2 ms |
+| Window, first opening | 26.13 ms | 62.08 ms | 8.30 ms |
+| Window, next openings | 3.08 ms | 2.65 ms | 4.38 ms |
+| Memory after the start | 3.15 MB | 2.24 MB | 2.86 MB |
+| Memory with the window open | 13.12 MB | 11.54 MB | 14.16 MB |
+| Memory 65 s after closing the window | 1.16 MB | 11.07 MB | 13.10 MB |
+| Program on disk | 25.15 MB | 12.95 MB | 12.47 MB |
 
 These are medians, except for the size on disk. Memory is the private working set. SparkClip also
 needs less processor time for a text, and is much sooner with text that a program only promises
-through OLE (3.0 ms against 54.2 ms). [All figures and the method](docs/performance.md) are on a
+through OLE (3.0 ms against 54.1 ms). [All figures and the method](docs/performance.md) are on a
 page of their own.
 
 Version 0.1.0 was tried by hand on one Windows PC, but not with every point of the
