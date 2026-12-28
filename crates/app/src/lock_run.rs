@@ -2,7 +2,7 @@
 //! click or an answer. `lock_work` does what takes long.
 
 use crate::keeper::{Ask, Keeper, System};
-use crate::lock_work::{Known, LockWork, Present, Went, With};
+use crate::lock_work::{Known, LockWork, Present, Tried, Went, With};
 use crate::notice_queue::Cause;
 use crate::screens::commands::answer;
 use crate::screens::{editor, status::recovery, unlock};
@@ -47,8 +47,7 @@ pub struct LockRun {
     new_password: RefCell<Option<Zeroizing<String>>>,
     /// What this computer has, and whether only the PIN protects it. `None` until the system has said so.
     reader: Cell<Option<(Option<Reader>, bool)>>,
-    /// What it kept does not open the history, as far as this run knows.
-    reader_gone: Cell<bool>,
+    tried: RefCell<Tried>,
     backups: RefCell<Found>,
     /// Hoardling ends once the change is made.
     then: Cell<Option<Then>>,
@@ -109,7 +108,7 @@ impl Default for LockRun {
             questions: RefCell::default(),
             new_password: RefCell::default(),
             reader: Cell::default(),
-            reader_gone: Cell::default(),
+            tried: RefCell::default(),
             backups: RefCell::default(),
             then: Cell::default(),
             asked_to_end: RefCell::default(),
@@ -153,7 +152,10 @@ impl LockRun {
         [
             ("encrypted-database", is_encrypted),
             ("login-unlock", is_encrypted && self.login_on.get()),
-            ("presence-unlock", is_encrypted && self.reader_on.get()),
+            (
+                "presence-unlock",
+                is_encrypted && self.reader_on.get() && !self.is_reader_gone(),
+            ),
         ]
     }
 
@@ -210,7 +212,18 @@ impl LockRun {
 
     fn reader_is_on(&self) -> bool {
         let is_on = |shown: &Shown| shown.known.reader_on;
-        !self.reader_gone.get() && self.shown.borrow().as_ref().is_some_and(is_on)
+        !self.is_reader_gone() && self.shown.borrow().as_ref().is_some_and(is_on)
+    }
+
+    fn is_reader_gone(&self) -> bool {
+        self.tried.borrow().reader_gone
+    }
+
+    /// Whether the reader has given the key back for this line, or cannot any more.
+    fn reader_gives(&self, line: Option<Vec<u8>>) {
+        let mut tried = self.tried.borrow_mut();
+        tried.reader_gone = line.is_none();
+        tried.reader_line = line;
     }
 }
 
@@ -248,7 +261,7 @@ pub(crate) fn view_of(view: &View) -> Option<unlock_view::View> {
         password_damaged: known.password_damaged,
         login_on: known.login_on,
         reader: reader.or(known.reader_on.then_some(own)),
-        reader_on: known.reader_on && !lock.reader_gone.get(),
+        reader_on: known.reader_on && !lock.is_reader_gone(),
         no_tpm,
         refused: shown.refused,
     };
@@ -264,6 +277,7 @@ pub(crate) fn work_of(view: &View) -> LockWork {
     LockWork {
         history: view.history(),
         keeper: view.lock.keeper.borrow().clone(),
+        tried: view.lock.tried.borrow().clone(),
     }
 }
 
@@ -296,8 +310,11 @@ pub fn came(view: &Rc<View>, went: Went, began: SystemTime) {
         // Nobody waits for the reader any more.
         end_question(view);
     }
-    if went.refused == Some(Refused::ReaderGone) {
-        lock.reader_gone.set(true);
+    match went.refused {
+        Some(Refused::ReaderGone) => lock.reader_gives(None),
+        // While the history is open, this says that it was not turned on.
+        Some(Refused::Login) if !went.is_open => lock.tried.borrow_mut().login_failed = true,
+        _ => {}
     }
     let left = went.known.damaged.first().cloned();
     let wrong = went.wrong;
@@ -748,7 +765,6 @@ pub(crate) fn set_login(view: &Rc<View>, on: bool) {
 }
 
 pub(crate) fn set_reader(view: &Rc<View>, on: bool) {
-    view.lock.reader_gone.set(false);
     match on {
         true => ask(view),
         false => look(view, |lock, store| lock.set_reader(store, None)),
@@ -885,9 +901,17 @@ pub(crate) fn ask(view: &Rc<View>) {
         return aside(view, move || {
             let line = lock::presence_blob(&lock.history).ok().flatten();
             let missing = || PresenceError::Gone("it is not in the key file".into());
-            let key = line.ok_or_else(missing);
-            let key = key.and_then(|line| lock.keeper.reader_key(&line, &ask));
-            Box::new(move |view| answered(view, Answer::Key(key)))
+            let key = line.as_deref().ok_or_else(missing);
+            let key = key.and_then(|line| lock.keeper.reader_key(line, &ask));
+            let fits =
+                |key: &Zeroizing<Vec<u8>>| lock::unlock_with_login(&lock.history, key).is_ok();
+            let gave = line.filter(|_| key.as_ref().is_ok_and(fits));
+            Box::new(move |view| {
+                if gave.is_some() {
+                    view.lock.reader_gives(gave);
+                }
+                answered(view, Answer::Key(key));
+            })
         });
     }
     view.send(Job::Read(Box::new(move |store| {
@@ -956,6 +980,7 @@ fn answered(view: &Rc<View>, answer: Answer) {
             return unlock::show_asking(view);
         }
         Answer::Line(Ok(line)) => {
+            view.lock.reader_gives(Some(line.clone()));
             look(view, |lock, store| lock.set_reader(store, Some(line)));
             return unlock::show_asking(view);
         }
@@ -970,7 +995,7 @@ fn answered(view: &Rc<View>, answer: Answer) {
         log::note("history", &format!("the reader: {failed}"));
     }
     if refused == Some(Refused::ReaderGone) {
-        view.lock.reader_gone.set(true);
+        view.lock.reader_gives(None);
     }
     if matches!(state, Some(State::Change | State::Off)) {
         // From here on the password tells who it is.
@@ -1173,6 +1198,17 @@ pub(crate) fn look_after_key(view: &Rc<View>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The settings and the status show it as the page does.
+    #[test]
+    fn a_reader_that_is_gone_is_off_in_the_settings_too() {
+        let lock = LockRun::default();
+        lock.is_encrypted.set(true);
+        lock.reader_on.set(true);
+        assert_eq!(lock.ways()[2], ("presence-unlock", true));
+        lock.reader_gives(None);
+        assert_eq!(lock.ways()[2], ("presence-unlock", false));
+    }
 
     /// As the page does it.
     pub(crate) fn unlock(view: &Rc<View>, password: &str) {

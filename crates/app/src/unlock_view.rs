@@ -168,15 +168,13 @@ impl Left {
     };
 
     /// `key` is the one of the store, which has it also while the history did not open again. If
-    /// nobody can tell, it counts as the last. To be asked again directly before a store is dropped,
-    /// because the page can have been there for hours.
+    /// nobody can tell, it counts as the last. `LockWork` knows if the login or the reader opens it too.
+    /// To be asked again directly before a store is dropped, because the page can have been there for
+    /// hours.
     pub fn of(history: &Path, key: Option<&DbKey>, is_open: bool) -> Self {
-        let has_line = |line| matches!(line, Ok(Some(_)));
         let opens = |key: &DbKey| {
             lock::unlock_with_login(history, key.bytes()).is_ok()
-                && (lock::check_key_file(history).is_ok()
-                    || has_line(lock::login_blob(history))
-                    || has_line(lock::presence_blob(history)))
+                && lock::check_key_file(history).is_ok()
         };
         Self {
             is_open,
@@ -1615,7 +1613,7 @@ mod tests {
 
     /// The key file is there and fits, so nothing may call it lost.
     #[test]
-    fn a_damaged_password_leaves_the_last_key_unless_another_line_opens_the_history() {
+    fn a_damaged_password_leaves_the_last_key_whatever_else_the_key_file_names() {
         let history = History::new();
         let path = history.path();
         let key = lock::encrypt(&path, PASSWORD).unwrap();
@@ -1628,7 +1626,7 @@ mod tests {
         for set_line in [lock::set_login_blob, lock::set_presence_blob] {
             assert_eq!(left(), last_key);
             set_line(&path, Some(b"what the system returned")).unwrap();
-            assert_eq!(left(), [Left::OPEN, CLOSED]);
+            assert_eq!(left(), last_key);
             set_line(&path, None).unwrap();
         }
 

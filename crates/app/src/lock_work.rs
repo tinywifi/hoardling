@@ -14,8 +14,8 @@ use zeroize::Zeroizing;
 use crate::keeper::Keeper;
 use crate::log;
 use crate::unlock_view::{
-    Check, Failed, Left, Old, OpenedBy, READABLE, Refused, Shut, State, WasEncrypted, check, home,
-    may_open,
+    Check, Failed, Left, Old, OpenedBy, READABLE, Refused, Shut, State, WasEncrypted,
+    after_failed_change, check, home, may_open,
 };
 use crate::vault::{Beside, Vault};
 
@@ -94,10 +94,22 @@ pub enum Present {
 
 type Taken = Result<Beside, (State, Option<String>)>;
 
+/// What this run has seen of the login and the reader. A line in the key file does not say that they
+/// still give the key back.
+#[derive(Clone, Default)]
+pub struct Tried {
+    /// The login did not open the history once. It can do so again later.
+    pub login_failed: bool,
+    pub reader_gone: bool,
+    /// The line with which the reader gave the right key back.
+    pub reader_line: Option<Vec<u8>>,
+}
+
 #[derive(Clone)]
 pub struct LockWork {
     pub history: PathBuf,
     pub keeper: Arc<dyn Keeper>,
+    pub tried: Tried,
 }
 
 impl LockWork {
@@ -211,7 +223,23 @@ impl LockWork {
 
     /// Whether nobody could open the history again once this store is gone.
     pub fn has_last_key(&self, store: &Store, is_open: bool) -> bool {
-        Left::of(&self.history, store.key(), is_open).last_key
+        self.left(store.key(), is_open).last_key
+    }
+
+    /// The reader is not asked here, since that needs the person. So it counts only if it has given the
+    /// key back in this run.
+    fn left(&self, key: Option<&DbKey>, is_open: bool) -> Left {
+        let left = Left::of(&self.history, key, is_open);
+        let opens = || {
+            let line = lock::presence_blob(&self.history).ok().flatten();
+            let by_reader = line.is_some() && line == self.tried.reader_line;
+            let fits = |key: &DbKey| lock::unlock_with_login(&self.history, key.bytes()).is_ok();
+            key.is_some_and(fits) && (by_reader || self.key_from_login().is_ok())
+        };
+        Left {
+            last_key: left.last_key && !opens(),
+            ..left
+        }
     }
 
     /// The page for that, if it is so.
@@ -230,7 +258,7 @@ impl LockWork {
             if found != Some(State::Readable) {
                 return self.found(vault, found, error);
             }
-            let left = Left::of(&self.history, None, false);
+            let left = self.left(None, false);
             let state = vault
                 .was_encrypted
                 .after_switch(false, Some(&e), left, false);
@@ -275,7 +303,7 @@ impl LockWork {
         if let Some(store) = held
             && let Some(key) = store.key()
         {
-            let left = Left::of(&self.history, Some(key), was_open);
+            let left = self.left(Some(key), was_open);
             if left.last_key {
                 let page = match from {
                     State::Failed(why, _) if !was_open => State::Failed(why, left),
@@ -356,7 +384,7 @@ impl LockWork {
             }
             Err(e) => {
                 log::note("history", &e.to_string());
-                let left = Left::of(&self.history, store.key(), false);
+                let left = self.left(store.key(), false);
                 if left.last_key {
                     return self.keep(vault, store, false, State::Failed(why, left));
                 }
@@ -380,7 +408,7 @@ impl LockWork {
                     let Some(store) = vault.store.as_ref() else {
                         return went;
                     };
-                    let left = Left::of(&self.history, store.key(), true);
+                    let left = self.left(store.key(), true);
                     let page = vault.was_encrypted.after_switch(true, None, left, false);
                     Went {
                         beside: went.beside,
@@ -389,7 +417,7 @@ impl LockWork {
                 }
                 Err(e) => {
                     log::note("history", &e.to_string());
-                    let left = Left::of(&self.history, None, false);
+                    let left = self.left(None, false);
                     let state = vault
                         .was_encrypted
                         .after_switch(true, Some(&e), left, false);
@@ -457,7 +485,10 @@ impl LockWork {
             Ok(()) => State::PasswordChanged,
             Err(e) => {
                 log::note("history", &e.to_string());
-                crate::unlock_view::after_failed_change(&self.history, key, new, &e)
+                match after_failed_change(&self.history, key, new, &e) {
+                    State::Failed(why, _) => State::Failed(why, self.left(Some(key), true)),
+                    state => state,
+                }
             }
         };
         self.on(store, Some(state))
@@ -474,7 +505,7 @@ impl LockWork {
         if self.has_room() {
             return None;
         }
-        let left = Left::of(&self.history, store.key(), true);
+        let left = self.left(store.key(), true);
         let full = LockError::DriveFull;
         let state = WasEncrypted::default().after_switch(false, Some(&full), left, false);
         Some(self.on(store, state))
@@ -531,7 +562,7 @@ impl LockWork {
             });
         }
         let is_open = changed.closed.is_none();
-        let left = Left::of(&self.history, store.key(), is_open);
+        let left = self.left(store.key(), is_open);
         let refused = changed.refused.as_ref();
         let state = vault
             .was_encrypted
@@ -667,6 +698,27 @@ impl LockWork {
         let line = line.ok_or("it is not turned on")?;
         let key = self.keeper.login_key(&line).map_err(|e| e.to_string())?;
         lock::unlock_with_login(&self.history, &key).map_err(|e| e.to_string())
+    }
+
+    /// After a restore, whose key file can be from another computer or from before the reader was turned
+    /// on anew. `reader` is its line in the key file before. The system may keep what the lines name for
+    /// another history, so that stays.
+    pub fn drop_foreign_ways(&self, reader: Option<&[u8]>) {
+        let line = |line: Result<Option<Vec<u8>>, LockError>| line.ok().flatten();
+        let mut dropped = Vec::new();
+        if line(lock::login_blob(&self.history)).is_some() && self.key_from_login().is_err() {
+            dropped.push(lock::set_login_blob(&self.history, None));
+        }
+        let new = line(lock::presence_blob(&self.history));
+        if new.is_some() && new.as_deref() != reader {
+            dropped.push(lock::set_presence_blob(&self.history, None));
+        }
+        for error in dropped.into_iter().filter_map(Result::err) {
+            log::note(
+                "history",
+                &format!("a way to unlock was not dropped: {error}"),
+            );
+        }
     }
 
     /// Goes on with what `look` says, which is `None` if nobody has to be asked.
@@ -807,12 +859,17 @@ impl LockWork {
 
     /// A page while the history is open.
     fn on(&self, store: &Store, page: Option<State>) -> Went {
+        let mut known = match page {
+            Some(state) => self.in_key_file(store.key(), state),
+            None => self.ways(),
+        };
+        // Not each time, because a Mac can ask the person.
+        if self.tried.login_failed {
+            known.login_on = known.login_on && self.key_from_login().is_ok();
+        }
         Went {
             page,
-            known: match page {
-                Some(state) => self.in_key_file(store.key(), state),
-                None => self.ways(),
-            },
+            known,
             is_open: true,
             has_key: store.key().is_some(),
             ..Went::default()

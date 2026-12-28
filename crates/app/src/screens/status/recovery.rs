@@ -4,7 +4,7 @@
 use crate::health::{Event, NotSaved};
 use crate::lang::Lang;
 use crate::lock_run;
-use crate::lock_work::LockWork;
+use crate::lock_work::{LockWork, Tried};
 use crate::notice_queue::Cause;
 use crate::screens::News;
 use crate::screens::commands::{answer, fitting};
@@ -281,6 +281,7 @@ impl Copying {
         let lock = LockWork {
             history: old.clone(),
             keeper: lock.keeper.clone(),
+            tried: Tried::default(),
         };
         Copying {
             old,
