@@ -1225,29 +1225,43 @@ fn a_clip_that_arrives_again_only_moves_to_the_top() {
     let rest_before = rest(&store);
     let mut arrived = received("see x");
     arrived.formats.push(format("text/html", "<b>see x</b>"));
-    for (at, deleted) in [(NOW + 5, false), (NOW + 6, true)] {
-        if deleted {
-            store.delete(&[id]).unwrap();
-        }
-        arrived.at = at;
-        let added = store.add_received(&arrived, "desk").unwrap();
-        let as_what = if deleted {
-            Added::Restored
-        } else {
-            Added::Moved
-        };
-        assert_eq!(added, as_what(id));
-        assert_eq!(list(&store), ["see x", "b"]);
-        let after = row(&store, id);
-        let expected = Row {
-            seq: after.seq,
-            used_at: at,
-            ..before.clone()
-        };
-        assert_eq!(after, expected);
-        assert_eq!(rest(&store), rest_before);
-        assert_eq!(store.undo_delete().unwrap(), None);
-    }
+    arrived.at = NOW + 5;
+    let added = store.add_received(&arrived, "desk").unwrap();
+    assert_eq!(added, Added::Moved(id));
+    assert_eq!(list(&store), ["see x", "b"]);
+    let after = row(&store, id);
+    let expected = Row {
+        seq: after.seq,
+        used_at: NOW + 5,
+        ..before.clone()
+    };
+    assert_eq!(after, expected);
+    assert_eq!(rest(&store), rest_before);
+}
+
+#[test]
+fn nothing_of_a_deleted_clip_comes_back_with_one_that_arrives() {
+    let mut store = Store::in_memory().unwrap();
+    let mut copied = rich_link();
+    copied.origin.window_title = Some("Vault".into());
+    let Added::New(id) = store.add_cleaned(&copied, "see x").unwrap() else {
+        panic!("not new")
+    };
+    store.delete(&[id]).unwrap();
+    let mut arrived = received("see x");
+    arrived.formats.push(format("text/html", "<b>see x</b>"));
+    let added = store.add_received(&arrived, "desk").unwrap();
+    assert_eq!(added, Added::Restored(id));
+    assert_eq!(list(&store), ["see x"]);
+    assert_eq!(store.formats(id).unwrap(), arrived.formats);
+    assert!(store.original(id).unwrap().is_empty());
+    let details = store.details(id).unwrap().unwrap();
+    assert_eq!(details.origin, Origin::default());
+    assert_eq!(details.received_from.as_deref(), Some("desk"));
+    let after = row(&store, id);
+    assert_eq!(after.source_app, None);
+    assert_eq!(after.size, size_of(&arrived.formats));
+    assert_eq!(store.undo_delete().unwrap(), None);
 }
 
 const NO_LIMITS: Limits = Limits {

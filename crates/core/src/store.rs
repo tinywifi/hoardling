@@ -664,9 +664,9 @@ impl Store {
     }
 
     /// Stores a clip that another computer sent, with the name or key of that one
-    /// in `from`. One that is already stored only moves to the top, or comes back
-    /// if it was deleted. Everything else about it stays, above all the app it was
-    /// copied from, because a rule may forbid to send what that app copies.
+    /// in `from`. One that is already stored only moves to the top. Everything else
+    /// about it stays, above all the app it was copied from, because a rule may forbid
+    /// to send what that app copies. Of one that was deleted nothing comes back.
     pub fn add_received(&mut self, c: &Capture, from: &str) -> Result<Added, Error> {
         self.put(c, &c.hash(), &[], Some(from))
     }
@@ -1740,7 +1740,7 @@ pub(crate) fn add_in(
         unindex(conn, old)?;
     }
     let id = match existing {
-        Some((id, ..)) if from.is_some() => {
+        Some((id, _, false)) if from.is_some() => {
             conn.prepare_cached(&format!(
                 "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK},
                     received_from = CASE WHEN ?4 THEN NULL ELSE received_from END
@@ -1751,10 +1751,17 @@ pub(crate) fn add_in(
             return Ok(added(ClipId(id)));
         }
         Some((id, _, was_deleted)) => {
+            // A cleaned copy has the text that is there already, so it can only add the
+            // mark that keeps it off other devices.
+            let (replaced, new) = match original {
+                [] => (0, total_size(&c.formats)),
+                _ => (1, total_size(original) + total_size(&c.formats[1..])),
+            };
+            let has_room = !was_deleted && fits_beside(conn, id, replaced, new, max_total_bytes)?;
             conn.prepare_cached(&format!(
                 "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK}, preview = ?4,
                     source_app = ?5, window_title = ?6, page_address = ?7,
-                    received_from = NULL
+                    received_from = NULLIF(?8, '')
                  WHERE id = ?1"
             ))?
             .execute(params![
@@ -1764,19 +1771,14 @@ pub(crate) fn add_in(
                 preview,
                 c.source_app,
                 c.origin.window_title,
-                c.origin.page_address
+                c.origin.page_address,
+                from
             ])?;
             // Only the image or the uri list of these goes into the hash, so the
             // text beside it can differ between copies.
             let beside = matches!(kind, Kind::Files | Kind::Image);
             let same_text = !beside || has_text_of(conn, id, c)?;
-            // A cleaned copy has the text that is there already, so it can only add the
-            // mark that keeps it off other devices.
-            let (replaced, new) = match original {
-                [] => (0, total_size(&c.formats)),
-                _ => (1, total_size(original) + total_size(&c.formats[1..])),
-            };
-            if was_deleted || !fits_beside(conn, id, replaced, new, max_total_bytes)? {
+            if !has_room {
                 delete_content(conn, "formats WHERE clip_id", id)?;
             } else {
                 let goes = format!("formats WHERE original = {replaced} AND clip_id");

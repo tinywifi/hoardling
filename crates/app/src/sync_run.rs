@@ -576,7 +576,6 @@ struct Arrival {
     until: Instant,
     /// What became of it in the history.
     added: Added,
-    used_at: i64,
     hash: [u8; 32],
     files: Vec<ReceivedFile>,
 }
@@ -856,7 +855,6 @@ impl Arrived {
                         number,
                         until: Instant::now() + TAKE_BACK_WITHIN,
                         added,
-                        used_at: clip.at,
                         hash: clip.hash(),
                         files: self.files.clone(),
                     });
@@ -877,7 +875,8 @@ impl Arrived {
         let it = self.number.and_then(|n| self.door.arrived(self.from, n));
         let Some(it) = it else { return Ok(false) };
         let is_gone = match it.added {
-            Added::New(id) => {
+            // Of a clip that the person had deleted before nothing has come back with it.
+            Added::New(id) | Added::Restored(id) => {
                 if !it.files.iter().all(ReceivedFile::is_as_it_came)
                     || is_in_another(store, id, &it.files)?
                     || !store.take_back(id, &it.hash, &self.from.to_string())?
@@ -890,22 +889,6 @@ impl Arrived {
                 }
                 all_gone
             }
-            // The person had deleted it before, and an undo still finds it.
-            Added::Restored(id) => match store.row(id)? {
-                None => true,
-                Some(row) => {
-                    let is_own =
-                        row.keep || row.pin.is_some() || row.group.is_some() || row.title.is_some();
-                    let is_as_it_came = !is_own
-                        && row.hotkey.is_none()
-                        && row.used_at == it.used_at
-                        && has_hash(store.formats(id)?, &it.hash);
-                    if is_as_it_came {
-                        store.delete(&[id])?;
-                    }
-                    is_as_it_came
-                }
-            },
             // It was here before, so it has brought nothing.
             Added::Moved(_) | Added::TooLarge => return Ok(true),
         };
@@ -2786,23 +2769,27 @@ mod tests {
 
     #[test]
     fn a_clip_that_was_deleted_here_and_came_again_goes_again() {
-        let app = on_with(&["one", "private"]);
-        let other = Other::of(&app, "Laptop", false);
-        let id = app.view.marked().clips[0].id;
-        app.view.send(Job::Delete(vec![id]));
-        app.until("the clip to go", |app| app.lines() == ["one"]);
-        for number in [5, 6] {
-            assert_eq!(other.send("private", number), Ok(()));
+        for is_kept in [false, true] {
+            let app = on_with(&["one", "private"]);
+            let other = Other::of(&app, "Laptop", false);
+            let id = app.view.marked().clips[0].id;
+            app.view.send(Job::Delete(vec![id]));
+            app.until("the clip to go", |app| app.lines() == ["one"]);
+            assert_eq!(other.send("private", 5), Ok(()));
             until(&app, "the clip", || app.lines() == ["private", "one"]);
-            if number == 6 {
+            if is_kept {
                 in_store(&app, move |store| {
                     store.set_keep(&[id], true).unwrap();
                 });
-                assert_eq!(other.take_back(number), Err(SendError::Refused));
+                assert_eq!(other.take_back(5), Err(SendError::Refused));
                 assert_eq!(app.lines(), ["private", "one"]);
             } else {
-                assert_eq!(other.take_back(number), Ok(()));
+                assert_eq!(other.take_back(5), Ok(()));
                 until(&app, "the clip to go again", || app.lines() == ["one"]);
+                // Not even an undo finds what the other computer has taken back.
+                in_store(&app, |store| {
+                    assert_eq!(store.undo_delete().unwrap(), None);
+                });
             }
         }
     }
