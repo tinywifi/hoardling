@@ -32,7 +32,7 @@ run() {
 passed() { [ "$(cat "$logs/$1.code")" = 0 ]; }
 
 desktop=(--lib --bins)
-for file in crates/sys/tests/*.rs crates/app/tests/{delivery,private_mark,start,console,end,quit,release}.rs; do
+for file in crates/sys/tests/*.rs crates/app/tests/{delivery,private_mark,start,console,end,quit,release,real_window}.rs; do
   desktop+=(--test "$(basename "$file" .rs)")
 done
 run desktop "${desktop[@]}" &
