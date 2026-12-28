@@ -597,11 +597,12 @@ impl Transfer {
     fn put_back(&self, view: &Rc<View>, backup: PathBuf, password: Option<Zeroizing<String>>) {
         let lang = view.lang();
         let waits = view.held.borrow().old_history.clone();
-        self.reopen(view, move |lock, vault, mut key, _| {
+        let cancelled = "transfer.screen.restore-cancelled";
+        self.reopen(view, cancelled, move |lock, vault, mut key, goes_on| {
             let password = password.as_ref().map(|password| password.as_str());
-            let done = work::restore(&backup, password, &lock.history);
+            let done = work::restore(&backup, password, &lock.history, goes_on);
             let is_done = done.failed.is_none();
-            let is_readable = matches!(done.failed, Some(Failure::NotEncrypted));
+            let is_readable = matches!(done.failed, Some(Stopped::Failed(Failure::NotEncrypted)));
             let mut lines = Vec::new();
             let kept = done.kept.map(|kept| {
                 let name = kept.file_name().unwrap_or_default();
@@ -612,8 +613,8 @@ impl Transfer {
                     lines.push(lang.say("transfer.screen.restored", &[("file", &file)]));
                 }
                 (None, None) => lines.push(lang.say("transfer.screen.restored-only", &[])),
-                (Some(failure), kept) => {
-                    lines.push(failure.sentence(&lang));
+                (Some(why), kept) => {
+                    lines.push(stopped(&lang, why, cancelled));
                     let still = |file: String| lang.say("transfer.screen.kept", &[("file", &file)]);
                     lines.extend(kept.map(still));
                 }
@@ -653,8 +654,13 @@ impl Transfer {
         work: impl FnOnce(&mut Store, &mut GoesOn<'_>, &Lang) -> Vec<String> + Send + 'static,
     ) {
         self.enter(view, Running::step(doing));
+        let cancelled = match doing {
+            Doing::Look | Doing::Import => "transfer.cancelled",
+            Doing::Export => "transfer.screen.export-cancelled",
+            Doing::BackUp => "transfer.screen.backup-cancelled",
+        };
         let (lang, most) = (view.lang(), max_clip_bytes(&view.settings()));
-        self.reopen(view, move |lock, vault, key, goes_on| {
+        self.reopen(view, cancelled, move |lock, vault, key, goes_on| {
             let went = lock.reopen(vault, key, KEEP_TRYING);
             let Some(store) = &mut vault.store else {
                 return (went, vec![lang.say("transfer.not-open", &[])]);
@@ -670,9 +676,11 @@ impl Transfer {
     }
 
     /// Nothing that a program marks as private a moment after its copy may get into another file.
+    /// `cancelled` is said of work that was stopped before it began.
     fn reopen(
         &self,
         view: &Rc<View>,
+        cancelled: &'static str,
         work: impl FnOnce(&LockWork, &mut Vault, Option<DbKey>, &mut GoesOn<'_>) -> (Went, Vec<String>)
         + Send
         + 'static,
@@ -683,9 +691,16 @@ impl Transfer {
         let stop = Arc::new(AtomicBool::new(false));
         self.stop.replace(stop.clone());
         let (post, lock, lang) = (view.post.clone(), lock_run::work_of(view), view.lang());
+        let (stops, said) = (stop.clone(), lang.say(cancelled, &[]));
+        let refused: Call = Box::new(move |view| {
+            // The lock refuses what still waits for a copy to settle.
+            let was_stopped = stops.load(Ordering::SeqCst);
+            ended(view, serial, was_stopped.then(|| vec![said]), was_stopped);
+        });
         let job = Job::Reopen(Box::new(move |mut vault| {
             let mut told: Option<Instant> = None;
-            let mut goes_on = move |done, all| {
+            let was_stopped = Cell::new(false);
+            let mut goes_on = |done, all| {
                 if told.is_none_or(|told| told.elapsed() >= BETWEEN) {
                     told = Some(Instant::now());
                     post(Box::new(move |view| {
@@ -694,7 +709,8 @@ impl Transfer {
                         }
                     }));
                 }
-                !stop.load(Ordering::SeqCst)
+                was_stopped.set(stop.load(Ordering::SeqCst));
+                !was_stopped.get()
             };
             let began = SystemTime::now();
             let (mut went, lines) = match lock.close(&mut vault) {
@@ -705,17 +721,17 @@ impl Transfer {
                     (went.unwrap_or_default(), vec![why])
                 }
             };
+            let was_stopped = was_stopped.get();
             if let Some(beside) = went.beside.as_mut().filter(|beside| !beside.created) {
                 // One that waits for longer has been told of.
                 beside.recovered_from = None;
             }
             let then: Call = Box::new(move |view| {
                 lock_run::came(view, went, began);
-                ended(view, serial, Some(lines));
+                ended(view, serial, Some(lines), was_stopped);
             });
             (vault, then)
         }));
-        let refused: Call = Box::new(move |view| ended(view, serial, None));
         let job = Job::OrElse(Box::new(job), refused);
         view.send(Job::Settled(Box::new(job)));
     }
@@ -1290,7 +1306,10 @@ pub(crate) fn refresh(view: &Rc<View>) {
 }
 
 /// The work is done, or was refused for a reason that the person was told.
-fn ended(view: &Rc<View>, serial: u64, lines: Option<Vec<String>>) {
+fn ended(view: &Rc<View>, serial: u64, lines: Option<Vec<String>>, was_stopped: bool) {
+    if let Some(lines) = lines.as_ref().filter(|_| was_stopped) {
+        view.lock.has_stopped(lines.join(" "));
+    }
     let page = view.still_open::<Transfer>(serial);
     if let Some(page) = &page
         && matches!(&*page.step.borrow(), Step::Confirm { .. })

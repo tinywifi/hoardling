@@ -65,6 +65,8 @@ struct Locking {
     since: Option<i64>,
     /// The history has been told. Until then other work on the lock can be in the way.
     has_begun: bool,
+    /// What it has cut off, for its notice.
+    stopped: Vec<String>,
 }
 
 struct OtherFile {
@@ -162,6 +164,13 @@ impl LockRun {
     /// The history is about to be locked, and nobody has heard yet that it is.
     pub(crate) fn is_locking(&self) -> bool {
         self.locking.borrow().is_some()
+    }
+
+    /// An import, an export, a backup or a restore has ended early.
+    pub(crate) fn has_stopped(&self, said: String) {
+        if let Some(locking) = &mut *self.locking.borrow_mut() {
+            locking.stopped.push(said);
+        }
     }
 
     fn waits_to_lock(&self) -> bool {
@@ -1001,9 +1010,12 @@ pub(crate) fn lock(view: &Rc<View>) {
         view.lock.locking.replace(Some(Locking {
             since: (!view.is_paused()).then_some(number),
             has_begun: false,
+            stopped: Vec::new(),
         }));
     }
     view.stop_recording();
+    // An import or a backup would let the lock wait for its end.
+    view.end_pages();
     // What the open page saves when it is left goes to the history before that is closed.
     view.close();
     view.once_left_for_sure(close_history);
@@ -1029,7 +1041,7 @@ fn close_history(view: &Rc<View>) {
             let is_locked = !went.is_open;
             came(view, went, began);
             match is_locked {
-                true => after_lock(view),
+                true => after_lock(view, locking),
                 false => stay_open(view, locking),
             }
         };
@@ -1056,13 +1068,14 @@ fn before_lock(view: &Rc<View>) {
 }
 
 /// What anybody could still read outside the history goes away, and the person hears of the lock.
-fn after_lock(view: &Rc<View>) {
+fn after_lock(view: &Rc<View>, locking: Option<Locking>) {
     let left = editor::end_outside(view);
     if !left.is_empty() {
         view.tell(Cause::EditedFile, &left.join(" "));
     }
     let mut said = vec![view.lang().say("screens.locked", &[])];
     said.extend(left);
+    said.extend(locking.into_iter().flat_map(|locking| locking.stopped));
     let _ = notice::show(&said.join(" "));
 }
 

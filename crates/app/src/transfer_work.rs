@@ -12,7 +12,7 @@ use hoardling_core::lock::{self, DbKey, LockError};
 use hoardling_core::text_export::{TextExport, TextFormat, save_image};
 use hoardling_core::{
     CleanUp, ClipId, Error, ImportError, Incoming, Outcome, Skipped, Store, Unlock, check_backup,
-    count_clips, holds_only_ours, merge, read_only_address,
+    count_clips, holds_only_ours, merge, read_only_address, restore_while,
 };
 use hoardling_sys::utc_offset_minutes;
 use rusqlite::{Connection, OpenFlags};
@@ -46,7 +46,10 @@ impl From<Failure> for Stopped {
 
 impl From<Error> for Stopped {
     fn from(error: Error) -> Stopped {
-        Failure::from_store(&error).into()
+        match error {
+            Error::Cancelled => Stopped::Cancelled,
+            error => Failure::from_store(&error).into(),
+        }
     }
 }
 
@@ -483,20 +486,26 @@ pub fn back_up(
 pub struct Restored {
     /// Where the history that was there is now.
     pub kept: Option<PathBuf>,
-    pub failed: Option<Failure>,
+    pub failed: Option<Stopped>,
 }
 
 /// Nobody may have the history open. `password` is that of the backup, if it is encrypted.
-pub fn restore(backup: &Path, password: Option<&str>, history: &Path) -> Restored {
+pub fn restore(
+    backup: &Path,
+    password: Option<&str>,
+    history: &Path,
+    goes_on: &mut GoesOn<'_>,
+) -> Restored {
     let before = kept_beside(history);
-    match hoardling_core::restore(backup, password.map(Unlock::Password), history) {
+    let unlock = password.map(Unlock::Password);
+    match restore_while(backup, unlock, history, &mut || goes_on(0, None)) {
         Ok(kept) => Restored { kept, failed: None },
         Err(e) => Restored {
             // It can have its new name already.
             kept: kept_beside(history)
                 .into_iter()
                 .find(|kept| !before.contains(kept)),
-            failed: Some(Failure::from_store(&e)),
+            failed: Some(e.into()),
         },
     }
 }

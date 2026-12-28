@@ -1420,6 +1420,44 @@ fn a_file_with_a_password_is_imported_once_that_is_typed() {
     assert!(is_readable(&app.history()));
 }
 
+/// A program that writes to the history holds the import up until the lock is on its way.
+#[test]
+fn a_lock_stops_a_running_import_and_says_so() {
+    let theirs = readable(&["theirs"]);
+    let app = start(encrypted(&["mine"]));
+    app.unlock();
+    app.view.go(Screen::Transfer, "");
+    app.transfers(TransferPage::Home);
+    app.fake.choose(Some(theirs.path().join(HISTORY)));
+    app.transfer(|data| data.invoke_open(TransferAction::ImportFile));
+    app.transfers(TransferPage::Ask);
+    let path = app.history();
+    let other = Connection::open(&path).unwrap();
+    lock::unlock(&path, PASSWORD)
+        .unwrap()
+        .apply(&other)
+        .unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    app.transfer(|data| data.invoke_yes());
+    app.until("the start of the import", |app| {
+        let (tell, told) = mpsc::channel();
+        app.view.send(Job::Read(Box::new(move |store| {
+            let _ = tell.send(store.is_none());
+            Box::new(|_| {})
+        })));
+        told.recv_timeout(PATIENCE).unwrap()
+    });
+    app.view.on_event(Event::TrayLock);
+    assert!(app.fake.tray_lock().is_some());
+    other.execute_batch("ROLLBACK").unwrap();
+    drop(other);
+    app.until("the lock", |app| app.fake.tray_lock().is_none());
+    app.catch_up();
+    let said = ["screens.locked", "transfer.cancelled"].map(|key| app.say(key));
+    assert!(last_notice().is_none_or(|last| last == said.join(" ")));
+    assert_eq!(app.unlock(), ["mine"]);
+}
+
 #[test]
 fn a_new_history_in_place_of_a_damaged_one_has_its_password_and_its_clips() {
     let dir = readable(&["one", "two"]);

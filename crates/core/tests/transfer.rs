@@ -3,7 +3,7 @@ use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Format, HotkeyTarget, ImportError, Incoming, Limits,
     Origin, Outcome, Pin, Query, Rescue, Skipped, Store, Unlock, check_backup,
     lock::{self, Found, LockError},
-    restore,
+    restore, restore_while,
 };
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -773,6 +773,29 @@ fn two_times(dir: &Path) -> (PathBuf, PathBuf) {
     store.delete_now(&[past]).unwrap();
     add(&mut store, "present", 200);
     (path, to)
+}
+
+#[test]
+fn a_restore_that_is_to_stop_leaves_the_history_and_nothing_of_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    // Makes the file for the lock.
+    drop(open(&path));
+    let before = files(dir.path());
+    let until = |steps| {
+        let mut asked = 0;
+        restore_while(&to, None, &path, &mut || {
+            asked += 1;
+            asked <= steps
+        })
+    };
+    for steps in 0..3 {
+        assert!(matches!(until(steps), Err(Error::Cancelled)), "{steps}");
+        assert_eq!(files(dir.path()), before);
+        assert_eq!(previews(&open(&path)), ["present"]);
+    }
+    until(3).unwrap();
+    assert_eq!(previews(&open(&path)), ["past"]);
 }
 
 #[test]

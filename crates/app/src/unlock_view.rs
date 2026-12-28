@@ -447,6 +447,7 @@ pub fn after_opening(error: Error) -> State {
         | Error::BackupNotEncrypted
         | Error::StillOpen
         | Error::NotClosed
+        | Error::Cancelled
         | Error::HoldsDeletedText => Shut::Unreadable,
     })
 }

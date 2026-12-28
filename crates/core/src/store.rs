@@ -273,6 +273,8 @@ pub enum Error {
     StillOpen,
     /// The newest clips of a history are still in a log beside its file.
     NotClosed,
+    /// The caller of [`restore_while`](crate::restore_while) has said no.
+    Cancelled,
     /// A backup would hold deleted clips, see [`Store::holds_deleted_text`].
     HoldsDeletedText,
     /// An update has to change the layout of the file, and the copy that is made
@@ -342,6 +344,7 @@ impl fmt::Display for Error {
             Error::NotOurs => write!(f, "the file holds something that is not from Hoardling"),
             Error::StillOpen => write!(f, "that history is still open"),
             Error::NotClosed => write!(f, "the newest clips are still in a log beside that file"),
+            Error::Cancelled => write!(f, "it was cancelled"),
             Error::HoldsDeletedText => {
                 write!(
                     f,

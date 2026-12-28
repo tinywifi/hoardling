@@ -132,7 +132,8 @@ clipboard some seconds after you copy or paste.
 The history is not encrypted at first. Anybody who can open your account or take your drive can read
 it. "Encrypt the history" in the settings protects it with a password. Hoardling then asks for that at
 each start. "Lock the history now" locks it in between. You find that in the command list and in the menu
-of the tray icon, and "Hotkeys for commands" gives it a key. Sleep does not lock the history.
+of the tray icon, and "Hotkeys for commands" gives it a key. An import, an export, a backup or a restore
+that is still running is stopped for it. Sleep does not lock the history.
 
 While the history is locked, nothing is recorded. What you copy during that time does not come into the
 history later either. The keys of the copy buffers do nothing. Scripts do not run, your other computers

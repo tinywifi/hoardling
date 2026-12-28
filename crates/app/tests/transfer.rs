@@ -770,10 +770,10 @@ fn a_failed_restore_leaves_the_history_in_its_place() {
     fs::write(&backup, "SQLite format 3\0 and then nothing").unwrap();
     // One that an earlier restore has kept is not the history that was there.
     fs::write(dir.path().join(format!("{HISTORY}.kept-1")), "older").unwrap();
-    let done = work::restore(&backup, None, &path);
+    let done = work::restore(&backup, None, &path, &mut |_, _| true);
     assert!(done.failed.is_some() && done.kept.is_none());
     assert_eq!(Store::open(&path).unwrap().store.clips().unwrap(), 3);
     let missing = io::Error::from(ErrorKind::NotFound);
-    let done = work::restore(&dir.path().join("none"), None, &path);
-    assert_eq!(done.failed, Some(Failure::from_io(&missing)));
+    let done = work::restore(&dir.path().join("none"), None, &path, &mut |_, _| true);
+    assert_eq!(done.failed, Some(Failure::from_io(&missing).into()));
 }

@@ -668,6 +668,18 @@ pub fn restore(
     unlock: Option<Unlock<'_>>,
     history: &Path,
 ) -> Result<Option<PathBuf>, Error> {
+    restore_while(backup, unlock, history, &mut || true)
+}
+
+/// [`restore`] that asks before each longer step whether it goes on. After a no this is
+/// [`Error::Cancelled`], and the history is in its place as it was. Nobody is asked any more
+/// once the backup is copied and checked.
+pub fn restore_while(
+    backup: &Path,
+    unlock: Option<Unlock<'_>>,
+    history: &Path,
+    goes_on: &mut dyn FnMut() -> bool,
+) -> Result<Option<PathBuf>, Error> {
     // Until the end, because whoever opens the history would take the copies for left
     // over.
     let _alone = lock::alone(history)?;
@@ -686,7 +698,7 @@ pub fn restore(
         (false, _) if present != Found::Plain => return Err(Error::BackupNotEncrypted),
         (false, _) => None,
     };
-    fetch(backup, unlock, history)
+    fetch(backup, unlock, history, goes_on)
         .and_then(|()| swap_in(history))
         .inspect_err(|_| {
             // Without a history the next `Store::open` has to use the copy.
@@ -743,7 +755,14 @@ fn is_open(history: &Path) -> bool {
 }
 
 // Brings a copy that is ready for `finish`.
-fn fetch(backup: &Path, unlock: Option<Unlock<'_>>, history: &Path) -> Result<(), Error> {
+fn fetch(
+    backup: &Path,
+    unlock: Option<Unlock<'_>>,
+    history: &Path,
+    goes_on: &mut dyn FnMut() -> bool,
+) -> Result<(), Error> {
+    let mut ask = || goes_on().then_some(()).ok_or(Error::Cancelled);
+    ask()?;
     let [new, new_key] = [UNFINISHED, UNFINISHED_KEY].map(|ending| with_ending(history, ending));
     let key = match unlock {
         None => None,
@@ -764,7 +783,9 @@ fn fetch(backup: &Path, unlock: Option<Unlock<'_>>, history: &Path) -> Result<()
         }
     };
     copy(backup, &new)?;
+    ask()?;
     check_backup(&new, key.as_ref())?;
+    ask()?;
     if let Some(damaged) = still_to_rescue(history, key.as_ref())? {
         note(&new, key.as_ref(), &damaged)?;
     }
