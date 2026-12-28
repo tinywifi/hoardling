@@ -1,3 +1,4 @@
+use crate::picture_files;
 use crate::settings::{replace, replace_private};
 use hoardling_core::{App, AppList, Capture, Kind};
 use hoardling_sync::{Identity, Peer};
@@ -354,6 +355,8 @@ struct Inner {
     me: Identity,
     /// The data folder.
     folder: PathBuf,
+    /// The one with the files behind pasted paths, which can lie elsewhere and is often not there yet.
+    pictures: PathBuf,
     known: Mutex<Known>,
     /// Held while the list is written, so that an older one never replaces a newer one.
     saving: Mutex<()>,
@@ -397,6 +400,7 @@ impl Peers {
         Ok(Peers(Arc::new(Inner {
             me,
             folder: real_path(dir),
+            pictures: picture_files::folder(dir),
             known: Mutex::new(known),
             saving: Mutex::default(),
             turn: Mutex::default(),
@@ -502,12 +506,13 @@ impl Peers {
         self.known().set_never_send(apps);
     }
 
-    /// Whether this file is one of Hoardling's own, such as a script, the settings or our key. Those that
-    /// arrived from other machines are not.
+    /// Whether this file is one of Hoardling's own, such as a script, the settings, our key or a picture
+    /// that was pasted as a path. Those that arrived from other machines are not.
     pub(crate) fn is_own_file(&self, file: &Path) -> bool {
         let file = real_path(file);
         let inside = file.strip_prefix(&self.0.folder);
         inside.is_ok_and(|file| !file.starts_with(RECEIVED))
+            || file.starts_with(real_path(&self.0.pictures))
     }
 
     pub fn identity(&self) -> &Identity {
@@ -1179,6 +1184,25 @@ pub(crate) mod tests {
         }
         let keepass = app("KeePass.exe", r"C:\Apps\KeePass.exe");
         assert_eq!(ask(true, vec![keepass]), Err(WhyNot::App));
+    }
+
+    /// On Windows and macOS they usually lie outside of the data folder.
+    #[test]
+    fn a_picture_that_was_pasted_as_a_path_is_our_own_file_in_any_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let [data, pasted, theirs] =
+            ["data", "pasted", "pasted 2"].map(|name| dir.path().join(name));
+        let mut peers = Peers::load(&data, Some(&[])).unwrap();
+        assert_eq!(peers.0.pictures, picture_files::folder(&data));
+        Arc::get_mut(&mut peers.0).unwrap().pictures = pasted.clone();
+        let is_own = |folder: &Path| {
+            fs::create_dir(folder).unwrap();
+            let file = folder.join("a.png");
+            fs::write(&file, "a picture").unwrap();
+            peers.is_own_file(&file)
+        };
+        assert!(is_own(&pasted));
+        assert!(!is_own(&theirs));
     }
 
     /// A drive that others can read gets no key, and one that has a key already is not used.
