@@ -25,6 +25,9 @@ pub struct RuleProblem {
     pub pauses: bool,
 }
 
+/// A setting and a row of it.
+pub(crate) type Place = (&'static str, Option<usize>);
+
 pub struct Compiled {
     pub rules: Rules,
     pub problems: Vec<RuleProblem>,
@@ -34,7 +37,7 @@ pub struct Compiled {
     cleaner: Cleaner,
     clean_rules: Vec<Rule>,
     /// The setting and row of each of `clean_rules`.
-    clean_places: Vec<(&'static str, Option<usize>)>,
+    clean_places: Vec<Place>,
 }
 
 /// What happens to a copy.
@@ -65,7 +68,7 @@ pub enum Outcome {
         group: Option<Vec<String>>,
         cleaned: Option<String>,
         /// The setting and row of a clean-up rule that was stopped.
-        clean_stopped: Option<(&'static str, Option<usize>)>,
+        clean_stopped: Option<Place>,
     },
 }
 
@@ -399,6 +402,24 @@ impl Compiled {
         if capture.formats.is_empty() {
             return done(Outcome::Empty);
         }
+        let (cleaned, clean_stopped, changed) = self.clean(&capture, source);
+        let outcome = Outcome::Save {
+            capture,
+            partly,
+            group,
+            cleaned,
+            clean_stopped,
+        };
+        (outcome, changed)
+    }
+
+    /// The cleaned text and the rule that was stopped, as in `Outcome::Save`, and which of
+    /// `clean_rules` changed the text.
+    pub(crate) fn clean(
+        &self,
+        capture: &Capture,
+        source: &Source,
+    ) -> (Option<String>, Option<Place>, Vec<usize>) {
         // The store keeps clean-up only for text, and never an empty one. Text that
         // is not UTF-8 stays as it is, because cleaning would damage it.
         let text = capture.text().filter(|_| capture.kind() == Kind::Text);
@@ -418,14 +439,8 @@ impl Compiled {
         }
         // The stopped rule goes last, after those that had changed the text.
         changed.extend(clean_stopped);
-        let outcome = Outcome::Save {
-            capture,
-            partly,
-            group,
-            cleaned,
-            clean_stopped: clean_stopped.map(|rule| self.clean_places[rule]),
-        };
-        (outcome, changed)
+        let clean_stopped = clean_stopped.map(|rule| self.clean_places[rule]);
+        (cleaned, clean_stopped, changed)
     }
 
     /// For a text that is no copy of its own: a clip received from another computer, or

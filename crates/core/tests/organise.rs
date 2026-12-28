@@ -982,7 +982,11 @@ fn list_and_search_agree_after_every_change() {
             }
             (6, Some(id)) => store.set_title(id, Some(words[pick(4)])).unwrap(),
             (7, _) => {
-                store.add_cleaned(&text(&body), words[pick(4)]).unwrap();
+                let cleaned = store.add_cleaned(&text(&body), words[pick(4)]).unwrap();
+                let (Added::New(id) | Added::Moved(id) | Added::Restored(id)) = cleaned else {
+                    panic!("too large")
+                };
+                assert_eq!(store.original(id).unwrap(), text(&body).formats);
             }
             (8, Some(id)) => {
                 store.restore_original(id).unwrap();
@@ -990,6 +994,11 @@ fn list_and_search_agree_after_every_change() {
             _ => purge(&mut store),
         }
         check_list_and_search_agree(&store, &words);
+        for row in store.recent(1000, None).unwrap() {
+            let held = [store.formats(row.id), store.original(row.id)].map(Result::unwrap);
+            let size: usize = held.iter().flatten().map(|f| f.data.len()).sum();
+            assert_eq!(row.size, size as u64);
+        }
     }
 }
 
@@ -1216,29 +1225,73 @@ fn a_clip_that_arrives_again_only_moves_to_the_top() {
     let rest_before = rest(&store);
     let mut arrived = received("see x");
     arrived.formats.push(format("text/html", "<b>see x</b>"));
-    for (at, deleted) in [(NOW + 5, false), (NOW + 6, true)] {
-        if deleted {
-            store.delete(&[id]).unwrap();
-        }
-        arrived.at = at;
-        let added = store.add_received(&arrived, "desk").unwrap();
-        let as_what = if deleted {
-            Added::Restored
-        } else {
-            Added::Moved
-        };
-        assert_eq!(added, as_what(id));
-        assert_eq!(list(&store), ["see x", "b"]);
-        let after = row(&store, id);
-        let expected = Row {
-            seq: after.seq,
-            used_at: at,
-            ..before.clone()
-        };
-        assert_eq!(after, expected);
-        assert_eq!(rest(&store), rest_before);
-        assert_eq!(store.undo_delete().unwrap(), None);
-    }
+    arrived.at = NOW + 5;
+    let added = store.add_received(&arrived, "desk").unwrap();
+    assert_eq!(added, Added::Moved(id));
+    assert_eq!(list(&store), ["see x", "b"]);
+    let after = row(&store, id);
+    let expected = Row {
+        seq: after.seq,
+        used_at: NOW + 5,
+        ..before.clone()
+    };
+    assert_eq!(after, expected);
+    assert_eq!(rest(&store), rest_before);
+}
+
+#[test]
+fn nothing_of_a_deleted_clip_comes_back_with_one_that_arrives() {
+    let mut store = Store::in_memory().unwrap();
+    let mut copied = rich_link();
+    copied.origin.window_title = Some("Vault".into());
+    let Added::New(id) = store.add_cleaned(&copied, "see x").unwrap() else {
+        panic!("not new")
+    };
+    store.delete(&[id]).unwrap();
+    let mut arrived = received("see x");
+    arrived.formats.push(format("text/html", "<b>see x</b>"));
+    let added = store.add_received(&arrived, "desk").unwrap();
+    assert_eq!(added, Added::Restored(id));
+    assert_eq!(list(&store), ["see x"]);
+    assert_eq!(store.formats(id).unwrap(), arrived.formats);
+    assert!(store.original(id).unwrap().is_empty());
+    let details = store.details(id).unwrap().unwrap();
+    assert_eq!(details.origin, Origin::default());
+    assert_eq!(details.received_from.as_deref(), Some("desk"));
+    let after = row(&store, id);
+    assert_eq!(after.source_app, None);
+    assert_eq!(after.size, size_of(&arrived.formats));
+    assert_eq!(store.undo_delete().unwrap(), None);
+}
+
+/// Sync asks by this name if the clip may leave the computer.
+#[test]
+fn a_clip_names_the_app_that_its_content_comes_from() {
+    let mut store = Store::in_memory().unwrap();
+    let by = |app: &str, copied: Capture| Capture {
+        source_app: Some(app.into()),
+        ..copied
+    };
+    let mut older = by("vault", text(CLEAN));
+    older.formats.push(format("text/html", "<b>see x</b>"));
+    let Added::New(id) = store.add(&older).unwrap() else {
+        panic!("not new")
+    };
+    let app = |store: &Store| row(store, id).source_app;
+    let cleaned = store.add_cleaned(&by("browser", rich_link()), CLEAN);
+    assert_eq!(cleaned.unwrap(), Added::Moved(id));
+    assert_eq!(store.formats(id).unwrap(), older.formats);
+    assert_eq!(app(&store).as_deref(), Some("vault"));
+
+    store.add(&by("notes", text(CLEAN))).unwrap();
+    assert_eq!(store.formats(id).unwrap(), text(CLEAN).formats);
+    assert_eq!(app(&store).as_deref(), Some("notes"));
+
+    store.delete(&[id]).unwrap();
+    store
+        .add_cleaned(&by("browser", rich_link()), CLEAN)
+        .unwrap();
+    assert_eq!(app(&store).as_deref(), Some("browser"));
 }
 
 const NO_LIMITS: Limits = Limits {
@@ -1407,10 +1460,219 @@ fn same_copy_cleaned_twice_is_one_clip() {
     assert_eq!(again, Added::Moved(id));
     assert_eq!(list(&store), [CLEAN, "newer"]);
     assert_eq!(store.original(id).unwrap(), rich_link().formats);
+}
 
-    // The clean text copied as such has nothing to restore.
-    assert_eq!(store.add(&text(CLEAN)).unwrap(), Added::Moved(id));
+fn size_of(formats: &[Format]) -> u64 {
+    formats.iter().map(|f| f.data.len() as u64).sum()
+}
+
+#[test]
+fn a_cleaned_copy_replaces_only_the_original_of_an_older_clip() {
+    let mut store = Store::in_memory().unwrap();
+    let mut older = text(CLEAN);
+    older.formats.push(format("text/html", "<b>see x</b>"));
+    older.formats.push(format("text/rtf", "{\\b see x}"));
+    let Added::New(id) = store.add(&older).unwrap() else {
+        panic!("not new")
+    };
+    for copied in [text(&format!("{CLEAN}&spy=2")), rich_link()] {
+        store.add(&text("newer")).unwrap();
+        let again = store.add_cleaned(&copied, CLEAN).unwrap();
+        assert_eq!(again, Added::Moved(id));
+        assert_eq!(list(&store), [CLEAN, "newer"]);
+        assert_eq!(store.formats(id).unwrap(), older.formats);
+        assert_eq!(store.original(id).unwrap(), copied.formats);
+        let size = size_of(&older.formats) + size_of(&copied.formats);
+        assert_eq!(row(&store, id).size, size);
+        // Where it comes from is that of the last copy, as always.
+        assert_eq!(store.details(id).unwrap().unwrap().origin, copied.origin);
+    }
+    assert_eq!(find(&store, "see x"), [CLEAN]);
+    assert!(find(&store, "spy").is_empty());
+
+    assert_eq!(store.restore_original(id).unwrap(), id);
+    assert_eq!(store.formats(id).unwrap(), rich_link().formats);
     assert!(store.original(id).unwrap().is_empty());
+    assert_eq!(row(&store, id).size, size_of(&rich_link().formats));
+}
+
+#[test]
+fn a_copy_of_the_clean_text_replaces_only_the_content() {
+    let mut store = Store::in_memory().unwrap();
+    let Added::New(id) = store.add_cleaned(&rich_link(), CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    let mut bold = text(CLEAN);
+    bold.formats.push(format("text/html", "<b>see x</b>"));
+    for copied in [bold, text(CLEAN)] {
+        assert_eq!(store.add(&copied).unwrap(), Added::Moved(id));
+        assert_eq!(store.formats(id).unwrap(), copied.formats);
+        assert_eq!(store.original(id).unwrap(), rich_link().formats);
+        let size = size_of(&copied.formats) + size_of(&rich_link().formats);
+        assert_eq!(row(&store, id).size, size);
+    }
+    store.delete(&[id]).unwrap();
+    store.undo_delete().unwrap();
+    assert_eq!(store.original(id).unwrap(), rich_link().formats);
+
+    // An edit that ends in this clip leaves it as it is.
+    let other = add(&mut store, "other");
+    assert_eq!(store.set_text(other, CLEAN).unwrap(), id);
+    assert_eq!(store.original(id).unwrap(), rich_link().formats);
+    assert_eq!(store.restore_original(id).unwrap(), id);
+    assert_eq!(store.formats(id).unwrap(), rich_link().formats);
+}
+
+#[test]
+fn nothing_of_a_deleted_clip_comes_back_with_a_new_copy() {
+    type Copy = fn(&mut Store) -> Result<Added, Error>;
+    let copies: [(Copy, Vec<Format>); 3] = [
+        (|store| store.add(&text(CLEAN)), Vec::new()),
+        (|store| store.add_made(&text(CLEAN)), Vec::new()),
+        (
+            |store| store.add_cleaned(&rich_link(), CLEAN),
+            rich_link().formats,
+        ),
+    ];
+    for (copy, original) in copies {
+        let mut store = Store::in_memory().unwrap();
+        let mut bold = text(CLEAN);
+        bold.formats.push(format("text/html", "<b>see x</b>"));
+        store.add(&bold).unwrap();
+        let secret = text(&format!("{CLEAN}&spy=secret"));
+        let Added::Moved(id) = store.add_cleaned(&secret, CLEAN).unwrap() else {
+            panic!("not moved")
+        };
+        store.delete(&[id]).unwrap();
+        assert_eq!(copy(&mut store).unwrap(), Added::Restored(id));
+        store.undo_delete().unwrap();
+        assert_eq!(store.formats(id).unwrap(), text(CLEAN).formats);
+        assert_eq!(store.original(id).unwrap(), original);
+        let size = size_of(&text(CLEAN).formats) + size_of(&original);
+        assert_eq!(row(&store, id).size, size);
+    }
+}
+
+#[test]
+fn two_copies_become_no_clip_that_is_too_large_for_the_history() {
+    let rich = |s: &str| {
+        let mut copied = text(s);
+        copied.formats.push(format("text/html", &"x".repeat(600)));
+        copied
+    };
+    let (copied, clean) = (rich("clean  "), rich("clean"));
+    let rule = Limits {
+        max_total_bytes: Some(1000),
+        ..NO_LIMITS
+    };
+    for cleaned_first in [true, false] {
+        for is_kept in [true, false] {
+            let mut store = Store::in_memory().unwrap();
+            store.set_max_total_bytes(rule.max_total_bytes);
+            for is_cleaned in [cleaned_first, !cleaned_first] {
+                let added = if is_cleaned {
+                    store.add_cleaned(&copied, "clean")
+                } else {
+                    store.add(&clean)
+                };
+                let (Added::New(id) | Added::Moved(id)) = added.unwrap() else {
+                    panic!("not saved")
+                };
+                store.set_keep(&[id], is_kept).unwrap();
+                expire(&mut store, &rule, 2_000);
+            }
+            assert_eq!(list(&store), ["clean"]);
+            let id = store.recent(1, None).unwrap()[0].id;
+            // The clean-up leaves a kept one alone. Of any other only the last copy stays.
+            let (formats, original) = match (is_kept, cleaned_first) {
+                (true, _) => (&clean.formats[..], &copied.formats[..]),
+                (false, true) => (&clean.formats[..], &[][..]),
+                (false, false) => (&clean.formats[..1], &copied.formats[..]),
+            };
+            assert_eq!(store.formats(id).unwrap(), formats);
+            assert_eq!(store.original(id).unwrap(), original);
+            assert_eq!(row(&store, id).size, size_of(formats) + size_of(original));
+        }
+    }
+}
+
+#[test]
+fn a_cleaned_clip_still_stays_off_other_devices() {
+    let mut store = Store::in_memory().unwrap();
+    let mut copied = rich_link();
+    let mark = Format {
+        name: "win:CanUploadToCloudClipboard".into(),
+        data: vec![0; 4],
+    };
+    copied.formats.push(mark.clone());
+    let Added::New(id) = store.add_cleaned(&copied, CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    let formats = store.formats(id).unwrap();
+    assert_eq!(formats, [format("text/plain", CLEAN), mark]);
+    // It is the same clip as one without the mark.
+    assert_eq!(store.add(&text(CLEAN)).unwrap(), Added::Moved(id));
+}
+
+#[test]
+fn an_older_clip_stays_off_other_devices_once_a_cleaned_copy_has_to() {
+    let mark = |name: &str, data: &[u8]| Format {
+        name: name.into(),
+        data: data.into(),
+    };
+    let here = mark("win:CanUploadToCloudClipboard", &[0; 4]);
+    let anywhere = mark("win:CanUploadToCloudClipboard", &[1, 0, 0, 0]);
+    let html = format("text/html", "<b>see x</b>");
+    let plain = format("text/plain", CLEAN);
+    let other_case = mark("win:canuploadtocloudclipboard", &[1, 0, 0, 0]);
+    for older in [None, Some(anywhere.clone()), Some(other_case)] {
+        let mut store = Store::in_memory().unwrap();
+        let mut clip = text(CLEAN);
+        clip.formats.push(html.clone());
+        clip.formats.extend(older);
+        let Added::New(id) = store.add(&clip).unwrap() else {
+            panic!("not new")
+        };
+        // Then one that may go anywhere takes nothing away again.
+        for of_copy in [&here, &anywhere] {
+            let mut copied = rich_link();
+            copied.formats.push(of_copy.clone());
+            store.add_cleaned(&copied, CLEAN).unwrap();
+            let formats = store.formats(id).unwrap();
+            assert_eq!(formats, [plain.clone(), html.clone(), here.clone()]);
+            let size = size_of(&formats) + size_of(&copied.formats);
+            assert_eq!(row(&store, id).size, size);
+        }
+    }
+}
+
+#[test]
+fn a_private_copy_is_taken_out_of_a_clip_that_was_there_before() {
+    let mut store = Store::in_memory().unwrap();
+    let first = add(&mut store, CLEAN);
+    let deleted = add(&mut store, "deleted");
+    let other = store.add_cleaned(&text("other  "), "other").unwrap();
+    let Added::New(other) = other else {
+        panic!("not new")
+    };
+    let secret = from_page("deleted  ", "Vault", "https://a.b/");
+    store.add_cleaned(&secret, "deleted").unwrap();
+    store.delete(&[deleted]).unwrap();
+    store.add_cleaned(&rich_link(), CLEAN).unwrap();
+
+    let gone = ClipId(999);
+    store.forget_copy(&[first, deleted, gone]).unwrap();
+    store.undo_delete().unwrap();
+    for (id, text) in [(first, CLEAN), (deleted, "deleted")] {
+        assert_eq!(store.formats(id).unwrap(), [format("text/plain", text)]);
+        assert!(store.original(id).unwrap().is_empty());
+        let details = store.details(id).unwrap().unwrap();
+        assert!(!details.has_original);
+        assert_eq!(details.origin, Origin::default());
+        assert_eq!(row(&store, id).size, text.len() as u64);
+        assert_eq!(find(&store, text), [text]);
+    }
+    assert_eq!(store.original(other).unwrap(), text("other  ").formats);
 }
 
 #[test]
@@ -1620,7 +1882,7 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
     for _ in 0..1500 {
         let rows = store.recent(1000, None).unwrap();
         let some = (!rows.is_empty()).then(|| rows[pick(rows.len())].id);
-        match (pick(13), some) {
+        match (pick(15), some) {
             (0..=3, _) | (_, None) => {
                 let mut copied = from_page(&mark(pick(300)), &mark(pick(20)), &mark(pick(9)));
                 copied.formats.push(format("text/html", &mark(pick(900))));
@@ -1643,6 +1905,14 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
             (9, Some(_)) => {
                 let new = received(&mark(pick(300)));
                 store.add_received(&new, &mark(0)).unwrap();
+            }
+            (10..=11, Some(id)) => {
+                let formats = store.formats(id).unwrap();
+                let same = String::from_utf8(formats[0].data.clone()).unwrap();
+                let mut copied = from_page(&mark(pick(300)), &mark(pick(20)), &mark(pick(9)));
+                copied.formats.push(format("text/html", &mark(pick(900))));
+                let again = store.add_cleaned(&copied, &same).unwrap();
+                assert_eq!(again, Added::Moved(id));
             }
             (_, Some(id)) => {
                 store.delete(&[id]).unwrap();
@@ -1713,10 +1983,19 @@ fn what_a_new_copy_replaces_is_not_in_the_file() {
     assert_eq!(is_in_the_file(&path, &secrets), secrets);
 
     // Nothing is deleted here, which would ask for the clean-up as well.
-    let again = store.add(&text("the word")).unwrap();
+    let again = store.add_cleaned(&text("the word  "), "the word").unwrap();
     assert!(matches!(again, Added::Moved(_)));
     clean_up(&mut store);
-    assert_eq!(is_in_the_file(&path, &secrets), ["jwqkxzvy", "qkx"]);
+    // The clip still has what that app had copied.
+    let left = ["vxkqzwjy", "jwqkxzvy", "qkx"];
+    assert_eq!(is_in_the_file(&path, &secrets), left);
+    let mut rich = text("the word");
+    rich.formats.push(format("text/html", "<i>kxvzqwjy</i>"));
+    store.add(&rich).unwrap();
+    assert!(file_holds(&path, "kxvzqwjy"));
+    store.add(&text("the word")).unwrap();
+    clean_up(&mut store);
+    assert!(!file_holds(&path, "kxvzqwjy"));
     let again = store.add(&files("other")).unwrap();
     assert!(matches!(again, Added::Moved(_)));
     clean_up(&mut store);

@@ -164,6 +164,9 @@ pub struct State<'a> {
     /// elevated and lends nothing, so what is only held back for this works there.
     pub lends_rights: bool,
     pub macos: bool,
+    /// The colours come from a file, which counts more than "theme" and "accent".
+    pub file_colours: bool,
+    pub high_contrast: bool,
     /// Where the history is, and how large, as a person reads it: "14.2 MB".
     pub history: Option<(&'a Path, &'a str)>,
     /// What `rules_view::compile` found wrong with the rules.
@@ -543,6 +546,7 @@ fn item_of(settings: &Settings, state: State, entry: &'static help::Entry, lang:
         locked: match entry.id {
             "private-copies" => true,
             "win-v" | "elevated-mode" => state.macos,
+            "tray-icon" => icon_is_only_way_in(settings, state),
             _ => false,
         },
         joined: entry.id == "kind-limits",
@@ -930,7 +934,6 @@ fn unit(of: &str, value: u32, lang: &Lang) -> String {
         "max-history-mb" | "max-clip-mb" => "unit.megabytes",
         "paste-delay" | "type-delay" => "unit.milliseconds",
         "clear-clipboard-after" => "unit.seconds",
-        "preview-width" => "unit.percent",
         "row-height" => "unit.lines",
         _ => return String::new(),
     };
@@ -1101,6 +1104,13 @@ pub(crate) fn held_limit(questions: &[Question], lang: &Lang) -> Option<(&'stati
     Some((held.id, text))
 }
 
+/// Whether nothing but the icon opens the window. On a Mac, starting Hoardling again does not. A hotkey
+/// that does not work is as good as none.
+fn icon_is_only_way_in(settings: &Settings, state: State) -> bool {
+    let works = !settings.hotkey.is_empty() && state.faults.iter().all(|f| f.id != "hotkey");
+    state.macos && settings.tray_icon && !works
+}
+
 // Keys of the language table. Each note names other settings by their labels.
 fn note(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
     let cleans = settings.clean_links
@@ -1109,6 +1119,9 @@ fn note(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
         || !settings.clean_replace.is_empty();
     match id {
         "win-v" | "elevated-mode" if state.macos => Some("note.windows-only"),
+        "tray-icon" if icon_is_only_way_in(settings, state) => Some("note.icon-only-way"),
+        "theme" | "accent" if state.file_colours => Some("note.file-colours"),
+        "accent" if state.high_contrast => Some("note.high-contrast"),
         "command-line" if state.elevated => Some("note.admin-command-line"),
         "outside-programs" | "programs" | "outside-editor" if state.elevated => {
             Some("note.admin-programs")
@@ -1848,7 +1861,9 @@ mod tests {
         assert_eq!(none("clear-clipboard-after"), Some("never"));
         for found in items(&list) {
             if let Widget::Number(number) = &found.widget {
-                assert!(!number.unit.is_empty(), "{}", found.entry.id);
+                // It is no share of the window that anybody could measure.
+                let has_none = found.entry.id == "preview-width";
+                assert_eq!(number.unit.is_empty(), has_none, "{}", found.entry.id);
                 assert!(number.max <= MOST, "{}", found.entry.id);
             }
         }
@@ -3175,6 +3190,69 @@ mod tests {
         assert_eq!(locked(normal), ["private-copies"]);
         assert_eq!(locked(mac), ["private-copies", "elevated-mode", "win-v"]);
         assert_eq!(held(&plain, admin, "ocr"), None);
+    }
+
+    #[test]
+    fn on_a_mac_the_icon_stays_while_no_hotkey_opens_the_window() {
+        let icon = |settings: &Settings, state| {
+            let list = sections(settings, state, &english());
+            let icon = item(&list, "tray-icon").unwrap();
+            assert_eq!(icon.locked, icon.held.is_some());
+            icon.locked
+        };
+        let mac = State {
+            macos: true,
+            ..State::default()
+        };
+        let with_key = Settings::default();
+        let without = Settings {
+            hotkey: String::new(),
+            ..Settings::default()
+        };
+        assert!(!icon(&with_key, mac) && icon(&without, mac));
+        assert!(!icon(&without, State::default()));
+        // One that another program has opens nothing either.
+        let faults = [Fault {
+            id: "hotkey",
+            on: None,
+            sentence: String::new(),
+        }];
+        let taken = State {
+            faults: &faults,
+            ..mac
+        };
+        assert!(icon(&with_key, taken));
+        // A hidden icon can always come back.
+        let hidden = Settings {
+            tray_icon: false,
+            ..without
+        };
+        assert!(!icon(&hidden, mac));
+    }
+
+    #[test]
+    fn what_a_colour_file_and_high_contrast_take_away_is_said() {
+        let held = |state, id| {
+            let list = sections(&Settings::default(), state, &english());
+            item(&list, id).unwrap().held.clone().unwrap_or_default()
+        };
+        let file = State {
+            file_colours: true,
+            ..State::default()
+        };
+        let contrast = State {
+            high_contrast: true,
+            ..State::default()
+        };
+        let label = english()
+            .label(help::entry("theme-file").unwrap())
+            .to_string();
+        for id in ["theme", "accent"] {
+            assert!(held(file, id).contains(&label), "{id}");
+            assert_eq!(held(State::default(), id), "");
+        }
+        assert!(held(contrast, "accent").contains("high contrast"));
+        assert_eq!(held(contrast, "theme"), "");
     }
 
     #[test]

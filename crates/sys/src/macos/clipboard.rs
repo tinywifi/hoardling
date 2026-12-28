@@ -296,6 +296,28 @@ pub fn clear_if_unchanged(number: i64) -> Result<bool, Error> {
     })
 }
 
+/// `write`, but only if the number is still this one and nothing has been marked as private
+/// since, which does not raise it. Says whether it did. As in `clear_if_unchanged`, what is
+/// copied in the moment after the check is lost.
+pub fn write_over(number: i64, formats: &[Format]) -> Result<bool, Error> {
+    autoreleasepool(|_| {
+        let items = items_for(formats)?;
+        let may = {
+            let _in_use = in_use();
+            let pb = NSPasteboard::generalPasteboard();
+            pb.changeCount() as i64 == number && !is_private_by_now(&pb)
+        };
+        if !may {
+            return Ok(false);
+        }
+        match put(items, false) {
+            // Another app has copied something in the middle of it.
+            Err(Error::Busy) => Ok(false),
+            written => written.map(|_| true),
+        }
+    })
+}
+
 pub(super) fn change_count() -> isize {
     NSPasteboard::generalPasteboard().changeCount()
 }

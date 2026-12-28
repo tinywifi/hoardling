@@ -92,6 +92,8 @@ fn wipe_after_paste(view: &Rc<View>, here: &Here) {
                 }
             };
             view.tell(cause, &said);
+            view.forget_preview();
+            view.preview();
         })
     })));
 }

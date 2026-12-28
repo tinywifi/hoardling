@@ -471,15 +471,7 @@ impl Rescue {
                 .execute([id])?;
                 id
             }
-            None => match add_in(
-                tx,
-                clip,
-                original,
-                None,
-                &hash,
-                clip.kind(),
-                &clip.preview(),
-            )? {
+            None => match add_in(tx, clip, original, None, &hash, None)? {
                 Added::New(id) | Added::Moved(id) | Added::Restored(id) => id.0,
                 Added::TooLarge => return Ok(false),
             },

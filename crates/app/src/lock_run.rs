@@ -369,7 +369,7 @@ fn show_page(view: &Rc<View>, is_new: bool) {
         false if is_there => {
             unlock::end_check(view, "");
             match is_new {
-                true => view.go(Screen::Clips, ""),
+                true => view.go(view.home(), ""),
                 false => view.go_back(),
             }
         }

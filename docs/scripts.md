@@ -51,11 +51,21 @@ Scripts for the same use run one after another in the order of their names, igno
 case. Each one sees what the one before it changed. To set the order, start the names
 with numbers, such as `10-links.rhai` and `20-trim.rhai`.
 
-A script for copies runs before the clip is saved. `clip.title` and `clip.group` are `()` then, and
-what the script puts there counts only where the clip has none, for example from a rule. The group
-stands at the top level, and is made if it is not there. If the history already has the text that the
-script made, that clip moves to the top and keeps its own title and group. The system clipboard keeps
-what was copied.
+A script for copies runs before the clip is saved. The order is:
+
+1. The rules that keep copies out see the copy as it was made. What they leave out reaches no script.
+2. The scripts see the text as it was copied, not cleaned yet.
+3. The rules for [cleaning](cleaning.md) and for groups see what the scripts have left. If a rule
+   cleans it, "Bring back the original" gives the text as the scripts have left it.
+
+`clip.title` and `clip.group` are `()` in step 2, and what the script puts there counts only where the
+clip has none. A group from a rule goes before the one from the script. The group of the script stands
+at the top level, and is made if it is not there. If the history already has the text that comes out
+of this, that clip moves to the top and keeps its own title and group.
+
+A script alone does not change what is on the system clipboard. If a rule cleans what the script has
+left and "Use cleaned text everywhere" is on, that text goes there, with the changes of the script. If
+another program copies exactly this text back, no script gets it as long as its clip is there.
 
 A copy that gets its group from a script is saved 1.5 seconds after it was made, and the copies after
 it wait too. If its program marks it as private in that time, neither the clip nor the group is kept.
@@ -64,7 +74,11 @@ A script for pastes changes only what is pasted, or typed with "Type the clip". 
 history stays as it is, and of several clips each is given to the script on its own. "Copy without
 pasting" does not run it. Neither does a template that was filled in with the clipboard, nor a paste
 into a window that runs as administrator while Hoardling does too: what you chose goes there
-unchanged.
+unchanged. For a picture or a copied file that you paste as a path, a script gets the clip and not the
+path: `clip.text` is `()`, and the script can drop the paste but not change the path.
+
+"Copy to buffer 1, 2 or 3" runs no script. "Paste from buffer 1, 2 or 3" runs the scripts for pastes,
+and the buffer stays as it is.
 
 On the command line, `hoardling paste` runs the scripts for pastes too. `hoardling copy` and
 `hoardling add` run none.
@@ -116,9 +130,17 @@ until the files are read again. The other scripts run and their changes are kept
 [Sync](sync.md) and scripts are turned on separately, and both are off at first.
 
 With "Send every copy", your other computers get a copy once it is saved here, with the changes of your
-scripts. A copy that a script drops is not sent. One that is kept unchanged because a script failed, took
-too long or waits for your yes is sent unchanged. So do not use a script for what must stay on this
-computer: put the app under "Never send from these apps".
+scripts. A copy that a script drops is not sent.
+
+A copy is not sent by itself if a script for copies failed on it, could not be read, was not done in time
+or waits for your yes. It is kept here unchanged, so it can still hold what the script was to take out.
+The message about the script says that the clip was not sent. A script that waits for your yes is named only
+once, but no copy is sent until you say yes or switch the script off. You can still send such a clip with
+"Send to a computer". A file that does not say its use never runs, so it holds nothing back. A copy that a
+[rule for cleaning](cleaning.md#limits) could not finish stays here in the same way.
+
+Do not rely on a script for what must never leave this computer. Put the app under "Never send from these
+apps".
 
 Scripts for copies do not run on a clip that arrives from another computer. Scripts for pastes do, when
 you paste it.

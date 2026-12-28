@@ -135,10 +135,12 @@ pub enum Said {
     Emptied,
     /// A paste waits for a script.
     StillAtWork,
+    /// Other computers would have got the copy if no script had failed.
+    NotSent,
 }
 
 /// What a run has to tell, for the log and the person. It never holds clip text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report(pub Vec<Said>);
 
 impl Report {
@@ -249,6 +251,7 @@ impl Said {
             Said::NoAnswer => say("no-answer", &[]),
             Said::Emptied => say("emptied", &[]),
             Said::StillAtWork => say("still-at-work", &[]),
+            Said::NotSent => say("not-sent", &[]),
         }
     }
 }
@@ -275,6 +278,8 @@ pub struct Ran {
     pub error: Option<Report>,
     /// A script for this use failed or could not run, so no change was kept.
     pub failed: bool,
+    /// A script could not be read, and it can be for this use. The changes of the others are kept.
+    pub unread: bool,
 }
 
 pub struct Scripts {
@@ -527,6 +532,7 @@ impl Scripts {
         let mut current = None;
         let mut said = Vec::new();
         let (mut failed, mut found, mut was_late) = (false, false, false);
+        let mut unread = false;
         for item in items {
             let name = &item.name;
             if switches.off.contains(name) {
@@ -535,6 +541,7 @@ impl Scripts {
             // It may be meant for this copy or paste, so it is named. It is not
             // known to be, so it does not undo what the others change.
             if item.used.is_none() && used != Use::Demand {
+                unread |= item.unread;
                 if let (false, Err(fault)) = (item.told, &item.script) {
                     item.told = true;
                     said.push(Said::DidNotRun {
@@ -600,6 +607,7 @@ impl Scripts {
                         outcome: Outcome::Skip,
                         error: (!said.is_empty()).then_some(Report(said)),
                         failed,
+                        unread,
                     };
                 }
                 Err(e) => {
@@ -627,6 +635,7 @@ impl Scripts {
             outcome: Outcome::Keep(current.unwrap_or(clip)),
             error,
             failed,
+            unread,
         }
     }
 
@@ -682,6 +691,7 @@ fn unchanged(clip: ScriptClip, error: Option<Report>) -> Ran {
         outcome: Outcome::Keep(clip),
         error,
         failed: false,
+        unread: false,
     }
 }
 
@@ -1389,6 +1399,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_copy_whose_scripts_ran_out_of_time_counts_as_failed() {
+        let files = ["1.rhai", "2.rhai"].map(|name| (name, "// use: copy\nclip.text += \"!\";"));
+        let (_dir, mut s) = folder(&files);
+        let now = std::cell::Cell::new(Instant::now());
+        // Each look at the clock is six seconds later.
+        let clock = || now.replace(now.get() + Duration::from_secs(6));
+        let ran = s.on_copy(clip("a"), ON, &no_programs, &clock);
+        assert_eq!((text(&ran), ran.failed), ("a", true));
+        assert!(told(ran).unwrap().contains("10 seconds"));
+    }
+
+    #[test]
     fn a_failure_inside_a_function_says_why() {
         let (_dir, mut s) = folder(&[(
             "a.rhai",
@@ -1740,6 +1762,7 @@ pub(crate) mod tests {
             Said::NoAnswer,
             Said::Emptied,
             Said::StillAtWork,
+            Said::NotSent,
         ];
         // A new reason does not compile here until it has been put in a list above.
         for fault in &faults {
@@ -1792,7 +1815,8 @@ pub(crate) mod tests {
                 | Said::Left
                 | Said::NoAnswer
                 | Said::Emptied
-                | Said::StillAtWork => {}
+                | Said::StillAtWork
+                | Said::NotSent => {}
             }
         }
         let german = Lang::new("de", &[]);

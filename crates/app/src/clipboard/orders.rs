@@ -1,8 +1,7 @@
 //! What the thread of the clipboard does for a command that pastes, copies or types clips.
 
-use super::{Aim, Chosen, Done, LATEST, LOOK, Turn, lock};
+use super::{Aim, Chosen, Done, LATEST, LOOK, Turn, lock, wait_for};
 use crate::buffers::{Front, blocked};
-use crate::help;
 use crate::instance::Answer;
 use crate::lang::Lang;
 use crate::log;
@@ -25,7 +24,7 @@ use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Fields, Pasted, Target, utc_offset_minutes};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -198,11 +197,18 @@ impl<F: Fn(Done)> Turn<F> {
         };
         // That can hold a private copy, also one that is only marked in a moment.
         self.write(formats, clipboard.is_some(), is_wanted)?;
+        self.wrote(before.get(), formats, clipboard);
+        Ok(())
+    }
+
+    /// Follows every write of a clip. `before` is what `same_since` said right before it, and
+    /// `clipboard` as in `put`.
+    pub(super) fn wrote(&self, before: i64, formats: &[Format], clipboard: Option<String>) {
         // Taken before the question, or a copy made in between would never be read.
         let change = self.clipboard.number();
         if self.clipboard.holds_own_copy() {
             self.looked_at.set(change);
-            self.keep_ours(before.get(), change);
+            self.keep_ours(before, change);
             (self.done)(Done::NoCopy {
                 change,
                 own: true,
@@ -216,7 +222,6 @@ impl<F: Fn(Done)> Turn<F> {
         });
         self.text.replace(text);
         self.has_written();
-        Ok(())
     }
 
     /// Waits until the program has had its time to take the clip before, if that is still there.
@@ -391,9 +396,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
             return Err(self.not_done(&self.order.why("rules")));
         }
         let Some(keys) = paste_run::copy_keys(app, settings, self.order.own_keys) else {
-            let setting = help::entry("app-keystrokes").map_or("", |e| self.order.lang.label(e));
-            let why = self.say("why.no-copy-keys", &[("setting", setting)]);
-            return Err(self.not_done(&why));
+            return Err(self.not_done(&self.order.why("no-copy-keys")));
         };
         let keys = keys.map_err(|e| self.not_done(&e.to_string()))?;
         let front = match self.aim.target.clone() {
@@ -587,23 +590,26 @@ impl<F: Fn(Done)> Desk<'_, F> {
             ..about
         });
         let (start, before_it) = (Instant::now(), self.scripts_took.get());
-        let ran = loop {
-            if let Some(ran) = asked.answer(LOOK) {
-                break ran;
-            }
+        let over = Cell::new(None);
+        let look = || {
             self.turn.read_what_nobody_has(false);
             // Only the scripts have taken so long, not the person.
             let until = self.until.take();
-            let over = self.is_over().or_else(|| self.is_replaced());
+            over.set(self.is_over().or_else(|| self.is_replaced()));
             self.until.set(until);
-            let took = before_it + start.elapsed();
-            let is_late = took >= SCRIPTS_WITHIN;
-            if let Some(why) = over.or(is_late.then_some("scripts-late")) {
-                return Err(self.given_up(why));
-            }
-            if took >= SCRIPTS_TOLD && !self.is_told.replace(true) {
+            let is_long = before_it + start.elapsed() >= SCRIPTS_TOLD;
+            if over.get().is_none() && is_long && !self.is_told.replace(true) {
                 let still = Report(vec![Said::StillAtWork]);
                 (self.turn.done)(Done::Then(told(still)));
+            }
+            over.get().is_none()
+        };
+        let within = SCRIPTS_WITHIN.saturating_sub(before_it);
+        let ran = match wait_for(&asked.ran, start + within, look) {
+            Ok(ran) => ran,
+            Err(RecvTimeoutError::Disconnected) => asked.no_answer(),
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(self.given_up(over.get().unwrap_or("scripts-late")));
             }
         };
         let took = start.elapsed();
@@ -681,12 +687,15 @@ impl<F: Fn(Done)> Desk<'_, F> {
         Ok(clip)
     }
 
+    /// The late answer of an app to a buffer copy can come meanwhile, and is known only for a short time.
     fn ask<T>(&self, job: impl FnOnce(mpsc::Sender<T>) -> Job) -> Result<T, Done> {
         let (to, answer) = mpsc::channel();
         let _ = self.turn.jobs.send(job(to));
-        let now = Instant::now();
-        let until = self.until.get().unwrap_or(now + LATEST);
-        let answer = answer.recv_timeout(until.saturating_duration_since(now));
+        let until = self.until.get().unwrap_or(Instant::now() + LATEST);
+        let answer = wait_for(&answer, until, || {
+            self.turn.read_what_nobody_has(false);
+            true
+        });
         answer.map_err(|_| self.given_up("late"))
     }
 
@@ -1112,6 +1121,9 @@ mod tests {
                     let _ = tell.1.send(text.to_string());
                 }
                 Job::Pasted(wipe) => tell.2.send(wipe.id).unwrap(),
+                Job::Buffer(_, to) => {
+                    let _ = to.send(Ok(vec![format("text/plain", "in a buffer")]));
+                }
                 _ => {}
             }
         }
@@ -2176,9 +2188,11 @@ mod tests {
             let (_dir, scripts) = scripts(&[MARKS]);
             let thread = Thread::new(vec![text("one")]);
             let busy = busy(&scripts);
+            let start = Instant::now();
             thread.begin(scripted(PASTE, &[1], &scripts));
             goes_on(&thread);
             assert_eq!(thread.said(), [format!("Not pasted: {why}")]);
+            assert!(start.elapsed() < SCRIPTS_WITHIN);
             drop(busy);
             assert!(thread.sent().is_empty());
         }
@@ -2186,13 +2200,22 @@ mod tests {
 
     #[test]
     fn a_paste_that_waits_for_a_script_says_so_and_ends_after_five_seconds() {
+        ends_after_five_seconds(PASTE, &[1]);
+    }
+
+    #[test]
+    fn a_paste_from_a_buffer_waits_no_longer_for_a_script() {
+        ends_after_five_seconds(What::PasteFrom(1), &[]);
+    }
+
+    fn ends_after_five_seconds(what: What, clips: &[i64]) {
         assert_eq!(SCRIPTS_WITHIN, Duration::from_secs(5));
         let (_dir, scripts) = scripts(&[MARKS]);
         let thread = Thread::new(vec![text("one")]);
         let next = || thread.done.recv_timeout(PATIENCE).expect("an answer");
         let busy = busy(&scripts);
         let start = Instant::now();
-        thread.begin(scripted(PASTE, &[1], &scripts));
+        thread.begin(scripted(what, clips, &scripts));
         assert!(matches!(next(), Done::Then(_)));
         assert!(start.elapsed() >= SCRIPTS_TOLD);
         let Done::Failed(said, chosen) = next() else {

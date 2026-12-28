@@ -6,6 +6,7 @@ use crate::hotkeys::{self, Hotkeys, Press, Problem, Refusal, Slot, Target};
 use crate::keymap::{self, Keymap, readable, split};
 use crate::keys::Stroke;
 use crate::lang::Lang;
+use crate::notice_queue::Cause;
 use crate::settings::Settings;
 use crate::settings_view::hotkey_warning;
 use crate::view::{Owner, View};
@@ -158,8 +159,8 @@ impl Listing<'_> {
         let listed = help::offered().filter(|entry| {
             entry.control == Control::None
                 && entry.area != Area::CommandLine
-                // It stands for nine keys, one for each number.
-                && entry.id != "paste-row"
+                // The first stands for nine keys, one for each number, and the second is for the mouse.
+                && !["paste-row", "select-more"].contains(&entry.id)
         });
         let is_buffer = |id: &str| id.starts_with("buffer-");
         let window = listed.clone().flat_map(|entry| match is_buffer(entry.id) {
@@ -173,7 +174,10 @@ impl Listing<'_> {
         let more = listed
             // These move about in the list of clips, or in what is typed there.
             .filter(|entry| !matches!(entry.area, Area::Moving | Area::Finding))
-            .filter(|entry| !is_buffer(entry.id) && !commands.iter().any(|id| id == entry.id))
+            .filter(|entry| !is_buffer(entry.id))
+            // Another app has no preview and no second clip for them.
+            .filter(|entry| !["image-zoom", "show-source", "compare"].contains(&entry.id))
+            .filter(|entry| !commands.iter().any(|id| id == entry.id))
             .map(|entry| {
                 let target = Target::Command(entry.id.into());
                 self.global_row(&target, self.command_help(entry.id))
@@ -406,7 +410,12 @@ impl Keys {
         self.notes.borrow_mut().remove(id);
         if let Some(problem) = view.take_key(&slot) {
             let why = problem.why.sentence(&view.lang());
-            self.notes.borrow_mut().insert(id.into(), why);
+            if problem.why == Refusal::OnlyWay {
+                // The row still has its keys, and then it shows no note.
+                view.tell(Cause::CommandRefused, &why);
+            } else {
+                self.notes.borrow_mut().insert(id.into(), why);
+            }
         }
         self.refill(view, window);
     }

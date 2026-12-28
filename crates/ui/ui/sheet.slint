@@ -310,7 +310,7 @@ component SheetAction inherits Rectangle {
     accessible-label: hint.action;
     // As in `FoundLabel`.
     changed accessible-label => { }
-    accessible-description: hint.key + " " + hint.description;
+    accessible-description: hint.key.is-empty ? hint.description : hint.key + " " + hint.description;
     accessible-action-default => { root.activate(); }
     if focused: Rectangle {
         x: -6px; y: -6px;
@@ -676,6 +676,11 @@ export component SheetPage inherits Rectangle {
                     Label {
                         text: @tr("rgb({}, {}, {})", Clips.preview.colour.red, Clips.preview.colour.green, Clips.preview.colour.blue);
                         color: Sheet.ink;
+                    }
+                    if !Clips.preview.ends.is-empty: Label {
+                        text: Clips.preview.ends;
+                        color: Sheet.ink;
+                        wrap: word-wrap;
                     }
                 }
                 Rectangle {

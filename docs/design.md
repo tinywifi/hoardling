@@ -1,5 +1,7 @@
 # Hoardling design
 
+This is the plan. The [guide](guide.md) says what the released version does.
+
 Hoardling is a clipboard history manager for Windows (x64 and ARM64) and macOS
 (Intel and Apple silicon). It should cover what a heavy Ditto user relies on, use
 less memory at idle than SparkClip, and have an interface of its own.
@@ -78,9 +80,11 @@ released after two idle minutes. The exception is receiving over sync, which has
 keep listening. Small tools such as text changes and QR codes have
 no switch, because unused code costs no memory worth saving.
 
-Starting Hoardling a second time shows the window that is already running, so the
-local channel for that is always open. From the command line it takes showing and
-hiding the window, and quitting, which an installer needs.
+Starting Hoardling a second time on Windows shows the window that is already
+running, so the local channel for that is always open. From the command line it
+takes showing and hiding the window, and quitting, which an installer needs. A Mac
+does not start an app a second time, so there the menu bar icon can only be hidden
+while a hotkey opens the window.
 
 ## Storage
 

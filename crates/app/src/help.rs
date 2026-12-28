@@ -124,9 +124,11 @@ pub fn entry(id: &str) -> Option<&'static Entry> {
 }
 
 /// What a later version brings. Nothing a person can see names these or leads to them, and the
-/// settings among them do nothing, also when the settings file has them on. To offer one, take its
-/// id out of this list.
+/// settings among them do nothing, also when the settings file has them on. Only the keys per app
+/// count when somebody wrote them there, and still have no screen to change them. To offer one, take
+/// its id out of this list.
 const LATER: &[&str] = &[
+    "app-keystrokes",
     "history-size",
     "cli-export",
     "cli-import",
@@ -178,8 +180,8 @@ pub const ALL: &[Entry] = &[
     command(Area::Finding, "filter-page", "Filter by web address", "page:example.com finds clips by the web page they came from. It works only for clips copied while addresses were being recorded."),
     command(Area::Finding, "show-kept", "Show kept clips only", "Hides everything that is not kept or pinned. Same as typing is:kept."),
     command(Area::Finding, "show-in-history", "Show in history", "Clears the search but keeps this clip selected, so you can see what you copied just before and after it."),
-    command(Area::Finding, "clear", "Clear search or close", "Clears the search field. When it is already empty, it closes the window."),
-    command(Area::Finding, "commands", "Commands", "Lists everything Hoardling can do. Type > in the search field."),
+    command(Area::Finding, "clear", "Clear search or close", "Goes back one step: the large preview, a selection of several clips, the search. When nothing is left, it closes the window."),
+    command(Area::Finding, "commands", "Commands", "Finds commands and settings by name, and shows only the commands that have something to do now. Type > in the search field."),
     command(Area::Moving, "up", "Previous clip", "Moves the selection up by one."),
     command(Area::Moving, "down", "Next clip", "Moves the selection down by one."),
     command(Area::Moving, "page-up", "One page up", "Moves the selection up by a screenful."),
@@ -189,7 +191,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Moving, "extend-up", "Select up", "Stretches the selection to the clip above."),
     command(Area::Moving, "extend-down", "Select down", "Stretches the selection to the clip below."),
     command(Area::Moving, "select-more", "Select several", "Adds clips to the selection, so that you can paste, move or delete them together."),
-    command(Area::Moving, "preview", "Large preview", "Shows the selected clip across the whole window. Use it again to go back.").not_measured(),
+    command(Area::Moving, "preview", "Large preview", "Shows the selected clip large. Sheet and Workbench show it at all times.").not_measured(),
     command(Area::Moving, "scroll-up", "Scroll the preview up", "Shows earlier lines of the clip in the preview."),
     command(Area::Moving, "scroll-down", "Scroll the preview down", "Shows further lines of the clip in the preview."),
     command(Area::Moving, "scroll-page-up", "Preview one page up", "Scrolls the preview up by a screenful."),
@@ -201,7 +203,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Groups, "delete-group", "Delete group", "Removes the group and the groups inside it, and asks if their clips should be deleted too. If not, the clips stay and are marked Keep, and the groups cannot be brought back."),
     command(Area::Groups, "move-to-group", "Move to a group", "Takes the selected clips out of their group and puts them in another. The history limits and clearing leave grouped clips alone."),
     command(Area::Groups, "leave-group", "Take out of the group", "Puts the selected clips back in the history, where they can expire again."),
-    setting(Area::Groups, "active-group", "Group for new clips", "Everything you copy goes into this group until you turn it off. The history limits do not remove grouped clips, so the history keeps growing.", Control::List),
+    setting(Area::Groups, "active-group", "Group for new clips", "Everything you copy goes into this group until you turn it off, unless a rule under “File clips into groups” fits. Limits do not remove grouped clips, so the history keeps growing.", Control::List),
     command(Area::Groups, "group-hotkey", "Set a hotkey for this group", "Opens the window on this group from any app."),
     command(Area::Pasting, "paste-joined", "Paste joined", "Pastes the selected clips as one text, in the order you picked them, with a separator you choose. Clips without text are left out."),
     setting(Area::Pasting, "paste-separator", "Separator for joined clips", "What goes between clips when they are pasted as one text: a new line, a tab, a comma or your own text.", Control::Text),
@@ -252,14 +254,14 @@ pub const ALL: &[Entry] = &[
     setting(Area::TextTools, "text-chain", "Several steps in one", "Runs text tools one after another, in an order you save under a name. If one of them fails, it is named and nothing changes.", Control::List),
     command(Area::TextTools, "insert-guid", "Paste a GUID", "Pastes a new random identifier."),
     command(Area::TextTools, "insert-timestamp", "Paste the date and time", "Pastes the current date and time in the format you chose."),
-    setting(Area::TextTools, "timestamp-format", "Date and time format", "How the date and time are written when you paste them. YYYY, MM, DD, HH, mm and ss stand for the year, month, day, hour, minute and second.", Control::Text),
+    setting(Area::TextTools, "timestamp-format", "Date and time format", "How the date and time are written when you paste them. YYYY, MM, DD, HH, mm and ss stand for the year, month, day, hour, minute and second, inside words too.", Control::Text),
     command(Area::Editing, "edit", "Edit", "Opens the clip's text in the built-in editor. Saving keeps only plain text, and the old formatting cannot be brought back."),
     command(Area::Editing, "edit-outside", "Edit in another program", "Opens a text or picture in another program and takes over what you save there. A readable copy sits in a temporary file until you finish.").not_measured(),
     setting(Area::Editing, "outside-editor", "Program for editing", "The program that “Edit in another program” starts, one for text and one for images.", Control::List),
     command(Area::Editing, "find-replace", "Find and replace", "Finds text in the editor and replaces one match or all of them."),
     command(Area::Editing, "compare", "Compare two clips", "Shows which lines were added and removed between two selected clips."),
     command(Area::Editing, "show-source", "Show HTML source", "Shows the HTML behind a formatted clip in place of its text."),
-    setting(Area::Editing, "fixed-width", "Fixed-width text", "Shows text in a font in which every letter is equally wide, so that columns line up.", Control::Switch),
+    setting(Area::Editing, "fixed-width", "Fixed-width text", "Shows text in the preview in a font in which every letter is equally wide, so that columns line up.", Control::Switch),
     command(Area::Editing, "qr-code", "Show as a QR code", "Draws the text as a code that a phone can scan, if it is not too long. Nothing is sent anywhere."),
     command(Area::Editing, "counts", "Counts", "Shows the number of characters, words, lines and bytes."),
     command(Area::Editing, "read-image", "Read text in this image", "Finds the words in a picture and makes them a new clip. Everything happens on this computer."),
@@ -272,22 +274,22 @@ pub const ALL: &[Entry] = &[
     setting(Area::Recording, "skip-patterns", "Text to leave out", "Saves nothing whose text matches these regular expressions (search patterns), for example card numbers. Only the first 256 KB of plain text are checked, not formatted versions that come with it.", Control::List).not_measured(),
     command(Area::Recording, "rule-test", "Test the rules", "Shows what the rules would do with the selected clip and which part of it matched."),
     setting(Area::Recording, "app-formats", "Formats kept per app", "For the apps you list, saves only the formats you choose, such as text without RTF, and does not even read the others. The first rule that fits an app is used, and a new one stands last.", Control::List),
-    setting(Area::Recording, "record-origin", "Record window titles and page addresses", "Stores the window title and web address with each clip, so that you can search for them. They can hold private text, and stay until the clip is gone.", Control::Switch).not_measured(),
-    setting(Area::Recording, "file-rules", "File clips into groups", "Puts new clips that match an app or a pattern into a group, where the history limits and clearing leave them alone. The first rule that fits a clip is used, and a new one stands last.", Control::List),
-    setting(Area::Recording, "clean-links", "Remove trackers on copy", "Removes known tracking parameters from links in the plain text Hoardling saves, and keeps the copy as it was with the clip. A normal paste in other apps changes only if “Use cleaned text everywhere” is on.", Control::Switch).not_measured(),
+    setting(Area::Recording, "record-origin", "Record window titles and page addresses", "Stores the window title of each clip, and the web address if the browser tells it, for searching. They can hold private text, and on macOS titles need the Accessibility permission.", Control::Switch).not_measured(),
+    setting(Area::Recording, "file-rules", "File clips into groups", "Puts new clips that match an app or a pattern into a group, where the history limits and clearing leave them alone. The first rule that fits is used, even if there is a group for new clips.", Control::List),
+    setting(Area::Recording, "clean-links", "Remove trackers on copy", "Removes known tracking parameters from links in the text Hoardling saves, which then loses its formatting, and keeps the copy as it was with the clip. A normal paste in other apps changes only if “Use cleaned text everywhere” is on.", Control::Switch).not_measured(),
     setting(Area::Recording, "clean-empty-lines", "Remove empty lines on copy", "Removes empty lines from the text Hoardling saves, which then loses its formatting. The copy as it was is kept with the clip.", Control::Switch).not_measured(),
     setting(Area::Recording, "clean-line-ends", "Trim line ends on copy", "Removes spaces at the end of every line in the text Hoardling saves, which then loses its formatting. The copy as it was is kept with the clip.", Control::Switch).not_measured(),
     setting(Area::Recording, "clean-replace", "Replace text on copy", "Runs your search and replace patterns, for all apps or one, on the text Hoardling saves, which then loses its formatting. The copy as it was is kept with the clip.", Control::List).not_measured(),
-    setting(Area::Recording, "clean-clipboard", "Use cleaned text everywhere", "Also puts the cleaned text on the system clipboard, so that a normal paste uses it. Formatting is lost.", Control::Switch),
+    setting(Area::Recording, "clean-clipboard", "Use cleaned text everywhere", "Also puts the cleaned text on the system clipboard, without formatting, so that a normal paste uses it. It waits up to 2 seconds, since a program can still mark its copy as private.", Control::Switch),
     setting(Area::History, "max-clips", "Number of clips", "Deletes the oldest clips above this number for good (received ones above half of it), and counts only those that can go. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }).not_measured(),
     setting(Area::History, "max-age-days", "Keep history for", "Deletes clips that were not used for this many days, for good. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }),
     setting(Area::History, "max-history-mb", "Size of the history", "Deletes the oldest clips above this amount for good (received ones above half of it), and counts only those that can go. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: true }),
     setting(Area::History, "kind-limits", "Limits by kind", "Deletes images, files or other clips for good after their own number of days, which counts instead of “Keep history for”. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::List).not_measured(),
     setting(Area::History, "max-clip-mb", "Maximum clip size", "Copies above this size are not saved. You are told when that happens.", Control::Number { min: 1, max: NO_LIMIT, zero_means_none: false }).not_measured(),
-    setting(Area::History, "clear-on-quit", "Clear history when quitting", "Deletes the history for good when Hoardling closes, unless it is locked, but not an older one that a restore has kept. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Switch),
+    setting(Area::History, "clear-on-quit", "Clear history when quitting", "Deletes the history for good when Hoardling closes, but not an older one that a restore has kept. Kept, pinned and grouped clips and clips with a hotkey stay.", Control::Switch),
     command(Area::History, "history-size", "Size on disk", "Shows where the history is stored, how large it is and which clips take the most space."),
     command(Area::History, "compact", "Compact the history file", "Gives the space of deleted clips back to the disk. This can take a while with a large history.").not_measured(),
-    setting(Area::History, "kept-first", "Kept clips first", "Lists every kept clip at the top, not only the pinned ones.", Control::Switch),
+    setting(Area::History, "kept-first", "Kept clips first", "Shows every kept clip at the top of the list of all clips, not only the pinned ones.", Control::Switch),
     setting(Area::Privacy, "private-copies", "Leave out private copies", "Skips copies that a password manager or browser marks as private, which not all of them do. This is always on.", Control::Switch),
     setting(Area::Privacy, "hide-text", "Hide clip text", "Shows titles or only the first few characters in the list and the preview. Useful when you share your screen.", Control::Switch),
     setting(Area::Privacy, "clear-clipboard-after", "Clear the system clipboard", "Empties the system clipboard some seconds after a copy or paste, recorded or not, unless another copy followed. It does nothing while recording is paused, and the history stays.", Control::Number { min: 1, max: 3600, zero_means_none: true }),
@@ -298,8 +300,8 @@ pub const ALL: &[Entry] = &[
     command(Area::Privacy, "lock-history", "Lock the history now", "Closes the encrypted history until you unlock it again, and records nothing until then. Copying and pasting in other apps still works."),
     setting(Area::Window, "hotkey", "Hotkey for the window", "Opens Hoardling from any app.", Control::Key),
     setting(Area::Window, "hotkey-again", "Pressing the hotkey again", "Closes the window, or moves to the next clip if you choose that. Then adding Shift moves back, unless the hotkey already has Shift in it.", Control::Choice(HotkeyAgain::NAMES)),
-    setting(Area::Window, "open-at", "Where the window opens", "Next to the text cursor, at the mouse pointer, in the middle of the screen, or where it was last. If an app does not report its text cursor, the mouse pointer is used.", Control::Choice(OpenAt::NAMES)),
-    setting(Area::Window, "open-on", "What is selected first", "Starts on the newest clip, or on the clip or group you used last.", Control::Choice(OpenOn::NAMES)),
+    setting(Area::Window, "open-at", "Where the window opens", "Next to the text cursor, at the mouse pointer, in the middle of the screen, or where it was last on this screen. If an app does not report its text cursor, the mouse pointer is used.", Control::Choice(OpenAt::NAMES)),
+    setting(Area::Window, "open-on", "What is selected first", "Starts on the newest clip, or on the clip you used last. Quitting Hoardling forgets which one that was.", Control::Choice(OpenOn::NAMES)),
     command(Area::Window, "reset-place", "Reset window size and place", "Puts the window back in the middle of this screen at its normal size."),
     setting(Area::Window, "stay-open", "Stay open", "Keeps the window open after a paste and when you click elsewhere. Esc still closes it.", Control::Switch).not_measured(),
     setting(Area::Window, "on-top", "Stay above other windows", "Keeps the window in front of other windows while it is open.", Control::Switch),
@@ -307,7 +309,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Window, "click-does", "Click", "Choose if a click selects, copies or pastes a clip.", Control::Choice(ClickDoes::NAMES)),
     setting(Area::Window, "double-click-does", "Double-click", "Choose if a double-click copies or pastes a clip.", Control::Choice(DoubleClickDoes::NAMES)),
     setting(Area::Window, "row-height", "Row height", "Sets how many lines of each clip the list shows.", Control::Number { min: 1, max: 10, zero_means_none: false }).not_measured(),
-    setting(Area::Window, "preview-width", "Preview size", "Sets how much of the window the preview takes in Menu, Sheet and Workbench.", Control::Number { min: 20, max: 80, zero_means_none: false }),
+    setting(Area::Window, "preview-width", "Preview size", "A higher number gives the preview more room in Menu, Sheet and Workbench.", Control::Number { min: 20, max: 80, zero_means_none: false }),
     command(Area::Window, "image-zoom", "Zoom", "Makes an image in the preview larger or smaller. When it is larger, the left and right arrow keys move it.").not_measured(),
     setting(Area::Window, "look", "Look", "Changes the arrangement of the window. Commands and keys stay the same.", Control::Choice(Look::NAMES)),
     setting(Area::Window, "paper-slips", "Paper slips", "Shows the first lines of a clip as a small page in Sheet.", Control::Switch),
@@ -317,7 +319,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Window, "language", "Language", "Changes the language at once. Translations have not been checked by native speakers.", Control::Text),
     command(Area::Window, "settings", "Settings", "Opens the settings."),
     setting(Area::Hotkeys, "keys", "Keys in the window", "Changes the key for any command. A key that is already in use is pointed out.", Control::List),
-    setting(Area::Hotkeys, "command-hotkeys", "Hotkeys for commands", "Runs a command from any app without opening the window, for example a text tool on the newest clip.", Control::List),
+    setting(Area::Hotkeys, "command-hotkeys", "Hotkeys for commands", "Runs a command from any app, for example to paste the newest clip as plain text without opening the window. Most text tools open the window and show their result first.", Control::List),
     setting(Area::Hotkeys, "hotkeys-off-in", "Apps without hotkeys", "Turns Hoardling's hotkeys off while one of these apps is in front, so that a remote desktop gets the keys.", Control::List).not_measured(),
     setting(Area::Hotkeys, "win-v", "Open with Win+V", "Takes Win+V over from the Windows clipboard history, and gives it back when you turn this off (Windows only). Either change may work only after you sign in again.", Control::Switch).not_measured(),
     setting(Area::Scripts, "scripts", "Scripts", "Runs your scripts on copy, paste or request to change, name, file or skip clips, with no access to files or the network unless you let them start programs. If a script fails, the clip is kept unchanged.", Control::Switch).not_measured(),
@@ -343,7 +345,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Sync, "sync-every-copy", "Send every copy", "Sends new clips to that computer as soon as you copy them, except from the apps under “Never send from these apps”. A clip is not sent later if the computer cannot be reached.", Control::Switch),
     setting(Area::Sync, "never-send-apps", "Never send from these apps", "Sync never sends clips copied from these apps to another computer; give the file name on Windows, such as KeePass.exe, and the identifier on a Mac, such as com.example.notes. If Hoardling cannot tell the app of a clip, for example because the list names a folder, the clip is not sent automatically, and sending it yourself warns you first.", Control::List),
     setting(Area::System, "autostart", "Start at login", "Starts Hoardling in the background when you sign in. No window opens.", Control::Switch),
-    setting(Area::System, "tray-icon", "Show the tray icon", "When it is hidden, the hotkey still opens the window, and so does starting Hoardling again.", Control::Switch),
+    setting(Area::System, "tray-icon", "Show the tray icon", "When it is hidden, the hotkey still opens the window. On Windows, starting Hoardling again does too.", Control::Switch),
     setting(Area::System, "ocr", "Read text in images", "Adds a command that finds words in a picture, using the reader built into Windows or macOS. Nothing is sent.", Control::Switch).not_measured(),
     setting(Area::System, "notice-on-copy", "Show a notice on copy", "Shows a small message with the number of clips saved. It never takes the keyboard away from the app you are in.", Control::Switch).not_measured(),
     setting(Area::System, "sound-on-copy", "Play a sound on copy", "Plays a short system sound when a clip is saved.", Control::Switch).not_measured(),
@@ -372,12 +374,12 @@ pub const ALL: &[Entry] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands;
     use crate::keymap::Keymap;
     use crate::lang::Lang;
     use crate::palette::{Applies, Palette};
     use crate::settings::Settings;
     use crate::settings_view::{self, State};
+    use crate::{MainWindow, commands, shape};
 
     #[test]
     fn nothing_leads_to_what_a_later_version_brings() {
@@ -414,18 +416,21 @@ mod tests {
         assert!(is_later("history-size:2") && !is_later("buffer-copy:2"));
     }
 
-    /// Those that move about in the list belong to the list. "Paste by number" is nine commands, and the
-    /// window closes itself.
+    /// Some of them the window does by itself. "Select several" is for the mouse and has no key.
     #[test]
     fn every_command_that_is_offered_can_be_run() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = MainWindow::new().unwrap();
         let idle = offered().filter(|entry| {
+            // It stands for nine commands.
+            let id = entry.id.replace("paste-row", "paste-row:1");
             entry.control == Control::None
-                && !matches!(entry.area, Area::CommandLine | Area::Moving | Area::Finding)
-                && !["paste-row", "close"].contains(&entry.id)
-                && commands::find(entry.id).is_none()
+                && entry.area != Area::CommandLine
+                && commands::find(&id).is_none()
+                && !shape::run(&window, &id)
         });
         let idle: Vec<_> = idle.map(|entry| entry.id).collect();
-        assert_eq!(idle, [""; 0]);
+        assert_eq!(idle, ["select-more"]);
     }
 
     #[test]

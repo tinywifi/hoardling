@@ -519,10 +519,27 @@ mod macos {
         assert!(heard_after.len() >= 7);
     }
 
-    /// What is read of a copy that is only promised, and what was asked of its app.
-    fn read_promised(wanted: Wanted, address: bool) -> (Option<Copied>, Vec<String>) {
-        let (read, asked) = read_from(wanted, address, "1");
-        (read.unwrap(), asked)
+    /// What is read of a copy that is only promised, if its app is asked for nothing but
+    /// these. Another program on the computer may use the clipboard at the same moment, as
+    /// the one that comes with the virtual Macs of GitHub does. What Hoardling does itself
+    /// happens every time.
+    fn read_asking(
+        wanted: &Wanted,
+        address: bool,
+        how: &str,
+        only: &[&str],
+    ) -> Result<Option<Copied>, Error> {
+        assert!(only.is_sorted());
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let (read, mut asked) = read_from(wanted.clone(), address, how);
+            asked.sort();
+            if asked == only {
+                return read;
+            }
+            seen.push(asked);
+        }
+        panic!("asked for {seen:?} and not only {only:?}");
     }
 
     fn read_from(
@@ -560,41 +577,38 @@ mod macos {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(ready.as_deref(), Ok("ready"));
-        assert_eq!(number_after, number, "delivering counted as a change");
         let asked = lines.iter().map(|line| line.replace("asked ", ""));
-        (read.unwrap(), asked.collect())
+        // Delivering is no change.
+        let changed = (number_after != number).then(|| "a change".to_string());
+        (read.unwrap(), asked.chain(changed).collect())
     }
 
     fn unread_formats_are_never_requested(_: &NSApplication) {
         let rule = String::new();
-        let (copied, asked) = read_promised(Wanted::Nothing { rule }, true);
-        assert_eq!(copied, None);
-        assert_eq!(asked, [""; 0]);
+        let nothing = Wanted::Nothing { rule };
+        assert_eq!(read_asking(&nothing, true, "1", &[]).unwrap(), None);
 
-        let text_only = || Wanted::Chosen {
+        let text_only = Wanted::Chosen {
             only: vec!["text/plain".to_string()],
             without: Vec::new(),
             judge: false,
         };
-        let (copied, asked) = read_promised(text_only(), false);
+        let copied = read_asking(&text_only, false, "1", &[TEXT]).unwrap();
         assert_eq!(copied.unwrap().capture.text(), Some("hi"));
-        assert_eq!(asked, [TEXT]);
-        let (_, asked) = read_promised(text_only(), true);
-        assert_eq!(asked, [TEXT, OTHER_TYPES[2]]);
+        let with_address = [OTHER_TYPES[2], TEXT];
+        read_asking(&text_only, true, "1", &with_address).unwrap();
         // The address is not even asked for as a format.
-        let (_, asked) = read_promised(Wanted::All, false);
-        assert_eq!(asked.len(), 3, "{asked:?}");
-        assert!(!asked.iter().any(|ty| ty == OTHER_TYPES[2]));
+        let formats = [OTHER_TYPES[0], OTHER_TYPES[1], TEXT];
+        read_asking(&Wanted::All, false, "1", &formats).unwrap();
     }
 
     fn a_promise_that_is_not_kept_is_waited_for_once(_: &NSApplication) {
-        let (read, asked) = read_from(Wanted::All, true, NEVER);
+        let read = read_asking(&Wanted::All, true, NEVER, &[TEXT]);
         let Err(Error::Os(why)) = read else {
             panic!("{read:?}");
         };
         // The app is to blame, and not only the settings of macOS.
         assert!(!why.contains("not letting"), "{why}");
-        assert_eq!(asked, [TEXT]);
     }
 
     /// As when a copy goes into a buffer, or is pasted over at once.

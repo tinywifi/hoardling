@@ -287,6 +287,10 @@ Do this with a data folder that you do not need any more.
 - [ ] Turn on recording of window titles and page addresses. Copy from a browser,
   a Store app, a dictation tool, a password add-on and the remote desktop.
   **Expected:** the preview names the right program, or says that it is a guess.
+- [ ] Turn on "Remove trackers on copy" and "Use cleaned text everywhere", and start another clipboard
+  manager. Copy an address with `?utm_source=x` in the browser, wait two seconds and paste it into
+  another app without Hoardling. **Expected:** it comes without the trackers, Hoardling has one clip of
+  it, and the other manager does not get one entry after another.
 - [ ] Copy a file in Explorer and use paste path, paste name and open folder.
   **Expected:** right results.
 - [ ] Copy a picture and press Shift+Enter with a terminal and with Notepad in
@@ -334,6 +338,10 @@ Do this with a data folder that you do not need any more.
 - [ ] Copy on the phone and let it arrive on the Mac, with one app on the list to
   leave out, then with "only these apps" set. **Expected:** kept in the first
   case, not kept in the second.
+- [ ] Turn on "Remove trackers on copy" and "Use cleaned text everywhere", and start another clipboard
+  manager. Copy an address with `?utm_source=x` in the browser, wait two seconds and paste it into
+  another app without Hoardling. **Expected:** it comes without the trackers, Hoardling has one clip of
+  it, and the other manager does not get one entry after another.
 - [ ] Turn on clearing the clipboard after a few seconds and copy. **Expected:**
   the clipboard is empty afterwards, but not if you copied something newer.
 
@@ -512,6 +520,9 @@ Do this with a data folder that you do not need any more.
   drops what holds a certain word. Copy a text of each kind, and send one back from the
   other machine. **Expected:** the first arrives with the added word, the second does not
   arrive, and the one that comes back is not changed.
+- [ ] Change one of these scripts and copy a text before you say yes to it. **Expected:** it is saved
+  here and does not arrive, and the notice says both that the script did not run and that the clip was not
+  sent. After your yes the next copy arrives.
 - [ ] Pause recording on one machine and send it a text. **Expected:** it does not arrive, and the
   message on the other one names the pause as a possible cause.
 - [ ] Turn images and files off and copy a picture with text. **Expected:** no

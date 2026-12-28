@@ -36,7 +36,8 @@ A filled template can be at most 16 MiB. If it would be larger, nothing is paste
 | `ss` | second |
 
 Everything else in the format is copied. Upper and lower case matter: `MM` is the month and
-`mm` the minute.
+`mm` the minute. These letters are replaced inside words too, so `Summary` becomes `Su05ary` at
+five minutes past the hour.
 
 ## Text that looks like a placeholder
 

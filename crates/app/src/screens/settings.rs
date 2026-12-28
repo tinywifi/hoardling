@@ -169,10 +169,16 @@ impl Settings {
         let (questions, separator) = (lasting.questions.borrow(), lasting.separator.borrow());
         let (size, problems) = (self.size.borrow(), self.problems.borrow());
         let (faults, path) = (faults(view), view.dir.join(HISTORY));
+        let window = view.window();
+        let theme = window
+            .as_ref()
+            .map(|window| window.global::<crate::Theme>());
         let state = State {
             elevated: elevated(),
             lends_rights: volume::lends_rights(),
             macos: cfg!(target_os = "macos"),
+            file_colours: theme.as_ref().is_some_and(|t| t.get_file().active),
+            high_contrast: theme.as_ref().is_some_and(|t| t.get_hc()),
             history: Some((path.as_path(), size.as_str())),
             problems: &problems,
             unread: loaded.problem.is_some(),

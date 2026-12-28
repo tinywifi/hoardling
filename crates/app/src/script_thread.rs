@@ -51,7 +51,7 @@ struct Allowed {
 
 /// A question to the scripts about one clip. Once it is dropped, no program gets the clip any more.
 pub struct Asked {
-    ran: Receiver<Ran>,
+    pub(crate) ran: Receiver<Ran>,
     scripts: Arc<ScriptThread>,
     _wanted: Arc<()>,
 }
@@ -74,6 +74,7 @@ impl Asked {
             outcome: Outcome::Keep(ScriptClip::default()),
             error: Some(error),
             failed: true,
+            unread: false,
         }
     }
 

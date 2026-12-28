@@ -1,6 +1,6 @@
 cask "hoardling" do
   version "0.1.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "2c15f606e0911a723cb88331ff4fef4bb0866c9584687c4bc072c2278940d339"
 
   url "https://github.com/tinywifi/hoardling/releases/download/v#{version}/Hoardling-#{version}-macos.dmg"
   name "Hoardling"

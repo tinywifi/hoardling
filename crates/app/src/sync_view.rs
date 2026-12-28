@@ -2047,6 +2047,7 @@ mod tests {
                 [
                     "excluded or unknown",
                     "asks for it",
+                    "script failed",
                     "wiped",
                     "64 MB",
                     "folder",
@@ -2058,6 +2059,7 @@ mod tests {
                 [
                     "ausgeschlossen oder unbekannt",
                     "verlangt",
+                    "Skript",
                     "gelöscht",
                     "64 MB",
                     "Ordner",

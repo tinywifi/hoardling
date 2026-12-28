@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "hoardling"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "fontique",
@@ -2063,7 +2063,7 @@ dependencies = [
 
 [[package]]
 name = "hoardling-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "argon2",
@@ -2089,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "hoardling-sync"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.4.4",
@@ -2105,7 +2105,7 @@ dependencies = [
 
 [[package]]
 name = "hoardling-sys"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "block2 0.6.2",
@@ -2133,7 +2133,7 @@ dependencies = [
 
 [[package]]
 name = "hoardling-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "slint",
  "slint-build",

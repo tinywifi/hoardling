@@ -4,8 +4,8 @@ mod desk;
 
 use desk::{App, HOTKEY, capture, say_yes, settle};
 use hoardling::{
-    Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Rules, Screen, ScriptList,
-    SyncField, SyncPage, SyncRow, Syncing, TextTools, Transfer, TransferPage,
+    Clips, Compare, Condition, Describe, Frame, GroupStep, Groups, KeyList, Menu, Rules, Screen,
+    ScriptList, SyncField, SyncPage, SyncRow, Syncing, TextTools, Transfer, TransferPage,
     commands::Here,
     lang::Lang,
     notice_queue::Cause,
@@ -15,6 +15,7 @@ use hoardling::{
 };
 use hoardling_core::{Added, Store};
 use hoardling_sync::Peer;
+use i_slint_backend_testing::ElementHandle;
 use i_slint_core::{
     item_rendering::{PlainOrStyledText, RenderString},
     items::{ComplexText, Flickable, ItemRc, SimpleText, StyledTextItem, TextInput},
@@ -25,17 +26,17 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
 
-fn check(item: ItemRc, scroll: bool, height: f32, errors: &mut Vec<String>) {
+fn check(item: ItemRc, scroll: bool, window: PhysicalSize, errors: &mut Vec<String>) {
     if !item.is_visible() {
         return;
     }
     let rect = item.geometry();
     let at = item.map_to_window(rect.origin);
     let w = rect.size.width;
-    if !scroll && (at.y < -1. || at.y + rect.size.height > height + 1.) {
+    if !scroll && (at.y < -1. || at.y + rect.size.height > window.height as f32 + 1.) {
         errors.push(format!("y {} + {}", at.y, rect.size.height));
     }
-    if w > 0. && (at.x < -1. || at.x + w > 381.) {
+    if w > 0. && (at.x < -1. || at.x + w > window.width as f32 + 1.) {
         errors.push(format!("outside {} + {}", at.x, w));
     }
     let mut check_text = |text: Pin<&dyn RenderString>| {
@@ -73,7 +74,7 @@ fn check(item: ItemRc, scroll: bool, height: f32, errors: &mut Vec<String>) {
     let mut child = item.first_child();
     while let Some(c) = child {
         child = c.next_sibling();
-        check(c, scroll, height, errors);
+        check(c, scroll, window, errors);
     }
 }
 
@@ -87,7 +88,12 @@ fn fixture(look: Look, lang: &str, backup: &Path) -> (App, Here) {
     };
     store.set_group(&[id], Some(group)).unwrap();
     store.add(&capture("Meeting notes for Tuesday")).unwrap();
-    store.add(&capture("Meeting notes for Wednesday")).unwrap();
+    let Added::New(last) = store.add(&capture("Meeting notes for Wednesday")).unwrap() else {
+        unreachable!()
+    };
+    let in_a_month = capture("").at + 30 * 86_400_000;
+    store.set_expires_at(&[last], Some(in_a_month)).unwrap();
+    store.set_wipe_after_paste(&[last], true).unwrap();
     let here = Here {
         clips: store.recent(2, None).unwrap(),
         ..Here::default()
@@ -139,6 +145,18 @@ fn pages(app: &App, mut here: Here, backup: &Path, mut draw: impl FnMut(&str)) {
         clip_screens::wait(2);
     };
     draw("clips");
+    assert!(app.view.run("preview", false));
+    let ends = || window.get_preview().ends;
+    app.until("the preview", |_| !ends().is_empty());
+    draw("preview");
+    let said = ends();
+    let mut said = ElementHandle::find_by_accessible_label(&window, &said);
+    assert!(said.next().is_some_and(|text| text.size().width > 0.));
+    assert!(app.view.run("preview", false));
+    // Nobody draws the window here, and only an event makes Slint drop what is not there any more.
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerExited);
     app.view.end_notice(Cause::Hotkey("hotkey"));
     app.view.tell(
         Cause::SettingsProblem,
@@ -456,7 +474,13 @@ fn narrow_pages_fit() {
                     if h != 370 && pictures.is_none() {
                         continue;
                     }
-                    screen.set_size(PhysicalSize::new(380, h));
+                    // With room on the monitor, a preview opens beside the menu and makes it wider.
+                    let panel = match window.global::<Clips>().get_preview_beside() {
+                        true => window.global::<Menu>().get_panel() as u32,
+                        false => 0,
+                    };
+                    let size = PhysicalSize::new(380 + panel, h);
+                    screen.set_size(size);
                     clip_screens::wait(2);
                     let title = format!("{look:?}-{lang}-{h}-{name}");
                     if let Some(dir) = &pictures {
@@ -466,7 +490,7 @@ fn narrow_pages_fit() {
                     check(
                         ItemRc::new_root(WindowInner::from_pub(window.window()).component()),
                         false,
-                        h as f32,
+                        size,
                         &mut errors,
                     );
                     if !errors.is_empty() {

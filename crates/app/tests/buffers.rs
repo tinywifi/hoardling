@@ -5,18 +5,19 @@ mod desk;
 
 use desk::*;
 use hoardling::notice_queue::Cause;
-use hoardling::settings::{AppKeystrokes, CommandHotkey, PatternRule, Settings};
+use hoardling::settings::{AppKeystrokes, CleanReplace, CommandHotkey, PatternRule, Settings};
 use hoardling::view::View;
 use hoardling::worker::Job;
 use hoardling::{Commands, Frame, Screen, help, log};
-use hoardling_core::{Format, Source, Store};
+use hoardling_core::{Capture, Format, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::keystroke::Keystroke;
-use hoardling_sys::{Blocked, Event};
+use hoardling_sys::{Blocked, Clipboard, Event};
 use i_slint_backend_testing::mock_elapsed_time;
-use slint::platform::Key;
-use slint::{Global, Model};
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, Global, Model};
 use std::fs;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,6 +82,17 @@ fn text(formats: &[Format]) -> String {
     let text = formats.iter().find(|format| format.name == "text/plain");
     let text = text.map(|format| String::from_utf8(format.data.clone()).unwrap());
     text.unwrap_or_default()
+}
+
+/// A picture without any text.
+fn picture() -> Capture {
+    Capture {
+        formats: vec![Format {
+            name: "image/png".into(),
+            data: "a picture".into(),
+        }],
+        ..capture("")
+    }
 }
 
 /// The name stands in for the path too, which is what counts on macOS.
@@ -196,6 +208,50 @@ impl App {
             Box::new(|_| {})
         })));
         held
+    }
+
+    /// The person copies the picture. Afterwards it is on top.
+    fn copies_picture(&self) {
+        let clips = self.texts().len();
+        self.fake.copy(picture(), of("paint.exe"));
+        self.view.on_event(Event::ClipboardChanged);
+        self.until("the copy", |app| app.texts().len() == clips + 1);
+    }
+
+    /// Opens the window and marks the clip on top.
+    fn opens(&self, clips: usize) {
+        self.view.on_event(HOTKEY);
+        self.until("the rows", |app| app.lines().len() == clips);
+        self.window().set_selected(0);
+        mock_elapsed_time(Duration::from_millis(501));
+    }
+
+    /// Enter with this key held, for a paste as a path.
+    fn enters_with(&self, key: Key) {
+        let window = self.window();
+        self.hold(key);
+        self.press(Key::Return);
+        // `release` finds no window any more.
+        let text = key.into();
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    /// The clip on top is the picture, and this is the path that its app gets.
+    fn pastes_path(&self, clips: usize, key: Key) -> String {
+        let before = self.fake.sent().len();
+        self.opens(clips);
+        self.enters_with(key);
+        self.until("the path", |app| app.fake.sent().len() > before);
+        text(&self.fake.sent()[before].clipboard)
+    }
+
+    /// The files that were made of pictures.
+    fn files(&self) -> Vec<PathBuf> {
+        let folder = fs::read_dir(self.dir.path().join("pasted"));
+        let files = folder.into_iter().flatten();
+        files.map(|file| file.unwrap().path()).collect()
     }
 
     /// Enter on the command in the command list, and then on a buffer.
@@ -336,6 +392,8 @@ fn a_private_copy_goes_into_no_buffer() {
     app.selects("first");
     app.hotkey("buffer-copy:1");
     app.holds(1, "first");
+    // Right after it the mark could be about the copy before, which the same program has made.
+    thread::sleep(Duration::from_millis(600));
     let source = vec![source("notepad.exe")];
     app.fake.select_private(capture("hunter2"), source);
     app.sends("buffer-copy:1");
@@ -357,6 +415,40 @@ fn an_app_that_is_left_out_fills_no_buffer() {
     assert_eq!(app.clipboard(), "before");
     app.hears();
     assert_eq!(app.texts(), ["before"]);
+}
+
+/// The cleaned text only comes half a second after the copy, or later.
+#[test]
+fn a_copy_that_was_put_back_is_still_replaced_by_its_cleaned_text() {
+    let settings = with(|s| {
+        s.clean_line_ends = true;
+        s.clean_clipboard = true;
+    });
+    let app = begin("before", settings);
+    app.is_in("notepad.exe");
+    app.selects("chosen");
+    app.copies("notepad.exe", "a word  ");
+    app.hotkey("buffer-copy:1");
+    app.holds(1, "chosen");
+    app.until("the cleaned text", |app| app.clipboard() == "a word");
+    app.hears();
+    assert_eq!(app.texts(), ["a word", "before"]);
+}
+
+/// It could not give the original back.
+#[test]
+fn a_buffer_holds_what_was_copied_and_not_what_a_rule_would_make_of_it() {
+    let settings = with(|s| {
+        s.clean_replace = vec![CleanReplace {
+            pattern: "x".into(),
+            replace: "y".into(),
+            ..CleanReplace::default()
+        }];
+    });
+    let app = begin("before", settings);
+    app.selects("a box");
+    app.hotkey("buffer-copy:1");
+    app.holds(1, "a box");
 }
 
 /// Nothing can be told apart then, so not even the keys are sent.
@@ -888,7 +980,10 @@ fn a_copy_from_another_app_at_any_moment_stays_and_is_saved() {
         let app = begin("before", with(|_| {}));
         app.is_in("notepad.exe");
         app.selects("chosen");
-        app.sends("buffer-copy:1");
+        let number = app.fake.number();
+        app.hotkey("buffer-copy:1");
+        // Before that, the answer of Notepad would take the place of the letter by itself.
+        app.until("the answer", |app| app.fake.number() > number);
         thread::sleep(Duration::from_millis(after));
         app.copies("mail.exe", "a letter");
         app.wait();
@@ -906,10 +1001,107 @@ fn a_late_answer_during_a_paste_leaves_the_clip_on_the_clipboard() {
     app.view.on_event(HOTKEY);
     app.until("the rows", |app| app.lines() == ["before"]);
     mock_elapsed_time(Duration::from_millis(501));
+    let number = app.fake.number();
     app.press(Key::Return);
+    // An answer right at the write ends the paste, as any other copy does.
+    app.until("the clip", |app| app.fake.number() > number);
+    thread::sleep(Duration::from_millis(50));
     app.answers_late("notepad.exe", "chosen");
     app.until("the paste", |app| app.fake.sent().len() == 2);
     assert_eq!(text(&app.fake.sent()[1].clipboard), "before");
     app.wait();
     assert_eq!(app.clipboard(), "before");
+}
+
+#[test]
+fn a_picture_comes_out_of_a_buffer_as_itself_and_out_of_the_list_as_a_path_too() {
+    let app = begin("before", with(|_| {}));
+    app.is_in("notepad.exe");
+    app.fake.select(picture(), of("notepad.exe"));
+    app.hotkey("buffer-copy:1");
+    app.until("the buffer", |app| {
+        app.ask(|store| store.buffer(1).unwrap()) == picture().formats
+    });
+    app.copies_picture();
+    app.sends("buffer-paste:1");
+    assert_eq!(app.fake.sent()[1].clipboard, picture().formats);
+    assert!(app.files().is_empty());
+
+    // On macOS Slint says Control for Cmd.
+    for key in [Key::Shift, Key::Control] {
+        let path = app.pastes_path(2, key);
+        assert_eq!(app.files(), [PathBuf::from(&path)]);
+        assert_eq!(fs::read(path).unwrap(), b"a picture");
+    }
+    app.sends("buffer-paste:1");
+    assert_eq!(app.fake.sent()[4].clipboard, picture().formats);
+}
+
+#[test]
+fn the_file_of_a_picture_follows_its_clip_and_not_the_buffers() {
+    let app = begin("before", with(|_| {}));
+    app.is_in("notepad.exe");
+    app.fake.select(picture(), of("notepad.exe"));
+    for slot in 1..=2 {
+        app.hotkey(&format!("buffer-copy:{slot}"));
+        app.until("the buffer", |app| {
+            app.ask(move |store| store.buffer(slot).unwrap()) == picture().formats
+        });
+    }
+    app.copies_picture();
+    app.ask(|store| {
+        let id = store.recent(1, None).unwrap()[0].id;
+        store.set_keep(&[id], true).unwrap();
+    });
+    let path = app.pastes_path(2, Key::Shift);
+    app.selects("chosen");
+    app.hotkey("buffer-copy:1");
+    app.holds(1, "chosen");
+    app.wait();
+    assert_eq!(app.files(), [PathBuf::from(&path)]);
+
+    // The buffer still has the picture, and the clip is kept.
+    app.view.open();
+    assert!(app.view.run("clear-history", false));
+    app.until("the kept clip alone", |app| app.texts().len() == 1);
+    assert!(app.files().is_empty());
+    app.view.close();
+    let sent = app.fake.sent().len();
+    app.sends("buffer-paste:2");
+    assert_eq!(app.fake.sent()[sent].clipboard, picture().formats);
+    assert!(app.files().is_empty());
+    let path = app.pastes_path(1, Key::Shift);
+    assert_eq!(fs::read(path).unwrap(), b"a picture");
+}
+
+/// The history is busy, as during an import, until it is too late for the second answer.
+#[test]
+fn a_late_answer_during_a_paste_as_a_path_goes_into_its_buffer() {
+    for private in [false, true] {
+        let app = begin("before", with(|_| {}));
+        app.copies_picture();
+        app.is_in("notepad.exe");
+        if private {
+            app.fake
+                .select_private(capture("secret"), of("notepad.exe"));
+        }
+        app.sends("buffer-copy:1");
+        app.opens(2);
+        let held = app.hold_history();
+        app.enters_with(Key::Shift);
+        app.answers_late("notepad.exe", "chosen");
+        thread::sleep(Duration::from_millis(1200));
+        drop(held);
+        app.wait();
+        assert_eq!(app.buffer(1), "chosen", "{private} {:?}", app.texts());
+        app.until("the path", |app| app.fake.sent().len() == 2);
+        let [path] = &app.files()[..] else {
+            panic!("{private}: no file");
+        };
+        let path = path.to_str().unwrap();
+        assert_eq!(text(&app.fake.sent()[1].clipboard), path, "{private}");
+        app.hears();
+        assert_eq!(app.clipboard(), path, "{private}");
+        assert_eq!(app.texts().len(), 2, "{private}");
+    }
 }
