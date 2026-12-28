@@ -211,6 +211,7 @@ fn fill(window: &MainWindow, view: &unlock_view::View) {
     data.set_encrypt_help(help(&view.encrypt));
     data.set_change_yes_help(help(&view.change_yes));
     data.set_off_yes_help(help(&view.off_yes));
+    data.set_opening_other(view.opening_other);
     data.set_checking_words(view.checking.as_str().into());
     data.set_empty_words(view.empty.as_str().into());
     data.set_differ_words(view.differ.as_str().into());

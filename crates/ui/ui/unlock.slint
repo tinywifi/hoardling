@@ -439,6 +439,7 @@ export global Unlock {
     in property <Help> old-help;
     in property <Help> change-yes-help;
     in property <Help> off-yes-help;
+    in property <bool> opening-other;
 
     // Goes up when the frame asks for the focus.
     in-out property <int> opens;
@@ -912,7 +913,7 @@ component Choice inherits Page {
 
         second := Button {
             help: Unlock.more-help;
-            primary: true;
+            primary: root.harmless;
             locked: Unlock.checking;
             chosen => { root.chosen-second(); }
         }
@@ -1112,7 +1113,7 @@ component Off inherits Page {
 
         Button {
             help: Unlock.off-yes-help;
-            primary: true;
+            primary: Unlock.opening-other;
             locked: Unlock.checking || root.asking;
             chosen => { root.send(); }
         }

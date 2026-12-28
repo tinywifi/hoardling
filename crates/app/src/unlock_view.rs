@@ -633,6 +633,7 @@ pub struct View {
     pub encrypt: Words,
     pub change_yes: Words,
     pub off_yes: Words,
+    pub opening_other: bool,
 
     pub checking: String,
     pub empty: String,
@@ -1044,6 +1045,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         repeat: words("on.repeat", ""),
         encrypt: words("on.start", ""),
         change_yes: words("change.start", ""),
+        opening_other: matches!(state, State::Other(_)),
         off_yes: match state {
             State::Other(Other::Backup) => words("other.restore", ""),
             State::Other(Other::Import) => words("other.go-on", ""),

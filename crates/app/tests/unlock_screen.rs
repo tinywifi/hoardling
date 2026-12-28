@@ -392,6 +392,7 @@ fn show(sheet: &Sheet, speech: &Speech, view: &View) {
     data.set_encrypt_help(help(&view.encrypt));
     data.set_change_yes_help(help(&view.change_yes));
     data.set_off_yes_help(help(&view.off_yes));
+    data.set_opening_other(view.opening_other);
     data.set_checking_words(text(&view.checking));
     data.set_empty_words(text(&view.empty));
     data.set_differ_words(text(&view.differ));
@@ -2491,6 +2492,9 @@ fn colours_warn_and_do_not_recommend() {
         ("key-damaged-touch-id-copy", "shut.use-copy", false),
         ("key-damaged-touch-id-copy", "shut.again", true),
         ("aside", "aside.yes", false),
+        ("off", "off.start", false),
+        ("off-touch-id", "off.start", false),
+        ("key-lost", "off.start", false),
         ("aside", "back", false),
         ("failed-damaged", "shut.aside", false),
         ("encrypted", "done", false),
