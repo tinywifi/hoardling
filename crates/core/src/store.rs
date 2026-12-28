@@ -701,14 +701,7 @@ impl Store {
             "damaged"
         };
         let key = again()?;
-        let copy = lock::readable_copy(path)?;
-        let kept = set_aside_with_key(path, why)?;
-        if let Some(copy) = copy {
-            // Only this copy can be left of the history.
-            let name = kept.clone().unwrap_or_else(|| free_name(path, "kept"));
-            take_along(&copy, &name)?;
-        }
-        let aside = match kept {
+        let aside = match make_room(path, why)? {
             None => last_left(path)?,
             kept => kept,
         };
@@ -878,6 +871,15 @@ impl Store {
             None
         };
         Self::set_aside_alone(path)
+    }
+
+    /// [`Store::set_aside`] for a person who goes on with the same password. The key file stays in its
+    /// place, and a copy of it goes along. So a start after a crash in here, or before
+    /// [`Store::open_with`] has begun the new history, finds the key and asks for the password. Without
+    /// it, it would begin a history that anybody can read.
+    pub fn set_aside_but_key(path: &Path) -> Result<PathBuf, Error> {
+        let (_, _alone) = clean_up(path)?;
+        make_room(path, "kept")?.ok_or_else(|| std::io::Error::from(ErrorKind::NotFound).into())
     }
 
     // If a change can have left something, only while `lock::alone` holds and after
@@ -2484,6 +2486,18 @@ fn move_aside(path: &Path, kept: &Path) -> std::io::Result<()> {
     }
 }
 
+// `set_aside_with_key`, and a readable copy goes along.
+fn make_room(path: &Path, why: &str) -> Result<Option<PathBuf>, Error> {
+    let copy = lock::readable_copy(path)?;
+    let kept = set_aside_with_key(path, why)?;
+    if let Some(copy) = copy {
+        // Only this copy can be left of the history.
+        let name = kept.clone().unwrap_or_else(|| free_name(path, "kept"));
+        take_along(&copy, &name)?;
+    }
+    Ok(kept)
+}
+
 // The opening that follows would delete the copy beside the new history. After a crash
 // before this it becomes the history, and as the key file is still there, the next
 // start asks: `NotEncrypted`.
@@ -3531,6 +3545,30 @@ mod tests {
                     assert!(left.iter().any(is_encrypted), "{ending} {anew} {step}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_crash_while_a_history_is_set_aside_but_its_key_lets_nobody_begin_a_readable_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lay_out(&after_a_crash(true), dir.path());
+        drop(open_any(&path));
+        let steps = at_each_step(&path, || drop(Store::set_aside_but_key(&path).unwrap()));
+        let is_gone = |files: &BTreeMap<_, _>| !files.contains_key("clips.db");
+        assert!(steps.iter().any(|(_, files)| is_gone(files)));
+        for (step, files) in steps {
+            let dir = tempfile::tempdir().unwrap();
+            let path = lay_out(&files, dir.path());
+            let said = Store::open(&path).err();
+            let asks = matches!(said, Some(Error::NeedsPassword { .. }));
+            assert!(asks, "{step}: {said:?}");
+            let mut there = files_in(dir.path()).into_keys();
+            let old = match is_gone(&files) {
+                true => there.find(|name| aside_name(Path::new(name)).is_some()),
+                false => Some("clips.db".into()),
+            };
+            let old = open_any(&dir.path().join(old.unwrap()));
+            assert_eq!(previews(&old).len(), CLIPS, "{step}");
         }
     }
 

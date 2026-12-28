@@ -1490,6 +1490,22 @@ fn a_restore_that_has_not_begun_does_not_open_the_locked_history() {
     assert_eq!(app.unlock(), ["mine"]);
 }
 
+/// As after a power cut in the middle of "Begin a new history".
+#[test]
+fn a_start_with_a_key_and_no_history_asks_and_begins_none_that_anybody_can_read() {
+    let dir = encrypted(&["one"]);
+    let path = dir.path().join(HISTORY);
+    let old = Store::set_aside_but_key(&path).unwrap();
+    let app = start(dir);
+    app.opens();
+    assert_eq!(app.view.shown(), Screen::Unlock);
+    assert!(app.view.is_paused() && !path.exists());
+    app.enter(PASSWORD);
+    app.until("the new history", |app| !app.view.is_paused());
+    assert!(!is_readable(&path) && !is_readable(&old));
+    assert!(lock::unlock(&old, PASSWORD).is_ok());
+}
+
 #[test]
 fn a_new_history_in_place_of_a_damaged_one_has_its_password_and_its_clips() {
     let dir = readable(&["one", "two"]);
@@ -1515,11 +1531,21 @@ fn a_new_history_in_place_of_a_damaged_one_has_its_password_and_its_clips() {
         points.iter().any(|point| point.id == "damaged-in-use")
     };
     app.until("the news", has_point);
+    #[cfg(unix)]
+    let number = || {
+        let key = fs::metadata(app.dir.path().join(format!("{HISTORY}.key")));
+        std::os::unix::fs::MetadataExt::ino(&key.unwrap())
+    };
+    #[cfg(unix)]
+    let before = number();
     begins(&app);
     app.arrives(Screen::Commands);
     assert!(app.window().get_notice().contains("2 clips"));
     app.press(Key::Return);
     app.arrives(Screen::Status);
+    // Without the key file for a moment, a power cut would let the next history be readable.
+    #[cfg(unix)]
+    assert_eq!(number(), before);
     app.lock();
     assert!(!is_readable(&path));
     assert_eq!(app.unlock(), ["two", "one"]);

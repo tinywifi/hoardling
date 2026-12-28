@@ -15,7 +15,7 @@ use crate::keeper::Keeper;
 use crate::log;
 use crate::unlock_view::{
     Check, Failed, Left, Old, OpenedBy, READABLE, Refused, Shut, State, WasEncrypted, check, home,
-    key_file, may_open,
+    may_open,
 };
 use crate::vault::{Beside, Vault};
 
@@ -755,24 +755,13 @@ impl LockWork {
         };
         // Its last step can have been missing since an interrupted change of the encryption.
         let aside = lock::clean_up(&self.history).map_err(Error::from);
-        let old = match aside.and_then(|_| Store::set_aside(&self.history)) {
-            Ok(old) => old,
-            // It was in use until now, so the old one is right too.
-            Err(e) => return (self.reopen(vault, key, PATIENCE), Err(e.to_string())),
-        };
-        // It went along with the old one, and a history that nobody can read must not go on readable.
-        let copied = match &key {
-            Some(_) => fs::copy(key_file(&old), key_file(&self.history)).map(|_| ()),
-            None => Ok(()),
-        };
-        let went = match copied {
-            Ok(()) => self.reopen(vault, key, PATIENCE),
-            Err(e) => {
-                log::note("history", &format!("the key file was not copied: {e}"));
-                self.closed(vault, State::AllGone)
-            }
-        };
-        (went, Ok(old))
+        let old = aside.and_then(|_| match &key {
+            Some(_) => Store::set_aside_but_key(&self.history),
+            None => Store::set_aside(&self.history),
+        });
+        // If it is in its place still, it was in use until now, so its key is right too.
+        let went = self.reopen(vault, key, PATIENCE);
+        (went, old.map_err(|e| e.to_string()))
     }
 
     fn take(&self, vault: &mut Vault, opened: Result<Opened, Error>) -> Went {
