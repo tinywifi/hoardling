@@ -1053,6 +1053,38 @@ fn a_lock_keeps_back_the_cleaned_text_of_the_last_copy() {
     assert!(more.is_err());
 }
 
+/// What stays, because it is in a group, is still cleaned there.
+#[test]
+fn the_cleaned_text_of_a_cleared_copy_does_not_reach_the_clipboard() {
+    let settings = Settings {
+        clean_line_ends: true,
+        clean_clipboard: true,
+        ..Settings::default()
+    };
+    for stays in [false, true] {
+        let worker = Worker::new(&settings);
+        let formats = [("text/plain", &b"a  "[..])];
+        worker.send(copy_with(
+            settings.clone(),
+            &["Mail"],
+            &formats,
+            Instant::now(),
+        ));
+        assert!(matches!(worker.next(), Reply::Saved));
+        worker.send(Job::With(Box::new(move |store| {
+            if stays {
+                let group = store.add_group(None, "Work").unwrap();
+                store.set_group(&[ClipId(1)], Some(group)).unwrap();
+            }
+            store.clear_history().unwrap();
+            nothing()
+        })));
+        assert!(matches!(worker.next(), Reply::Then(_)));
+        let more = worker.replies.recv_timeout(Duration::from_secs(2));
+        assert_eq!(more.is_ok(), stays);
+    }
+}
+
 /// A private copy was cleaned and became a clip that was there. Only after the lock its program marks it.
 fn marked_after_the_lock(path: &Path) -> Worker {
     let settings = Settings {

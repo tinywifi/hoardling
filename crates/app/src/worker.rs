@@ -1140,6 +1140,8 @@ impl<F: Fn(Reply)> Worker<F> {
                 let store = self.store.as_mut().ok_or_else(not_done)?;
                 let call = work(store);
                 if store.take_cleared() {
+                    let is_there = |id| matches!(store.row(id), Ok(Some(_)));
+                    self.replaces.take_if(|one| !is_there(one.id));
                     for one in self.unsaved.drain(..) {
                         if let Waiting::Arrived(arrived) = one.what {
                             arrived.delete_files();
