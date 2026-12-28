@@ -30,20 +30,28 @@ pub(crate) fn within<T>(
 // For a file that somebody may be writing: nothing means it moved, and on Windows
 // an error can be a lock held for a moment.
 pub(crate) fn retry<T>(mut attempt: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
-    let mut last = io::Error::new(
-        io::ErrorKind::ResourceBusy,
-        "another program is saving clips there right now, close it and try again",
-    );
+    let busy = || {
+        io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            "another program is saving clips there right now, close it and try again",
+        )
+    };
+    let (mut last, mut was_read) = (busy(), false);
     for tries in 0..TRIES {
         if tries > 0 {
             thread::sleep(PAUSE);
         }
         match attempt() {
             Ok(Some(done)) => return Ok(done),
-            Ok(None) => {}
+            Ok(None) => was_read = true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
             Err(e) => last = e,
         }
+    }
+    // Windows denies a file that is just being deleted, such as a journal after each save. One that
+    // may not be read at all is denied every time.
+    if was_read && last.kind() == io::ErrorKind::PermissionDenied {
+        last = busy();
     }
     Err(last)
 }

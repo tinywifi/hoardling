@@ -696,6 +696,32 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_denied_only_now_and_then_is_busy() {
+        use io::ErrorKind::{PermissionDenied, ResourceBusy};
+        let cases = [
+            ([true; 5], PermissionDenied),
+            ([true, false, false, false, false], ResourceBusy),
+            ([false, true, true, true, true], ResourceBusy),
+        ];
+        for (denied, told) in cases {
+            let mut looks = 0;
+            let mut tries = denied.into_iter();
+            let error = settle(
+                || {
+                    looks += 1;
+                    Ok(looks)
+                },
+                || match tries.next().unwrap() {
+                    true => Err(PermissionDenied.into()),
+                    false => Ok(()),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), told, "{denied:?}");
+        }
+    }
+
+    #[test]
     fn an_endless_list_of_tables_is_given_up() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.db");
