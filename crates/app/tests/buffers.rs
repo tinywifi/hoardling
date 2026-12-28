@@ -851,6 +851,13 @@ fn an_app_that_copies_through_another_program_fills_a_buffer() {
         app.fake.select(capture("chosen"), of("msedgewebview2.exe"));
         app.sends("buffer-copy:1");
         app.hears();
+        // The keys are sent first, and what they bring is dealt with after that.
+        if is_theirs {
+            app.holds(1, buffer);
+            app.until("the clipboard", |app| app.clipboard() == clipboard);
+        } else {
+            app.says("Something else changed the clipboard");
+        }
         assert_eq!(
             (app.buffer(1), app.clipboard()),
             (buffer.into(), clipboard.into())
