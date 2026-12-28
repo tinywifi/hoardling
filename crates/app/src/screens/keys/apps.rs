@@ -1,7 +1,6 @@
 //! The same recorder, for keys sent to another app.
 
 use super::{Help, KeyList, KeyRow, Lang, View, help, keys_name};
-use crate::instance::elevated;
 use crate::settings::AppKeystrokes;
 use hoardling_core::AppList;
 use hoardling_sys::keystroke::Keystroke;
@@ -73,9 +72,6 @@ fn row<'a>(entries: &[AppKeystrokes], id: &'a str) -> Option<(&'a str, usize)> {
 }
 
 pub(super) fn name(view: &Rc<View>, list: &KeyList<'_>, id: &str, text: &str) -> bool {
-    if elevated() {
-        return false;
-    }
     let mut settings = view.settings();
     let entries = &mut settings.app_keystrokes;
     let index = if id == "add" {
@@ -123,9 +119,6 @@ pub(super) fn name(view: &Rc<View>, list: &KeyList<'_>, id: &str, text: &str) ->
 }
 
 pub(super) fn change(view: &Rc<View>, id: &str, chord: Option<String>) {
-    if elevated() {
-        return;
-    }
     let mut settings = view.settings();
     let entries = &mut settings.app_keystrokes;
     let Some((action, index)) = row(entries, id) else {
