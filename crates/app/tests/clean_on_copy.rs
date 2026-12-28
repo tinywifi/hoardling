@@ -3,13 +3,14 @@
 
 mod desk;
 
-use desk::{App, HOTKEY, capture, format, sheet, source};
+use desk::{App, HOTKEY, capture, format, say_yes, sheet, source};
 use hoardling::settings::{CleanReplace, FileRule, PatternRule, Settings};
 use hoardling::worker::Job;
 use hoardling_core::{Capture, ClipId, Error, Format, Group, GroupId, Query, Seen, Source, Store};
 use hoardling_sys::Event;
 use hoardling_sys::fake::Fake;
 use std::cell::{Cell, OnceCell};
+use std::fs;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -106,6 +107,21 @@ fn until_saved(app: &App, count: usize) -> Vec<Clip> {
 
 fn on(settings: Settings) -> App {
     App::with(Store::in_memory().unwrap(), settings)
+}
+
+/// The same with this script for copies.
+fn on_with_script(script: &str, settings: Settings) -> App {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("scripts");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("a.rhai"), format!("// use: copy\n{script}")).unwrap();
+    say_yes(dir.path());
+    let mut loaded = Settings::load(dir.path());
+    loaded.settings = Settings {
+        scripts: true,
+        ..settings
+    };
+    App::in_dir(dir, Fake::default(), Store::in_memory().unwrap(), loaded)
 }
 
 /// What a copy of this text becomes.
@@ -280,6 +296,76 @@ fn the_cleaned_text_is_put_on_the_clipboard_and_not_recorded_again() {
     rest(&app);
     assert_eq!(clips(&app), [changed(CLEAN, TRACKED)]);
     assert_eq!(writes(&app), 1);
+}
+
+#[test]
+fn the_rules_clean_and_file_what_a_script_has_left() {
+    let settings = Settings {
+        clean_links: true,
+        clean_clipboard: true,
+        ..invoices()
+    };
+    let script = "clip.text = \"Invoice \" + clip.text; clip.group = \"Script\";";
+    let app = on_with_script(script, settings);
+    app.copy(TRACKED);
+    let [copied, cleaned] = [TRACKED, CLEAN].map(|link| format!("Invoice {link}"));
+    let clip = Clip {
+        group: names(&["Work", "Invoices"]),
+        ..changed(&cleaned, &copied)
+    };
+    assert_eq!(until_saved(&app, 1), [clip]);
+    until_written(&app, &cleaned);
+}
+
+#[test]
+fn a_rule_that_only_fits_the_copy_before_its_script_does_nothing() {
+    let settings = Settings {
+        clean_links: true,
+        clean_clipboard: true,
+        file_rules: vec![FileRule {
+            app: None,
+            pattern: Some("utm_source".into()),
+            group: names(&["Work"]),
+        }],
+        ..sheet()
+    };
+    let app = on_with_script("clip.text = \"a link\";", settings);
+    app.copy(TRACKED);
+    let clip = Clip {
+        original: None,
+        ..changed("a link", "")
+    };
+    assert_eq!(until_saved(&app, 1), [clip]);
+    // A script never changes what is on the system clipboard.
+    pass(&app, 1000);
+    assert_eq!(writes(&app), 0);
+}
+
+/// If the copy turns out to be private, the older clip stays with its title.
+#[test]
+fn an_older_clip_gets_no_title_from_the_script_of_a_copy_that_was_cleaned() {
+    let settings = Settings {
+        clean_replace: vec![replace(r"hunter\d", "***")],
+        ..sheet()
+    };
+    let app = on_with_script(
+        "if clip.text != \"***\" { clip.title = clip.text; }",
+        settings,
+    );
+    let titles = |app: &App| {
+        look(app, |store| {
+            let rows = store.recent(9, None).unwrap();
+            rows.into_iter().map(|row| row.title).collect::<Vec<_>>()
+        })
+    };
+    app.copy("***");
+    until_saved(&app, 1);
+    app.copy("hunter2");
+    app.until("the cleaned copy", |app| clips(app)[0].original.is_some());
+    assert_eq!(titles(&app), [None]);
+    app.copy("a word");
+    until_saved(&app, 2);
+    assert_eq!(titles(&app), [Some("a word".to_string()), None]);
 }
 
 #[test]

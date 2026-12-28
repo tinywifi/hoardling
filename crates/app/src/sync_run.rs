@@ -3545,10 +3545,17 @@ mod tests {
     /// The clip has gone out after the first step, and the mark comes before the later ones are saved.
     #[test]
     fn a_first_step_that_went_out_is_taken_back_while_a_script_has_the_later_ones() {
-        for before in [&["one"][..], &["secret", "one"]] {
+        let steps = [
+            (&["one"][..], "secret"),
+            (&["secret", "one"], "secret"),
+            // It is only the same text once it is cleaned.
+            (&["one"], "secret  "),
+        ];
+        for (before, later) in steps {
             let app = Hoardling::open_on_old(before);
             turn_on(&app);
             use_scripts(&app, &[("a.rhai", "// use: copy\n")]);
+            change_settings(&app, |settings| settings.clean_line_ends = true);
             let other = Other::of(&app, "Laptop", true);
             let (program, first) = (desk::source("notepad.exe"), Instant::now());
             copy_step(&app, "secret", program.clone(), 1, first);
@@ -3560,7 +3567,7 @@ mod tests {
             while at <= ended {
                 number += 1;
                 at += Duration::from_millis(400);
-                copy_step(&app, "secret", program.clone(), number, at);
+                copy_step(&app, later, program.clone(), number, at);
             }
             app.view
                 .send(Job::MarkedPrivate(Box::new(program), at, Some(number)));

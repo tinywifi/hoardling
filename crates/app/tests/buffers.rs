@@ -417,6 +417,24 @@ fn an_app_that_is_left_out_fills_no_buffer() {
     assert_eq!(app.texts(), ["before"]);
 }
 
+/// The cleaned text only comes half a second after the copy, or later.
+#[test]
+fn a_copy_that_was_put_back_is_still_replaced_by_its_cleaned_text() {
+    let settings = with(|s| {
+        s.clean_line_ends = true;
+        s.clean_clipboard = true;
+    });
+    let app = begin("before", settings);
+    app.is_in("notepad.exe");
+    app.selects("chosen");
+    app.copies("notepad.exe", "a word  ");
+    app.hotkey("buffer-copy:1");
+    app.holds(1, "chosen");
+    app.until("the cleaned text", |app| app.clipboard() == "a word");
+    app.hears();
+    assert_eq!(app.texts(), ["a word", "before"]);
+}
+
 /// It could not give the original back.
 #[test]
 fn a_buffer_holds_what_was_copied_and_not_what_a_rule_would_make_of_it() {
