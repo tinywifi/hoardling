@@ -31,7 +31,8 @@ into the app you came from. Escape closes the window without pasting.
 If you want a clip on the clipboard and paste it yourself, use "Copy without pasting". Some places
 refuse a paste, such as the window of a remote computer. "Type the clip" types the text there as if
 you did it on the keyboard. If an app sometimes pastes what you had copied before, raise "Wait
-before pasting".
+before pasting". If an app copies or pastes with other keys than usual, add it under "Copy and paste
+keys per app". A few terminals work without that.
 
 On a Mac, Hoardling needs your permission to paste. The
 [page about installing](installing.md#macos) says where to give it. On Windows it cannot paste into
@@ -82,6 +83,11 @@ with Shift+Enter give one path per line.
 To fill in a form, paste them one after another instead. First give "Paste the next clip" a key
 under "Hotkeys for commands", since you need it while another app is in front. Then select the
 clips and use "Paste one after another". Each press of your key pastes the next one.
+
+Three buffers work as spare clipboards for what you need again and again. Give "Copy to buffer 1, 2
+or 3" and "Paste from buffer 1, 2 or 3" keys under "Hotkeys for commands". Copying to a buffer leaves
+the clipboard as it was, and pasting from one puts its content there too. A buffer keeps what it holds
+through a restart and "Clear history", until you copy to it again.
 
 ## Text tools
 
