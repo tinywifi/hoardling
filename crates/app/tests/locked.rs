@@ -670,6 +670,39 @@ fn the_menu_of_the_icon_locks_the_history_as_long_as_it_is_open() {
     assert!(app.shows(UnlockPage::Locked));
 }
 
+/// Windows takes the focus from a window that hides, and the command list closes it once more then.
+#[test]
+fn a_lock_from_the_command_list_holds_although_the_window_loses_the_focus() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    app.pause();
+    assert!(app.view.run("commands", false));
+    app.arrives(Screen::Commands);
+    let window = app.window();
+    assert!(app.view.run("lock-history", false));
+    let gone = WindowEvent::WindowActiveChanged(false);
+    window.window().dispatch_event(gone);
+    slint::platform::update_timers_and_animations();
+    app.until("the lock", |app| app.fake.tray_lock().is_none());
+}
+
+#[test]
+fn a_lock_from_a_page_holds_although_the_window_is_told_to_close_again() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    // The second time nothing comes in between.
+    for closes_again in [true, false] {
+        app.view.go(Screen::Settings, "");
+        app.arrives(Screen::Settings);
+        app.view.on_event(Event::TrayLock);
+        if closes_again {
+            app.view.close();
+        }
+        app.until("the lock", |app| app.fake.tray_lock().is_none());
+        app.unlock();
+    }
+}
+
 #[test]
 fn the_command_line_tells_a_locked_history_from_a_clip_that_is_not_there() {
     let app = start(encrypted(&["one"]));

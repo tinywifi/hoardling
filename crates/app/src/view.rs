@@ -319,8 +319,9 @@ pub struct View {
     going: RefCell<Option<Going>>,
     /// The number of the last change of screens.
     turns: Cell<u64>,
-    /// What is to happen once a closed window has left its page.
-    wishes: RefCell<Vec<Wish>>,
+    /// What is to happen once a closed window has left its page. With `true` it opens the window, and
+    /// nobody wants it any more once that is closed again.
+    wishes: RefCell<Vec<(Wish, bool)>>,
     /// Runs right after a change of screens.
     settling: Timer,
     /// The search in the list of clips while another screen has the field.
@@ -1292,11 +1293,20 @@ impl View {
     /// Now, or when the page of a window that was closed a moment ago has been left. A field in it hands
     /// over what was typed before that. Not at all if the window is to be closed again meanwhile.
     pub(crate) fn once_left(self: &Rc<Self>, call: impl FnOnce(&Rc<View>) + 'static) {
+        self.wish(true, call);
+    }
+
+    /// `once_left` for what has to happen however often the window is told to close.
+    pub(crate) fn once_left_for_sure(self: &Rc<Self>, call: impl FnOnce(&Rc<View>) + 'static) {
+        self.wish(false, call);
+    }
+
+    fn wish(self: &Rc<Self>, opens: bool, call: impl FnOnce(&Rc<View>) + 'static) {
         let nothing_waits = self.going.borrow().is_none() && self.wishes.borrow().is_empty();
         if self.is_open() || nothing_waits {
             return call(self);
         }
-        self.wishes.borrow_mut().push(Box::new(call));
+        self.wishes.borrow_mut().push((Box::new(call), opens));
         self.grant();
     }
 
@@ -1307,7 +1317,7 @@ impl View {
             let view = self.clone();
             return Timer::single_shot(Duration::ZERO, move || view.grant());
         }
-        for call in self.wishes.take() {
+        for (call, _) in self.wishes.take() {
             call(self);
         }
     }
@@ -1517,7 +1527,7 @@ impl View {
     /// Lets go of everything the window showed. If it opens again soon, nobody can tell it from a new
     /// one.
     pub fn close(self: &Rc<Self>) {
-        self.wishes.take();
+        self.wishes.borrow_mut().retain(|(_, opens)| !opens);
         let Some(window) = self.window() else {
             return;
         };

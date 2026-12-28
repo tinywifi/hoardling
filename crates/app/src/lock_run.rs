@@ -961,7 +961,7 @@ pub(crate) fn lock(view: &Rc<View>) {
     view.stop_recording();
     // What the open page saves when it is left goes to the history before that is closed.
     view.close();
-    view.once_left(move |view| {
+    view.once_left_for_sure(move |view| {
         view.put_window_away();
         view.lock.at_work.set(true);
         before_lock(view);
