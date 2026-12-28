@@ -136,6 +136,19 @@ impl LockWork {
         }
         match state {
             State::Failed(why, _) => self.back(vault, why),
+            State::Shut(Shut::KeyDamaged) => {
+                let went = self.open(vault);
+                // The page has said so, so it holds after a lock too.
+                let login_may_open = went.known.login_on
+                    && (!went.known.reader_on || self.tried.reader_gone)
+                    && went.refused.is_none();
+                match went.page {
+                    Some(State::Locked) if login_may_open => {
+                        self.unlock(vault, State::Locked, With::Login)
+                    }
+                    _ => went,
+                }
+            }
             _ => self.open(vault),
         }
     }
@@ -717,6 +730,11 @@ impl LockWork {
         }
     }
 
+    /// Those of the login and of the reader in the key file.
+    pub fn lines(&self) -> [Option<Vec<u8>>; 2] {
+        [lock::login_blob, lock::presence_blob].map(|line| line(&self.history).ok().flatten())
+    }
+
     /// Goes on with what `look` says, which is `None` if nobody has to be asked.
     fn found(&self, vault: &mut Vault, found: Option<State>, error: Option<LockError>) -> Went {
         if let Some(error) = error {
@@ -730,11 +748,6 @@ impl LockWork {
 
     fn open_readable(&self, vault: &mut Vault) -> Went {
         let opened = Store::open(&self.history);
-    /// Those of the login and of the reader in the key file.
-    pub fn lines(&self) -> [Option<Vec<u8>>; 2] {
-        [lock::login_blob, lock::presence_blob].map(|line| line(&self.history).ok().flatten())
-    }
-
         self.take(vault, opened)
     }
 

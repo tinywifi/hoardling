@@ -670,6 +670,33 @@ fn a_login_that_gives_nothing_back_is_shown_as_off_and_is_no_second_key() {
     app.lock();
 }
 
+/// It is the second key that lets the history be locked although its password is damaged.
+#[test]
+fn a_login_opens_a_locked_history_with_a_damaged_password_once_the_person_tries_again() {
+    let keep = Arc::new(Keep::default());
+    let app = start_with(encrypted(&["one"]), sheet(), keep.clone());
+    app.unlock();
+    app.goes_to(UnlockPage::Home);
+    app.page(|data| data.invoke_login(true));
+    app.comes_to(UnlockPage::Home);
+    damage_password(&app.history());
+    app.lock();
+
+    app.opens();
+    app.pause();
+    assert!(app.shows(UnlockPage::Locked) && app.view.is_paused());
+    app.enter(PASSWORD);
+    app.comes_to(UnlockPage::Shut);
+    assert!(app.view.is_paused());
+    let names_login = app.say("unlock.shut.login-may-open");
+    let lines = app.page(|data| data.get_lines());
+    assert!(lines.iter().any(|line| line == names_login));
+
+    app.page(|data| data.invoke_again());
+    app.lists(&["one"]);
+    assert!(!app.view.is_paused());
+}
+
 #[test]
 fn a_reader_that_is_gone_is_shown_as_off_until_it_gives_the_key_back() {
     let keep = Arc::new(Keep::default());
