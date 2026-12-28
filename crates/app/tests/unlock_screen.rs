@@ -27,12 +27,12 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../../ui/ui/theme.slint";
+    import { LookName, Theme } from "../../ui/ui/theme.slint";
     import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
     import { QuietLabel } from "../../ui/ui/parts.slint";
     import { Password, Passwords, Unlock, UnlockPage, UnlockScreen } from "../../ui/ui/unlock.slint";
 
-    export { Describe, Help, Passwords, Theme, Unlock, UnlockPage }
+    export { Describe, Help, LookName, Passwords, Theme, Unlock, UnlockPage }
 
     export struct KeyHint { key: string, action: string }
 
@@ -392,6 +392,7 @@ fn show(sheet: &Sheet, speech: &Speech, view: &View) {
     data.set_encrypt_help(help(&view.encrypt));
     data.set_change_yes_help(help(&view.change_yes));
     data.set_off_yes_help(help(&view.off_yes));
+    data.set_opening_other(view.opening_other);
     data.set_checking_words(text(&view.checking));
     data.set_empty_words(text(&view.empty));
     data.set_differ_words(text(&view.differ));
@@ -2252,6 +2253,7 @@ fn save(screen: &MinimalSoftwareWindow, path: &Path) {
     let size = screen.size();
     let bytes: Vec<u8> = draw(screen).iter().flat_map(|p| [p.r, p.g, p.b]).collect();
     let mut picture = png::Encoder::new(File::create(path).unwrap(), size.width, size.height);
+    picture.set_compression(png::Compression::Fastest);
     picture.set_color(png::ColorType::Rgb);
     let mut picture = picture.write_header().unwrap();
     picture.write_image_data(&bytes).unwrap();
@@ -2343,29 +2345,37 @@ const STATES: &[&str] = &[
     "failed-backups",
 ];
 
-fn keys(state: &str) -> Vec<KeyHint> {
-    let (state, facts) = case(state);
-    let is_over = matches!(state, State::Encrypted | State::Decrypted { .. });
+fn keys(name: &str, lang: &Lang) -> Vec<KeyHint> {
+    let (state, _) = case(name);
     let keys: &[(&str, &str)] = match state {
-        State::Locked => &[("Enter", "unlock"), ("Esc", "close")],
-        State::Gone => &[("Enter", "start"), ("Esc", "close")],
-        State::Shut(_) | State::AllGone => &[("Enter", "try again"), ("Esc", "close")],
-        State::Home => &[("Space", "turn on or off"), ("Esc", "back")],
-        State::Readable => &[("Esc", "close")],
-        State::On => &[("Enter", "encrypt"), ("Tab", "next field"), ("Esc", "back")],
-        State::Change => &[("Enter", "change"), ("Tab", "next field"), ("Esc", "back")],
-        State::Off if facts.opened_by != OpenedBy::Reader && !facts.password_damaged => {
-            &[("Enter", "turn off"), ("Esc", "back")]
+        State::Locked if name == "checking" => &[],
+        State::Locked => &[("Enter", "unlock")],
+        State::Gone => &[("Enter", "start")],
+        State::Shut(_) | State::AllGone => &[("Enter", "again")],
+        State::Home => &[("Space", "switch"), ("Tab", "next")],
+        State::On => &[("Enter", "encrypt"), ("Tab", "next")],
+        State::Change => &[("Enter", "change"), ("Tab", "next")],
+        State::Off => &[("Enter", "off"), ("Tab", "next")],
+        _ => &[],
+    };
+    let mut hints: Vec<_> = keys
+        .iter()
+        .map(|(key, action)| KeyHint {
+            key: (*key).into(),
+            action: lang.say(&format!("unlock.key.{action}"), &[]).into(),
+        })
+        .collect();
+    let escape = match state {
+        State::Locked | State::Gone | State::Shut(_) | State::AllGone | State::Readable => {
+            "screens.close"
         }
-        State::Encrypting => &[],
-        _ if is_over => &[("Esc", "done")],
-        _ => &[("Esc", "back")],
+        _ => "screens.back",
     };
-    let hint = |(key, action): &(&str, &str)| KeyHint {
-        key: (*key).into(),
-        action: (*action).into(),
-    };
-    keys.iter().map(hint).collect()
+    hints.push(KeyHint {
+        key: "Esc".into(),
+        action: lang.say(escape, &[]).into(),
+    });
+    hints
 }
 
 /// Of the smallest window, without its head and its footer.
@@ -2380,6 +2390,45 @@ fn pixels(screen: &MinimalSoftwareWindow, part: &ElementHandle) -> Vec<Rgb8Pixel
         .flat_map(|y| &pixels[y * row + columns.start..y * row + columns.end])
         .copied()
         .collect()
+}
+
+#[test]
+fn recovery_buttons_share_a_row_only_when_their_labels_fit() {
+    let screen = screen();
+    let fixture = Fixture::on_this_platform("de", 1);
+    fixture.sheet.global::<Theme>().set_look(LookName::Menu);
+    for (state, left, right, wide) in [
+        ("gone", "shut.folder", "shut.again", 860),
+        ("key-missing", "shut.folder", "shut.again", 680),
+        ("key-lost", "shut.folder", "off.start", 680),
+        ("readable", "readable.go-on", "readable.encrypt", 492),
+    ] {
+        screen.set_size(PhysicalSize::new(380, 460));
+        fixture.appear(state);
+        settle(&screen);
+        let first = fixture.button(left);
+        let last = fixture.button(right);
+        let offset = || last.absolute_position().y - first.absolute_position().y;
+        assert!(offset() > 0.0, "{state}");
+        screen.set_size(PhysicalSize::new(wide, 460));
+        settle(&screen);
+        assert_eq!(offset(), 0.0, "{state}");
+    }
+}
+
+#[test]
+fn the_wrong_password_message_fits_in_the_space_reserved_for_it() {
+    let screen = screen();
+    let fixture = Fixture::on_this_platform("de", 1);
+    screen.set_size(PhysicalSize::new(480, 440));
+    fixture.appear("locked");
+    settle(&screen);
+    let button = fixture.button("unlock");
+    let before = button.absolute_position().y;
+    fixture.type_for("wrong");
+    settle(&screen);
+    assert!(fixture.reads(&fixture.say("wrong")));
+    assert_eq!(button.absolute_position().y, before);
 }
 
 #[test]
@@ -2445,6 +2494,9 @@ fn colours_warn_and_do_not_recommend() {
         ("key-damaged-touch-id-copy", "shut.use-copy", false),
         ("key-damaged-touch-id-copy", "shut.again", true),
         ("aside", "aside.yes", false),
+        ("off", "off.start", false),
+        ("off-touch-id", "off.start", false),
+        ("key-lost", "off.start", false),
         ("aside", "back", false),
         ("failed-damaged", "shut.aside", false),
         ("encrypted", "done", false),
@@ -2636,68 +2688,81 @@ fn turn_around(fixture: &Fixture) {
 }
 
 /// PICTURES=<folder> cargo test -p hoardling --test unlock_screen -- --ignored
-#[test]
-#[ignore = "draws pictures for a person to look at"]
-fn pictures() {
+fn pictures(look: LookName, usual: (u32, u32)) {
     let folder = PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
     let screen = screen();
     let paint = |state: &str, code: &str, scheme, (width, height), name: String| {
         let fixture = Fixture::on_this_platform(code, 1);
         screen.set_size(PhysicalSize::new(width, height));
+        fixture.sheet.global::<Theme>().set_look(look);
         fixture.sheet.global::<Theme>().set_wanted(scheme);
-        fixture.sheet.set_keys(model(keys(state)));
+        fixture
+            .sheet
+            .set_keys(model(keys(state, &fixture.speech.lang)));
         fixture.appear(state);
         if name.starts_with("rtl") {
             turn_around(&fixture);
         }
-        settle(&screen);
+        draw(&screen);
+        pause();
         fixture.type_for(state);
-        settle(&screen);
+        pause();
         save(&screen, &folder.join(name + ".png"));
         fixture.sheet.hide().unwrap();
     };
-    let (light, dark) = (ColorScheme::Light, ColorScheme::Dark);
-    let (usual, smallest) = ((720, 440), (480, 260));
-    for state in STATES {
-        paint(state, "en", light, usual, format!("{state}-light"));
-        paint(state, "en", dark, usual, format!("{state}-dark"));
-        paint(state, "de", light, usual, format!("german-{state}"));
-    }
-    paint("locked", "en", light, usual, "rtl-locked".into());
-    let warnings = [
-        "login-refused",
-        "touch-id",
-        "touch-id-gone",
-        "gone",
-        "all-gone",
-        "key-missing",
-        "key-missing-copy",
-        "key-does-not-fit",
-        "damaged",
-        "readable",
-        "aside",
-        "aside-readable",
-        "home-copy",
-        "home-touch-id",
-        "home-hello-no-tpm",
-        "home-password-damaged",
-        "key-lost",
-        "on",
-        "on-differ",
-        "change",
-        "change-login",
-        "change-touch-id-failed",
-        "off",
-        "off-login",
-        "encrypted-copy",
-        "failed-damaged",
-        "failed-last-key",
-        "failed-backups",
-    ];
-    for state in warnings {
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
         for code in ["en", "de"] {
-            let name = format!("smallest-{state}-{code}");
-            paint(state, code, light, smallest, name);
+            for size in [usual, (480, 260)] {
+                for state in STATES {
+                    let name = format!("{look:?}-{scheme:?}-{code}-{}-{state}", size.0);
+                    paint(state, code, scheme, size, name);
+                }
+            }
         }
     }
+    if look == LookName::Sheet {
+        paint(
+            "locked",
+            "en",
+            ColorScheme::Light,
+            usual,
+            "rtl-locked".into(),
+        );
+    }
+}
+
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures_menu() {
+    pictures(LookName::Menu, (380, 460));
+}
+
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures_sheet() {
+    pictures(LookName::Sheet, (832, 520));
+}
+
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures_workbench() {
+    pictures(LookName::Workbench, (860, 528));
+}
+
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures_glide() {
+    pictures(LookName::Glide, (680, 580));
+}
+
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures_still() {
+    pictures(LookName::Still, (492, 426));
+}
+
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures_inset() {
+    pictures(LookName::Inset, (380, 368));
 }

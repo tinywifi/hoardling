@@ -329,12 +329,10 @@ export component Password inherits Rectangle {
                 alignment: start;
 
                 said := HorizontalLayout {
-                    alignment: end;
                     padding-left: Theme.gap;
                     padding-right: Theme.gap;
 
                     if !root.why.is-empty || !root.busy.is-empty: QuietLabel {
-                        width: root.wide;
                         height: self.preferred-height + 6px;
                         vertical-alignment: top;
                         text: root.why.is-empty ? root.busy : root.why;
@@ -441,6 +439,7 @@ export global Unlock {
     in property <Help> old-help;
     in property <Help> change-yes-help;
     in property <Help> off-yes-help;
+    in property <bool> opening-other;
 
     // Goes up when the frame asks for the focus.
     in-out property <int> opens;
@@ -542,6 +541,39 @@ component Buttons inherits HorizontalLayout {
     padding: Theme.gap;
     padding-bottom: 0;
     spacing: Theme.gap;
+}
+
+component Recovery inherits Rectangle {
+    in property <Help> action;
+    in property <bool> primary;
+    in property <bool> above-field;
+    callback chosen();
+
+    forward-focus: last;
+    property <length> room: max(0px, self.width - 2 * Theme.gap);
+    // Measure before wrapping. Only the height depends on how the buttons were placed.
+    property <bool> stack: choices.preferred-width + Theme.gap + last.preferred-width > room;
+    height: max(choices.height, last.y - choices.y + last.height) + Theme.gap;
+
+    choices := HorizontalLayout {
+        x: Theme.gap;
+        y: root.above-field ? 0px : Theme.gap;
+        width: min(self.preferred-width, root.room);
+        height: self.preferred-height;
+        spacing: Theme.gap;
+        @children
+    }
+
+    last := Button {
+        x: parent.width - Theme.gap - self.width;
+        y: choices.y + (root.stack ? choices.height + Theme.gap : 0px);
+        width: min(self.preferred-width, root.room);
+        height: self.preferred-height;
+        help: root.action;
+        primary: root.primary;
+        locked: Unlock.checking;
+        chosen => { root.chosen(); }
+    }
 }
 
 component Gap inherits Rectangle {
@@ -757,29 +789,29 @@ component Locked inherits Page {
 
     Lines { }
 
-    if !Unlock.folder-help.label.is-empty || !Unlock.again-help.label.is-empty || !Unlock.use-presence-help.label.is-empty: Buttons {
-        alignment: start;
-        padding-top: 0;
-        padding-bottom: Theme.gap;
+    if !Unlock.again-help.label.is-empty: Recovery {
+        above-field: true;
+        action: Unlock.again-help;
+        chosen => { Unlock.again(); }
 
-        if !Unlock.folder-help.label.is-empty: Button {
+        Button {
             help: Unlock.folder-help;
             chosen => { Unlock.open-folder(); }
         }
 
-        if !Unlock.backup-help.label.is-empty: Button {
+        Button {
             help: Unlock.backup-help;
             locked: Unlock.checking;
             chosen => { Unlock.choose-backup(); }
         }
+    }
 
-        if !Unlock.again-help.label.is-empty: Button {
-            help: Unlock.again-help;
-            locked: Unlock.checking;
-            chosen => { Unlock.again(); }
-        }
+    if !Unlock.use-presence-help.label.is-empty: Buttons {
+        alignment: start;
+        padding-top: 0;
+        padding-bottom: Theme.gap;
 
-        if !Unlock.use-presence-help.label.is-empty: Button {
+        Button {
             help: Unlock.use-presence-help;
             locked: Unlock.checking || Unlock.asking;
             chosen => { Unlock.use-presence(); }
@@ -833,7 +865,11 @@ component Shut inherits Page {
         }
     }
 
-    Buttons {
+    again := Recovery {
+        action: Unlock.again-help;
+        primary: !Unlock.copy-is-best;
+        chosen => { Unlock.again(); }
+
         if !Unlock.folder-help.label.is-empty: Button {
             help: Unlock.folder-help;
             chosen => { Unlock.open-folder(); }
@@ -856,15 +892,6 @@ component Shut inherits Page {
             locked: Unlock.checking;
             chosen => { Unlock.ask-aside(); }
         }
-
-        Gap { }
-
-        again := Button {
-            help: Unlock.again-help;
-            primary: !Unlock.copy-is-best;
-            locked: Unlock.checking;
-            chosen => { Unlock.again(); }
-        }
     }
 }
 
@@ -885,7 +912,11 @@ component Choice inherits Page {
 
     Lines { }
 
-    Buttons {
+    second := Recovery {
+        action: Unlock.more-help;
+        primary: root.harmless;
+        chosen => { root.chosen-second(); }
+
         first := Button {
             help: Unlock.back-help;
             locked: Unlock.checking;
@@ -896,15 +927,6 @@ component Choice inherits Page {
             help: Unlock.again-help;
             locked: Unlock.checking;
             chosen => { Unlock.again(); }
-        }
-
-        Gap { }
-
-        second := Button {
-            help: Unlock.more-help;
-            primary: true;
-            locked: Unlock.checking;
-            chosen => { root.chosen-second(); }
         }
     }
 }
@@ -987,6 +1009,7 @@ component On inherits Page {
 
     Buttons {
         Button {
+            min-width: 76px;
             help: Unlock.back-help;
             chosen => { Unlock.back(); }
         }
@@ -1039,6 +1062,7 @@ component Change inherits Page {
 
     Buttons {
         Button {
+            min-width: 76px;
             help: Unlock.back-help;
             locked: Unlock.checking;
             chosen => { Unlock.back(); }
@@ -1090,6 +1114,7 @@ component Off inherits Page {
 
     Buttons {
         back := Button {
+            min-width: 76px;
             help: Unlock.back-help;
             locked: Unlock.checking;
             chosen => { Unlock.back(); }
@@ -1099,7 +1124,7 @@ component Off inherits Page {
 
         Button {
             help: Unlock.off-yes-help;
-            primary: true;
+            primary: Unlock.opening-other;
             locked: Unlock.checking || root.asking;
             chosen => { root.send(); }
         }
