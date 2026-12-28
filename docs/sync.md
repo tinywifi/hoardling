@@ -224,7 +224,9 @@ these functions away from the thread that draws the window.
   them leaves such text out. The names of received files count as text here. Rules for apps, windows
   and pages do not apply, because a clip does not say where it was copied.
 - Refuse clips while recording is paused, and while the history is locked or closed. Nobody can pair
-  while it is locked.
+  while it is locked. What was still to be sent when it was locked is not sent later either. A clip
+  that came before the lock stays if it is taken back during the lock or after it. The sender is
+  refused then, and tells its user that the clip may still be there.
 - Give received clips a share of the limits of their own: half of the number and of the size, and 2 GB
   if the size has no limit. Above that the oldest received ones go, and a clip that was copied here
   never goes because of them. Refuse a clip that is larger than the whole share. A received clip counts

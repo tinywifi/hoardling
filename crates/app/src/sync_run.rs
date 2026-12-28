@@ -2435,33 +2435,186 @@ mod tests {
         until(&app, "the clip", || app.lines() == ["two", "one"]);
     }
 
-    /// By the way that the person takes, with a history that has a password.
-    #[test]
-    fn a_locked_computer_takes_and_sends_nothing_until_it_is_unlocked() {
-        const PASSWORD: &str = "correct horse battery";
+    const PASSWORD: &str = "correct horse battery";
+
+    /// Hoardling with sync on and an empty history that has a password. It is open.
+    fn on_encrypted() -> Hoardling {
         let app = on_with(&[]);
-        let other = Other::of(&app, "Laptop", true);
         let path = app.dir.path().join(crate::data_folder::HISTORY);
         drop(Store::open(&path).unwrap());
         lock::encrypt(&path, PASSWORD).unwrap();
+        unlock(&app);
+        app
+    }
+
+    fn unlock(app: &Hoardling) {
         lock_run::tests::unlock(&app.view, PASSWORD);
-        until(&app, "the open history", || app.view.lock.is_encrypted());
+        until(app, "the open history", || {
+            app.view.lock.is_encrypted() && !app.view.lock.is_locked() && !app.view.is_paused()
+        });
+    }
+
+    fn lock_now(app: &Hoardling) {
+        lock_run::lock(&app.view);
+        until(app, "the lock", || app.view.lock.is_locked());
+        app.catch_up();
+    }
+
+    /// By the way that the person takes, with a history that has a password.
+    #[test]
+    fn a_locked_computer_takes_and_sends_nothing_until_it_is_unlocked() {
+        let app = on_encrypted();
+        let other = Other::of(&app, "Laptop", true);
         app.copy("one");
         until(&app, "the copy there", || other.texts() == ["one"]);
 
-        lock_run::lock(&app.view);
-        until(&app, "the lock", || app.view.lock.is_locked());
-        app.catch_up();
+        lock_now(&app);
         assert_eq!(other.send("two", 1), Err(SendError::Refused));
         app.copy("three");
         long_after(&app);
         assert_eq!(other.texts(), ["one"]);
 
-        lock_run::tests::unlock(&app.view, PASSWORD);
-        until(&app, "the recording", || !app.view.is_paused());
+        unlock(&app);
         assert_eq!(other.send("four", 2), Ok(()));
         app.view.on_event(HOTKEY);
         until(&app, "the clip", || app.lines() == ["four", "one"]);
+    }
+
+    /// It cannot be deleted then, and later its number is not known any more. Each time the other
+    /// computer has to hear that it is still here, because only then its person is told.
+    #[test]
+    fn a_clip_that_is_taken_back_during_the_lock_stays_and_its_sender_hears_that() {
+        let app = on_encrypted();
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("theirs", 1), Ok(()));
+        app.catch_up();
+        lock_now(&app);
+        assert_eq!(other.take_back(1), Err(SendError::Refused));
+        unlock(&app);
+        assert_eq!(other.take_back(1), Err(SendError::Refused));
+        app.view.on_event(HOTKEY);
+        until(&app, "the clip", || app.lines() == ["theirs"]);
+    }
+
+    #[test]
+    fn a_private_copy_that_the_other_computer_does_not_delete_is_told() {
+        let app = on_with(&["one"]);
+        let other = Other::of(&app, "Laptop", true);
+        copy(&app, "secret");
+        until(&app, "the copy there", || other.texts() == ["secret"]);
+        until_all_ended(&app);
+        // From now on it refuses everything, as a computer whose history is locked does.
+        drop(other.got);
+        mark_the_last(&app);
+        until(&app, "the notice", || !footer(&app).is_empty());
+        let said = footer(&app);
+        assert!(said.contains("Laptop"), "{said}");
+        assert!(said.contains("could not be taken back"), "{said}");
+    }
+
+    /// One is on its way, one waits behind it, and one is so new that it could still be marked. `close`
+    /// closes the history and opens it again, before the other computer answers.
+    fn nothing_goes_after(close: impl FnOnce(&Hoardling)) {
+        let app = on_encrypted();
+        let other = Other::of(&app, "Laptop", true);
+        let between = Between::new(&app, &other);
+        app.copy("first");
+        let first = between.socket.connection(&app);
+        app.copy("second");
+        let wait = |clips| {
+            until(&app, "the clips that wait", || {
+                app.view.sync.lines.borrow()[&other.id].waiting.len() == clips
+            });
+        };
+        wait(1);
+        app.copy("third");
+        wait(2);
+        assert!(!app.view.sync.young.borrow().is_empty());
+        close(&app);
+        assert!(app.view.sync.young.borrow().is_empty());
+        let lines = app.view.sync.lines.borrow();
+        assert!(lines.values().all(|line| line.waiting.is_empty()));
+        drop(lines);
+        between.pass(first, |_, _| {});
+        long_after(&app);
+        assert!(between.socket.0.accept().is_err());
+        assert_eq!(other.texts(), nothing());
+    }
+
+    #[test]
+    fn what_was_to_be_sent_at_the_lock_does_not_go_after_it_either() {
+        nothing_goes_after(|app| {
+            lock_now(app);
+            unlock(app);
+        });
+    }
+
+    /// The next history is there before the one on its way has heard that it is not to go.
+    #[test]
+    fn what_was_to_be_sent_does_not_go_from_a_history_that_opens_at_once() {
+        nothing_goes_after(|app| history_closed()(&app.view));
+    }
+
+    #[test]
+    fn the_file_of_a_received_picture_goes_when_the_history_is_locked() {
+        let app = on_encrypted();
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send_clip(picture("a picture"), 1), Ok(()));
+        app.until("the picture", |app| app.lines().len() == 1);
+        let file = paste_path(&app);
+        assert!(file.exists());
+        lock_now(&app);
+        app.until("the file to go", |_| !file.exists());
+    }
+
+    /// Whether a file under this folder holds these words.
+    fn is_in_a_file(folder: &Path, words: &str) -> bool {
+        fs::read_dir(folder).unwrap().flatten().any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return is_in_a_file(&path, words);
+            }
+            let bytes = fs::read(path).unwrap_or_default();
+            let mut parts = bytes.windows(words.len());
+            parts.any(|part| part == words.as_bytes())
+        })
+    }
+
+    #[test]
+    fn what_comes_in_or_is_cleaned_or_in_a_buffer_is_neither_in_a_readable_file_nor_in_the_log() {
+        const TEXTS: [&str; 5] = [
+            "sent by the laptop",
+            "taken back by the laptop",
+            "written with a mistoke",
+            "written with a mistake",
+            "put into a buffer",
+        ];
+        let app = on_encrypted();
+        change_settings(&app, |s| {
+            s.clean_replace = vec![CleanReplace {
+                pattern: "mistoke".into(),
+                replace: "mistake".into(),
+                app: None,
+            }];
+        });
+        let other = Other::of(&app, "Laptop", true);
+        assert_eq!(other.send(TEXTS[1], 1), Ok(()));
+        assert_eq!(other.send(TEXTS[0], 2), Ok(()));
+        assert_eq!(other.take_back(1), Ok(()));
+        app.copy(TEXTS[2]);
+        until(&app, "the copy there", || other.texts() == [TEXTS[3]]);
+        assert_eq!(app.lines(), [TEXTS[3], TEXTS[0]]);
+        fill_buffer(&app, TEXTS[4], "notepad.exe");
+        app.view.sync.peers().unwrap().save(app.dir.path()).unwrap();
+
+        let is_readable = || {
+            let (folder, log) = (app.dir.path(), crate::log::recent().join("\n"));
+            assert!(is_in_a_file(folder, "Laptop"), "nothing was looked at");
+            TEXTS.map(|text| is_in_a_file(folder, text) || log.contains(text))
+        };
+        assert_eq!(is_readable(), [false; 5]);
+        lock_now(&app);
+        assert_eq!(is_readable(), [false; 5]);
     }
 
     #[test]
