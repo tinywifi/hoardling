@@ -142,7 +142,8 @@ such a mark is usually waited for, half a second on Windows and 1.5 seconds on m
 the clipboard is still asked for the mark, and for nothing else. That ends early if something else
 is copied. An empty clipboard or one that does not answer is asked again. If there is no answer by the
 end of that time, the copy stays, and sync sends it only by hand. It is the same with a pause. Quitting
-does not wait: it asks once, and what is marked later than that stays in the history. Sync refuses
+does not wait: it asks once, on Windows only for the marks that can be seen without opening the
+clipboard, and what is marked later than that stays in the history. Sync refuses
 clips and drops what it was still to send, and the command line answers with an exit code of
 its own. Nothing locks if nobody could open the history again, because the key file is gone.
 

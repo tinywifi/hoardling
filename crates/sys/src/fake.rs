@@ -654,11 +654,11 @@ impl Clipboard for Fake {
         self.read(want, with)
     }
 
-    fn marked_by(&self) -> Result<Option<Vec<Source>>, Error> {
+    fn marked_by(&self, waits: bool) -> Result<Option<Vec<Source>>, Error> {
         self.state().mark_looks += 1;
         // As it was when it was asked, however long that takes.
         let is_refused = self.state().refused == Some("marked_by");
-        let _slow = self.hold_reads();
+        let _slow = waits.then(|| self.hold_reads());
         if is_refused {
             return Err(Error::Busy);
         }

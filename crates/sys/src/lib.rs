@@ -259,7 +259,10 @@ pub trait Clipboard: Send {
     /// `None` if that is not known yet, because the clipboard is empty or has changed meanwhile. It
     /// asks for nothing else, no text, picture or name of a file, and also works while nobody listens
     /// for changes.
-    fn marked_by(&self) -> Result<Option<Vec<Source>>, Error>;
+    ///
+    /// On Windows one of the marks can only be read with the clipboard open, and a program that hangs
+    /// can hold that up for seconds. Without `waits` such a mark is not known.
+    fn marked_by(&self, waits: bool) -> Result<Option<Vec<Source>>, Error>;
     /// The plain text that is there, for a field of ours that somebody pastes into. Unlike `read` it
     /// also gives what we wrote ourselves and what is marked private. `None` when there is no text. One
     /// of more than `most` bytes is an error.

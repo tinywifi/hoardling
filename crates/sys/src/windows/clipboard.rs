@@ -408,7 +408,7 @@ pub(super) fn find(
 }
 
 /// See `Clipboard::marked_by`.
-pub fn marked_by() -> Result<Option<Vec<Source>>, Error> {
+pub fn marked_by(waits: bool) -> Result<Option<Vec<Source>>, Error> {
     let ids = ids()?;
     let look = look_at_copy(false);
     // SAFETY: plain query.
@@ -417,7 +417,14 @@ pub fn marked_by() -> Result<Option<Vec<Source>>, Error> {
     }
     // SAFETY: plain query.
     let is_ours = unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok();
-    let Some(is_private) = is_private(ids, look.sequence)? else {
+    let is_private = if waits || is_marked_by_name(ids) {
+        is_private(ids, look.sequence)?
+    } else {
+        // SAFETY: plain query.
+        let has_other = unsafe { IsClipboardFormatAvailable(ids.history) }.is_ok();
+        (!has_other).then_some(false)
+    };
+    let Some(is_private) = is_private else {
         return Ok(None);
     };
     // Of a newer copy nobody knows yet whose it is.
@@ -456,12 +463,17 @@ pub fn text(most: usize) -> Result<Option<String>, Error> {
 /// `None` if there is another copy by now. The names of the formats can be asked
 /// for without opening the clipboard, so that only one marker has to be read.
 pub(super) fn is_private(ids: &'static Ids, sequence: u32) -> Result<Option<bool>, Error> {
-    // SAFETY: plain query.
-    let has = |id: &u32| unsafe { IsClipboardFormatAvailable(*id) }.is_ok();
-    if [ids.own, ids.exclude, ids.viewer_ignore].iter().any(has) {
+    if is_marked_by_name(ids) {
         return Ok(Some(true));
     }
     forbids(ids.history, sequence)
+}
+
+/// Whether it has one of the markers that say it by being there.
+fn is_marked_by_name(ids: &Ids) -> bool {
+    // SAFETY: plain query.
+    let has = |id: &u32| unsafe { IsClipboardFormatAvailable(*id) }.is_ok();
+    [ids.own, ids.exclude, ids.viewer_ignore].iter().any(has)
 }
 
 /// Whether the copy has this marker with a 0. `None` as for `is_private`.

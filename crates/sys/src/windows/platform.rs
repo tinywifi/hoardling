@@ -159,8 +159,8 @@ impl Clipboard for System {
         clipboard::read(want, with)
     }
 
-    fn marked_by(&self) -> Result<Option<Vec<Source>>, Error> {
-        clipboard::marked_by()
+    fn marked_by(&self, waits: bool) -> Result<Option<Vec<Source>>, Error> {
+        clipboard::marked_by(waits)
     }
 
     fn text(&self, most: usize) -> Result<Option<String>, Error> {

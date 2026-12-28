@@ -464,9 +464,11 @@ impl<F: Fn(Done)> Turn<F> {
                 Request::Replace(number, formats) => self.replace(number, &formats),
                 Request::Stop(main_waits) => {
                     self.read_what_nobody_has(main_waits);
-                    // Nobody waits here for one that comes later.
+                    // Nobody waits here for one that comes later, nor for one that can only be read
+                    // with the clipboard open: a program that hangs would hold that up, and with it the
+                    // history that is cleared at the end.
                     self.begin_looks(0, Instant::now());
-                    self.look_for_a_mark();
+                    self.look_for_a_mark(false);
                     if let Err(why) = self.end_buffers() {
                         // Nobody can be told any more.
                         log::note("clipboard", why);
@@ -481,7 +483,7 @@ impl<F: Fn(Done)> Turn<F> {
     /// An app that answers late does so in a pause too, when nobody tells us of a change.
     fn next(&self, queue: &Receiver<Request>) -> Option<Request> {
         loop {
-            let wait = match self.look_for_a_mark() {
+            let wait = match self.look_for_a_mark(true) {
                 Some(left) => left.min(LOOK_FOR_MARK),
                 None if self.waits_for_answer() => LOOK,
                 None => return queue.recv().ok(),
@@ -514,8 +516,8 @@ impl<F: Fn(Done)> Turn<F> {
     }
 
     /// Looks once more whether the last copy has a mark by now, and gives how long that goes on. It
-    /// remembers nothing of what else it finds there.
-    fn look_for_a_mark(&self) -> Option<Duration> {
+    /// remembers nothing of what else it finds there. `waits` is for `marked_by`.
+    fn look_for_a_mark(&self, waits: bool) -> Option<Duration> {
         let ((number, read_at), looked) = self.looks.get()?;
         let (until, now) = (read_at + MARKED_WITHIN, Instant::now());
         let stays = self.is_there(number);
@@ -523,7 +525,7 @@ impl<F: Fn(Done)> Turn<F> {
             // Some programs mark their copy by making it once more.
             self.settle();
         }
-        let marked = self.clipboard.marked_by().ok().flatten();
+        let marked = self.clipboard.marked_by(waits).ok().flatten();
         // An answer can take longer than a mark has, and what is there now came before that.
         let is_known = |(found, _): &(i64, Instant)| self.is_there(*found);
         let at = self.found.get().filter(is_known).map_or(now, |(_, at)| at);
@@ -1551,8 +1553,8 @@ mod tests {
             self.0.read(&asked, with)
         }
 
-        fn marked_by(&self) -> Result<Option<Vec<Source>>, Error> {
-            self.0.marked_by()
+        fn marked_by(&self, waits: bool) -> Result<Option<Vec<Source>>, Error> {
+            self.0.marked_by(waits)
         }
 
         fn text(&self, most: usize) -> Result<Option<String>, Error> {
@@ -2039,6 +2041,16 @@ mod tests {
             assert!(matches!(next(), Ok(Job::Stop)));
             assert!(start.elapsed() < MARKED_WITHIN);
         }
+    }
+
+    #[test]
+    fn a_program_that_hangs_does_not_hold_up_the_end_with_its_mark() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        let _held = desk.fake.hold_reads();
+        desk.requests.stop(false);
+        assert!(matches!(desk.jobs.recv_timeout(PATIENCE), Ok(Job::Stop)));
     }
 
     #[test]
