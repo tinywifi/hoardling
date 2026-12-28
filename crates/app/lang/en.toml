@@ -1337,7 +1337,7 @@ no-tpm = "This PC has no TPM. Whoever takes its disk could guess your PIN and op
 
 [say.unlock.on]
 about = "Nobody can read the history file without your password, for example on a lost computer. Hoardling asks for the password at start and records nothing until then."
-not-protected = "Not protected are exports, earlier backups, files that another computer has sent you, and histories that you set aside. Parts of the readable file can remain on the disk. Other programs under your login can read the history while it is open."
+not-protected = "Not protected are exports, earlier backups, your settings, files from other computers, histories that you set aside and, until the history is locked, pictures whose path you pasted. Parts of the readable file can remain on the disk. Other programs under your login can read the history while it is open."
 hint = "Length counts more than signs and digits. Four or five words that have nothing to do with each other are easy to remember and hard to guess. Press “Show” to check what you typed."
 repeat = "The same password again"
 forget = "If you forget the password or lose the .key file beside the history, the clips are gone for good."
