@@ -35,7 +35,8 @@ const LATEST: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(50);
 
 /// How often the last copy is looked at for a late mark once nobody listens any more. macOS answers
-/// from memory for a moment, so it is asked no more often than the listener does it.
+/// from memory for a moment, so it is asked no more often than the listener does it. An answer that a
+/// buffer waits for is still looked for every `LOOK`.
 const LOOK_FOR_MARK: Duration = if cfg!(target_os = "macos") {
     Duration::from_millis(250)
 } else {
@@ -351,35 +352,8 @@ pub fn spawn(
     done: impl Fn(Done) + Send + 'static,
 ) -> io::Result<Requests> {
     let (send, queue) = mpsc::channel();
-    let shared = Arc::new(Shared {
-        read_waits: AtomicBool::default(),
-        pauses: AtomicU64::default(),
-        looked: AtomicU64::default(),
-        openings: AtomicU64::default(),
-        histories: AtomicU64::default(),
-        recording: Mutex::new(recording),
-        handled: Mutex::default(),
-        left_out: AtomicI64::default(),
-        skip: Mutex::default(),
-    });
-    let turn = Turn {
-        clipboard,
-        shared: shared.clone(),
-        jobs,
-        done,
-        looked_at: Cell::default(),
-        last: Cell::default(),
-        looks: Cell::default(),
-        found: Cell::default(),
-        ours: Cell::default(),
-        text: RefCell::default(),
-        taken: Cell::default(),
-        incomplete: Cell::default(),
-        skipped: RefCell::default(),
-        buffers: RefCell::default(),
-        history: Cell::default(),
-        moved: Cell::default(),
-    };
+    let turn = Turn::new(clipboard, recording, jobs, done);
+    let shared = turn.shared.clone();
     thread::Builder::new()
         .name("clipboard".into())
         .spawn(move || turn.run(&queue))?;
@@ -404,6 +378,8 @@ struct Turn<F> {
     looks: Cell<Option<((i64, Instant), u64)>>,
     /// The number of what the last look has found, and when the first look at that began.
     found: Cell<Option<(i64, Instant)>>,
+    /// `LOOK_FOR_MARK`, but a test can have its own.
+    look_for_mark: Duration,
     /// The numbers from before and after our own last changes, with nobody else's in between.
     ours: Cell<(i64, i64)>,
     /// The number of a copy that could not be read, or not as a whole. If its program delivers it
@@ -424,6 +400,44 @@ struct Turn<F> {
 }
 
 impl<F: Fn(Done)> Turn<F> {
+    fn new(
+        clipboard: Box<dyn Clipboard>,
+        recording: Arc<Recording>,
+        jobs: Sender<Job>,
+        done: F,
+    ) -> Turn<F> {
+        let shared = Arc::new(Shared {
+            read_waits: AtomicBool::default(),
+            pauses: AtomicU64::default(),
+            looked: AtomicU64::default(),
+            openings: AtomicU64::default(),
+            histories: AtomicU64::default(),
+            recording: Mutex::new(recording),
+            handled: Mutex::default(),
+            left_out: AtomicI64::default(),
+            skip: Mutex::default(),
+        });
+        Turn {
+            clipboard,
+            shared,
+            jobs,
+            done,
+            looked_at: Cell::default(),
+            last: Cell::default(),
+            looks: Cell::default(),
+            found: Cell::default(),
+            look_for_mark: LOOK_FOR_MARK,
+            ours: Cell::default(),
+            text: RefCell::default(),
+            taken: Cell::default(),
+            incomplete: Cell::default(),
+            skipped: RefCell::default(),
+            buffers: RefCell::default(),
+            history: Cell::default(),
+            moved: Cell::default(),
+        }
+    }
+
     fn run(self, queue: &Receiver<Request>) {
         // What was there before us is not ours to record.
         self.looked_at.set(self.clipboard.number());
@@ -482,11 +496,18 @@ impl<F: Fn(Done)> Turn<F> {
 
     /// An app that answers late does so in a pause too, when nobody tells us of a change.
     fn next(&self, queue: &Receiver<Request>) -> Option<Request> {
+        let mut next_look = Instant::now();
         loop {
-            let wait = match self.look_for_a_mark(true) {
-                Some(left) => left.min(LOOK_FOR_MARK),
-                None if self.waits_for_answer() => LOOK,
-                None => return queue.recv().ok(),
+            if Instant::now() >= next_look
+                && let Some(left) = self.look_for_a_mark(true)
+            {
+                next_look = Instant::now() + left.min(self.look_for_mark);
+            }
+            let until_look = |_| next_look.saturating_duration_since(Instant::now());
+            let mark = self.looks.get().map(until_look);
+            let answer = self.waits_for_answer().then_some(LOOK);
+            let Some(wait) = mark.into_iter().chain(answer).min() else {
+                return queue.recv().ok();
             };
             match queue.recv_timeout(wait) {
                 Err(RecvTimeoutError::Timeout) if self.waits_for_answer() => {
@@ -872,6 +893,7 @@ pub(crate) fn is_late(chosen: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffers::Front;
     use crate::lang::Lang;
     use crate::settings::Settings;
     use hoardling_core::{App, Capture, ClipId, Origin};
@@ -2026,6 +2048,58 @@ mod tests {
             assert_eq!(desk.fake.mark_looks(), looks);
             assert_eq!(marks(&desk), []);
         }
+    }
+
+    /// The next look for a mark is far away, as it is on macOS for a moment.
+    #[test]
+    fn a_late_answer_for_a_buffer_does_not_wait_for_the_next_look_for_a_mark() {
+        let far = Duration::from_secs(60);
+        let fake = Fake::default();
+        let safe = || App {
+            program: Some("Safe".into()),
+            path: Some("Safe".into()),
+        };
+        let copy = |text: &str| {
+            let App { program, path } = safe();
+            let source = Source {
+                program,
+                path,
+                ..Source::default()
+            };
+            fake.copy(capture(text), vec![source]);
+        };
+        copy("before");
+        fake.set_app(safe());
+        fake.put_in_front(Some(1));
+        Platform::remember_target(&fake);
+        // Nobody answers for the history.
+        let (jobs, _) = mpsc::channel();
+        let mut turn = Turn::new(fake.clipboard(), recording(), jobs, |_| {});
+        turn.look_for_mark = far;
+        let front = Front::Window(Platform::target(&fake).unwrap());
+        let keys = vec![Keystroke::parse("Ctrl+C").unwrap()];
+        assert!(turn.copy_to_buffer(1, front, keys, 0).is_err());
+        assert!(turn.waits_for_answer());
+
+        let last = (fake.number(), Instant::now() + far);
+        turn.looks.set(Some((last, 1)));
+        let (send, queue) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                while fake.mark_looks() == 0 {
+                    thread::yield_now();
+                }
+                thread::sleep(LOOK);
+                copy("late");
+                thread::sleep(Duration::from_secs(1));
+                send.send(Request::Forget).unwrap();
+            });
+            assert!(matches!(turn.next(&queue), Some(Request::Forget)));
+        });
+        assert_eq!(
+            fake.clipboard().text(100).unwrap().as_deref(),
+            Some("before")
+        );
     }
 
     /// Without an event, as on macOS. It does not wait for one that comes later.
