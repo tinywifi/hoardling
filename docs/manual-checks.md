@@ -173,6 +173,9 @@ Do this with a data folder that you do not need any more.
   sleep and wake it. **Expected:** a notice says once that nothing is recorded, and the window asks
   for the password. After the right password the clips are there, without the copy from meanwhile.
 - [ ] Unlock it, put the computer to sleep and wake it. **Expected:** the history is still open.
+- [ ] Give "Lock the history now" a key, open the command list and press that key. Unlock the history,
+  begin an export of all clips and press the key while it runs. **Expected:** each time a notice says that
+  the history is locked. The second one also says that the export was cancelled, and there is no file.
 - [ ] Turn on "Unlock at login" and restart the computer. **Expected:** the clips are there, and nobody
   asks for a password. "Lock the history now" still asks for it.
 - [ ] Turn on "Touch ID or Windows Hello". **Expected:** Windows asks three times, each time in front of
@@ -389,6 +392,9 @@ Do this with a data folder that you do not need any more.
   sleep and wake it. **Expected:** a notice says once that nothing is recorded, and the window asks
   for the password. After the right password the clips are there, without the copy from meanwhile.
 - [ ] Unlock it, put the computer to sleep and wake it. **Expected:** the history is still open.
+- [ ] Give "Lock the history now" a key, open the command list and press that key. Unlock the history,
+  begin an export of all clips and press the key while it runs. **Expected:** each time a notice says that
+  the history is locked. The second one also says that the export was cancelled, and there is no file.
 - [ ] Turn on "Unlock at login" and restart the computer. **Expected:** the clips are there, and nobody
   asks for a password. "Lock the history now" still asks for it.
 - [ ] Turn on "Touch ID or Windows Hello". **Expected:** the Mac asks once, says that Hoardling is trying to
