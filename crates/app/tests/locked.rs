@@ -707,14 +707,17 @@ fn a_restored_key_file_keeps_only_what_opens_the_history_here() {
     };
     let here = Keeper::keep_for_login(&*keep, key.bytes()).unwrap();
     let (there, reader) = (b"of another".as_slice(), b"a reader".as_slice());
+    let here = here.as_slice();
     for (login, before, left) in [
-        (here.as_slice(), Some(reader), (true, true)),
-        (there, Some(there), (false, false)),
-        (there, None, (false, false)),
+        (here, [Some(here), Some(reader)], (true, true)),
+        // The login was off, and Windows gives the key back for an old line all the same.
+        (here, [None, Some(reader)], (false, true)),
+        (there, [Some(here), Some(there)], (false, false)),
+        (there, [None, None], (false, false)),
     ] {
         lock::set_login_blob(&history, Some(login)).unwrap();
         lock::set_presence_blob(&history, Some(reader)).unwrap();
-        lock.drop_foreign_ways(before);
+        lock.drop_foreign_ways(before.map(|line| line.map(<[u8]>::to_vec)));
         let ways = [lock::login_blob(&history), lock::presence_blob(&history)];
         let [login, reader] = ways.map(|line| line.unwrap().is_some());
         assert_eq!((login, reader), left);
@@ -1594,6 +1597,62 @@ fn an_encrypted_backup_brings_the_clips_back_after_the_folder_is_lost() {
         app.lists(&["three", "two", "one"]);
         assert_eq!(app.ways(), (false, false));
     }
+}
+
+impl App {
+    /// The history that the last restore has put beside the new one.
+    fn kept(&self) -> Option<PathBuf> {
+        let files = fs::read_dir(self.dir.path()).unwrap().flatten();
+        let is_kept = |path: &PathBuf| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let time = name.split_once(".kept-").map(|(_, time)| time);
+            time.is_some_and(|time| time.bytes().all(|b| b.is_ascii_digit()))
+        };
+        files.map(|file| file.path()).find(is_kept)
+    }
+}
+
+/// Whoever has forgotten the new password still opens the old history with the finger.
+#[test]
+fn a_restore_leaves_the_reader_to_the_history_that_was_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let backup = folder.path().join("mine.db");
+    let app = start(encrypted(&["old"]));
+    app.unlock();
+    app.turns_the_reader_on();
+    app.backs_up(&backup);
+    // Such as after one more finger was added.
+    app.goes_to(UnlockPage::Home);
+    app.page(|data| data.invoke_presence(false));
+    app.until("no reader", |app| !app.page(|data| data.get_presence_on()));
+    app.turns_the_reader_on();
+    let line = lock::presence_blob(&app.history()).unwrap();
+    assert!(line.is_some());
+
+    let said = app.restores(&backup, PASSWORD);
+    assert!(said.starts_with("The history was restored."), "{said}");
+    assert_eq!(lock::presence_blob(&app.history()).unwrap(), None);
+    assert_eq!(lock::presence_blob(&app.kept().unwrap()).unwrap(), line);
+}
+
+/// On Windows the login still knows a line that Hoardling has given up, see `forget` in guard.rs.
+#[test]
+fn a_restore_does_not_turn_the_login_on_again() {
+    let other = encrypted(&["other"]);
+    let backup = other.path().join(HISTORY);
+    let keep = Arc::new(Keep::default());
+    let key = lock::unlock(&backup, PASSWORD).unwrap();
+    let line = Keeper::keep_for_login(&*keep, key.bytes()).unwrap();
+    lock::set_login_blob(&backup, Some(&line)).unwrap();
+    let app = start_with(encrypted(&["mine"]), sheet(), keep.clone());
+    app.unlock();
+
+    let said = app.restores(&backup, PASSWORD);
+    assert!(said.starts_with("The history was restored."), "{said}");
+    assert_eq!(app.ways(), (false, false));
+    let app = restart(app, &keep);
+    app.opens();
+    assert!(app.shows(UnlockPage::Locked));
 }
 
 /// Somebody has forgotten a new password and still knows the one of an earlier backup.

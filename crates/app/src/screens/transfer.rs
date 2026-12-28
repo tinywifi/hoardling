@@ -606,7 +606,7 @@ impl Transfer {
         let cancelled = "transfer.screen.restore-cancelled";
         self.reopen(view, cancelled, move |lock, vault, mut key, goes_on| {
             let password = password.as_ref().map(|password| password.as_str());
-            let reader = lock::presence_blob(&lock.history).ok().flatten();
+            let ways = lock.lines();
             let done = work::restore(&backup, password, &lock.history, goes_on);
             let is_done = done.failed.is_none();
             let is_readable = matches!(done.failed, Some(Stopped::Failed(Failure::NotEncrypted)));
@@ -630,7 +630,7 @@ impl Transfer {
             if let Some(password) = password.filter(|_| is_done) {
                 lines.push(lang.say("transfer.screen.restored-password", &[]));
                 old_key = mem::replace(&mut key, lock::unlock(&lock.history, password).ok());
-                lock.drop_foreign_ways(reader.as_deref());
+                lock.drop_foreign_ways(ways);
             }
             let mut went = lock.reopen_restored(vault, key, KEEP_TRYING);
             if is_readable && !went.is_open {

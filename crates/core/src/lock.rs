@@ -489,6 +489,19 @@ fn set_blob(db: &Path, name: &str, blob: Option<&[u8]>, max: usize) -> Result<()
     file.write_all(db, name)
 }
 
+/// Takes the lines of the login and of the reader out of this key file only, after it came from elsewhere.
+/// What lies beside the history keeps its own, which can be the last way into it.
+pub fn drop_ways(db: &Path, login: bool, presence: bool) -> Result<(), LockError> {
+    let _alone = alone(db)?;
+    let mut file = KeyFile::read(db)?;
+    for (name, goes) in [("login", login), ("presence", presence)] {
+        if goes {
+            file.set(name, None);
+        }
+    }
+    file.write(db)
+}
+
 /// Rewrites the key file, and those of the copies from before an update. The key itself stays, so
 /// whoever has an old copy of the key file from elsewhere, for example from a backup, and the old
 /// password can still open the history.
