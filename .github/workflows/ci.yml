@@ -89,4 +89,6 @@ jobs:
           curl -sSfLO "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$name.tgz"
           echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  $name.tgz" | sha256sum -c
           tar -xzf "$name.tgz"
-          "./$name/cargo-audit" audit --file "$GITHUB_WORKSPACE/Cargo.lock"
+          # 0724 is in zbus, which only a build for Linux contains, and accesskit has no version yet
+          # that uses the repaired one.
+          "./$name/cargo-audit" audit --ignore RUSTSEC-2026-0724 --file "$GITHUB_WORKSPACE/Cargo.lock"
