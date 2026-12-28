@@ -429,25 +429,29 @@ fn every_filter_is_in_the_command_list_and_goes_on_in_the_search_field() {
 
 #[test]
 fn a_key_that_does_not_fit_the_clip_says_so() {
-    let mut settings = Settings::default();
-    settings.keys.bind("paste-paths", Some("F6")).unwrap();
-    let app = open(settings, &["one", "two"]);
-    let nothing = "There is nothing for “Paste file paths” to do right now.";
-    app.press(Key::F6);
-    assert_eq!(app.window().get_notice(), nothing);
-    app.type_text("o");
-    assert_eq!(app.window().get_notice(), "");
-    // Before the rows of the search are there.
-    app.hold("n");
-    app.hold(Key::F6);
-    says(&app, nothing);
+    let no_path = "There is no path to paste, because no files and no picture are chosen.";
+    let nothing = "There is nothing for “Paste file names” to do right now.";
+    for (id, why) in [("paste-paths", no_path), ("paste-names", nothing)] {
+        let mut settings = Settings::default();
+        settings.keys.bind(id, Some("F6")).unwrap();
+        let app = open(settings, &["one", "two"]);
+        app.press(Key::F6);
+        assert_eq!(app.window().get_notice(), why);
+        app.type_text("o");
+        assert_eq!(app.window().get_notice(), "");
+        // Before the rows of the search are there.
+        app.hold("n");
+        app.hold(Key::F6);
+        says(&app, why);
+        app.release(Key::F6);
 
-    // A screen has keys of its own.
-    app.view.go(Screen::Status, "");
-    app.until("the status", |app| app.view.shown() == Screen::Status);
-    pause();
-    app.press(Key::F6);
-    assert_eq!(app.window().get_notice(), "");
+        // A screen has keys of its own.
+        app.view.go(Screen::Status, "");
+        app.until("the status", |app| app.view.shown() == Screen::Status);
+        pause();
+        app.press(Key::F6);
+        assert_eq!(app.window().get_notice(), "");
+    }
 }
 
 #[test]
