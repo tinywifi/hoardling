@@ -166,10 +166,7 @@ impl App {
 
     fn lock(&self) {
         assert!(self.view.run("lock-history", false));
-        // The recording stops before the page that was open is left, and that is gone from the menu last.
-        self.until("the lock", |app| {
-            app.view.is_paused() && app.fake.tray_lock().is_none()
-        });
+        self.until("the lock", |app| app.fake.tray_lock().is_none());
         self.catch_up();
     }
 
@@ -766,6 +763,19 @@ fn no_script_runs_on_a_copy_while_the_history_is_locked() {
     assert_eq!(app.unlock(), ["two seen", "one"]);
 }
 
+/// The history is still open while the window is put away.
+#[test]
+fn a_copy_right_after_the_person_locks_is_not_read() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    let reads = app.fake.reads();
+    assert!(app.view.run("lock-history", false));
+    app.copy("a word of mine");
+    app.until("the lock", |app| app.fake.tray_lock().is_none());
+    app.wait();
+    assert_eq!(app.fake.reads(), reads);
+}
+
 #[test]
 fn a_picture_is_not_read_any_further_once_the_history_is_locked() {
     let dir = readable(&["one"]);
@@ -891,9 +901,9 @@ fn a_draft_that_cannot_be_saved_waits_until_the_history_is_open_again() {
     assert!(app.edited().contains("word word"));
 }
 
+/// The clip is open in a program that has saved "outside" in its file. That program is in the folder.
 #[cfg(unix)]
-#[test]
-fn a_clip_that_is_open_in_another_program_is_taken_over_and_its_file_goes() {
+fn edited_outside() -> (App, TempDir) {
     use std::os::unix::fs::PermissionsExt;
     let programs = tempfile::tempdir().unwrap();
     let pencil = programs.path().join("pencil");
@@ -909,11 +919,34 @@ fn a_clip_that_is_open_in_another_program_is_taken_over_and_its_file_goes() {
     app.unlock();
     app.select(0);
     app.edit("edit-outside");
+    app.until("the file", |app| {
+        holding(app.dir.path(), "outside").len() == 1
+    });
+    (app, programs)
+}
+
+/// The file is looked at once a second, and what it holds counts once two looks have found the same.
+#[cfg(unix)]
+#[test]
+fn what_another_program_has_saved_between_two_looks_is_taken_over_at_the_lock() {
+    let (app, _programs) = edited_outside();
+    mock_elapsed_time(Duration::from_secs(1));
+    app.catch_up();
+    assert_ne!(app.edited(), "outside");
+    std::thread::sleep(Duration::from_millis(600));
+    app.lock();
+    assert!(holding(app.dir.path(), "outside").is_empty());
+    assert_eq!(app.unlock(), ["outside"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clip_that_is_open_in_another_program_is_taken_over_and_its_file_goes() {
+    let (app, _programs) = edited_outside();
     app.until("the change", |app| {
         mock_elapsed_time(Duration::from_millis(100));
         app.edited() == "outside"
     });
-    assert_eq!(holding(app.dir.path(), "outside").len(), 1);
     app.lock();
     assert!(holding(app.dir.path(), "outside").is_empty());
     let told = app.say("external.at-lock");
