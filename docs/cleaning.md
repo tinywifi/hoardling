@@ -3,8 +3,10 @@
 Clean-up rules change text before it is stored. The copy as it was is kept beside the
 cleaned text. Rules run in the order they are listed, each on the result of the one
 before, and each can be limited to one app, named the same way as in the exclude rules. The rules
-that keep copies out of the history see the text as it was copied. A copy that is only too
-large together with its cleaned text is saved as it was, and Hoardling says so.
+that keep copies out of the history see the text as it was copied, and the rules for cleaning see what
+your [scripts](scripts.md#files) have left of it. A copy that is only too
+large together with its cleaned text is saved as it was, and Hoardling says so. What you copy to a
+buffer is not cleaned.
 
 Copies that become the same text are one clip, and only the last of them can be brought back. A
 rule that turns every number into `#` makes one clip of "Order 123" and "Order 456", and "Bring back

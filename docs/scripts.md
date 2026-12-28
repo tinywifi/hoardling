@@ -51,11 +51,21 @@ Scripts for the same use run one after another in the order of their names, igno
 case. Each one sees what the one before it changed. To set the order, start the names
 with numbers, such as `10-links.rhai` and `20-trim.rhai`.
 
-A script for copies runs before the clip is saved. `clip.title` and `clip.group` are `()` then, and
-what the script puts there counts only where the clip has none, for example from a rule. The group
-stands at the top level, and is made if it is not there. If the history already has the text that the
-script made, that clip moves to the top and keeps its own title and group. The system clipboard keeps
-what was copied.
+A script for copies runs before the clip is saved. The order is:
+
+1. The rules that keep copies out see the copy as it was made. What they leave out reaches no script.
+2. The scripts see the text as it was copied, not cleaned yet.
+3. The rules for [cleaning](cleaning.md) and for groups see what the scripts have left. If a rule
+   cleans it, "Bring back the original" gives the text as the scripts have left it.
+
+`clip.title` and `clip.group` are `()` in step 2, and what the script puts there counts only where the
+clip has none. A group from a rule goes before the one from the script. The group of the script stands
+at the top level, and is made if it is not there. If the history already has the text that comes out
+of this, that clip moves to the top and keeps its own title and group.
+
+A script alone does not change what is on the system clipboard. If a rule cleans what the script has
+left and "Use cleaned text everywhere" is on, that text goes there, with the changes of the script. If
+another program copies exactly this text back, no script gets it as long as its clip is there.
 
 A copy that gets its group from a script is saved 1.5 seconds after it was made, and the copies after
 it wait too. If its program marks it as private in that time, neither the clip nor the group is kept.

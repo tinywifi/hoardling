@@ -126,7 +126,8 @@ The receiver deletes what came from that machine under that number, but only if 
 - No other machine has sent the same clip since.
 
 Otherwise it refuses. A clip that was there before the sender sent the same one stays, because
-nothing has come with that number.
+nothing has come with that number. One that the user had deleted before does not count: nothing of it
+comes back, only what was sent is saved, and that can be taken back.
 
 If the user there has put the same thing into a copy buffer, the clip is deleted, but the buffer keeps
 what the user has copied into it. The receiver then answers as if it had refused, because the machine
@@ -150,28 +151,35 @@ used, nobody can tell if the clip comes from such an app. It is then not sent by
 the user hears of the doubt before sending it by hand. The same holds for every clip if the
 list could not be read whole from the settings.
 
+A copy that a [rule](cleaning.md) has cleaned can become a clip that is here already. That clip keeps its
+formatting and the name of its app. The copy is then not sent if either of the two apps is on the list,
+and later the clip counts as one from the app that it names. "Bring back the original" puts the last
+copy in its place and does not change that name.
+
 A clip that came from another machine does not go on to the next one by itself. Nor does a copy whose
 program asked Windows to keep it out of its shared clipboard (`CanUploadToCloudClipboard` is 0).
 macOS has no such mark. A clip with an expiry time of its own does not go by itself either, because
 the other machine does not learn of that time and would keep the clip. Nor does a copy on which one of
 the user's [scripts](scripts.md#with-sync) for copies failed or could not run, because it can still hold
 what the script was to take out. The same holds for a copy that a [rule for cleaning](cleaning.md#limits)
-could not finish. All of these can be sent by hand, and for the one with an
+could not finish, or that is too large together with its cleaned text. All of these can be sent by hand, and for the one with an
 expiry time the user is asked first.
 
 These are not sent by hand either:
 
 - A clip that a rule for recording would leave out by now, and every clip while the rules cannot be
-  used. The history keeps no titles of windows and no addresses of pages, so the rules for those
-  cannot be looked at again.
+  used. The rules for titles of windows and addresses of pages are not looked at again, because the
+  history has these only if the user wants that.
 - A clip that is wiped after one paste.
 - A clip that was marked private and is still in the history because it could not be deleted yet.
 
 What is in a copy buffer is not a clip. It is never sent, neither by itself nor by hand, and nothing that
 arrives goes into a buffer.
 
-A copy is sent as it was saved, which is after the user's [scripts](scripts.md#with-sync) for copies.
-The rules for text are held against what the scripts have made of it. Until the scripts are done, the copy is
+A copy is sent as it was saved, which is after the user's [scripts](scripts.md#with-sync) for copies and
+the rules for cleaning. The rules for text are held against what these have made of it. The copy as it
+was, which is kept beside a cleaned text, is not sent. Nor is a text sent again that Hoardling has put
+on the clipboard itself, for "Use cleaned text everywhere", if another program copies it back. Until the scripts are done, the copy is
 not in the history, and only what is in the history can go. Some programs copy the same thing several
 times in a row. While a script still has a later one of these copies, the clip of the earlier ones is
 not sent either.
