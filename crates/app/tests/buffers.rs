@@ -12,7 +12,7 @@ use hoardling::{Commands, Frame, Screen, help, log};
 use hoardling_core::{Capture, Format, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::keystroke::Keystroke;
-use hoardling_sys::{Blocked, Event};
+use hoardling_sys::{Blocked, Clipboard, Event};
 use i_slint_backend_testing::mock_elapsed_time;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Global, Model};
@@ -980,7 +980,10 @@ fn a_copy_from_another_app_at_any_moment_stays_and_is_saved() {
         let app = begin("before", with(|_| {}));
         app.is_in("notepad.exe");
         app.selects("chosen");
-        app.sends("buffer-copy:1");
+        let number = app.fake.number();
+        app.hotkey("buffer-copy:1");
+        // Before that, the answer of Notepad would take the place of the letter by itself.
+        app.until("the answer", |app| app.fake.number() > number);
         thread::sleep(Duration::from_millis(after));
         app.copies("mail.exe", "a letter");
         app.wait();
@@ -998,7 +1001,11 @@ fn a_late_answer_during_a_paste_leaves_the_clip_on_the_clipboard() {
     app.view.on_event(HOTKEY);
     app.until("the rows", |app| app.lines() == ["before"]);
     mock_elapsed_time(Duration::from_millis(501));
+    let number = app.fake.number();
     app.press(Key::Return);
+    // An answer right at the write ends the paste, as any other copy does.
+    app.until("the clip", |app| app.fake.number() > number);
+    thread::sleep(Duration::from_millis(50));
     app.answers_late("notepad.exe", "chosen");
     app.until("the paste", |app| app.fake.sent().len() == 2);
     assert_eq!(text(&app.fake.sent()[1].clipboard), "before");
