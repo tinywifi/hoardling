@@ -15,8 +15,15 @@ use slint::platform::Key;
 use slint::{ComponentHandle, Model};
 use std::time::Duration;
 
-/// Each computer has its own, which `sync_screen` changes.
-const PER_MACHINE: [&str; 3] = ["peer-send", "peer-receive", "sync-every-copy"];
+/// These are not in the settings file. `sync_screen` and `locked` change them.
+const ELSEWHERE: [(&str, Screen); 6] = [
+    ("peer-send", Screen::Sync),
+    ("peer-receive", Screen::Sync),
+    ("sync-every-copy", Screen::Sync),
+    ("encrypted-database", Screen::Unlock),
+    ("login-unlock", Screen::Unlock),
+    ("presence-unlock", Screen::Unlock),
+];
 
 const NIGHT: &str = "tests/themes/night.toml";
 
@@ -151,8 +158,8 @@ fn every_setting_with_a_screen_of_its_own_can_be_changed_there() {
         let value = |app: &App| app.view.settings().get(id).map(|value| value.to_string());
         let before = value(&app);
         follow(&app, id);
-        if PER_MACHINE.contains(&id) {
-            assert_eq!(app.view.shown(), Screen::Sync, "{id}");
+        if let Some((_, screen)) = ELSEWHERE.iter().find(|(one, _)| *one == id) {
+            assert_eq!(app.view.shown(), *screen, "{id}");
             continue;
         }
         change_there(&app, id);
