@@ -1,5 +1,6 @@
 //! The app with a history that is encrypted.
 
+mod clip_screens;
 mod desk;
 
 use desk::keeper::Keep;
@@ -1699,4 +1700,56 @@ fn an_unfinished_copy_gives_its_clips_back_when_the_key_file_is_gone() {
     app.view.go(Screen::Clips, "");
     app.arrives(Screen::Clips);
     app.lists(&["one"]);
+}
+
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn lock_pictures() {
+    use hoardling::settings::{Look, Theme};
+
+    let folder = clip_screens::picture_folder();
+    let screen = clip_screens::screen();
+    desk::has_platform();
+    for (look, width, height) in [
+        (Look::Sheet, 832, 520),
+        (Look::Menu, 380, 460),
+        (Look::Workbench, 860, 528),
+        (Look::Glide, 680, 580),
+        (Look::Still, 492, 426),
+        (Look::Inset, 380, 368),
+    ] {
+        for theme in [Theme::Light, Theme::Dark] {
+            for (lang, query) in [
+                ("en", "Lock the history now"),
+                ("de", "Verlauf jetzt sperren"),
+            ] {
+                let settings = Settings {
+                    language: lang.into(),
+                    look,
+                    theme,
+                    ..sheet()
+                };
+                let app = start_with(encrypted(&["one"]), settings, Arc::default());
+                let draw = |page| {
+                    for w in [width, 480] {
+                        clip_screens::set_size(&screen, w, height, 1.0);
+                        clip_screens::draw(&screen);
+                        clip_screens::wait(20);
+                        let name = format!("{look:?}-{theme:?}-{lang}-{w}-{page}.png");
+                        clip_screens::save(&screen, &folder.join(name));
+                    }
+                };
+                app.opens();
+                assert!(app.shows(UnlockPage::Locked));
+                draw("window");
+                app.unlock();
+                app.pause();
+                assert!(app.view.run("commands", false));
+                app.arrives(Screen::Commands);
+                app.type_text(query);
+                draw("command");
+                app.view.finish();
+            }
+        }
+    }
 }
