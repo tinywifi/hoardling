@@ -2543,6 +2543,70 @@ mod tests {
         assert!(!same.exists());
     }
 
+    /// The clip with this picture, without any text.
+    fn picture(png: &str) -> Capture {
+        Capture {
+            formats: vec![desk::format("image/png", png)],
+            ..desk::capture("")
+        }
+    }
+
+    /// Pastes the newest clip as a path and gives that.
+    fn paste_path(app: &Hoardling) -> PathBuf {
+        let pasted = app.fake.sent().len();
+        app.select(0);
+        assert!(app.view.run_on("paste-plain", &app.view.marked()));
+        app.until("the paste", |app| app.fake.sent().len() > pasted);
+        let [path] = &app.fake.sent()[pasted].clipboard[..] else {
+            panic!("more than a path");
+        };
+        assert_eq!(path.name, "text/plain");
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        open_again(app);
+        String::from_utf8(path.data.clone()).unwrap().into()
+    }
+
+    #[test]
+    fn the_file_of_a_received_picture_goes_when_its_clip_is_taken_back() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", false);
+        let files = [1, 2].map(|number: i64| {
+            let png = format!("picture {number}");
+            assert_eq!(other.send_clip(picture(&png), number), Ok(()));
+            app.until("the picture", |app| app.lines().len() == number as usize);
+            let file = paste_path(&app);
+            assert_eq!(fs::read_to_string(&file).unwrap(), png);
+            file
+        });
+        assert_eq!(other.take_back(1), Ok(()));
+        until(&app, "the clip to go", || app.lines().len() == 1);
+        app.until("the file to go", |_| !files[0].exists());
+        assert!(files[1].exists());
+    }
+
+    /// Neither as the text that is pasted nor when the person copies it from its folder.
+    #[test]
+    fn the_file_behind_a_pasted_path_is_not_sent() {
+        let app = on_with(&[]);
+        let other = Other::of(&app, "Laptop", true);
+        assert_eq!(other.send_clip(picture("a picture"), 1), Ok(()));
+        app.until("the picture", |app| app.lines().len() == 1);
+        let file = paste_path(&app);
+        long_after(&app);
+        assert_eq!(app.lines().len(), 1);
+        let copied = Capture {
+            formats: vec![desk::format("text/uri-list", &to_uri(&file))],
+            ..desk::capture("")
+        };
+        app.fake.copy(copied, vec![desk::source("explorer.exe")]);
+        app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+        app.until("the copy", |app| app.lines().len() == 2);
+        long_after(&app);
+        copy(&app, "one");
+        until(&app, "the next copy there", || !other.texts().is_empty());
+        assert_eq!(other.texts(), ["one"]);
+    }
+
     /// The person has copied one of them from the folder, as a clip or into a buffer.
     #[test]
     fn a_received_file_that_something_else_names_stays_with_its_clip() {
@@ -2949,6 +3013,30 @@ mod tests {
         let sent = &app.fake.sent()[0].clipboard;
         let text = sent.iter().find(|format| format.name == "text/plain");
         assert_eq!(text.unwrap().data, b"there?");
+    }
+
+    #[test]
+    fn a_script_for_pastes_gets_the_picture_and_not_the_path_that_is_pasted_for_it() {
+        for (script, is_pasted) in [("if clip.text != () { skip(); }", true), ("skip();", false)] {
+            let app = Hoardling::open_with(&[]);
+            use_scripts(&app, &[("a.rhai", &format!("// use: paste\n{script}"))]);
+            app.fake
+                .copy(picture("a picture"), vec![desk::source("paint.exe")]);
+            app.view.on_event(hoardling_sys::Event::ClipboardChanged);
+            app.until("the copy", |app| app.lines().len() == 1);
+            if is_pasted {
+                assert!(paste_path(&app).exists());
+                continue;
+            }
+            app.select(0);
+            assert!(app.view.run_on("paste-plain", &app.view.marked()));
+            app.until("the notice", |app| {
+                let window = app.view.window();
+                window.is_some_and(|window| !window.get_notice().is_empty())
+            });
+            assert!(app.fake.sent().is_empty());
+            assert!(!app.dir.path().join("pasted").exists());
+        }
     }
 
     /// It is saved later than others, and only then it can go.

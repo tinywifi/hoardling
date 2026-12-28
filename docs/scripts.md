@@ -64,7 +64,8 @@ A script for pastes changes only what is pasted, or typed with "Type the clip". 
 history stays as it is, and of several clips each is given to the script on its own. "Copy without
 pasting" does not run it. Neither does a template that was filled in with the clipboard, nor a paste
 into a window that runs as administrator while Hoardling does too: what you chose goes there
-unchanged.
+unchanged. For a picture or a copied file that you paste as a path, a script gets the clip and not the
+path: `clip.text` is `()`, and the script can drop the paste but not change the path.
 
 "Copy to buffer 1, 2 or 3" runs no script. "Paste from buffer 1, 2 or 3" runs the scripts for pastes,
 and the buffer stays as it is.
