@@ -834,6 +834,60 @@ fn hoardling_asks_before_it_ends_with_the_only_key() {
     app.until("the end", |app| !app.view.is_open());
 }
 
+/// An import, an export or a backup has the history on a thread of its own.
+#[test]
+fn hoardling_asks_before_it_ends_with_the_only_key_also_when_other_work_has_it() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    let has_begun = |app: &App, work: Box<dyn FnOnce() + Send>| {
+        let (tell, told) = mpsc::channel();
+        app.view.send(Job::Reopen(Box::new(move |vault| {
+            tell.send(()).unwrap();
+            work();
+            (vault, Box::new(|_| {}))
+        })));
+        told.recv_timeout(PATIENCE).unwrap();
+    };
+    let until = |wait: mpsc::Receiver<()>| -> Box<dyn FnOnce() + Send> {
+        Box::new(move || {
+            let _ = wait.recv_timeout(PATIENCE);
+        })
+    };
+
+    damage_password(&app.history());
+    let (go, wait) = mpsc::channel();
+    has_begun(&app, until(wait));
+    app.view.quit();
+    app.pause();
+    assert!(app.view.is_open() && app.view.shown() != Screen::Commands);
+    go.send(()).unwrap();
+    app.arrives(Screen::Commands);
+    app.press(Key::Return);
+    app.comes_to(UnlockPage::Home);
+    assert!(app.line(0).contains("is damaged"));
+
+    // A history that its password opens brings no question.
+    app.change_password("", PASSWORD);
+    app.comes_to(UnlockPage::Message);
+    let (go, wait) = mpsc::channel();
+    has_begun(&app, until(wait));
+    app.view.quit();
+    app.pause();
+    go.send(()).unwrap();
+    app.until("the end", |app| !app.view.is_open());
+}
+
+#[test]
+fn hoardling_asks_before_it_ends_if_nobody_can_tell_who_opens_the_history() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    // It never comes back, and nothing says so.
+    app.view
+        .send(Job::Reopen(Box::new(|_| panic!("on purpose"))));
+    app.view.quit();
+    app.arrives(Screen::Commands);
+}
+
 /// Such as after the file with the settings was lost. The first page still comes then.
 #[test]
 fn a_password_and_a_question_go_before_the_first_page_that_has_no_answer_yet() {

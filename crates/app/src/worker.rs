@@ -47,6 +47,8 @@ const CLEAR_WITHIN: Duration = Duration::from_secs(2);
 const SCRIPTS_WITHIN: Duration = Duration::from_secs(1);
 /// So long a command for the last clip waits for a copy that is not saved yet.
 const LAST_WITHIN: Duration = Duration::from_secs(2);
+/// So long a question about the history waits for other work that has it and was told to stop.
+const BACK_WITHIN: Duration = Duration::from_secs(10);
 const STEP_PAUSE: Duration = Duration::from_millis(5);
 const NOT_OPEN: &str = "the history is not open";
 const LOCKED: &str = "This was not done, because another program locks the history. Try it again.";
@@ -175,6 +177,9 @@ pub enum Job {
     /// `Read` for whoever wants the last clip. A copy that waits, mostly for the scripts, is saved before.
     /// If that takes too long, or if there is another copy meanwhile, this is called on the UI thread instead.
     Last(Look, Call),
+    /// `Read` as soon as no work has the history. It gets `None` if that takes too long, or if the history
+    /// is closed after it. Nothing is told then.
+    Back(Look),
     /// The job in it, for a page that waits until it is done. If the job was refused, mostly because the
     /// history is not open, the reason is told and then this is called on the UI thread.
     OrElse(Box<Job>, Call),
@@ -260,6 +265,7 @@ pub fn spawn(
 struct Pace {
     idle: Duration,
     keep_trying: Duration,
+    back: Duration,
     undo: Duration,
 }
 
@@ -268,6 +274,7 @@ impl Default for Pace {
         Pace {
             idle: IDLE,
             keep_trying: KEEP_TRYING,
+            back: BACK_WITHIN,
             undo: tidy::UNDO,
         }
     }
@@ -308,6 +315,7 @@ fn worker<F: Fn(Reply)>(vault: Vault, settings: &Settings, pace: Pace, reply: F)
         expired_until: i64::MIN,
         unsaved: VecDeque::new(),
         last: Vec::new(),
+        back: Vec::new(),
         not_kept: 0,
         fresh: Vec::new(),
         older: Vec::new(),
@@ -376,6 +384,8 @@ struct Worker<F> {
     unsaved: VecDeque<Unsaved>,
     /// `Job::Last`, until when each waits for them.
     last: Vec<(Look, Call, Instant)>,
+    /// Those of `Job::Back`, and until when they wait.
+    back: Vec<(Look, Instant)>,
     /// How many there was no room for while the history was closed.
     not_kept: usize,
     /// The new clips that can still be marked as private.
@@ -626,6 +636,7 @@ impl<F: Fn(Reply)> Worker<F> {
             if self.at_work.as_ref().is_some_and(|w| w.done.is_finished()) {
                 self.end_work();
             }
+            self.look_for_back();
             let next_job = waiting.pop_front();
             let Some(job) = next_job.or_else(|| self.settled()) else {
                 let waits = || {
@@ -1223,6 +1234,10 @@ impl<F: Fn(Reply)> Worker<F> {
                 self.last.push((look, too_late, until));
                 Ok(())
             }
+            Job::Back(look) => {
+                self.back.push((look, Instant::now() + self.pace.back));
+                Ok(())
+            }
             Job::Compact(then) => {
                 if self.store.is_none() {
                     return Err(not_done());
@@ -1485,6 +1500,14 @@ impl<F: Fn(Reply)> Worker<F> {
                 // It is never refused.
                 let _ = self.work(Job::Read(look));
             }
+        }
+    }
+
+    fn look_for_back(&mut self) {
+        let (is_away, now) = (self.at_work.is_some(), Instant::now());
+        let ends = |one: &mut (Look, Instant)| !is_away || one.1 <= now;
+        for (look, _) in self.back.extract_if(.., ends) {
+            (self.reply)(Reply::Then(look(self.store.as_ref())));
         }
     }
 
@@ -3033,6 +3056,45 @@ mod tests {
         }));
         jobs.send(Job::Settled(Box::new(look))).unwrap();
         assert!(matches!(next(), Reply::Then(_)));
+    }
+
+    #[test]
+    fn a_question_waits_for_the_history_but_not_for_ever() {
+        for (back, comes_back) in [(BACK_WITHIN, true), (TRY_AGAIN, false)] {
+            let (send, replies) = mpsc::channel();
+            let reply = move |reply| {
+                let _ = send.send(reply);
+            };
+            let pace = Pace {
+                back,
+                ..Pace::default()
+            };
+            let store = Store::in_memory().unwrap();
+            let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
+            let (go, wait) = mpsc::channel::<()>();
+            jobs.send(Job::Reopen(alone(move || {
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+                (
+                    Some(Store::in_memory().unwrap()),
+                    Box::new(|_: &Rc<View>| {}),
+                )
+            })))
+            .unwrap();
+            let (tell, told) = mpsc::channel();
+            let look = move |store: Option<&Store>| -> Call {
+                tell.send(store.is_some()).unwrap();
+                Box::new(|_| {})
+            };
+            jobs.send(Job::Back(Box::new(look))).unwrap();
+            if comes_back {
+                assert!(told.recv_timeout(5 * LOOK_AGAIN).is_err());
+                go.send(()).unwrap();
+            }
+            assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(comes_back));
+            drop(go);
+            let is_problem = |reply| matches!(reply, Reply::Problem(..));
+            assert!(!replies.try_iter().any(is_problem));
+        }
     }
 
     #[test]
