@@ -2435,6 +2435,16 @@ mod tests {
         until(&app, "the clip", || app.lines() == ["two", "one"]);
     }
 
+    /// It begins to listen before anything else says that there is no history.
+    #[test]
+    fn nothing_is_taken_at_a_start_without_an_open_history_from_the_first_moment_on() {
+        let loaded = Settings::load(Path::new("no such folder"));
+        let app = Hoardling::loaded(Default::default(), crate::vault::Vault::default(), loaded);
+        turn_on(&app);
+        let other = Other::of(&app, "Laptop", false);
+        assert_eq!(other.send("two", 1), Err(SendError::Refused));
+    }
+
     const PASSWORD: &str = "correct horse battery";
 
     /// Hoardling with sync on and an empty history that has a password. It is open.

@@ -555,6 +555,8 @@ impl View {
         view.slips.set(view.loaded.borrow().settings.paper_slips);
         view.start(problem);
         count_limits(&view);
+        // Before it listens, or it would take what comes until the page of the lock is there.
+        view.sync.set_no_history(no_history);
         sync_run::follow_settings(&view);
         Ok(view)
     }
