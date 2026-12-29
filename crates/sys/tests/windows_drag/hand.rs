@@ -144,6 +144,13 @@ thread_local! {
     static PAINTS: Cell<u32> = const { Cell::new(0) };
 }
 static HOTKEY: AtomicBool = AtomicBool::new(false);
+static LOSES_THE_MOUSE: AtomicBool = AtomicBool::new(false);
+
+/// From now on what the mouse does is told to the window below it, also during a drag of ours.
+pub fn lose_the_mouse() {
+    LOSES_THE_MOUSE.store(true, Ordering::SeqCst);
+    rest(100);
+}
 
 pub fn overs() -> Vec<Over> {
     OVER.take()
@@ -253,6 +260,10 @@ unsafe extern "system" fn ours(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_TIMER => {
             TICKS.set(TICKS.get() + 1);
+            if LOSES_THE_MOUSE.swap(false, Ordering::SeqCst) {
+                // SAFETY: takes nothing.
+                unsafe { ReleaseCapture() }.unwrap();
+            }
             // SAFETY: the window is ours.
             let _ = unsafe { InvalidateRect(Some(h), None, false) };
         }

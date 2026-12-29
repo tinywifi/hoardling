@@ -502,7 +502,7 @@ pub(super) fn is_shell_class(class: &str) -> bool {
     is_taskbar_class(class) || matches!(class, "Progman" | "WorkerW")
 }
 
-fn is_elevated_relative_to_us(target: HWND) -> bool {
+pub(super) fn is_elevated_relative_to_us(target: HWND) -> bool {
     let mut pid = 0u32;
     // SAFETY: `pid` outlives the call.
     unsafe { GetWindowThreadProcessId(target, Some(&mut pid)) };

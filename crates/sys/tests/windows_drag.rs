@@ -12,7 +12,8 @@ mod hand;
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("editor") => others::editor(),
-        Some("stand-in") => others::stand_in(),
+        Some("stand-in") => others::stand_in(0),
+        Some("slow") => others::stand_in(120),
         Some("bare") => others::bare(),
         _ => system::tests(),
     }
@@ -21,7 +22,7 @@ fn main() {
 /// The programs that something is dropped on.
 #[cfg(windows)]
 mod others {
-    use crate::hand::open;
+    use crate::hand::{open, rest};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINTL, WPARAM};
     use windows::Win32::System::Com::{
         DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL,
@@ -92,16 +93,16 @@ mod others {
     }
 
     /// Says what it is offered and what it gets. As many programs do, it moves with Shift and copies
-    /// otherwise, and takes nothing if that is not allowed.
-    pub fn stand_in() {
+    /// otherwise, and takes nothing if that is not allowed. It needs so many milliseconds each time.
+    pub fn stand_in(needs: u64) {
         let window = window();
-        let target: IDropTarget = StandIn.into();
+        let target: IDropTarget = StandIn(needs).into();
         // SAFETY: OLE is set up on this thread, to which the window belongs.
         unsafe { RegisterDragDrop(window, &target) }.unwrap();
         run(window);
     }
 
-    struct StandIn;
+    struct StandIn(u64);
 
     implement_decl! {
         impl StandIn as StandIn_Impl: [IDropTarget]
@@ -180,6 +181,7 @@ mod others {
             // SAFETY: the system passes a place for the effect.
             let effect = unsafe { &mut *effect };
             println!("enter allowed={} {}", effect.0, names(data.ok()?));
+            rest(self.0);
             *effect = answer(*effect, keys);
             Ok(())
         }
@@ -192,12 +194,14 @@ mod others {
         ) -> Result<()> {
             // SAFETY: as above.
             let effect = unsafe { &mut *effect };
+            rest(self.0);
             *effect = answer(*effect, keys);
             Ok(())
         }
 
         fn DragLeave(&self) -> Result<()> {
             println!("leave");
+            rest(self.0);
             Ok(())
         }
 
@@ -237,7 +241,8 @@ mod system {
         GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_F9, VK_LBUTTON, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WM_CLOSE,
+        GetForegroundWindow, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SetForegroundWindow,
+        ShowWindow, WM_CLOSE,
     };
 
     const TAKEN: Ended = Ended::Taken { instead: false };
@@ -253,7 +258,7 @@ mod system {
         let before = copies();
         let ours = Ours::open();
         ours.listen();
-        let tests: [Test; 13] = [
+        let tests: [Test; 16] = [
             ("an_editor_gets_the_clip", &an_editor_gets_the_clip),
             (
                 "keys_that_change_on_the_way_count",
@@ -290,6 +295,19 @@ mod system {
             (
                 "a_program_that_hangs_does_not_stop_us",
                 &a_program_that_hangs_does_not_stop_us,
+            ),
+            (
+                "a_slow_program_gets_what_is_let_go_of",
+                &a_slow_program_gets_what_is_let_go_of,
+            ),
+            (
+                "another_window_comes_to_the_front",
+                &another_window_comes_to_the_front,
+            ),
+            // The last one, since this thread never hears that the button is up.
+            (
+                "a_release_that_nobody_tells_us_ends_the_drag",
+                &a_release_that_nobody_tells_us_ends_the_drag,
             ),
         ];
         let mut failed = false;
@@ -602,6 +620,14 @@ mod system {
             rest(100);
         });
         assert_eq!(ended, Ended::Nowhere);
+        // With the key at the end it begins anew, with the button up over something that refuses.
+        let ended = ours.drag(load(vec![text("a text")], "a text"), move || {
+            go(place);
+            key(VK_SHIFT, true);
+            let_go();
+            rest(100);
+        });
+        assert_eq!(ended, Ended::Nowhere);
         assert!(folder.files(0).is_empty());
         assert!(path.exists());
 
@@ -654,13 +680,19 @@ mod system {
         let ended = [slow, quick, at_once, instead, shift_let_go];
         println!("  {ended:?}");
         let files = folder.files(5);
-        assert_eq!(ended, [TAKEN, TAKEN, TAKEN, INSTEAD, TAKEN]);
         let whole = "Grüße 🦀\n";
+        assert_eq!(ended[..4], [TAKEN, TAKEN, TAKEN, INSTEAD]);
+        // Either may count when both come in the same moment.
+        let either = match shift_let_go {
+            TAKEN => whole,
+            INSTEAD => "alone",
+            _ => panic!("it was lost"),
+        };
         let made = [
             ("at once.txt", whole),
             ("instead.txt", "alone"),
             ("quick.txt", whole),
-            ("shift let go.txt", whole),
+            ("shift let go.txt", either),
             ("what_ now_.txt", whole),
         ];
         assert_eq!(
@@ -717,6 +749,57 @@ mod system {
             println!("  ended after {} ms", started.elapsed().as_millis());
         }
         assert!(log(&target).is_empty());
+    }
+
+    /// It still answers when the message that the button is up comes.
+    fn a_slow_program_gets_what_is_let_go_of(ours: &Ours) {
+        let target = other("slow");
+        for held in [None, Some(VK_SHIFT), Some(VK_CONTROL)] {
+            let ended = ours.drag(load(vec![crate::hand::text("whole")], "alone"), move || {
+                go(THERE);
+                if let Some(held) = held {
+                    key(held, true);
+                }
+                let_go();
+                rest(100);
+            });
+            println!("  {held:?}: {ended:?}");
+            let said = log(&target);
+            let got = match ended {
+                TAKEN => "text=whole",
+                INSTEAD => "text=alone",
+                _ => panic!("it was lost"),
+            };
+            assert!(said.last().unwrap().ends_with(got), "{said:?}");
+        }
+    }
+
+    fn another_window_comes_to_the_front(ours: &Ours) {
+        let target = other("stand-in");
+        let window = target.window.0 as usize;
+        let ended = ours.drag(load(vec![text("a text")], "a text"), move || {
+            go((HERE.0 + 60, HERE.1 + 60));
+            let window = windows::Win32::Foundation::HWND(window as *mut _);
+            // SAFETY: a window that is gone only makes the call fail.
+            let is_raised = unsafe { SetForegroundWindow(window) }.as_bool();
+            println!("  raised: {is_raised}");
+            there_and_let_go();
+        });
+        assert_eq!(ended, TAKEN);
+        assert_eq!(log(&target).last().unwrap(), "drop effect=1 text=a text");
+    }
+
+    fn a_release_that_nobody_tells_us_ends_the_drag(ours: &Ours) {
+        let _target = other("stand-in");
+        let started = Instant::now();
+        let ended = ours.drag(load(vec![text("a text")], "a text"), || {
+            go(THERE);
+            lose_the_mouse();
+            let_go();
+        });
+        println!("  {ended:?} after {} ms", started.elapsed().as_millis());
+        assert_ne!(ended, Ended::Here);
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     fn our_own_window_takes_nothing(ours: &Ours) {
