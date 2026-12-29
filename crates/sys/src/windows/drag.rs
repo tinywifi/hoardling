@@ -24,10 +24,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, COWAIT_DISPATCH_CALLS,
-    COWAIT_DISPATCH_WINDOW_MESSAGES, CoCreateInstance, CoGetCallerTID, CoInitializeEx,
-    CoTaskMemFree, CoUninitialize, CoWaitForMultipleHandles, DATADIR_GET, DVASPECT_CONTENT,
-    FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, IStream,
-    STGMEDIUM, STGMEDIUM_0, STREAM_SEEK_SET, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM,
+    COWAIT_DISPATCH_WINDOW_MESSAGES, CoCancelCall, CoCreateInstance, CoDisableCallCancellation,
+    CoEnableCallCancellation, CoGetCallerTID, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    CoWaitForMultipleHandles, DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject,
+    IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, IStream, STGMEDIUM, STGMEDIUM_0,
+    STREAM_SEEK_SET, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop,
@@ -50,10 +51,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_PARENT, GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, PostThreadMessageW, WM_MOUSEMOVE,
-    WindowFromPoint,
+    GetGUIThreadInfo, GetWindowThreadProcessId, IsHungAppWindow, PostMessageW, PostThreadMessageW,
+    WM_MOUSEMOVE, WindowFromPoint,
 };
-use windows::core::{BOOL, HRESULT, PCSTR, PCWSTR, Ref, Result as WinResult, implement_decl, w};
+use windows::core::{
+    BOOL, HRESULT, IUnknownImpl, PCSTR, PCWSTR, Ref, Result as WinResult, implement_decl, w,
+};
 
 use super::clipboard::{
     Arrived, Available, CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, Ids, Items, MAX_FORMATS,
@@ -76,7 +79,8 @@ const DEADLINE_MS: u32 = 3000;
 /// How long the program under the pointer may take to say that it wants what was let go of before it
 /// was asked.
 const PATIENCE: Duration = Duration::from_millis(500);
-/// How long it may leave open what it wants after it was asked. Then the drag ends without it.
+/// How long it may leave open what it wants after it was asked. Then the drag ends without it. This does
+/// not end a call that never returns: `watch` does that.
 const LIMIT: Duration = Duration::from_secs(3);
 /// How long the message that the button is up may take.
 const LATE: Duration = Duration::from_millis(100);
@@ -166,19 +170,10 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
         };
     }
     let mut is_instead = is_held(VK_SHIFT) || is_held(VK_CONTROL);
+    let mut let_go = None;
     loop {
         let goods = if is_instead { instead } else { formats };
-        let turn = Arc::new(Turn {
-            goods: Arc::clone(goods),
-            is_instead,
-            has_file: goods.becomes_file_in(window_at_pointer()),
-            next: OnceLock::new(),
-            under: Mutex::default(),
-            let_go: Mutex::default(),
-            up: OnceLock::new(),
-            is_over: AtomicBool::new(false),
-            is_fetched: AtomicBool::new(false),
-        });
+        let turn = Arc::new(Turn::new(goods, is_instead, let_go));
         let data: IDataObject = Data {
             turn: Arc::clone(&turn),
             extras: Mutex::default(),
@@ -197,14 +192,24 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
         let mut effect = DROPEFFECT_NONE;
         watch(&turn);
         // SAFETY: OLE is set up on this thread, and both objects and the effect outlive the call.
-        let result = unsafe { DoDragDrop(&data, &source, allowed, &mut effect) };
+        let result = unsafe {
+            // It counts for the calls that begin after it, and makes all of them slower.
+            let can_cancel = CoEnableCallCancellation(None).is_ok();
+            let result = DoDragDrop(&data, &source, allowed, &mut effect);
+            if can_cancel {
+                let _ = CoDisableCallCancellation(None);
+            }
+            result
+        };
         turn.is_over.store(true, Ordering::Relaxed);
         if let Some(next) = turn.next.get() {
             is_instead = *next;
+            let_go = *lock(&turn.let_go);
             continue;
         }
-        let is_dropped = result == DRAGDROP_S_DROP;
-        let is_taken = effect != DROPEFFECT_NONE || turn.is_moved();
+        // Nobody knows what a program did with it that was given up.
+        let is_dropped = result == DRAGDROP_S_DROP && !turn.is_hung.load(Ordering::Relaxed);
+        let is_taken = kinds(effect) != 0 || turn.is_moved();
         return match *lock(&turn.let_go) {
             _ if is_dropped && is_taken => Ended::Taken {
                 instead: is_instead,
@@ -227,6 +232,10 @@ struct Turn {
     let_go: Mutex<Option<(usize, Instant)>>,
     /// Since when `DoDragDrop` knows of it.
     up: OnceLock<Instant>,
+    /// `DoDragDrop` has heard that it is to drop or to end, and asks no more.
+    is_answered: AtomicBool,
+    /// Set by `watch`: the program under the pointer hangs.
+    is_hung: AtomicBool,
     is_over: AtomicBool,
     /// Whether what is in the file was asked for after the button was let go.
     is_fetched: AtomicBool,
@@ -236,6 +245,8 @@ struct Turn {
 #[derive(Default)]
 struct Under {
     window: usize,
+    /// The one before it, whose program hears now that the pointer has left.
+    before: usize,
     /// Whether the pointer came there with the button down.
     was_held: bool,
     /// How often its program has said what it would do, and what it said last.
@@ -246,6 +257,9 @@ struct Under {
 /// Once the button is up `DoDragDrop` can wait for ever for the next message of the mouse. Those go to
 /// other programs then, and that of the release gets lost while a slow program answers. So this looks
 /// at the button itself.
+///
+/// It also gives up a program that hangs, or the drag would last for as long as that. A program that only
+/// takes long, or asks something as Explorer does, does not count as one.
 fn watch(turn: &Arc<Turn>) {
     let turn = Arc::clone(turn);
     // SAFETY: plain query.
@@ -254,8 +268,14 @@ fn watch(turn: &Arc<Turn>) {
     let _ = spawn("drag-watch", move || {
         while !turn.is_over.load(Ordering::Relaxed) {
             if is_let_go() {
-                if turn.let_go().1.elapsed() > LATE {
+                let is_late = turn.let_go().1.elapsed() > LATE;
+                if is_late && !turn.is_answered.load(Ordering::Relaxed) {
                     move_by_nothing(thread);
+                }
+                if turn.hangs() {
+                    turn.is_hung.store(true, Ordering::Relaxed);
+                    // SAFETY: takes no pointer. Without such a call it only fails.
+                    let _ = unsafe { CoCancelCall(thread, 0) };
                 }
             } else if turn.up.get().is_none() {
                 *lock(&turn.let_go) = None;
@@ -265,12 +285,15 @@ fn watch(turn: &Arc<Turn>) {
     });
 }
 
-/// The system says of every key that it is up while a program with more rights is in front.
+/// The system says of every key that it is up while a program with more rights is in front, and while
+/// it shows another desktop, as when it asks for a password. There it does not tell the pointer either.
 fn is_let_go() -> bool {
     // SAFETY: takes nothing.
     let front = unsafe { GetForegroundWindow() };
     let is_hidden = || !front.is_invalid() && is_elevated_relative_to_us(front);
-    !is_down(VK_LBUTTON) && !is_down(VK_RBUTTON) && !is_hidden()
+    // SAFETY: the point outlives the call.
+    let is_here = || unsafe { GetCursorPos(&mut POINT::default()) }.is_ok();
+    !is_down(VK_LBUTTON) && !is_down(VK_RBUTTON) && is_here() && !is_hidden()
 }
 
 /// Tells the thread that the pointer is where it is, with the button up.
@@ -338,6 +361,11 @@ fn is_folder(window: HWND) -> bool {
         })
 }
 
+/// The effect without the sign that the target scrolls.
+fn kinds(effect: DROPEFFECT) -> u32 {
+    effect.0 & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0
+}
+
 struct Button(Arc<Turn>);
 
 implement_decl! {
@@ -351,21 +379,39 @@ impl IDropSource_Impl for Button_Impl {
             true => DRAGDROP_S_CANCEL,
             false => turn.answer(keys),
         };
-        turn.is_over.store(answer != S_OK, Ordering::Relaxed);
+        turn.is_answered.store(answer != S_OK, Ordering::Relaxed);
         answer
     }
 
     fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
-        let effect = effect.0 & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0;
         let mut under = lock(&self.0.under);
         under.answers += 1;
-        under.effect = effect;
+        under.effect = kinds(effect);
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
 
 impl Turn {
+    fn new(goods: &Arc<Goods>, is_instead: bool, let_go: Option<(usize, Instant)>) -> Turn {
+        Turn {
+            goods: Arc::clone(goods),
+            is_instead,
+            has_file: goods.becomes_file_in(window_at_pointer()),
+            next: OnceLock::new(),
+            under: Mutex::default(),
+            let_go: Mutex::new(let_go),
+            up: OnceLock::new(),
+            is_answered: AtomicBool::new(false),
+            is_hung: AtomicBool::new(false),
+            is_over: AtomicBool::new(false),
+            is_fetched: AtomicBool::new(false),
+        }
+    }
+
     fn answer(&self, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if self.is_hung.load(Ordering::Relaxed) {
+            return DRAGDROP_S_CANCEL;
+        }
         let window = window_at_pointer();
         let is_late = lock(&self.let_go).is_some_and(|let_go| let_go.1.elapsed() > PATIENCE);
         let is_held = keys.contains(MK_LBUTTON) && self.up.get().is_none() && !is_late;
@@ -387,6 +433,7 @@ impl Turn {
         if under.window != window.0 as usize {
             *under = Under {
                 window: window.0 as usize,
+                before: under.window,
                 ..Default::default()
             };
         }
@@ -408,6 +455,13 @@ impl Turn {
         } else {
             S_OK
         }
+    }
+
+    fn hangs(&self) -> bool {
+        let under = lock(&self.under);
+        // SAFETY: plain query, and a stale window is allowed.
+        let hangs = |window| unsafe { IsHungAppWindow(HWND(window as *mut _)) }.as_bool();
+        hangs(under.window) || hangs(under.before)
     }
 
     /// With Shift Explorer moves the file, and then answers that it did nothing, so that nobody deletes
@@ -596,8 +650,9 @@ enum Extra {
     Stream(IStream),
 }
 
-// SAFETY: the stream comes from the shell in our own process, and OLE calls the object on the thread
-// that it was made on.
+// SAFETY: the stream comes from the shell in our own process. Other programs reach the object on the
+// thread that it was made on. A target on another thread of our own would call it there, but only the
+// file dialog has one, and while that is open our window takes no clicks that could begin a drag.
 unsafe impl Send for Extra {}
 
 implement_decl! {
@@ -704,6 +759,11 @@ impl IDataObject_Impl for Data_Impl {
         // SAFETY: the caller passes both, and with `ours` it leaves the medium to us once this works.
         unsafe {
             let (format, medium) = (&*format, &*medium);
+            let id = format.cfFormat.into();
+            // Or a program that the pointer only crosses could change what the next one gets.
+            if ids().is_ok_and(|ids| self.turn.goods.offers(ids, true).contains(&id)) {
+                return Err(DV_E_FORMATETC.into());
+            }
             let extra = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
                 let bytes = bytes_in(medium.u.hGlobal, usize::MAX);
                 Extra::Bytes(bytes.map_err(|_| E_OUTOFMEMORY)?)
@@ -797,8 +857,7 @@ fn hang(picture: &Picture, data: &IDataObject) -> WinResult<()> {
     }
 }
 
-/// See `Platform::take_drops`. The toolkit has a target of its own, and it takes away whichever is
-/// there when it destroys the window.
+/// See `Platform::take_drops`. The toolkit takes the target away when it destroys the window.
 pub(super) fn take_drops(window: WindowHandle<'_>, on: OnOver) -> Result<(), Error> {
     let window = own_window(window)?;
     use_ole()?;
@@ -850,7 +909,7 @@ impl Target {
     }
 
     /// Reads on a thread of its own, since the other program can let us wait. `Over::Dropped` comes
-    /// later, when a bitmap has become a PNG.
+    /// later, when a bitmap has become a PNG, or `Over::Failed` if nothing came of it.
     fn take(&self, data: &IDataObject) -> Result<bool, Error> {
         let ids = ids()?;
         let from = source_app();
@@ -863,6 +922,7 @@ impl Target {
         let reading = Arc::new(Reading {
             arrived: Mutex::default(),
             is_private: AtomicBool::new(true),
+            stays_here: AtomicBool::new(true),
             is_whole: AtomicBool::new(false),
             is_cancelled: AtomicBool::new(false),
             done,
@@ -882,24 +942,28 @@ impl Target {
             true => !arrived.formats.is_empty(),
             false => arrived.is_enough(&Wanted::All),
         };
-        if !is_enough {
+        // Without its text a copy is not saved either.
+        if !is_enough || arrived.lacks_text() {
             return Ok(false);
         }
         let private = reading.is_private.load(Ordering::SeqCst);
+        let stays_here = reading.stays_here.load(Ordering::SeqCst);
         let (send, dropped) = mpsc::channel();
         let on = self.on.clone();
         let window = later(move || {
-            if let Ok(dropped) = dropped.try_recv() {
-                on(Over::Dropped(dropped));
-            }
+            on(dropped.try_recv().map_or(Over::Failed, Over::Dropped));
         })?;
         let window = window.0 as usize;
         let spawned = spawn("drop-convert", move || {
             let most = Fields::default().max_bytes;
             // The other program is no longer asked for the older bitmap.
             let older = |_| Err(NoPng::Broken);
-            let formats = converted(arrived.formats, ids, most, older, &mut Vec::new());
+            let mut formats = converted(arrived.formats, ids, most, older, &mut Vec::new());
             if !formats.is_empty() {
+                formats.extend(stays_here.then(|| Format {
+                    name: "win:CanUploadToCloudClipboard".into(),
+                    data: vec![0; 4],
+                }));
                 let _ = send.send(Dropped {
                     formats,
                     private,
@@ -911,7 +975,7 @@ impl Target {
         if spawned.is_err() {
             post_woke(HWND(window as *mut _));
         }
-        spawned.map(|()| true)
+        Ok(true)
     }
 }
 
@@ -940,6 +1004,8 @@ fn source_app() -> Option<App> {
 struct Reading {
     arrived: Mutex<Arrived>,
     is_private: AtomicBool,
+    /// Whether its program keeps it out of the cloud.
+    stays_here: AtomicBool,
     is_whole: AtomicBool,
     is_cancelled: AtomicBool,
     done: OwnedHandle,
@@ -964,6 +1030,9 @@ impl Reading {
     fn read(&self, ids: &Ids, data: &IDataObject) {
         let available = formats_of(data);
         let copy = |id, limit| copy_format(data, id, limit);
+        self.stays_here
+            .store(forbids(&available, ids.cloud, copy), Ordering::SeqCst);
+        // It is the last mark. As long as it is not read, what is dropped counts as private.
         self.is_private
             .store(is_private(&available, ids, copy), Ordering::SeqCst);
         let offers = offers(&available, ids);
@@ -989,11 +1058,17 @@ fn is_private(
     copy: impl Fn(u32, usize) -> Result<Vec<u8>, NoData>,
 ) -> bool {
     let has = |id: u32| available.iter().any(|format| format.id == id);
-    // An unreadable one counts, as on the clipboard.
+    has(ids.exclude) || has(ids.viewer_ignore) || forbids(available, ids.history, copy)
+}
+
+/// Has it this mark, with a zero in it? An unreadable one counts, as on the clipboard.
+fn forbids(
+    available: &[Available],
+    id: u32,
+    copy: impl Fn(u32, usize) -> Result<Vec<u8>, NoData>,
+) -> bool {
     let allows = |mark: Vec<u8>| mark.first_chunk::<4>().is_some_and(|mark| *mark != [0; 4]);
-    has(ids.exclude)
-        || has(ids.viewer_ignore)
-        || has(ids.history) && !copy(ids.history, 64).is_ok_and(allows)
+    available.iter().any(|format| format.id == id) && !copy(id, 64).is_ok_and(allows)
 }
 
 /// Without the names, so that `offers` finds only the texts, files and pictures. What else there is
@@ -1024,22 +1099,31 @@ fn copy_format(data: &IDataObject, id: u32, limit: usize) -> Result<Vec<u8>, NoD
     if limit == 0 {
         return Err(NoData::TooLarge(None));
     }
-    // SAFETY: the format outlives the call, and the medium is ours until it is released. The tag says
-    // which part of the union counts.
-    unsafe {
+    // SAFETY: the format outlives the call, and the medium is ours.
+    let bytes = unsafe {
         let ask = |kind| data.GetData(&format_etc(id, kind)).ok();
         let medium = ask(TYMED_HGLOBAL).or_else(|| ask(TYMED_ISTREAM));
-        let mut medium = medium.ok_or(NoData::Missing)?;
+        bytes_of_medium(medium.ok_or(NoData::Missing)?, limit)?
+    };
+    (!bytes.is_empty()).then_some(bytes).ok_or(NoData::Missing)
+}
+
+/// # Safety
+/// The medium has to be a whole one, and nobody else releases it.
+unsafe fn bytes_of_medium(mut medium: STGMEDIUM, limit: usize) -> Result<Vec<u8>, NoData> {
+    // SAFETY: the tag says which part of the union counts.
+    unsafe {
         let bytes = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
             bytes_in(medium.u.hGlobal, limit)
         } else if medium.tymed == TYMED_ISTREAM.0 as u32 {
             let stream = medium.u.pstm.as_ref().ok_or(NoData::Missing);
             stream.and_then(|stream| bytes_of_stream(stream, limit))
         } else {
-            Err(NoData::Missing)
+            // Nobody asked for it, and to release a file would delete it.
+            return Err(NoData::Missing);
         };
         ReleaseStgMedium(&mut medium);
-        bytes.and_then(|bytes| (!bytes.is_empty()).then_some(bytes).ok_or(NoData::Missing))
+        bytes
     }
 }
 
@@ -1129,6 +1213,8 @@ impl IDropTarget_Impl for Target_Impl {
         at: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> WinResult<()> {
+        // The window, and with it this target, can go while `take` waits.
+        let _until_the_end = self.to_object();
         // SAFETY: as above.
         unsafe {
             *effect = self.effect();
@@ -1144,6 +1230,7 @@ impl IDropTarget_Impl for Target_Impl {
             if !is_taken {
                 // SAFETY: as above.
                 unsafe { *effect = DROPEFFECT_NONE };
+                self.tell(Over::Failed);
             }
         }
         Ok(())
@@ -1152,4 +1239,62 @@ impl IDropTarget_Impl for Target_Impl {
 
 fn point(at: &POINTL) -> POINT {
     POINT { x: at.x, y: at.y }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::TYMED_FILE;
+    use windows::Win32::UI::Shell::SHStrDupW;
+    use windows::core::HSTRING;
+
+    #[test]
+    fn a_file_that_nobody_asked_for_is_not_deleted() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        // SAFETY: the medium owns the copy of the name, as one from another program would.
+        let bytes = unsafe {
+            let name = SHStrDupW(&HSTRING::from(file.path())).unwrap();
+            let medium = STGMEDIUM {
+                tymed: TYMED_FILE.0 as u32,
+                u: STGMEDIUM_0 { lpszFileName: name },
+                pUnkForRelease: ManuallyDrop::new(None),
+            };
+            bytes_of_medium(medium, 100)
+        };
+        assert!(bytes.is_err());
+        assert!(file.path().exists());
+    }
+
+    #[test]
+    fn a_program_adds_to_what_is_dragged_and_changes_nothing() {
+        let text = Format {
+            name: "text/plain".into(),
+            data: b"ours".into(),
+        };
+        let goods = Arc::new(Goods::new(vec![text], None).unwrap());
+        let data: IDataObject = Data {
+            turn: Arc::new(Turn::new(&goods, false, None)),
+            extras: Mutex::default(),
+        }
+        .into();
+        let set = |id| {
+            let mut medium = in_memory(b"theirs\0\0").unwrap();
+            // SAFETY: both outlive the call, and it leaves the medium to us.
+            unsafe {
+                let set = data.SetData(&format_etc(id, TYMED_HGLOBAL), &medium, false);
+                ReleaseStgMedium(&mut medium);
+                set
+            }
+        };
+        assert!(set(CF_UNICODETEXT).is_err());
+        assert!(set(CF_TEXT).is_err());
+        let starts = |id, with: &[u8]| {
+            copy_format(&data, id, 100).is_ok_and(|bytes| bytes.starts_with(with))
+        };
+        assert!(starts(CF_UNICODETEXT, b"o\0u\0r\0s\0\0\0"));
+
+        let theirs = register("Hoardling Test");
+        set(theirs).unwrap();
+        assert!(starts(theirs, b"theirs"));
+    }
 }

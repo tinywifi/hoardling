@@ -14,6 +14,7 @@ fn main() {
         Some("editor") => others::editor(),
         Some("stand-in") => others::stand_in(0, false),
         Some("slow") => others::stand_in(120, false),
+        Some("hangs") => others::stand_in(20_000, false),
         Some("undecided") => others::stand_in(800, true),
         Some("bare") => others::bare(),
         _ => system::tests(),
@@ -274,7 +275,12 @@ mod system {
         let before = copies();
         let ours = Ours::open();
         ours.listen();
-        let tests: [Test; 17] = [
+        let tests: [Test; 19] = [
+            // The first one, since what it does to OLE could show in the others.
+            (
+                "a_target_that_hangs_does_not_keep_the_drag",
+                &a_target_that_hangs_does_not_keep_the_drag,
+            ),
             ("an_editor_gets_the_clip", &an_editor_gets_the_clip),
             (
                 "keys_that_change_on_the_way_count",
@@ -323,6 +329,10 @@ mod system {
             (
                 "another_window_comes_to_the_front",
                 &another_window_comes_to_the_front,
+            ),
+            (
+                "another_desktop_is_no_release",
+                &another_desktop_is_no_release,
             ),
             // The last one, since this thread never hears that the button is up.
             (
@@ -841,6 +851,69 @@ mod system {
         assert_eq!(log(&target).last().unwrap(), "drop effect=1 text=a text");
     }
 
+    fn a_target_that_hangs_does_not_keep_the_drag(ours: &Ours) {
+        let target = other("hangs");
+        let clip = || load(vec![text("a text")], "a text");
+        let started = Instant::now();
+        let ended = ours.drag(clip(), there_and_let_go);
+        println!("  {ended:?} after {} ms", started.elapsed().as_millis());
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(ended, Ended::Nowhere);
+        drop(target);
+
+        let target = other("stand-in");
+        assert_eq!(ours.drag(clip(), there_and_let_go), TAKEN);
+        assert_eq!(log(&target).last().unwrap(), "drop effect=1 text=a text");
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> isize;
+        fn CreateDesktopW(
+            name: *const u16,
+            device: usize,
+            mode: usize,
+            flags: u32,
+            access: u32,
+            security: usize,
+        ) -> isize;
+        fn SwitchDesktop(desktop: isize) -> i32;
+        fn CloseDesktop(desktop: isize) -> i32;
+    }
+
+    /// As when Windows asks for administrator rights, or locks the computer.
+    fn on_another_desktop(ms: u64) {
+        const ALL: u32 = 0x1000_01FF;
+        let name = windows::core::w!("HoardlingDragTest");
+        // SAFETY: the name is static, and the desktops are closed once.
+        unsafe {
+            let usual = OpenInputDesktop(0, 0, ALL);
+            let other = CreateDesktopW(name.0, 0, 0, 0, ALL, 0);
+            assert!(usual != 0 && other != 0, "no desktop");
+            let there = SwitchDesktop(other);
+            rest(ms);
+            let back = SwitchDesktop(usual);
+            CloseDesktop(other);
+            CloseDesktop(usual);
+            assert!(there != 0 && back != 0, "switched {there}, back {back}");
+        }
+    }
+
+    /// There every button seems to be up. Esc comes at once after it, before a release would count.
+    fn another_desktop_is_no_release(ours: &Ours) {
+        let target = other("stand-in");
+        let ended = ours.drag(load(vec![text("a text")], "a text"), || {
+            go(THERE);
+            on_another_desktop(1500);
+            key(VK_ESCAPE, true);
+            key(VK_ESCAPE, false);
+            rest(300);
+        });
+        let said = log(&target);
+        assert_eq!(ended, Ended::Nowhere);
+        assert!(!said.iter().any(|line| line.starts_with("drop")));
+    }
+
     fn a_release_that_nobody_tells_us_ends_the_drag(ours: &Ours) {
         let _target = other("stand-in");
         let started = Instant::now();
@@ -897,7 +970,10 @@ mod system {
              Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition '\
              public class Slow : System.Windows.Forms.DataObject {{ \
              public override object GetData(string format, bool convert) {{ \
-             System.Threading.Thread.Sleep(5000); return base.GetData(format, convert); }} }}'; \
+             System.Threading.Thread.Sleep(5000); return base.GetData(format, convert); }} }} \
+             public class Textless : System.Windows.Forms.DataObject {{ \
+             public override object GetData(string format, bool convert) {{ \
+             return format.EndsWith(\"Text\") ? null : base.GetData(format, convert); }} }}'; \
              $file = '{}'; $script:step = 0; \
              $form = New-Object System.Windows.Forms.Form; \
              $form.StartPosition = 'Manual'; $form.Location = '500,60'; $form.Size = '300,300'; \
@@ -922,10 +998,15 @@ mod system {
     const A_SECRET: &str = "$data.SetText('secret'); \
          $data.SetData('ExcludeClipboardContentFromMonitorProcessing', \
          (New-Object IO.MemoryStream (,[byte[]](1,0,0,0))))";
+    const NOT_FOR_THE_CLOUD: &str = "$data.SetText('stays here'); \
+         $data.SetData('CanUploadToCloudClipboard', \
+         (New-Object IO.MemoryStream (,[byte[]](0,0,0,0))))";
     // One red pixel.
     const A_PICTURE: &str = "$data.SetData('DeviceIndependentBitmap', \
          (New-Object IO.MemoryStream (,[byte[]](40,0,0,0, 1,0,0,0, 1,0,0,0, 1,0, 24,0, 0,0,0,0, \
          4,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,255,0))))";
+    const TEXTLESS: &str = "$data = New-Object Textless; $data.SetText('nobody can read it'); \
+         $data.SetText('<html><body><!--StartFragment-->left<!--EndFragment--></body></html>', 'Html')";
     const SLOW: &str = "$data = New-Object Slow; $data.SetText('late')";
 
     /// From the source into our window, and what we heard and what the source heard.
@@ -945,7 +1026,17 @@ mod system {
     fn what_others_drag_comes_in(_: &Ours) {
         let dir = tempfile::tempdir().unwrap();
         let (path, file) = a_file(dir.path());
-        let source = source(&[A_TEXT, A_FILE, A_SECRET, A_PICTURE], &path);
+        let source = source(
+            &[
+                A_TEXT,
+                A_FILE,
+                A_SECRET,
+                A_PICTURE,
+                NOT_FOR_THE_CLOUD,
+                TEXTLESS,
+            ],
+            &path,
+        );
         let dropped = || -> Dropped {
             let (overs, effect) = bring(&source);
             assert_eq!(effect, "Copy");
@@ -975,6 +1066,12 @@ mod system {
         assert_eq!(picture.len(), 1);
         assert_eq!(picture[0].name, "image/png");
         assert!(picture[0].data.starts_with(b"\x89PNG"));
+
+        let mark = format("win:CanUploadToCloudClipboard", "\0\0\0\0");
+        assert_eq!(dropped().formats, [text("stays here"), mark]);
+
+        let refused = vec![Over::Comes, Over::Gone, Over::Failed];
+        assert_eq!(bring(&source), (refused, "None".to_string()));
     }
 
     fn the_hotkey_during_a_foreign_drag(ours: &Ours) {
@@ -1035,7 +1132,7 @@ mod system {
         println!("  {ticks} ticks and {paints} paintings in 3.5 s");
         assert!(ticks > 100 && paints > 100, "{ticks} and {paints}");
         assert_eq!(source.next(10).as_deref(), Some("None"));
-        assert_eq!(overs(), [Over::Comes, Over::Gone]);
+        assert_eq!(overs(), [Over::Comes, Over::Gone, Over::Failed]);
     }
 
     fn there_to_here() {
