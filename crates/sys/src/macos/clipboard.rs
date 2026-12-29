@@ -5,6 +5,7 @@ use crate::clipboard::{
     NoData, NotSaved, Raised, Reads, Taken, assemble, of_private, read_within, reads_for_all,
     tell_private, too_much_text, wait,
 };
+use crate::keep::named::is_promised_file;
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
 use hoardling_core::{Format, Source, Wanted, is_blank_text};
@@ -522,10 +523,7 @@ fn read_pasteboard(
     }
 
     let mut reads = Reads::default();
-    let declared = item_with(SOURCE_TYPE)
-        .and_then(|at| read_data(&items[at], SOURCE_TYPE, MAX_NAME_BYTES, &mut reads).ok())
-        .map(|id| String::from_utf8_lossy(&id).into_owned())
-        .filter(|id| !id.is_empty());
+    let declared = declared_app(&items, &types, &mut reads);
     let sources = match item_with(REMOTE_TYPE) {
         Some(_) => Some(vec![origin::remote_source(declared)]),
         None if unseen => Some(origin::sources_now(before, declared, with.title)),
@@ -543,57 +541,11 @@ fn read_pasteboard(
         }
         wants.push(wanted);
     }
-    // Part of it would pass for all of it.
-    if items.len() > MAX_ITEMS {
-        let why = format!("the last copy has more than {MAX_ITEMS} items, so it was not saved");
-        return Err(Error::Os(why).into());
-    }
-
-    let mut offers = offers(&types);
-    // The limit is reached by the last ones, so the useful ones go first.
-    offers.sort_by_key(|offer| (offer.ty != TEXT, !is_text(&offer.ty), offer.ty != PNG));
-    let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
-    let wanted = reads_for_all(&wants, &names, with.judged);
-
-    let mut read: Vec<Vec<(String, Vec<u8>)>> = vec![Vec::new(); items.len()];
-    let mut failed: Vec<&str> = Vec::new();
-    let mut too_large: Vec<TooLarge> = Vec::new();
-    let mut left = with.max_bytes;
-    // Turning a TIFF into a PNG takes time, so once one did not fit, no other is tried.
-    let mut is_full = false;
-    for offer in &offers {
-        if !offer.names().all(|name| wanted.iter().any(|w| w == name)) {
-            continue;
-        }
-        // The patterns go by the plain text, which comes first, if it shows anything.
-        let is_kept = |name| wants.iter().all(|wanted| wanted.keeps(name));
-        let shows_text = |(ty, data): &(String, Vec<u8>)| ty == TEXT && !is_blank_text(data);
-        if !offer.names().all(is_kept) && read.iter().flatten().any(shows_text) {
-            continue;
-        }
-        let limit = if is_full && offer.or_tiff { 0 } else { left };
-        match read_offer(&items[offer.item], offer, limit, &mut reads) {
-            Ok(data) => {
-                left = left.saturating_sub(data.len());
-                read[offer.item].push((offer.ty.clone(), data));
-                continue;
-            }
-            Err(NoData::TooLarge(bytes)) => {
-                is_full |= offer.or_tiff;
-                too_large.push(TooLarge {
-                    format: offer.later.as_ref().unwrap_or(&offer.name).clone(),
-                    bytes,
-                });
-            }
-            Err(NoData::Missing) => {}
-        }
-        failed.push(&offer.ty);
-    }
-    // A text that lacks a part is not the one that a pattern has to see.
-    let is_partial = |ty: &str| failed.contains(&ty) && is_text(ty);
-    for item in &mut read {
-        item.retain(|(ty, _)| !is_partial(ty));
-    }
+    let Found {
+        read,
+        wanted,
+        too_large,
+    } = read_items(&items, &types, &wants, with, &mut reads)?;
 
     if with.address {
         let address = origin::address(|ty| {
@@ -630,6 +582,139 @@ fn read_pasteboard(
     };
     let source = sources.remove(0);
     assemble(taken, with, source, sources)
+}
+
+/// The identifier that the app itself has left with it.
+fn declared_app(
+    items: &[Retained<NSPasteboardItem>],
+    types: &[Vec<String>],
+    reads: &mut Reads,
+) -> Option<String> {
+    let has_it = |types: &Vec<String>| types.iter().any(|ty| ty == SOURCE_TYPE);
+    let at = types.iter().position(has_it)?;
+    let id = read_data(&items[at], SOURCE_TYPE, MAX_NAME_BYTES, reads).ok()?;
+    Some(String::from_utf8_lossy(&id).into_owned()).filter(|id| !id.is_empty())
+}
+
+struct Found {
+    /// For every item.
+    read: Vec<Vec<(String, Vec<u8>)>>,
+    /// The names of the formats that were asked for.
+    wanted: Vec<String>,
+    too_large: Vec<TooLarge>,
+}
+
+/// What all of these want, as far as it can be read.
+fn read_items(
+    items: &[Retained<NSPasteboardItem>],
+    types: &[Vec<String>],
+    wants: &[Wanted],
+    with: Fields,
+    reads: &mut Reads,
+) -> Result<Found, Error> {
+    // Part of it would pass for all of it.
+    if items.len() > MAX_ITEMS {
+        let why = format!("the last copy has more than {MAX_ITEMS} items, so it was not saved");
+        return Err(Error::Os(why));
+    }
+    let mut offers = offers(types);
+    // The limit is reached by the last ones, so the useful ones go first.
+    offers.sort_by_key(|offer| (offer.ty != TEXT, !is_text(&offer.ty), offer.ty != PNG));
+    let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
+    let wanted = reads_for_all(wants, &names, with.judged);
+
+    let mut read: Vec<Vec<(String, Vec<u8>)>> = vec![Vec::new(); items.len()];
+    let mut failed: Vec<&str> = Vec::new();
+    let mut too_large: Vec<TooLarge> = Vec::new();
+    let mut left = with.max_bytes;
+    // Turning a TIFF into a PNG takes time, so once one did not fit, no other is tried.
+    let mut is_full = false;
+    for offer in &offers {
+        if !offer.names().all(|name| wanted.iter().any(|w| w == name)) {
+            continue;
+        }
+        // The patterns go by the plain text, which comes first, if it shows anything.
+        let is_kept = |name| wants.iter().all(|wanted| wanted.keeps(name));
+        let shows_text = |(ty, data): &(String, Vec<u8>)| ty == TEXT && !is_blank_text(data);
+        if !offer.names().all(is_kept) && read.iter().flatten().any(shows_text) {
+            continue;
+        }
+        let limit = if is_full && offer.or_tiff { 0 } else { left };
+        match read_offer(&items[offer.item], offer, limit, reads) {
+            Ok(data) => {
+                left = left.saturating_sub(data.len());
+                read[offer.item].push((offer.ty.clone(), data));
+                continue;
+            }
+            Err(NoData::TooLarge(bytes)) => {
+                is_full |= offer.or_tiff;
+                too_large.push(TooLarge {
+                    format: offer.later.as_ref().unwrap_or(&offer.name).clone(),
+                    bytes,
+                });
+            }
+            Err(NoData::Missing) => {}
+        }
+        failed.push(&offer.ty);
+    }
+    // A text that lacks a part is not the one that a pattern has to see.
+    let is_partial = |ty: &str| failed.contains(&ty) && is_text(ty);
+    for item in &mut read {
+        item.retain(|(ty, _)| !is_partial(ty));
+    }
+    Ok(Found {
+        read,
+        wanted,
+        too_large,
+    })
+}
+
+/// What we take when it is dropped on our window.
+pub(super) fn dropped_types() -> Retained<NSArray<NSString>> {
+    let types = [FILE_URL, TEXT, "public.html", "public.rtf", PNG, TIFF];
+    let types = types.into_iter().chain(PICTURES).map(NSString::from_str);
+    NSArray::from_retained_slice(&types.collect::<Vec<_>>())
+}
+
+/// What was dropped on our window, as a copy of the same thing would give it. The source says only
+/// which app it is, if that has left its name, and whether it is marked private. Files that are only
+/// promised are left out.
+///
+/// The main thread can wait for this, since it gives up after the same time as `read`.
+pub(super) fn read_drop(pb: &NSPasteboard) -> Result<Option<Copied>, Error> {
+    let name = pb.name().to_string();
+    let read = move |_: &dyn Fn(&Source) -> Wanted| {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+            let items = pb.pasteboardItems().map(|items| items.to_vec());
+            let items = items.unwrap_or_default();
+            let mut types = types_of(&items);
+            for types in &mut types {
+                types.retain(|ty| !is_promised_file(ty));
+            }
+            let mut reads = Reads::default();
+            let app = declared_app(&items, &types, &mut reads).map(origin::app_with);
+            let app = app.unwrap_or_default();
+            let source = Source {
+                program: app.program,
+                path: app.path,
+                private: is_marked(&types),
+                ..Source::default()
+            };
+            let with = Fields::default();
+            let wants = vec![Wanted::All];
+            let found = read_items(&items, &types, &wants, with, &mut reads)?;
+            let taken = Taken {
+                formats: merge_items(found.read),
+                reads: found.wanted,
+                wants,
+                too_large: found.too_large,
+                number: pb.changeCount() as i64,
+            };
+            assemble(taken, with, source, Vec::new())
+        })
+    };
+    read_within(LIMIT, &|_| Wanted::All, read).map_err(Error::from)
 }
 
 /// One type of an item that is kept.
@@ -907,10 +992,7 @@ pub(super) fn put(items: Items, only_here: bool) -> Result<i64, Error> {
     if let Some(first) = items.first() {
         set_data(first, b"1", OWN_TYPE);
     }
-    let writers: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = items
-        .into_iter()
-        .map(ProtocolObject::from_retained)
-        .collect();
+    let writers = writers(items);
     let pb = NSPasteboard::generalPasteboard();
     let writing = Raised::new(&WRITING);
     // The count clearing returns is ours; a copy by another app after it gets a later one.
@@ -931,6 +1013,11 @@ pub(super) fn put(items: Items, only_here: bool) -> Result<i64, Error> {
     } else {
         Err(Error::Busy)
     }
+}
+
+pub(super) fn writers(items: Items) -> Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> {
+    let writers = items.into_iter().map(ProtocolObject::from_retained);
+    writers.collect()
 }
 
 fn item_at(items: &mut Items, at: usize) -> &NSPasteboardItem {

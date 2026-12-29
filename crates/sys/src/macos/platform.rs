@@ -1,6 +1,7 @@
 use super::paste::{self, Target};
 use super::window::raise;
-use super::{autostart, choose, clipboard, keep, place, reopen};
+use super::{autostart, choose, clipboard, drag, keep, place, reopen};
+use crate::drag::{Ended, Load, OnOver};
 use crate::keep::{Taken, Whole};
 use crate::keystroke::{self, Keystroke};
 use crate::place::{Monitor, Native, Point, Rect};
@@ -146,6 +147,20 @@ impl Platform for Mac {
 
     fn choose_folder(&self, then: Chosen) -> Result<(), Error> {
         choose::folder(then)
+    }
+
+    fn drag(
+        &self,
+        window: Option<WindowHandle<'_>>,
+        load: Load,
+        then: Box<dyn FnOnce(Ended)>,
+    ) -> Result<(), Error> {
+        let window = window.ok_or_else(|| Error::Os("there is no window".into()))?;
+        drag::drag(window, load, then)
+    }
+
+    fn take_drops(&self, window: Option<WindowHandle<'_>>, on: OnOver) -> Result<(), Error> {
+        window.map_or(Ok(()), |window| drag::take_drops(window, on))
     }
 
     fn release_memory(&self) {}

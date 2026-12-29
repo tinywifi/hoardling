@@ -45,7 +45,9 @@ pub fn raise(window: WindowHandle<'_>, on_top: bool, activate: bool) -> Result<(
     Ok(())
 }
 
-fn native(window: WindowHandle<'_>) -> Result<(Retained<NSWindow>, MainThreadMarker), Error> {
+pub(super) fn native(
+    window: WindowHandle<'_>,
+) -> Result<(Retained<NSWindow>, MainThreadMarker), Error> {
     let mtm = MainThreadMarker::new()
         .ok_or_else(|| Error::Os("a window can only be changed on the main thread".into()))?;
     let RawWindowHandle::AppKit(handle) = window.as_raw() else {

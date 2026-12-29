@@ -22,7 +22,7 @@ libc = { workspace = true }
 objc2 = { workspace = true }
 block2 = { workspace = true }
 dispatch2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["NSApplication", "NSColor", "NSColorSpace", "objc2-core-foundation", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "NSScreen", "NSGraphics", "libc", "objc2-core-graphics", "NSWindow", "NSPanel", "NSView", "NSControl", "NSTextField", "NSParagraphStyle", "NSAccessibility", "NSAccessibilityConstants", "NSEvent", "NSSavePanel", "NSOpenPanel", "block2"] }
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSColor", "NSColorSpace", "objc2-core-foundation", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSImage", "NSGraphicsContext", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "NSScreen", "NSGraphics", "libc", "objc2-core-graphics", "NSWindow", "NSPanel", "NSView", "NSControl", "NSTextField", "NSParagraphStyle", "NSAccessibility", "NSAccessibilityConstants", "NSEvent", "NSSavePanel", "NSOpenPanel", "block2"] }
 objc2-application-services = { workspace = true, features = ["HIServices", "AXUIElement", "AXError", "AXValue", "libc"] }
 objc2-core-foundation = { workspace = true, features = ["CFData", "CFDictionary", "CFNumber", "CFString", "CFUUID", "CFArray"] }
 objc2-core-graphics = { workspace = true, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow"] }
@@ -95,6 +95,9 @@ tempfile = { workspace = true }
 windows = { workspace = true, features = ["Win32_System_ProcessStatus"] }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { workspace = true, features = ["NSText", "NSTextView"] }
+
 [[test]]
 name = "macos_place"
 harness = false
@@ -106,6 +109,11 @@ harness = false
 
 [[test]]
 name = "macos_main_thread"
+harness = false
+
+# Starts itself a second time as the other app.
+[[test]]
+name = "macos_drag"
 harness = false
 
 # Starts itself a second time as the app that is in front.
