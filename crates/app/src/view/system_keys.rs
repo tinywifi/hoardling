@@ -560,7 +560,7 @@ fn look<T: Send + 'static>(
     })
 }
 
-/// Whether only the hotkey opens the window. On a Mac, starting Hoardling again does not.
+/// Whether only the hotkey opens the window, for whoever does not think of starting Hoardling again.
 fn hotkey_is_only_way_in(settings: &Settings) -> bool {
     cfg!(target_os = "macos") && !settings.tray_icon
 }

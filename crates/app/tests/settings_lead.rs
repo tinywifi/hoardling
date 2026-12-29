@@ -309,7 +309,7 @@ fn light_or_dark_and_the_accent_say_that_a_colour_file_is_in_use() {
     assert_eq!(held(&app), ["", ""]);
 }
 
-/// On a Mac nothing else opens the window then.
+/// On a Mac nothing on the screen opens the window then.
 #[test]
 fn the_hotkey_of_the_window_stays_while_the_icon_is_hidden_on_a_mac() {
     let hidden = Settings {

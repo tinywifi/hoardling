@@ -206,8 +206,9 @@ pub fn first_or_sent(dir: &Path, command: &Command) -> First {
         };
         match client.send(command) {
             Ok(answer) => break Err(answer),
-            // It was about to end. Only a start can safely be sent twice.
-            Err(_) if opens && tries == 1 => {}
+            // It was about to end. Only a start can safely be sent twice. The system can close the channel
+            // of a process a moment before it frees its place.
+            Err(_) if opens && tries == 1 => thread::sleep(LOOK),
             Err(e) => break Err(Err(e.to_string())),
         }
     };
@@ -1011,6 +1012,25 @@ mod tests {
 
     fn held(dir: &Path) -> (Server, PathBuf) {
         first_or_sent(dir, &Command::Show).0.unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_gets_the_place_that_is_freed_a_moment_after_the_channel_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(held(dir.path()));
+        let run = dir.path().join("run");
+        let lock = fs::File::open(run.join("lock")).unwrap();
+        lock.try_lock().unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(run.join("socket")).unwrap();
+        let ends = thread::spawn(move || {
+            drop(listener.accept().unwrap());
+            drop(listener);
+            thread::sleep(LOOK / 4);
+            drop(lock);
+        });
+        held(dir.path());
+        ends.join().unwrap();
     }
 
     #[test]

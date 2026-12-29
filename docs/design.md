@@ -83,8 +83,9 @@ no switch, because unused code costs no memory worth saving.
 Starting Hoardling a second time on Windows shows the window that is already
 running, so the local channel for that is always open. From the command line it
 takes showing and hiding the window, and quitting, which an installer needs. A Mac
-does not start an app a second time, so there the menu bar icon can only be hidden
-while a hotkey opens the window.
+does not start an app a second time. It tells the one that runs, which then shows its
+window. Nothing on the screen says so, so there the menu bar icon can still only be
+hidden while a hotkey opens the window.
 
 ## Storage
 

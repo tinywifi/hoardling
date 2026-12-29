@@ -1,6 +1,6 @@
 use super::paste::{self, Target};
 use super::window::raise;
-use super::{autostart, choose, clipboard, keep, place};
+use super::{autostart, choose, clipboard, keep, place, reopen};
 use crate::keep::{Taken, Whole};
 use crate::keystroke::{self, Keystroke};
 use crate::place::{Monitor, Native, Point, Rect};
@@ -17,6 +17,7 @@ struct Mac {
     shell: Shell,
     on_event: Rc<dyn Fn(Event)>,
     listener: RefCell<Option<clipboard::Listener>>,
+    _reopen: reopen::Watch,
 }
 
 /// Call on the main thread once its event loop is running. `on_event` runs in the middle of
@@ -27,8 +28,9 @@ pub fn start(on_event: impl Fn(Event) + 'static) -> Result<Box<dyn Platform>, Er
     let listener = listen(&on_event)?;
     Ok(Box::new(Mac {
         shell,
-        on_event,
         listener: RefCell::new(Some(listener)),
+        _reopen: reopen::watch(on_event.clone()),
+        on_event,
     }))
 }
 

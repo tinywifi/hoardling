@@ -168,6 +168,16 @@ impl LockRun {
         self.locking.borrow().is_some()
     }
 
+    /// The recording is to go on, which it does only if the history is not locked after all. What was copied
+    /// in a pause of the person stays out.
+    pub(crate) fn resume(&self, number: i64, was_paused: bool) {
+        if let Some(locking) = &mut *self.locking.borrow_mut()
+            && (was_paused || locking.since.is_none())
+        {
+            locking.since = Some(number);
+        }
+    }
+
     /// An import, an export, a backup or a restore has ended early.
     pub(crate) fn has_stopped(&self, said: String) {
         if let Some(locking) = &mut *self.locking.borrow_mut() {
