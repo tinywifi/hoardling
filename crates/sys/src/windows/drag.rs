@@ -819,8 +819,7 @@ fn hang(picture: &Picture, data: &IDataObject) -> WinResult<()> {
     }
 }
 
-/// See `Platform::take_drops`. The toolkit has a target of its own, and it takes away whichever is
-/// there when it destroys the window.
+/// See `Platform::take_drops`. The toolkit takes the target away when it destroys the window.
 pub(super) fn take_drops(window: WindowHandle<'_>, on: OnOver) -> Result<(), Error> {
     let window = own_window(window)?;
     use_ole()?;

@@ -230,9 +230,17 @@ fn slint_size(size: Size<Native>) -> slint::LogicalSize {
 
 /// Has to come before anything else asks Slint for something, or it picks its own way.
 pub fn select_backend() -> Result<(), PlatformError> {
-    // Showing a window must not take the keyboard. `Platform::come_forward` does that when it is wanted.
-    let selector = BackendSelector::new()
-        .with_winit_window_attributes_hook(|attributes| attributes.with_active(false));
+    let selector = BackendSelector::new().with_winit_window_attributes_hook(|attributes| {
+        // `Platform::take_drops` brings a target of its own, and a window has only one.
+        #[cfg(windows)]
+        let attributes = {
+            use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_drag_and_drop(false)
+        };
+        // Showing a window must not take the keyboard. `Platform::come_forward` does that when it is
+        // wanted.
+        attributes.with_active(false)
+    });
     #[cfg(target_os = "macos")]
     let selector = {
         use slint::winit_030::winit::{
