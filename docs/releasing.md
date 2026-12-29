@@ -178,9 +178,12 @@ it from whatever GitHub calls the latest release, so a release without one break
 every update check from the moment it is published. That is why it stays a draft
 until the manifest and the signature are both there.
 
-If an antivirus program flags a build, report it to the maker as a false
-positive. Microsoft takes reports at
-<https://www.microsoft.com/wdsi/filesubmission>.
+Before the draft is made, Microsoft Defender scans the four files, and one that it
+flags stops the release. Other scanners are not asked. If any antivirus program flags
+a build, find out why, and if it is a false positive, report it to the maker.
+Microsoft takes reports at <https://www.microsoft.com/wdsi/filesubmission>, and
+[VirusTotal](https://docs.virustotal.com/docs/false-positive-contacts) lists the
+addresses of the others.
 
 ## Signing
 
