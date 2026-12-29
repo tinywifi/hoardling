@@ -2091,7 +2091,9 @@ dependencies = [
 name = "hoardling-setup"
 version = "0.2.0"
 dependencies = [
+ "i-slint-backend-testing",
  "miniz_oxide 0.9.1",
+ "png",
  "slint",
  "slint-build",
  "tempfile",

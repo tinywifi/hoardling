@@ -45,4 +45,6 @@ miniz_oxide = { workspace = true, optional = true }
 slint-build.workspace = true
 
 [dev-dependencies]
+i-slint-backend-testing.workspace = true
+png.workspace = true
 tempfile.workspace = true
