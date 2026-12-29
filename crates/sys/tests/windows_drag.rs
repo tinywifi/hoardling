@@ -700,6 +700,24 @@ mod system {
             made.map(|(name, text)| (name.into(), text.to_string()))
         );
 
+        // Explorer asks what to do with the file that is there.
+        for held in [None, Some(VK_SHIFT)] {
+            let clip = Load {
+                file_name: Some("quick".into()),
+                ..load(vec![text("another")], "another")
+            };
+            let ended = ours.drag(clip, move || {
+                if let Some(held) = held {
+                    key(held, true);
+                }
+                go(place);
+                rest(200);
+                let_go_and_cancel();
+            });
+            assert_eq!(ended, Ended::Nowhere, "{held:?}");
+            assert_eq!(folder.files(5)[2], ("quick.txt".into(), whole.to_string()));
+        }
+
         // A mail program would attach it.
         let target = other("stand-in");
         let ended = ours.drag(clip("not here"), move || {

@@ -4,7 +4,7 @@ use std::iter;
 use std::mem::{self, ManuallyDrop};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -175,6 +175,8 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
             let_go: Mutex::default(),
             up: OnceLock::new(),
             is_over: AtomicBool::new(false),
+            effect: AtomicU32::new(0),
+            is_fetched: AtomicBool::new(false),
         });
         let data: IDataObject = Data {
             turn: Arc::clone(&turn),
@@ -201,8 +203,9 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
             continue;
         }
         let is_dropped = result == DRAGDROP_S_DROP;
+        let is_taken = effect != DROPEFFECT_NONE || turn.is_moved();
         return match *lock(&turn.let_go) {
-            _ if is_dropped && effect != DROPEFFECT_NONE => Ended::Taken {
+            _ if is_dropped && is_taken => Ended::Taken {
                 instead: is_instead,
             },
             Some((window, _)) if is_dropped && is_ours(HWND(window as *mut _)) => Ended::Here,
@@ -226,6 +229,10 @@ struct Turn {
     /// Since when `DoDragDrop` knows of it.
     up: OnceLock<Instant>,
     is_over: AtomicBool,
+    /// What the program under the pointer said last that it would do.
+    effect: AtomicU32,
+    /// Whether what is in the file was asked for after the button was let go.
+    is_fetched: AtomicBool,
 }
 
 /// Once the button is up `DoDragDrop` can wait for ever for the next message of the mouse. Those go to
@@ -341,7 +348,9 @@ impl IDropSource_Impl for Button_Impl {
     }
 
     fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
-        if effect.0 & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0 != 0 {
+        let effect = effect.0 & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0;
+        self.0.effect.store(effect, Ordering::Relaxed);
+        if effect != 0 {
             self.0.enter(window_at_pointer());
         }
         DRAGDROP_S_USEDEFAULTCURSORS
@@ -378,6 +387,13 @@ impl Turn {
         } else {
             S_OK
         }
+    }
+
+    /// With Shift Explorer moves the file, and then answers that it did nothing, so that nobody deletes
+    /// what it has moved. If the user takes it back, it never fetches what is in the file.
+    fn is_moved(&self) -> bool {
+        self.effect.load(Ordering::Relaxed) == DROPEFFECT_MOVE.0
+            && self.is_fetched.load(Ordering::Relaxed)
     }
 
     fn enter(&self, window: HWND) {
@@ -602,7 +618,11 @@ impl Data {
             return Err(DV_E_FORMATETC.into());
         }
         let data = ids().ok().and_then(|ids| self.turn.goods.data(ids, id));
-        in_memory(&data.ok_or(DV_E_FORMATETC)?)
+        let medium = in_memory(&data.ok_or(DV_E_FORMATETC)?)?;
+        if id == file_ids().contents && self.turn.up.get().is_some() {
+            self.turn.is_fetched.store(true, Ordering::Relaxed);
+        }
+        Ok(medium)
     }
 
     fn has(&self, wanted: &FORMATETC) -> bool {

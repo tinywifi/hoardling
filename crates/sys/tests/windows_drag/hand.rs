@@ -454,6 +454,45 @@ pub fn find(parent: Option<HWND>, fits: impl Fn(HWND) -> bool) -> Option<HWND> {
     search.1
 }
 
+/// The visible windows of dialogs.
+pub fn dialogs() -> Vec<usize> {
+    let all = RefCell::new(Vec::new());
+    find(None, |window| {
+        if class_of(window) == "#32770" {
+            all.borrow_mut().push(window.0 as usize);
+        }
+        false
+    });
+    all.into_inner()
+}
+
+/// Lets go, and takes it back when that brings up a question.
+pub fn let_go_and_cancel() {
+    let before = dialogs();
+    let question = || {
+        dialogs()
+            .into_iter()
+            .find(|window| !before.contains(window))
+    };
+    let_go();
+    let end = Instant::now() + Duration::from_secs(5);
+    while question().is_none() && Instant::now() < end {
+        rest(50);
+    }
+    let window = question().map(|window| HWND(window as *mut _));
+    println!("  the question: {:?}", window.map(content_of));
+    rest(500);
+    key(VK_SHIFT, false);
+    key(VK_ESCAPE, true);
+    key(VK_ESCAPE, false);
+    rest(700);
+    if question().is_some() {
+        println!("  it did not go with Escape");
+        // SAFETY: a window that is gone only makes the call fail.
+        let _ = unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
 pub fn middle_of(window: HWND) -> Place {
     let mut at = RECT::default();
     // SAFETY: the rectangle outlives the call.
