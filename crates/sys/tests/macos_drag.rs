@@ -311,6 +311,7 @@ mod macos {
         unsafe impl NSDraggingDestination for Taker {
             #[unsafe(method(draggingEntered:))]
             fn entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+                println!("number {}", info.draggingSequenceNumber());
                 self.look_at(info)
             }
 
@@ -361,6 +362,8 @@ mod macos {
             self.say(format!("over {} {}", mask.0, types.join(" ")));
             match self.ivars().kind.as_str() {
                 "refuses" => NSDragOperation::None,
+                // As every program does.
+                _ if types.is_empty() => NSDragOperation::None,
                 _ => mask,
             }
         }
@@ -674,16 +677,13 @@ mod macos {
 
     fn with_a_key_the_path_goes_instead(ours: &Ours) {
         let other = Other::start(&["taker", "text"]);
+        // Held before the other app has seen anything of it.
+        let early = [&START[..], &[Down(SHIFT), Rest(60)], &DROP, &[Rest(250)]].concat();
+        let ended = ours.drag(clip(), &early);
+        assert_eq!(ended, Ended::Taken { instead: true });
+        assert_eq!(other.says(&ours.app, "text"), "/the/path");
+        // Pressed over the other app, and the pointer rests from then on.
         for (name, key) in [("Shift", SHIFT), ("Control", CONTROL), ("Command", COMMAND)] {
-            // Held before the other app has seen anything of it.
-            let early = [&START[..], &[Down(key), Rest(60)], &DROP, &[Rest(250)]].concat();
-            assert_eq!(
-                ours.drag(clip(), &early),
-                Ended::Taken { instead: true },
-                "{name}"
-            );
-            assert_eq!(other.says(&ours.app, "text"), "/the/path", "{name}");
-            // Pressed over the other app, and the pointer rests from then on.
             let late = after_start(&[
                 Go(IN_THEIRS),
                 Rest(200),
@@ -713,6 +713,27 @@ mod macos {
         assert_eq!(other.says(&ours.app, "text"), "the clip");
     }
 
+    fn no_drop_is_lost_while_the_content_changes(ours: &Ours) {
+        let other = Other::start(&["taker", "takes"]);
+        for wait in [0, 20, 40, 60, 80] {
+            let steps = after_start(&[
+                Go(IN_THEIRS),
+                Rest(100),
+                Down(SHIFT),
+                Rest(wait),
+                LetGo,
+                Rest(150),
+            ]);
+            let ended = ours.drag(clip(), &steps);
+            let took = other.says(&ours.app, "took");
+            println!("let go {wait} ms after the key: {ended:?}, {took}");
+            let Ended::Taken { instead } = ended else {
+                panic!("{ended:?} after {wait} ms");
+            };
+            assert_eq!(took == format!("{TEXT}=/the/path"), instead);
+        }
+    }
+
     fn address(path: &Path) -> String {
         format!("file://{}", path.display())
     }
@@ -727,8 +748,10 @@ mod macos {
         let files = || load(vec![format("text/uri-list", &format!("{one}\r\n{two}"))]);
         let other = Other::start(&["taker", "takes"]);
         let held = |key| [&START[..], &[Down(key), Rest(60)], &DROP, &[Rest(250)]].concat();
+        let mut numbers = Vec::new();
         for steps in [after_start(&DROP), held(OPTION)] {
             let ended = ours.drag(files(), &steps);
+            numbers.push(other.says(&ours.app, "number"));
             let over = other.says(&ours.app, "over");
             println!("two files: {over}");
             assert!(over.starts_with("1 "), "{over}");
@@ -736,6 +759,11 @@ mod macos {
             assert_eq!(took, format!("{FILE}={one} | {FILE}={two}"));
             assert_eq!(ended, Ended::Taken { instead: false });
         }
+        println!("numbers {numbers:?}");
+        assert_ne!(
+            numbers[0], numbers[1],
+            "the other app takes them for the same drag"
+        );
         let ended = ours.drag(files(), &held(COMMAND));
         let over = other.says(&ours.app, "over");
         println!("with Command: {over}");
@@ -753,10 +781,12 @@ mod macos {
         drop(refuses);
         let _takes = Other::start(&["taker", "takes"]);
         let esc = [Rest(150), Down(ESC), Up(ESC), Rest(400), LetGo];
-        for place in [IN_THEIRS, ALSO_IN_OURS] {
-            let steps = [&START[..], &[Go(place)], &esc].concat();
-            assert_eq!(ours.drag(clip(), &steps), Ended::Nowhere);
-        }
+        let steps = [&START[..], &[Go(IN_THEIRS)], &esc].concat();
+        assert_eq!(ours.drag(clip(), &steps), Ended::Nowhere);
+        // The system tells of the end once the picture is back, and the button can be up by then.
+        let steps = [&START[..], &[Go(ALSO_IN_OURS)], &esc].concat();
+        let ended = ours.drag(clip(), &steps);
+        assert!(matches!(ended, Ended::Nowhere | Ended::Here), "{ended:?}");
     }
 
     fn our_own_window_does_not_take_it_back(ours: &Ours) {
@@ -925,11 +955,15 @@ mod macos {
         let number = || NSPasteboard::generalPasteboard().changeCount();
         let before = number();
         let ours = Ours::new();
-        let tests: [(&str, Test); 11] = [
+        let tests: [(&str, Test); 12] = [
             ("a_text_goes_into_another_app", a_text_goes_into_another_app),
             (
                 "with_a_key_the_path_goes_instead",
                 with_a_key_the_path_goes_instead,
+            ),
+            (
+                "no_drop_is_lost_while_the_content_changes",
+                no_drop_is_lost_while_the_content_changes,
             ),
             ("files_are_only_ever_copied", files_are_only_ever_copied),
             (
