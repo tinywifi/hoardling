@@ -73,13 +73,14 @@ jobs:
           volume::tests::what_belongs_to_another_account_is_told_apart_and_can_be_taken_over
       - run: cargo test --locked -p hoardling-sys --test https -- --ignored --nocapture
         if: ${{ !cancelled() && runner.os != 'Linux' }}
-      # Only a release builds the ARM program, so this is where a change that does
-      # not compile for it shows.
-      - name: Compile for Windows on ARM
+      # Only a release builds the ARM program and the 32-bit setup, so this is where a
+      # change that does not compile for them shows.
+      - name: Compile for Windows on ARM, and the setup for 32 bits
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
-          rustup target add aarch64-pc-windows-msvc
+          rustup target add aarch64-pc-windows-msvc i686-pc-windows-msvc
           cargo check --locked --workspace --target aarch64-pc-windows-msvc
+          cargo check --locked -p hoardling-setup --target i686-pc-windows-msvc
       # Fails on a known fault in a version in Cargo.lock, and only warns about
       # a dependency that is no longer maintained.
       - name: Look for known faults in dependencies
