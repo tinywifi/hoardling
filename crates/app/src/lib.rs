@@ -26,6 +26,8 @@ pub mod keeper;
 pub mod keymap;
 pub mod keys;
 pub mod lang;
+#[cfg(test)]
+mod lang_file;
 mod limits;
 pub mod listing;
 pub mod lock_run;

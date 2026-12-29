@@ -2,19 +2,44 @@
 //! sentences that can be translated are in `lang/en.toml`, and a translation is one file beside it.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 use hoardling_core::transform::timestamp;
-use toml_edit::{DocumentMut, TableLike};
 
 use crate::help::{Area, Entry};
 
-const ENGLISH: &str = include_str!("../lang/en.toml");
+const ENGLISH: Table = include!(concat!(env!("OUT_DIR"), "/en.rs"));
 
-/// Every translation, with the language's own name. Only the one in use is read into memory.
-const LANGUAGES: &[(&str, &str, &str)] = &[("de", "Deutsch", include_str!("../lang/de.toml"))];
+/// Every translation, with the language's own name.
+const LANGUAGES: &[(&str, &str, Table)] = &[(
+    "de",
+    "Deutsch",
+    include!(concat!(env!("OUT_DIR"), "/de.rs")),
+)];
 
-type Table = HashMap<String, String>;
+/// A file in `lang` as `build.rs` puts it into the program, so that none of it is read or copied at the
+/// start. See `lang_file::packed`.
+#[derive(Clone, Copy, Default)]
+struct Table {
+    words: &'static str,
+    places: &'static [(u32, u32, u32)],
+}
+
+impl Table {
+    fn get(&self, key: &str) -> Option<&'static str> {
+        let places = self.places;
+        let found = places.binary_search_by_key(&key, |place| self.entry(place).0);
+        Some(self.entry(&places[found.ok()?]).1)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.places.iter().map(|place| self.entry(place))
+    }
+
+    fn entry(&self, (key, text, end): &(u32, u32, u32)) -> (&'static str, &'static str) {
+        let part = |from: u32, to: u32| &self.words[from as usize..to as usize];
+        (part(*key, *text), part(*text, *end))
+    }
+}
 
 pub struct Lang {
     code: &'static str,
@@ -32,16 +57,11 @@ impl Lang {
             find(setting)
         };
         let code = found.unwrap_or("en");
-        // The tests keep the shipped files valid.
-        let chosen = LANGUAGES
-            .iter()
-            .find(|(other, ..)| *other == code)
-            .and_then(|(_, _, file)| parse(file).ok())
-            .map(|(table, _)| table);
+        let chosen = LANGUAGES.iter().find(|(other, ..)| *other == code);
         Lang {
             code,
-            english: parse(ENGLISH).unwrap_or_default().0,
-            chosen: chosen.unwrap_or_default(),
+            english: ENGLISH,
+            chosen: chosen.map(|(.., table)| *table).unwrap_or_default(),
         }
     }
 
@@ -84,7 +104,7 @@ impl Lang {
         let key_in_file = format!("say.{key}");
         let template = self
             .translated(&key_in_file)
-            .or_else(|| self.english.get(&key_in_file).map(String::as_str));
+            .or_else(|| self.english.get(&key_in_file));
         fill(template.unwrap_or(key), values)
     }
 
@@ -96,7 +116,7 @@ impl Lang {
         };
         let template = self
             .translated(&key_for(self.code))
-            .or_else(|| self.english.get(&key_for("en")).map(String::as_str));
+            .or_else(|| self.english.get(&key_for("en")));
         let number = self.number(count);
         let mut values = values.to_vec();
         values.push(("count", &number));
@@ -145,7 +165,7 @@ impl Lang {
     /// in a crate that knows no language. The `[english]` table of a language file has it word for
     /// word, with `{}` where a value stands. A sentence that the table lacks stays English.
     pub fn english<'a>(&'a self, said: &'a str) -> Cow<'a, str> {
-        if self.chosen.is_empty() {
+        if self.chosen.places.is_empty() {
             return said.into();
         }
         let exact = |text: &str| self.translated(&format!("english.{text}"));
@@ -184,9 +204,8 @@ impl Lang {
         text.into()
     }
 
-    fn translated(&self, key: &str) -> Option<&str> {
-        let text = self.chosen.get(key)?;
-        (!text.is_empty()).then_some(text)
+    fn translated(&self, key: &str) -> Option<&'static str> {
+        self.chosen.get(key).filter(|text| !text.is_empty())
     }
 }
 
@@ -235,28 +254,6 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     filled + rest
 }
 
-/// The texts of a file, and the keys whose value is not text.
-fn parse(file: &str) -> Result<(Table, Vec<String>), toml_edit::TomlError> {
-    let (mut table, mut not_text) = (Table::new(), Vec::new());
-    let document = file.parse::<DocumentMut>()?;
-    flatten("", document.as_table(), &mut table, &mut not_text);
-    Ok((table, not_text))
-}
-
-/// Turns `[help.paste] text = "..."` into the key `help.paste.text`.
-fn flatten(prefix: &str, from: &dyn TableLike, into: &mut Table, not_text: &mut Vec<String>) {
-    for (name, item) in from.iter() {
-        let key = format!("{prefix}{name}");
-        if let Some(table) = item.as_table_like() {
-            flatten(&format!("{key}."), table, into, not_text);
-        } else if let Some(text) = item.as_str() {
-            into.insert(key, text.to_string());
-        } else {
-            not_text.push(key);
-        }
-    }
-}
-
 fn area_key(area: Area) -> String {
     format!("area.{}", format!("{area:?}").to_lowercase())
 }
@@ -277,13 +274,46 @@ mod tests {
 
     use super::*;
     use crate::help::{self, ALL};
+    use crate::lang_file::{Texts, packed, parse};
+
+    const FILES: [(&str, &str); 2] = [
+        ("en", include_str!("../lang/en.toml")),
+        ("de", include_str!("../lang/de.toml")),
+    ];
+
+    fn table(file: &str) -> Table {
+        let (words, places) = packed(&parse(file).unwrap().0);
+        Table {
+            words: words.leak(),
+            places: places.leak(),
+        }
+    }
 
     fn made(code: &'static str, chosen: &str, english: &str) -> Lang {
         Lang {
             code,
-            english: parse(english).unwrap().0,
-            chosen: parse(chosen).unwrap().0,
+            english: table(english),
+            chosen: table(chosen),
         }
+    }
+
+    #[test]
+    fn the_program_has_every_text_of_the_files() {
+        let tables = LANGUAGES.iter().map(|(code, _, table)| (*code, *table));
+        let tables: Vec<_> = [("en", ENGLISH)].into_iter().chain(tables).collect();
+        assert_eq!(tables.len(), FILES.len());
+        for ((code, table), (name, file)) in tables.into_iter().zip(FILES) {
+            assert_eq!(code, name);
+            let texts = parse(file).unwrap().0;
+            let found = table.iter().map(|(key, text)| (key.into(), text.into()));
+            assert_eq!(found.collect::<Texts>(), texts);
+            for (key, text) in &texts {
+                assert_eq!(table.get(key), Some(text.as_str()), "{key}");
+                assert_eq!(table.get(&format!("{key} ")), None);
+            }
+            assert_eq!(table.get(""), None);
+        }
+        assert_eq!(Table::default().get("say.write.moment"), None);
     }
 
     fn placeholders(text: &str) -> BTreeSet<&str> {
@@ -296,7 +326,7 @@ mod tests {
 
     /// What a translation should hold: key, English text, and whether it may leave out
     /// `{count}` because the form stands for one fixed number.
-    fn wanted(code: &str, english: &Table) -> Vec<(String, String, bool)> {
+    fn wanted(code: &str, english: &Texts) -> Vec<(String, String, bool)> {
         let mut wanted = Vec::new();
         for entry in ALL {
             if entry.area != Area::CommandLine {
@@ -333,7 +363,7 @@ mod tests {
     type Missing = Vec<(String, String)>;
 
     /// The missing keys with their English text, and what is wrong.
-    fn check(code: &str, file: &str, english: &Table) -> (Missing, Vec<String>) {
+    fn check(code: &str, file: &str, english: &Texts) -> (Missing, Vec<String>) {
         let (mut given, not_text) = match parse(file) {
             Ok(parsed) => parsed,
             Err(error) => return (Vec::new(), vec![format!("not valid TOML: {error}")]),
@@ -385,14 +415,15 @@ mod tests {
 
     #[test]
     fn language_files_have_no_problems() {
-        let (english, not_text) = parse(ENGLISH).unwrap();
+        let [(_, english), translations @ ..] = FILES;
+        let (english, not_text) = parse(english).unwrap();
         assert!(not_text.is_empty(), "en.toml: {not_text:?}");
         for key in english.keys() {
             if let Some(stem) = plural_stem(key) {
                 assert!(english.contains_key(&format!("{stem}.one")), "{stem}");
             }
         }
-        for (code, _, file) in LANGUAGES {
+        for (code, file) in translations {
             let (missing, wrong) = check(code, file, &english);
             println!("{code}: {} missing", missing.len());
             println!("{}", paste_ready(&missing));
@@ -423,7 +454,7 @@ mod tests {
             assert!(keys.len() >= least, "{keys:?}");
             for key in keys {
                 let counted = format!("{key}.other");
-                let has = |key: &str| en.english.contains_key(&format!("say.{key}"));
+                let has = |key: &str| en.english.get(&format!("say.{key}")).is_some();
                 let key = if has(key) { key } else { &counted };
                 assert!(has(key), "{key}: no English");
                 assert_ne!(de.say(key, &[]), en.say(key, &[]), "{key}: no German");

@@ -515,6 +515,10 @@ export component Found inherits Rectangle {
     in property <color> ink;
     // When the mark changes the ink too, paint the letters through its bounds.
     in property <color> hit-ink: transparent;
+    // The ink of the text itself. Letters that have the right one already are not drawn a second time.
+    in property <color> text-ink;
+    // Then the marks go behind the text.
+    out property <bool> in-front: hit-ink != transparent && (underline || text-ink != hit-ink);
     // Never lay out a long document again for each visible match.
     in property <bool> on-accent;
     property <bool> underline: Theme.hc || (on-accent && Theme.underline-on-accent)
@@ -688,7 +692,7 @@ export component Found inherits Rectangle {
                     border-radius: root.underline ? 0px : 2px;
                     background: root.on-accent && Theme.underline-on-accent ? Theme.found-on-accent : root.ink;
                     clip: root.hit-ink != transparent;
-                    if root.hit-ink != transparent && !root.underline: Text {
+                    if root.in-front && !root.underline: Text {
                         x: -mark.x;
                         y: -mark.y;
                         width: root.width;
