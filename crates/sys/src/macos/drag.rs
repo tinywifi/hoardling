@@ -402,6 +402,7 @@ impl Catcher {
     fn take(&self, board: &NSPasteboard) -> bool {
         self.is_gone();
         let Ok(Some(copied)) = read_drop(board) else {
+            (self.ivars().on)(Over::Failed);
             return false;
         };
         let source = copied.source;

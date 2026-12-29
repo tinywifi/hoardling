@@ -2451,3 +2451,23 @@ fn a_lock_ends_a_drag_that_has_not_begun_and_no_clip_counts_as_used_after_it() {
         "the clip is still there"
     );
 }
+
+#[test]
+fn the_help_names_the_file_of_a_dragged_picture_that_stays_readable() {
+    let app = start(painted(&["ours"]));
+    app.unlock();
+    assert!(app.pull());
+    app.until("the drag", |app| app.fake.dragged().is_some());
+    app.fake.end_drag(Ended::Taken { instead: false });
+    app.wait();
+    let folder = fs::read_dir(app.dir.path().join("pasted")).unwrap();
+    let files: Vec<_> = folder
+        .map(|file| fs::read(file.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(files, [b"ours"]);
+    let said = hoardling::help::entry("encrypted-database").unwrap().text;
+    assert!(said.contains("pictures that you dragged"), "{said}");
+
+    app.lock();
+    assert!(!app.dir.path().join("pasted").exists());
+}

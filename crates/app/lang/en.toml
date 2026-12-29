@@ -1362,7 +1362,7 @@ no-tpm = "This PC has no TPM. Whoever takes its disk could guess your PIN and op
 
 [say.unlock.on]
 about = "Nobody can read the history file without your password, for example on a lost computer. Hoardling asks for the password at start and records nothing until then."
-not-protected = "Not protected are exports, earlier backups, your settings, files from other computers, histories that you set aside and pictures whose path you pasted. Locking the history deletes those pictures, except one that another program has changed. Parts of the readable file can remain on the disk. Other programs under your login can read the history while it is open."
+not-protected = "Not protected are exports, earlier backups, your settings, files from other computers, histories that you set aside and pictures that you dragged or whose path you pasted. Locking the history deletes those pictures, except one that another program has changed. Parts of the readable file can remain on the disk. Other programs under your login can read the history while it is open."
 hint = "Length counts more than signs and digits. Four or five words that have nothing to do with each other are easy to remember and hard to guess. Press “Show” to check what you typed."
 repeat = "The same password again"
 forget = "If you forget the password or lose the .key file beside the history, the clips are gone for good."
@@ -2277,6 +2277,7 @@ paused = "Not added, because recording is paused."
 private = "Not added, because its program marks it as private."
 too-large = "Not added, because it is larger than “Maximum clip size” allows."
 not-checked = "Not added, because its text is too long to check with your patterns."
+failed = "Not added, because it could not be read or is too large."
 
 [say.history]
 no-clip = "No clip is chosen. Choose a clip first."

@@ -335,7 +335,7 @@ see what a program loads by name while it runs.
 | --- | --- |
 | Bundle identifier | `cc.tinywifi.hoardling` |
 | Clips and settings | `~/Library/Application Support/Hoardling` |
-| Pictures pasted as a path | `~/Library/Caches/cc.tinywifi.hoardling` |
+| Pictures pasted as a path or dragged | `~/Library/Caches/cc.tinywifi.hoardling` |
 | Login entry, if turned on | `~/Library/LaunchAgents/cc.tinywifi.hoardling.plist` |
 
 The identifier must stay the same for good, because macOS files permissions under

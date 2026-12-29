@@ -70,12 +70,13 @@ another program copies exactly this text back, no script gets it as long as its 
 A copy that gets its group from a script is saved 1.5 seconds after it was made, and the copies after
 it wait too. If its program marks it as private in that time, neither the clip nor the group is kept.
 
-A script for pastes changes only what is pasted, or typed with "Type the clip". The clip in the
+A script for pastes changes only what is pasted, dragged or typed with "Type the clip". The clip in the
 history stays as it is, and of several clips each is given to the script on its own. "Copy without
 pasting" does not run it. Neither does a template that was filled in with the clipboard, nor a paste
-into a window that runs as administrator while Hoardling does too: what you chose goes there
-unchanged. For a picture or a copied file that you paste as a path, a script gets the clip and not the
-path: `clip.text` is `()`, and the script can drop the paste but not change the path.
+into a window that runs as administrator while Hoardling does too, nor any drag while Hoardling runs
+as administrator: what you chose goes there unchanged. For a picture or a copied file that you paste as
+a path, a script gets the clip and not the path: `clip.text` is `()`, and the script can drop the paste
+but not change the path.
 
 "Copy to buffer 1, 2 or 3" runs no script. "Paste from buffer 1, 2 or 3" runs the scripts for pastes,
 and the buffer stays as it is.

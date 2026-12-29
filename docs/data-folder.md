@@ -161,10 +161,10 @@ in the data folder as `hoardling.db.kept-` and a time. Files that begin with `ho
 are there while a backup is restored. If Hoardling was ended in the middle, the next start finishes
 the restore or deletes them.
 
-## Pictures pasted as a path
+## Pictures pasted as a path or dragged
 
-When you paste the path of a picture, Hoardling first writes the picture to a PNG file in a
-folder of its own. Only your account can open that folder.
+When you paste the path of a picture, or drag a picture out of the window, Hoardling first writes the
+picture to a PNG file in a folder of its own. Only your account can open that folder.
 
 | Copy | Folder |
 | --- | --- |
@@ -173,9 +173,10 @@ folder of its own. Only your account can open that folder.
 | Portable, or with `HOARDLING_DATA` set | `pasted`, in the data folder |
 
 The file goes when its clip is gone for good, when you clear the history, and at the latest 7 days
-after you last pasted it. If the clip is one that goes after one paste, the file stays for an hour,
-so that the other app can read it, unless you clear the history or quit Hoardling before that. Files
-are only removed while Hoardling runs.
+after you last pasted or dragged it. If you let go of a drag where nothing takes it, the file goes at
+once. If the clip is one that goes after one paste, the file stays for an hour, so that the other app
+can read it, unless you clear the history or quit Hoardling before that. Files are only removed while
+Hoardling runs.
 
 These files are never encrypted. If your history is, they all go when it is locked and when you quit
 Hoardling. If Hoardling was ended before that, they go at the next start.

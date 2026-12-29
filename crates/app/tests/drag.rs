@@ -381,6 +381,52 @@ fn the_file_of_a_picture_stays_only_if_somebody_took_it() {
 }
 
 #[test]
+fn the_file_of_a_picture_goes_if_the_history_answers_too_late() {
+    let app = open(with(|s| s.stay_open = true), &["one"]);
+    app.copy_these(vec![format("image/png", "a picture")]);
+    let first = app.hold_history();
+    let to = app.pull(0);
+    // The clip has been asked for by then, and the file comes behind this.
+    std::thread::sleep(Duration::from_millis(300));
+    let second = app.hold_history();
+    drop(first);
+    // Nobody waits longer than two seconds.
+    std::thread::sleep(Duration::from_millis(2500));
+    drop(second);
+    app.wait();
+    app.let_go_at(to);
+    app.says("it took too long");
+    assert!(!app.fake.calls().contains(&"drag"));
+    assert_eq!(app.picture_files(), [] as [PathBuf; 0]);
+}
+
+#[test]
+fn the_file_of_a_picture_goes_if_the_program_ends_in_its_drag() {
+    let app = open(Settings::default(), &[]);
+    app.copy_these(vec![format("image/png", "a picture")]);
+    app.drag_row(0);
+    assert_eq!(app.picture_files().len(), 1);
+    app.view.quit();
+    app.until("the file is gone", |app| app.picture_files().is_empty());
+    app.fake.end_drag(Ended::Nowhere);
+    settle();
+}
+
+#[test]
+fn a_deletion_while_the_button_is_down_never_puts_another_clip_into_the_drag() {
+    let app = open(with(|s| s.stay_open = true), &["one", "two", "three"]);
+    let at = app.on_row(1);
+    app.press_on(at, PointerEventButton::Left);
+    app.select(0);
+    app.view.run("delete", false);
+    app.until("two rows", |app| app.lines().len() == 2);
+    app.move_to(LogicalPosition::new(at.x + 12.0, at.y));
+    app.wait();
+    let text = app.fake.dragged().map(|load| text_of(&load.formats));
+    assert!(text.is_none_or(|text| text == "two"));
+}
+
+#[test]
 fn files_and_pictures_and_texts_go_together() {
     let app = open(Settings::default(), &["one"]);
     app.copy_these(vec![files("file:///home/a.txt\r\nfile:///home/b.txt")]);
@@ -424,6 +470,20 @@ fn with_plain_text_by_default_shift_gives_the_formatting() {
     let load = app.drag_row(0);
     assert_eq!(load.formats, copied[..1]);
     assert_eq!(load.instead, copied);
+    app.fake.end_drag(Ended::Nowhere);
+
+    // The same for several.
+    app.copy_these(vec![
+        format("text/plain", "two"),
+        format("text/html", "<b>two</b>"),
+    ]);
+    app.pick(&[0, 1]);
+    let load = app.drag_row(0);
+    let names = |formats: &[Format]| -> Vec<String> {
+        formats.iter().map(|format| format.name.clone()).collect()
+    };
+    assert_eq!(names(&load.formats), ["text/plain"]);
+    assert_eq!(names(&load.instead), ["text/plain", "text/html"]);
 }
 
 #[test]
@@ -455,6 +515,21 @@ fn a_clip_that_was_taken_is_used_like_a_pasted_one() {
     app.fake.end_drag(Ended::Nowhere);
     app.window().invoke_left();
     assert!(!app.view.is_open(), "after a drag it closes as ever");
+}
+
+#[test]
+fn a_window_that_was_left_during_a_drag_goes_after_it_unless_it_is_in_front_again() {
+    for (comes_back, stay_open) in [(false, false), (true, false), (false, true)] {
+        let app = open(with(|s| s.stay_open = stay_open), &["one"]);
+        app.drag_row(0);
+        app.view.on_focus(false);
+        app.window().invoke_left();
+        assert!(app.view.is_open());
+        app.view.on_focus(comes_back);
+        app.fake.end_drag(Ended::Nowhere);
+        settle();
+        assert_eq!(app.view.is_open(), comes_back || stay_open);
+    }
 }
 
 #[test]
@@ -647,7 +722,14 @@ fn what_may_not_be_kept_is_not_added_and_the_reason_is_said() {
     app.says("too long to check");
     assert_eq!(app.lines(), ["one"]);
 
+    app.drag_over(Over::Comes);
+    app.drag_over(Over::Failed);
+    assert!(!Clips::get(&app.window()).get_drop_comes());
+    app.says("Not added, because it could not be read or is too large.");
+
     app.view.pause(true);
+    app.drag_over(Over::Failed);
+    app.says("Not added, because recording is paused.");
     app.drag_over(Over::Comes);
     assert!(!Clips::get(&app.window()).get_drop_comes());
     app.drag_over(dropped(text("two")));
@@ -658,6 +740,20 @@ fn what_may_not_be_kept_is_not_added_and_the_reason_is_said() {
     assert_eq!(app.stored().len(), 1);
     app.drag_over(dropped(text("two")));
     app.until("the clip", |app| app.lines() == ["two", "one"]);
+}
+
+#[test]
+fn while_the_rules_cannot_be_used_nothing_is_offered_or_taken() {
+    let pattern = PatternRule {
+        pattern: "(".into(),
+        app: None,
+    };
+    let app = open(with(|s| s.skip_patterns = vec![pattern]), &[]);
+    app.drag_over(Over::Comes);
+    assert!(!Clips::get(&app.window()).get_drop_comes());
+    app.drag_over(dropped(vec![format("text/plain", "two")]));
+    app.wait();
+    assert_eq!(app.stored().len(), 0);
 }
 
 #[test]
@@ -719,7 +815,14 @@ fn a_drag_has_a_picture_of_its_row() {
         (Look::Still, 492, 426),
         (Look::Inset, 380, 368),
     ];
-    let texts = ["Meeting notes", "https://slint.dev", "Thursday at 3 pm"];
+    let hebrew =
+        "פגישה עם הצוות ביום חמישי בשעה שלוש אחר הצהריים בחדר הישיבות הגדול בקומה השנייה של הבניין";
+    let texts = [
+        hebrew,
+        "Meeting notes",
+        "https://slint.dev",
+        "Thursday at 3 pm",
+    ];
     for (look, width, height) in sizes {
         for theme in [Theme::Light, Theme::Dark] {
             if theme == Theme::Dark && pictures.is_none() {
@@ -733,9 +836,13 @@ fn a_drag_has_a_picture_of_its_row() {
                 let app = open(settings, &texts);
                 clip_screens::set_size(&screen, width, height, scale);
                 let name = format!("{look:?}-{theme:?}-{scale}");
-                let picture = app.drag_row(1).picture.expect("a picture");
-                app.fake.end_drag(Ended::Nowhere);
+                let of_row = |row| {
+                    let picture = app.drag_row(row).picture.expect("a picture");
+                    app.fake.end_drag(Ended::Nowhere);
+                    picture
+                };
                 let most = (300.0 * scale) as u32;
+                let picture = of_row(1);
                 assert!(picture.width > most / 3 && picture.width <= most, "{name}");
                 assert!(picture.height as f32 >= 16.0 * scale, "{name}");
                 let bytes = picture.width * picture.height * 4;
@@ -760,8 +867,7 @@ fn a_drag_has_a_picture_of_its_row() {
                 save(&format!("row-{name}"), &picture);
 
                 app.pick(&[0, 1, 2]);
-                let several = app.drag_row(1).picture.expect("a picture");
-                app.fake.end_drag(Ended::Nowhere);
+                let several = of_row(1);
                 assert_ne!(several.rgba, picture.rgba, "{name}: the number of clips");
                 assert!(
                     several.width <= picture.width,
@@ -769,6 +875,21 @@ fn a_drag_has_a_picture_of_its_row() {
                 );
                 assert_eq!(Clips::get(&app.window()).get_carried(), "");
                 save(&format!("rows-{name}"), &several);
+
+                // Its beginning is on the right.
+                app.pick(&[3]);
+                let from_right = of_row(3);
+                assert!(
+                    from_right.width > most / 3 && from_right.width <= most,
+                    "{name}"
+                );
+                if [Look::Glide, Look::Still].contains(&look) {
+                    // The pointer is left of the part that is shown.
+                    assert!(from_right.pointer.0 < picture.pointer.0, "{name}");
+                }
+                save(&format!("from-right-{name}"), &from_right);
+                app.pick(&[2, 3]);
+                save(&format!("rows-from-right-{name}"), &of_row(3));
 
                 app.pick(&[0]);
                 app.move_to(LogicalPosition::new(1.0, 1.0));

@@ -444,6 +444,7 @@ mod macos {
                 match self.ivars().kind.as_str() {
                     "file" => put(&self.ivars().file, FILE),
                     "promise" => put("file:///promised", PROMISED),
+                    "broken" => put("no picture", "public.png"),
                     kind => {
                         put("theirs", TEXT);
                         put("<b>theirs</b>", HTML);
@@ -911,6 +912,14 @@ mod macos {
         assert_eq!(ended, "0");
     }
 
+    fn what_cannot_be_read_is_said(ours: &Ours) {
+        let other = Other::start(&["giver", "broken"]);
+        let drops = [&BRING[..], &[LetGo]].concat();
+        let (heard, ended) = ours.hears(&other, &drops);
+        assert_eq!(heard, [Over::Comes, Over::Gone, Over::Failed]);
+        assert_eq!(ended, "0");
+    }
+
     fn our_window_can_come_up_during_a_drag(ours: &Ours) {
         let other = Other::start(&["giver", "text"]);
         ours.app.hide(None);
@@ -947,7 +956,7 @@ mod macos {
         let number = || NSPasteboard::generalPasteboard().changeCount();
         let before = number();
         let ours = Ours::new();
-        let tests: [(&str, Test); 12] = [
+        let tests: [(&str, Test); 13] = [
             ("a_text_goes_into_another_app", a_text_goes_into_another_app),
             (
                 "with_a_key_the_path_goes_instead",
@@ -983,6 +992,7 @@ mod macos {
                 "what_leaves_again_is_not_dropped",
                 what_leaves_again_is_not_dropped,
             ),
+            ("what_cannot_be_read_is_said", what_cannot_be_read_is_said),
             (
                 "our_window_can_come_up_during_a_drag",
                 our_window_can_come_up_during_a_drag,
