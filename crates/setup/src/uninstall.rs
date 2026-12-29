@@ -689,6 +689,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "macOS opens a running program for writing"
+    )]
     fn a_running_program_is_closed_after_asking() {
         let stage = Stage::new();
         let child = RefCell::new(stage.start_program());
@@ -717,6 +721,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "macOS opens a running program for writing"
+    )]
     fn a_program_that_does_not_quit_is_left_alone() {
         let stage = Stage::new();
         let mut child = stage.start_program();
