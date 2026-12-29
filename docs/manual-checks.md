@@ -300,6 +300,14 @@ Do this with a data folder that you do not need any more.
   **Expected:** the file arrives there. Also run `cargo test -p
   hoardling-sys --test windows_clipboard -- --ignored --nocapture file_manager`
   and write down the formats it lists.
+- [ ] Drag a text, a picture and a copied file out of the window into Word, the browser, a mail and a
+  folder, each once alone and once with Shift held from the start. **Expected:** the clip arrives, or
+  with Shift the path or only the text; in a folder a text becomes a `.txt` file, and the copied file
+  stays where it was. The window closes after each, and stays open after Escape.
+- [ ] Press the hotkey while you drag files in Explorer, and drop them on the window. **Expected:** the
+  hint appears, and the files are in the history once.
+- [ ] Drag a clip, and lock Windows, or let a program ask for administrator rights, before you let go.
+  **Expected:** nothing gets the clip.
 - [ ] Edit a clip in another program: Notepad from the Store, VS Code that is
   already running, and an image editor. Save twice. Then quit Hoardling while one
   is open. **Expected:** each save comes back; quitting warns.
@@ -428,6 +436,12 @@ Do this with a data folder that you do not need any more.
 - [ ] Switch between light and dark, and pause. **Expected:** the menu bar mark
   stays readable and gets dimmer. Hide it and show it: the gap closes and the menu
   works.
+- [ ] Drag a text, a picture and a copied file out of the window into Pages, the browser, a mail and a
+  folder in the Finder, each once alone and once with Shift held from the start. **Expected:** the clip
+  arrives, or with Shift the path or only the text; in a folder a text becomes a text clipping, and the
+  copied file stays where it was. The window closes after each, and stays open after Escape.
+- [ ] Press the hotkey while you drag files in the Finder, and drop them on the window. **Expected:** the
+  hint appears, and the files are in the history once.
 - [ ] Set a hotkey, including one the system already uses. **Expected:** the one
   in use is refused with a reason.
 - [ ] Hide the menu bar icon, then open Hoardling from the Finder, Spotlight and the Applications
