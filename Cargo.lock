@@ -2091,6 +2091,7 @@ dependencies = [
 name = "hoardling-setup"
 version = "0.2.0"
 dependencies = [
+ "png",
  "slint",
  "slint-build",
  "windows 0.101.0",
