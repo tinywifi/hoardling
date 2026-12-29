@@ -107,6 +107,7 @@ fn main() -> ExitCode {
         engine.note(why);
         return end(if options.silent { FAILED } else { CANCELLED }, why);
     }
+    uninstall::remove_old_copies();
     let engine = Arc::new(engine);
     match work(options, engine.clone()) {
         Ok(Outcome::Done { .. }) => ExitCode::SUCCESS,

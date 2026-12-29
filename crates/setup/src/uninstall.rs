@@ -20,6 +20,8 @@ const TEXTS: [&str; 2] = ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"];
 const LOGIN_VALUE: &str = "Hoardling";
 /// The first argument of the copy that removes the uninstaller itself.
 const FINISH: &str = "finish_uninstall";
+/// What the name of that copy begins with. The number of a process and `.exe` follow.
+const COPY: &str = "Hoardling-uninstall-";
 
 const REPARSE_POINT: u32 = 0x400;
 const DIRECTORY: u32 = 0x10;
@@ -47,6 +49,27 @@ pub fn finish_if_asked() -> bool {
         }
         _ => false,
     }
+}
+
+/// Removes the copies that earlier uninstallers left in the temporary folder. Has to come after
+/// `is_alone`: then no other uninstaller is about to start its copy. Windows keeps one that runs.
+pub fn remove_old_copies() {
+    remove_copies_in(&env::temp_dir());
+}
+
+fn remove_copies_in(temp: &Path) {
+    for entry in fs::read_dir(temp).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(is_copy) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn is_copy(name: &str) -> bool {
+    let number = name
+        .strip_prefix(COPY)
+        .and_then(|name| name.strip_suffix(".exe"));
+    number.is_some_and(|number| number.parse::<u32>().is_ok())
 }
 
 /// Where everything is. The tests have folders and keys of their own.
@@ -744,6 +767,29 @@ mod tests {
         // Hoardling was installed again before the window was closed.
         finish(&stage.place.folder, io::empty());
         assert!(stage.has("Programs/Hoardling/uninstall.exe"));
+    }
+
+    #[test]
+    fn only_old_copies_of_the_uninstaller_are_removed() {
+        let stage = Stage::new();
+        let others = [
+            "Hoardling-uninstall-12.exe.txt",
+            "Hoardling-uninstall-.exe",
+            "Hoardling-uninstall-notes.exe",
+            "My-Hoardling-uninstall-12.exe",
+        ];
+        let temp = stage.root.join("temp");
+        for name in ["Hoardling-uninstall-12.exe", "Hoardling-uninstall-3456.exe"] {
+            write(&temp.join(name), "an old copy");
+        }
+        for name in others {
+            write(&temp.join(name), "of the person");
+        }
+        remove_copies_in(&temp);
+        let left = fs::read_dir(&temp).unwrap();
+        let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left.len(), others.len(), "{left:?}");
+        assert!(others.iter().all(|name| temp.join(name).exists()));
     }
 
     #[test]

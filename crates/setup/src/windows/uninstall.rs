@@ -1,18 +1,15 @@
 //! What the uninstaller asks of Windows. Every key is one of the current user.
 
-use super::FINISH;
+use super::{COPY, FINISH};
 use crate::install::system::read_text;
 use std::ffi::OsString;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, Metadata};
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::{env, io, mem};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
-use windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE, FILE_SHARE_READ,
-};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyValueW, RegDeleteTreeW};
 use windows::Win32::UI::Shell::{FOLDERID_Programs, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
@@ -53,23 +50,15 @@ pub fn menu_folder() -> Option<PathBuf> {
 
 /// Removes the uninstaller and its folder once this process has ended.
 ///
-/// Windows does not delete a running program, so a copy in the temporary folder does it, as the
-/// uninstallers of Inno Setup and NSIS do. `MOVEFILE_DELAY_UNTIL_REBOOT` is no way out: it needs
-/// an administrator, and this is installed without one. The copy knows by its input when we have
-/// ended. Windows deletes the copy when the last handle to it is closed, and the copy itself has
-/// that one as its error output. No script and no second program is needed.
+/// Windows does not delete a running program, so a copy in the temporary folder does it. The copy
+/// knows by its input when we have ended. It cannot delete itself for the same reason, also not
+/// with `FILE_FLAG_DELETE_ON_CLOSE`: its handles are closed while its program is still mapped, and
+/// Windows then keeps the file without a word. `MOVEFILE_DELAY_UNTIL_REBOOT` needs an
+/// administrator. So the copy stays until [`super::remove_old_copies`] of the next setup.
 pub fn finish_later(folder: &Path) -> io::Result<()> {
     let temp = env::temp_dir();
-    let copy = temp.join(format!("Hoardling-uninstall-{}.exe", process::id()));
+    let copy = temp.join(format!("{COPY}{}.exe", process::id()));
     fs::copy(env::current_exe()?, &copy)?;
-    let deletes_copy = File::options()
-        .access_mode(DELETE.0)
-        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
-        .open(&copy)
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&copy);
-        })?;
     let started = Command::new(&copy)
         .arg(FINISH)
         .arg(folder)
@@ -77,8 +66,11 @@ pub fn finish_later(folder: &Path) -> io::Result<()> {
         .current_dir(&temp)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(deletes_copy)
-        .spawn()?;
+        .stderr(Stdio::null())
+        .spawn()
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&copy);
+        })?;
     // Its input stays open until this process ends.
     mem::forget(started);
     Ok(())
@@ -87,9 +79,13 @@ pub fn finish_later(folder: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{Stage, write};
-    use super::super::{LOGIN_VALUE, PROGRAM, Place, UNINSTALLER, finish_if_asked, remove};
+    use super::super::{
+        LOGIN_VALUE, PROGRAM, Place, UNINSTALLER, finish_if_asked, remove, remove_copies_in,
+    };
     use super::*;
     use crate::plan::{Answer, Outcome};
+    use std::fs::File;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::thread;
     use std::time::Duration;
     use windows::Win32::System::Registry::{REG_SZ, RegSetKeyValueW};
@@ -214,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn the_uninstaller_removes_itself_and_leaves_nothing() {
+    fn the_uninstaller_removes_itself_and_the_next_setup_its_copy() {
         let stage = Stage::new();
         let temp = stage.root.join("temp");
         fs::create_dir(&temp).unwrap();
@@ -228,18 +224,19 @@ mod tests {
             .env("TMP", &temp)
             .status();
         assert!(status.unwrap().success());
-        let is_empty = || fs::read_dir(&temp).unwrap().next().is_none();
+        let copies = || fs::read_dir(&temp).unwrap().count();
+        assert_eq!(copies(), 1);
         for _ in 0..200 {
-            if !stage.place.folder.exists() && is_empty() {
-                return;
+            if !stage.place.folder.exists() {
+                // It stays as long as the copy runs, which ends right after the folder has gone.
+                remove_copies_in(&temp);
+                if copies() == 0 {
+                    return;
+                }
             }
             thread::sleep(Duration::from_millis(100));
         }
-        let left = fs::read_dir(&temp).unwrap().flatten();
-        let left: Vec<_> = left.map(|entry| entry.path()).collect();
-        panic!(
-            "folder there: {}, copies there: {left:?}",
-            stage.place.folder.exists()
-        );
+        let folder = stage.place.folder.exists();
+        panic!("folder there: {folder}, copies there: {}", copies());
     }
 }
