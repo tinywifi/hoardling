@@ -11,6 +11,7 @@ pub mod autostart;
 mod clipboard;
 mod clock;
 pub mod contrast;
+pub mod drag;
 pub mod fake;
 pub mod front;
 #[cfg(any(windows, target_os = "macos"))]
@@ -217,6 +218,22 @@ pub trait Platform {
     }
     /// `choose_file` for a folder, which the person can also make there.
     fn choose_folder(&self, then: Chosen) -> Result<(), Error>;
+    /// Starts to drag out of our window. Comes while the left button is held that was pressed there, and
+    /// returns at once. `then` runs on the UI thread when it is over. The release of the button never
+    /// reaches the window then. When this fails, nothing is dragged and `then` never runs.
+    fn drag(
+        &self,
+        _window: Option<WindowHandle<'_>>,
+        _load: drag::Load,
+        _then: Box<dyn FnOnce(drag::Ended)>,
+    ) -> Result<(), Error> {
+        Err(Error::Os("not on this system".into()))
+    }
+    /// Lets other programs drop something on our window, for as long as the window lives. Comes after it
+    /// is shown for the first time.
+    fn take_drops(&self, _window: Option<WindowHandle<'_>>, _on: drag::OnOver) -> Result<(), Error> {
+        Ok(())
+    }
     /// Gives memory back that the program has let go of. Comes after the window is gone, and does
     /// nothing outside Windows.
     fn release_memory(&self);
