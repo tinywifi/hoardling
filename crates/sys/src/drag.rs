@@ -28,7 +28,9 @@ pub struct Picture {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
-    /// A program has taken it, and whether it got `Load::instead`.
+    /// A program has taken it, and whether `Load::instead` was there to take when it was let go. On a
+    /// Mac that is not always what the program got. Finder and Chrome look only when the pointer comes
+    /// over them, and a key that changes after that has no effect there.
     Taken { instead: bool },
     /// It was let go over our own window.
     Here,

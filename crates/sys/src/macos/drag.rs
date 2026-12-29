@@ -15,7 +15,6 @@ use objc2_app_kit::{
     NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags, NSEventType, NSImage,
     NSPasteboard, NSPasteboardNameDrag, NSView, NSWindow,
 };
-use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 use objc2_foundation::{
     NSArray, NSPoint, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSTimer,
 };
@@ -101,7 +100,7 @@ impl Source {
         let board = NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag });
         if let [item] = &items[..] {
             // The new types come in one step. A program that finds nothing there says no, and that
-            // counts until it looks again, so a drop would be lost.
+            // counts until it looks again, so a drop could be lost.
             let types = item.types();
             // SAFETY: nobody has to deliver anything later, since all the data follows at once.
             unsafe { board.declareTypes_owner(&types, None) };
@@ -174,12 +173,7 @@ pub(super) fn drag(window: WindowHandle<'_>, load: Load, then: Then) -> Result<(
     });
     let items = NSArray::from_retained_slice(&items.collect::<Vec<_>>());
 
-    // The event of the press is long gone. Every press has a number of its own, by which others tell
-    // one drag from the next.
-    let number = CGEventSource::counter_for_event_type(
-        CGEventSourceStateID::CombinedSessionState,
-        CGEventType::LeftMouseDown,
-    );
+    // The one of the press is long gone, and the session only looks at where it was.
     let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         NSEventType::LeftMouseDragged,
         at,
@@ -187,7 +181,7 @@ pub(super) fn drag(window: WindowHandle<'_>, load: Load, then: Then) -> Result<(
         NSProcessInfo::processInfo().systemUptime(),
         window.windowNumber(),
         None,
-        number as isize,
+        0,
         1,
         1.0,
     )

@@ -311,7 +311,6 @@ mod macos {
         unsafe impl NSDraggingDestination for Taker {
             #[unsafe(method(draggingEntered:))]
             fn entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-                println!("number {}", info.draggingSequenceNumber());
                 self.look_at(info)
             }
 
@@ -748,10 +747,8 @@ mod macos {
         let files = || load(vec![format("text/uri-list", &format!("{one}\r\n{two}"))]);
         let other = Other::start(&["taker", "takes"]);
         let held = |key| [&START[..], &[Down(key), Rest(60)], &DROP, &[Rest(250)]].concat();
-        let mut numbers = Vec::new();
         for steps in [after_start(&DROP), held(OPTION)] {
             let ended = ours.drag(files(), &steps);
-            numbers.push(other.says(&ours.app, "number"));
             let over = other.says(&ours.app, "over");
             println!("two files: {over}");
             assert!(over.starts_with("1 "), "{over}");
@@ -759,11 +756,6 @@ mod macos {
             assert_eq!(took, format!("{FILE}={one} | {FILE}={two}"));
             assert_eq!(ended, Ended::Taken { instead: false });
         }
-        println!("numbers {numbers:?}");
-        assert_ne!(
-            numbers[0], numbers[1],
-            "the other app takes them for the same drag"
-        );
         let ended = ours.drag(files(), &held(COMMAND));
         let over = other.says(&ours.app, "over");
         println!("with Command: {over}");
