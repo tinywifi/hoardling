@@ -83,11 +83,6 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(why) => return end(BAD_ARGUMENTS, &why),
     };
-    // A copy of this program that finishes the work of another one has to go its way before this.
-    if !alone::is_alone() {
-        let code = if options.silent { FAILED } else { CANCELLED };
-        return end(code, "Another setup of Hoardling is open. Close it first.");
-    }
     let engine = Engine {
         folder: options.folder.as_ref().map(|folder| {
             // The entries in Windows need the whole path.
@@ -104,10 +99,21 @@ fn main() -> ExitCode {
         "Hoardling setup {}, {options:?}",
         env!("CARGO_PKG_VERSION")
     ));
-    match work(options, Arc::new(engine)) {
+    // A copy of this program that finishes the work of another one has to go its way before this.
+    if !alone::is_alone() {
+        let why = "Another setup of Hoardling is open. Close it first.";
+        engine.note(why);
+        return end(if options.silent { FAILED } else { CANCELLED }, why);
+    }
+    let engine = Arc::new(engine);
+    match work(options, engine.clone()) {
         Ok(Outcome::Done { .. }) => ExitCode::SUCCESS,
-        Ok(Outcome::Failed(why)) | Err(why) => end(FAILED, &why),
+        Ok(Outcome::Failed(why)) => end(FAILED, &why),
         Ok(Outcome::Cancelled) => ExitCode::from(CANCELLED),
+        Err(why) => {
+            engine.note(&why);
+            end(FAILED, &why)
+        }
     }
 }
 
