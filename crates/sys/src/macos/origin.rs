@@ -235,6 +235,13 @@ fn running(id: &str) -> Option<Running> {
     apps.firstObject().map(|app| describe(&app))
 }
 
+pub(super) fn app_with(id: String) -> App {
+    match running(&id) {
+        Some(found) => found.app,
+        None => installed(id),
+    }
+}
+
 /// An app that is not running, under the name of its file if it is installed.
 fn installed(id: String) -> App {
     let workspace = NSWorkspace::sharedWorkspace();

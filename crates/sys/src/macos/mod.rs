@@ -2,6 +2,7 @@ pub mod autostart;
 pub(crate) mod choose;
 pub mod clipboard;
 pub mod contrast;
+mod drag;
 pub mod front;
 pub(crate) mod guard;
 pub(crate) mod http;
