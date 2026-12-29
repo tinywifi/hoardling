@@ -1,4 +1,5 @@
 use super::clipboard::{dropped_types, items_for, read_drop, writers};
+use super::paste::windows;
 use super::window::native;
 use crate::Error;
 use crate::drag::{Dropped, Ended, Load, OnOver, Over, Picture};
@@ -13,7 +14,7 @@ use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBitmapFormat, NSBitmapImageRep, NSDeviceRGBColorSpace,
     NSDragOperation, NSDraggingContext, NSDraggingDestination, NSDraggingInfo, NSDraggingItem,
     NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags, NSEventType, NSImage,
-    NSPasteboard, NSPasteboardNameDrag, NSView, NSWindow,
+    NSPasteboard, NSPasteboardNameDrag, NSRunningApplication, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSArray, NSPoint, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSTimer,
@@ -25,6 +26,8 @@ use std::ptr::{NonNull, null_mut};
 /// How often the keys are looked at. The system tells of them only when the pointer moves.
 const LOOK_SECONDS: f64 = 0.03;
 
+const FINDER: &str = "com.apple.finder";
+
 type Then = Box<dyn FnOnce(Ended)>;
 
 struct Leaving {
@@ -32,6 +35,10 @@ struct Leaving {
     window: isize,
     /// Whether the pasteboard has `Load::instead`.
     instead: Cell<bool>,
+    /// The window under the pointer, and whether it is one of Finder.
+    over: Cell<(isize, bool)>,
+    /// What `instead` was when the drag first came over Finder.
+    finder_saw: Cell<Option<bool>>,
     then: Cell<Option<Then>>,
     keys: OnceCell<Retained<NSTimer>>,
 }
@@ -60,6 +67,12 @@ define_class!(
             true
         }
 
+        // Between two ticks of the timer the pointer can cross the desktop, which belongs to Finder.
+        #[unsafe(method(draggingSession:movedToPoint:))]
+        fn moved(&self, _: &NSDraggingSession, at: NSPoint) {
+            self.look(at);
+        }
+
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
         fn ended(&self, _: &NSDraggingSession, at: NSPoint, operation: NSDragOperation) {
             // The timer holds the last reference that is ours.
@@ -85,11 +98,26 @@ define_class!(
 );
 
 impl Source {
-    fn look_at_keys(&self) {
+    /// At the keys, and at what is under the pointer.
+    fn look(&self, at: NSPoint) {
         let leaving = self.ivars();
-        let instead = wants_instead();
         // Once it is let go of, the other program may be reading.
-        if instead == leaving.instead.get() || !is_held() {
+        if !is_held() {
+            return;
+        }
+        let window = window_at(at, self.mtm());
+        if window != leaving.over.get().0 {
+            let is_finder = owner_of(window).as_deref() == Some(FINDER);
+            leaving.over.set((window, is_finder));
+        }
+        let now = leaving.instead.get();
+        let instead = instead_over(
+            leaving.over.get().1,
+            wants_instead(),
+            now,
+            &leaving.finder_saw,
+        );
+        if instead == now {
             return;
         }
         // `drag` has made sure that both can be written.
@@ -123,6 +151,26 @@ impl Load {
             &self.formats
         }
     }
+}
+
+/// Finder looks once in a drag and keeps what it saw. With other content at the drop, two files would
+/// become one there.
+fn instead_over(is_finder: bool, keys: bool, now: bool, finder_saw: &Cell<Option<bool>>) -> bool {
+    if !is_finder {
+        return keys;
+    }
+    let saw = finder_saw.get().unwrap_or(now);
+    finder_saw.set(Some(saw));
+    saw
+}
+
+/// The bundle identifier of the program that has this window.
+fn owner_of(window: isize) -> Option<String> {
+    let (pid, _) = windows()
+        .into_iter()
+        .find(|(_, id)| *id as isize == window)?;
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    Some(app.bundleIdentifier()?.to_string())
 }
 
 fn wants_instead() -> bool {
@@ -195,6 +243,8 @@ pub(super) fn drag(window: WindowHandle<'_>, load: Load, then: Then) -> Result<(
         load,
         window: window.windowNumber(),
         instead: Cell::new(instead),
+        over: Cell::new((0, false)),
+        finder_saw: Cell::new(None),
         then: Cell::new(Some(then)),
         keys: OnceCell::new(),
     });
@@ -203,7 +253,9 @@ pub(super) fn drag(window: WindowHandle<'_>, load: Load, then: Then) -> Result<(
     // It also keeps the source, which the system may not do.
     let tick = {
         let source = source.clone();
-        RcBlock::new(move |_: NonNull<NSTimer>| autoreleasepool(|_| source.look_at_keys()))
+        RcBlock::new(move |_: NonNull<NSTimer>| {
+            autoreleasepool(|_| source.look(NSEvent::mouseLocation()))
+        })
     };
     // SAFETY: the block is only run by the run loop of this thread, so it never has to be Send even
     // though the signature asks for it.
@@ -415,6 +467,42 @@ mod tests {
         let rect = |x, y, wide, high| NSRect::new(NSPoint::new(x, y), NSSize::new(wide, high));
         assert_eq!(frame(1.0), rect(96.0, 42.0, 20.0, 10.0));
         assert_eq!(frame(2.0), rect(98.0, 46.0, 10.0, 5.0));
+    }
+
+    #[test]
+    fn over_finder_the_content_stays_what_finder_saw_first() {
+        const KEY: bool = true;
+        // Each step is whether it is over Finder, whether a key is held, and what is there then.
+        let check = |start: bool, steps: &[(bool, bool, bool)]| {
+            let (mut now, finder_saw) = (start, Cell::new(None));
+            for (n, (is_finder, keys, expected)) in steps.iter().enumerate() {
+                now = instead_over(*is_finder, *keys, now, &finder_saw);
+                assert_eq!(now, *expected, "step {n} of {steps:?}");
+            }
+        };
+        // A key there, then on to another program, and back.
+        check(
+            false,
+            &[
+                (true, !KEY, false),
+                (true, KEY, false),
+                (false, KEY, true),
+                (true, KEY, false),
+                (false, !KEY, false),
+            ],
+        );
+        // The key comes together with Finder, which saw what was there until then.
+        check(false, &[(false, !KEY, false), (true, KEY, false)]);
+        // Held from the start, and let go of there.
+        check(
+            true,
+            &[
+                (true, KEY, true),
+                (true, !KEY, true),
+                (false, !KEY, false),
+                (true, !KEY, true),
+            ],
+        );
     }
 
     #[test]

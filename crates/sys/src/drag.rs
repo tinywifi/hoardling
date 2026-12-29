@@ -29,8 +29,9 @@ pub struct Picture {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
     /// A program has taken it, and whether `Load::instead` was there to take when it was let go. On a
-    /// Mac that is not always what the program got. Finder and Chrome look only when the pointer comes
-    /// over them, and a key that changes after that has no effect there.
+    /// Mac, Chrome looks only when the pointer comes over it, so if a key changes after that, this is
+    /// not what it got. Finder, and with it the desktop, looks once in a drag. There a later key
+    /// changes nothing, and this says so.
     Taken { instead: bool },
     /// It was let go over our own window.
     Here,

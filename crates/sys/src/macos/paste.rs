@@ -603,9 +603,15 @@ impl Desktop for System {
     }
 }
 
-/// The numbers of the windows that this app has on the screen, front to back. The system
-/// knows them, so a busy app holds nobody up.
+/// The numbers of the windows that this app has on the screen, front to back.
 fn windows_of(pid: Pid) -> Vec<i32> {
+    let of_app = windows().into_iter().filter(|(owner, _)| *owner == pid);
+    of_app.map(|(_, id)| id).collect()
+}
+
+/// The windows on the screen, front to back: the app that has it, and its number. The system
+/// knows them, so a busy app holds nobody up, and neither needs a permission.
+pub(super) fn windows() -> Vec<(Pid, i32)> {
     let options = CGWindowListOption::OptionOnScreenOnly;
     let Some(windows) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else {
         return Vec::new();
@@ -620,8 +626,7 @@ fn windows_of(pid: Pid) -> Vec<i32> {
     let (owner, id) = unsafe { (kCGWindowOwnerPID, kCGWindowNumber) };
     let windows = windows.iter();
     windows
-        .filter(|window| number(window, owner) == Some(pid))
-        .filter_map(|window| number(&window, id))
+        .filter_map(|window| Some((number(&window, owner)?, number(&window, id)?)))
         .collect()
 }
 
