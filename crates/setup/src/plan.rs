@@ -12,8 +12,6 @@ pub struct Facts {
     pub installed: Option<Installed>,
     /// Where a new copy goes: `%LOCALAPPDATA%\Programs\Hoardling`.
     pub default_folder: PathBuf,
-    /// Hoardling runs now.
-    pub running: bool,
     /// The uninstaller can delete the clips and settings. Not if they are in a folder that
     /// `HOARDLING_DATA` names, beside a portable copy, or behind a link. The box is not shown then.
     pub clips_deletable: bool,
@@ -23,8 +21,6 @@ pub struct Facts {
 pub struct Installed {
     pub version: String,
     pub folder: PathBuf,
-    /// Inno Setup put it there; its `unins000.exe` and `unins000.dat` go when we take over.
-    pub by_inno: bool,
 }
 
 #[derive(Clone, Debug)]

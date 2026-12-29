@@ -265,7 +265,6 @@ fn update_waits_for_the_answer_and_shows_the_notes() {
                 installed: Some(Installed {
                     version: "0.1.1".into(),
                     folder: "existing".into(),
-                    by_inno: true,
                 }),
                 ..Facts::default()
             }

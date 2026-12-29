@@ -1,8 +1,7 @@
-//! What is on this computer: an installed copy, a running Hoardling, the default folder.
+//! What is on this computer: an installed copy, the default folder, where the clips are.
 // Only Windows runs this, but its logic is tested everywhere.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use crate::install::INNO;
 use crate::plan::{Facts, Installed};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -25,15 +24,10 @@ fn find_at(version: &str, entry: &str) -> Facts {
     // Without it nothing can be installed until a folder is chosen, and the work says so.
     let default_folder = system::programs().map(|folder| folder.join("Hoardling"));
     let default_folder = default_folder.unwrap_or_default();
-    let folder = installed
-        .as_ref()
-        .map_or(&default_folder, |copy| &copy.folder);
-    let running = system::is_running(folder);
     Facts {
         version: version.into(),
         installed,
         default_folder,
-        running,
         clips_deletable: crate::uninstall::clips_deletable(),
     }
 }
@@ -42,6 +36,7 @@ fn find_at(version: &str, entry: &str) -> Facts {
 pub fn find(version: &str) -> Facts {
     Facts {
         version: version.into(),
+        clips_deletable: crate::uninstall::clips_deletable(),
         ..Facts::default()
     }
 }
@@ -52,7 +47,6 @@ fn installed(folder: Option<OsString>, version: Option<OsString>) -> Option<Inst
     let folder: PathBuf = Path::new(&folder).components().collect();
     Some(Installed {
         version: version.unwrap_or_default().to_string_lossy().into_owned(),
-        by_inno: folder.join(INNO[0]).is_file(),
         folder,
     })
 }
@@ -68,19 +62,13 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_by_inno_setup_is_told_by_its_uninstaller() {
+    fn a_copy_is_found_without_the_last_backslash() {
         let folder = tempfile::tempdir().unwrap();
         let mut written = folder.path().as_os_str().to_owned();
         written.push(std::path::MAIN_SEPARATOR_STR);
-        let find = || installed(Some(written.clone()), Some("0.1.1".into())).unwrap();
-
-        let ours = find();
+        let ours = installed(Some(written), Some("0.1.1".into())).unwrap();
         assert_eq!(ours.version, "0.1.1");
         assert_eq!(ours.folder.as_os_str(), folder.path().as_os_str());
-        assert!(!ours.by_inno);
-
-        std::fs::write(folder.path().join("unins000.exe"), "").unwrap();
-        assert!(find().by_inno);
     }
 
     #[cfg(windows)]
@@ -92,7 +80,6 @@ mod tests {
         );
         assert_eq!(facts.version, "1.2.3");
         assert!(facts.installed.is_none());
-        assert!(!facts.running);
         let expected =
             Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()).join(r"Programs\Hoardling");
         assert_eq!(facts.default_folder, expected);

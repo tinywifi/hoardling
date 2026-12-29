@@ -1,8 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! Hoardling's own setup for Windows. The same file installs and, copied into the install folder
 //! as `uninstall.exe` without a payload, uninstalls.
-// shortcut: the parts are stubs for now, remove this once they are joined.
-#![allow(dead_code)]
 
 mod alone;
 mod args;
@@ -204,7 +202,6 @@ mod tests {
             installed: installed.map(|folder| Installed {
                 version: "0.1.1".into(),
                 folder: folder.into(),
-                by_inno: true,
             }),
             ..Facts::default()
         }
