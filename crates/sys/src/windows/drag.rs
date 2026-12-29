@@ -4,7 +4,7 @@ use std::iter;
 use std::mem::{self, ManuallyDrop};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -76,6 +76,8 @@ const DEADLINE_MS: u32 = 3000;
 /// How long the program under the pointer may take to say that it wants what was let go of before it
 /// was asked.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// How long it may leave open what it wants after it was asked. Then the drag ends without it.
+const LIMIT: Duration = Duration::from_secs(3);
 /// How long the message that the button is up may take.
 const LATE: Duration = Duration::from_millis(100);
 
@@ -171,11 +173,10 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
             is_instead,
             has_file: goods.becomes_file_in(window_at_pointer()),
             next: OnceLock::new(),
-            entered: AtomicUsize::new(0),
+            under: Mutex::default(),
             let_go: Mutex::default(),
             up: OnceLock::new(),
             is_over: AtomicBool::new(false),
-            effect: AtomicU32::new(0),
             is_fetched: AtomicBool::new(false),
         });
         let data: IDataObject = Data {
@@ -221,18 +222,25 @@ struct Turn {
     has_file: bool,
     /// The `is_instead` of the next one, once this one no longer offers the right thing.
     next: OnceLock<bool>,
-    /// The window under the pointer whose program has been asked. It gets nothing before that, and
-    /// Explorer wants nothing yet when the pointer has only just come.
-    entered: AtomicUsize,
+    under: Mutex<Under>,
     /// The window under the pointer when the button was let go, and since when it is.
     let_go: Mutex<Option<(usize, Instant)>>,
     /// Since when `DoDragDrop` knows of it.
     up: OnceLock<Instant>,
     is_over: AtomicBool,
-    /// What the program under the pointer said last that it would do.
-    effect: AtomicU32,
     /// Whether what is in the file was asked for after the button was let go.
     is_fetched: AtomicBool,
+}
+
+/// What is known of the window under the pointer.
+#[derive(Default)]
+struct Under {
+    window: usize,
+    /// Whether the pointer came there with the button down.
+    was_held: bool,
+    /// How often its program has said what it would do, and what it said last.
+    answers: u32,
+    effect: u32,
 }
 
 /// Once the button is up `DoDragDrop` can wait for ever for the next message of the mouse. Those go to
@@ -349,10 +357,9 @@ impl IDropSource_Impl for Button_Impl {
 
     fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
         let effect = effect.0 & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0;
-        self.0.effect.store(effect, Ordering::Relaxed);
-        if effect != 0 {
-            self.0.enter(window_at_pointer());
-        }
+        let mut under = lock(&self.0.under);
+        under.answers += 1;
+        under.effect = effect;
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
@@ -376,13 +383,27 @@ impl Turn {
             let _ = self.next.set(is_instead);
             return DRAGDROP_S_CANCEL;
         }
+        let mut under = lock(&self.under);
+        if under.window != window.0 as usize {
+            *under = Under {
+                window: window.0 as usize,
+                ..Default::default()
+            };
+        }
         if is_held {
-            self.enter(window);
+            under.was_held = true;
             return S_OK;
         }
-        let is_entered = self.entered.load(Ordering::Relaxed) == window.0 as usize;
-        let has_waited = self.up.get().is_some_and(|up| up.elapsed() > PATIENCE);
-        if is_entered || is_ours(window) || has_waited {
+        let waits = self.up.get().map_or(Duration::ZERO, Instant::elapsed);
+        // When the pointer comes, Explorer sends back all that we allow. It says what it wants only
+        // when it is asked again, and a drop before that may count as taken although it is not.
+        if under.answers == 1 && under.effect != 0 {
+            return match waits > LIMIT {
+                true => DRAGDROP_S_CANCEL,
+                false => S_OK,
+            };
+        }
+        if under.was_held || under.effect != 0 || is_ours(window) || waits > PATIENCE {
             DRAGDROP_S_DROP
         } else {
             S_OK
@@ -392,12 +413,7 @@ impl Turn {
     /// With Shift Explorer moves the file, and then answers that it did nothing, so that nobody deletes
     /// what it has moved. If the user takes it back, it never fetches what is in the file.
     fn is_moved(&self) -> bool {
-        self.effect.load(Ordering::Relaxed) == DROPEFFECT_MOVE.0
-            && self.is_fetched.load(Ordering::Relaxed)
-    }
-
-    fn enter(&self, window: HWND) {
-        self.entered.store(window.0 as usize, Ordering::Relaxed);
+        lock(&self.under).effect == DROPEFFECT_MOVE.0 && self.is_fetched.load(Ordering::Relaxed)
     }
 
     fn let_go(&self) -> (usize, Instant) {

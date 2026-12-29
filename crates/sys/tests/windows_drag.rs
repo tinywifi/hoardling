@@ -12,8 +12,9 @@ mod hand;
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("editor") => others::editor(),
-        Some("stand-in") => others::stand_in(0),
-        Some("slow") => others::stand_in(120),
+        Some("stand-in") => others::stand_in(0, false),
+        Some("slow") => others::stand_in(120, false),
+        Some("undecided") => others::stand_in(800, true),
         Some("bare") => others::bare(),
         _ => system::tests(),
     }
@@ -94,15 +95,23 @@ mod others {
 
     /// Says what it is offered and what it gets. As many programs do, it moves with Shift and copies
     /// otherwise, and takes nothing if that is not allowed. It needs so many milliseconds each time.
-    pub fn stand_in(needs: u64) {
+    /// An undecided one refuses everything, but as Explorer does it says so only when it is asked again.
+    pub fn stand_in(needs: u64, is_undecided: bool) {
         let window = window();
-        let target: IDropTarget = StandIn(needs).into();
+        let target: IDropTarget = StandIn {
+            needs,
+            is_undecided,
+        }
+        .into();
         // SAFETY: OLE is set up on this thread, to which the window belongs.
         unsafe { RegisterDragDrop(window, &target) }.unwrap();
         run(window);
     }
 
-    struct StandIn(u64);
+    struct StandIn {
+        needs: u64,
+        is_undecided: bool,
+    }
 
     implement_decl! {
         impl StandIn as StandIn_Impl: [IDropTarget]
@@ -181,8 +190,10 @@ mod others {
             // SAFETY: the system passes a place for the effect.
             let effect = unsafe { &mut *effect };
             println!("enter allowed={} {}", effect.0, names(data.ok()?));
-            rest(self.0);
-            *effect = answer(*effect, keys);
+            rest(self.needs);
+            if !self.is_undecided {
+                *effect = answer(*effect, keys);
+            }
             Ok(())
         }
 
@@ -194,14 +205,17 @@ mod others {
         ) -> Result<()> {
             // SAFETY: as above.
             let effect = unsafe { &mut *effect };
-            rest(self.0);
-            *effect = answer(*effect, keys);
+            rest(self.needs);
+            *effect = match self.is_undecided {
+                true => DROPEFFECT_NONE,
+                false => answer(*effect, keys),
+            };
             Ok(())
         }
 
         fn DragLeave(&self) -> Result<()> {
             println!("leave");
-            rest(self.0);
+            rest(self.needs);
             Ok(())
         }
 
@@ -214,7 +228,9 @@ mod others {
         ) -> Result<()> {
             // SAFETY: as above.
             let effect = unsafe { &mut *effect };
-            *effect = answer(*effect, keys);
+            if !self.is_undecided {
+                *effect = answer(*effect, keys);
+            }
             println!("drop effect={} {}", effect.0, content(data.ok()?));
             Ok(())
         }
@@ -258,7 +274,7 @@ mod system {
         let before = copies();
         let ours = Ours::open();
         ours.listen();
-        let tests: [Test; 16] = [
+        let tests: [Test; 17] = [
             ("an_editor_gets_the_clip", &an_editor_gets_the_clip),
             (
                 "keys_that_change_on_the_way_count",
@@ -299,6 +315,10 @@ mod system {
             (
                 "a_slow_program_gets_what_is_let_go_of",
                 &a_slow_program_gets_what_is_let_go_of,
+            ),
+            (
+                "what_is_refused_late_is_not_taken",
+                &what_is_refused_late_is_not_taken,
             ),
             (
                 "another_window_comes_to_the_front",
@@ -790,6 +810,18 @@ mod system {
             };
             assert!(said.last().unwrap().ends_with(got), "{said:?}");
         }
+    }
+
+    /// The button is up long before it has answered for the first time.
+    fn what_is_refused_late_is_not_taken(ours: &Ours) {
+        let target = other("undecided");
+        let ended = ours.drag(load(vec![text("a text")], "a text"), || {
+            go(THERE);
+            let_go();
+        });
+        let said = log(&target);
+        assert_eq!(ended, Ended::Nowhere);
+        assert!(!said.iter().any(|line| line.starts_with("drop")));
     }
 
     fn another_window_comes_to_the_front(ours: &Ours) {
