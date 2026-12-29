@@ -23,33 +23,40 @@ fn old_one() {
     let (Claim::First(server), ..) = claim(dir).unwrap() else {
         panic!("somebody else was first");
     };
-    let end = |_| {
-        thread::spawn(|| {
-            thread::sleep(TAKES);
-            exit(0);
-        });
+    let ending = dir.join("ending");
+    let end = move |command| {
+        view::obey(command, &Gate::default(), |_| {
+            fs::write(&ending, "").unwrap();
+            thread::spawn(|| {
+                thread::sleep(TAKES);
+                exit(0);
+            });
+        })
     };
-    let gate = Gate::default();
-    server
-        .listen(|| false, move |command| view::obey(command, &gate, end))
-        .unwrap();
+    server.listen(|| false, end).unwrap();
     fs::write(dir.join("ready"), "").unwrap();
     thread::sleep(Duration::from_secs(60));
 }
 
 fn start_old_one(dir: &Path) -> Child {
-    let _ = fs::remove_file(dir.join("ready"));
+    for file in ["ready", "ending"] {
+        let _ = fs::remove_file(dir.join(file));
+    }
     let old = Command::new(env::current_exe().unwrap())
         .args(["--exact", "old_one"])
         .env(FOLDER, dir)
         .spawn()
         .unwrap();
+    wait_for(&dir.join("ready"));
+    old
+}
+
+fn wait_for(file: &Path) {
     let start = Instant::now();
-    while !dir.join("ready").exists() {
+    while !file.exists() {
         assert!(start.elapsed() < Duration::from_secs(20), "it never came");
         thread::sleep(Duration::from_millis(10));
     }
-    old
 }
 
 #[test]
@@ -64,7 +71,8 @@ fn quit_ends_when_the_old_one_has_ended() {
     let mut old = start_old_one(dir.path());
     thread::scope(|scope| {
         scope.spawn(|| send(dir.path(), &QUIT));
-        thread::sleep(TAKES / 2);
+        // Until it has the command, it answers a start like any Hoardling that runs.
+        wait_for(&dir.path().join("ending"));
         let start = cli::Command::Start { hidden: false };
         assert!(first_or_sent(dir.path(), &start).0.is_ok());
     });
