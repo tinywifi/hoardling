@@ -11,7 +11,8 @@
 </p>
 
 Find a clip by typing a few letters, paste several clips one after another, and sort the ones you need
-into groups. You can also edit or compare clips, and read the text in a picture.
+into groups. Drag a clip into another app or a folder, or drop files on the window to keep them. You can
+also edit or compare clips, and read the text in a picture.
 
 ## Get Hoardling
 
