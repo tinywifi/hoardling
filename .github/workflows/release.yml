@@ -72,7 +72,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notices
-      - run: rustup target add aarch64-pc-windows-msvc
+      # The setup is a 32-bit program, because Windows 10 on ARM runs no x64 ones.
+      - run: rustup target add aarch64-pc-windows-msvc i686-pc-windows-msvc
       - name: Say which compiler this is
         run: rustc -V
       - name: Build
@@ -86,7 +87,7 @@ jobs:
           packaging\windows\check-imports.ps1
           target\x86_64-pc-windows-msvc\release\hoardling.exe,
           target\aarch64-pc-windows-msvc\release\hoardling.exe
-      - name: Package, and sign if there is a certificate
+      - name: Build the setup and package, and sign if there is a certificate
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
