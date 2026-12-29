@@ -113,3 +113,8 @@ harness = false
 [[test]]
 name = "window"
 harness = false
+
+# Drags with the mouse between its own windows and those of other programs.
+[[test]]
+name = "windows_drag"
+harness = false
