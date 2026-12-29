@@ -1772,6 +1772,51 @@ fn a_restore_asks_before_it_gives_up_the_only_key() {
     app.lists(&["other"]);
 }
 
+/// They close the history, and another program can hold its file then for longer than they wait.
+#[test]
+fn an_export_and_an_import_ask_before_they_risk_the_only_key() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("clips.hoard");
+    let app = start(encrypted(&["mine"]));
+    app.unlock();
+    damage_password(&app.history());
+    let is_asked = |app: &App| {
+        app.transfers(TransferPage::Ask);
+        assert_eq!(app.said(), app.say("transfer.screen.risk-key"));
+    };
+    let export = |app: &App| {
+        app.view.go(Screen::Transfer, "");
+        app.transfers(TransferPage::Home);
+        app.fake.choose(Some(file.clone()));
+        app.transfer(|data| data.invoke_open(TransferAction::ExportFile));
+        app.transfers(TransferPage::Export);
+        app.transfer(|data| data.invoke_write());
+        is_asked(app);
+    };
+
+    export(&app);
+    app.transfer(|data| data.invoke_no());
+    app.comes_to(UnlockPage::Home);
+    assert!(app.line(0).contains("is damaged"));
+    assert!(!file.exists() && !app.view.is_paused());
+
+    export(&app);
+    app.transfer(|data| data.invoke_yes());
+    app.outcome();
+    assert!(file.exists());
+
+    app.transfer(|data| data.invoke_back());
+    app.transfers(TransferPage::Home);
+    app.transfer(|data| data.invoke_open(TransferAction::ImportFile));
+    app.transfers(TransferPage::Ask);
+    app.transfer(|data| data.invoke_yes());
+    is_asked(&app);
+    app.transfer(|data| data.invoke_yes());
+    app.outcome();
+    app.view.go(Screen::Clips, "");
+    app.lists(&["mine"]);
+}
+
 /// The lock has left the page for that. The history stays open for its only key.
 #[test]
 fn a_restore_that_cannot_ask_any_more_is_not_done_and_says_so() {
