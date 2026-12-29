@@ -1172,7 +1172,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_file_of_another_account_is_not_even_opened() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hoardling-backup-1.db");
@@ -1186,7 +1186,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_backup_with_its_key_file_is_encrypted() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hoardling-backup-1.db");
@@ -1204,7 +1204,7 @@ mod tests {
 
     /// As on a drive that comes from another computer.
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_file_that_was_picked_opens_although_it_belongs_to_another_account() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mine.db");

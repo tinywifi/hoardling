@@ -542,7 +542,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_folder_of_another_account_is_refused_and_left_alone() {
         let (_dir, data) = open_folder();
         give_away(&data);
@@ -556,7 +556,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_file_of_another_account_stops_every_start_until_it_is_gone() {
         let (_dir, data) = open_folder();
         let script = data.join("scripts/a.rhai");
@@ -577,7 +577,7 @@ pub(crate) mod tests {
 
     // Somebody took the mark away while the folder was being closed, and that start ended there.
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_file_of_another_account_is_seen_in_a_private_folder_too() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
@@ -633,7 +633,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_file_that_looks_foreign_for_a_moment_stops_nobody() {
         let (_dir, data) = open_folder();
         let ours = data.join("scripts/a.rhai");
@@ -703,7 +703,7 @@ pub(crate) mod tests {
     // Another account could remove the mark until the folder is closed, and then no later start
     // would look for its files.
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_mark_that_is_taken_away_comes_back() {
         let (_dir, data) = open_folder();
         fs::create_dir(data.join("other")).unwrap();
@@ -748,7 +748,7 @@ pub(crate) mod tests {
 
     // An administrator made the folder, and everybody may write there but not change its rules.
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_folder_that_cannot_be_closed_is_used_only_without_files_of_others() {
         let refuse = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         let (_dir, data) = open_folder();
@@ -874,7 +874,7 @@ pub(crate) mod tests {
 
     // The person may keep the scripts elsewhere, also in a folder that others use.
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_link_in_the_folder_is_kept_and_not_followed() {
         let (dir, data) = open_folder();
         let other = dir.path().join("other");

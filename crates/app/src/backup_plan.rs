@@ -1556,7 +1556,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn files_of_another_account_do_not_push_out_our_backups() {
         let mut s = Setup::new(3);
         let ours: Vec<_> = (0..3).map(|day| s.made(day)).collect();
@@ -1570,7 +1570,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_file_of_another_account_does_not_hold_a_backup_back() {
         let mut s = Setup::new(3);
         let first = s.made(0);
@@ -1705,7 +1705,7 @@ mod tests {
 
     // The name of the next backup can be guessed, up to the second.
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn a_new_backup_replaces_no_file_and_no_number_stops_it() {
         let mut s = Setup::new(3);
         let first = s.made(0);

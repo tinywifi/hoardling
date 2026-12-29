@@ -620,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see ci.yml")]
     fn what_belongs_to_another_account_is_told_apart_and_can_be_taken_over() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("folder");

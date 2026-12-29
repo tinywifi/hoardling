@@ -67,7 +67,7 @@ so do not work on the same desktop while they run. One thread is needed because 
 clipboard. On Windows some of them change the entry for Win+V and an entry for programs that start
 at login, and put them back at the end.
 
-Thirteen tests hand a file to another account, which an ordinary user may not do. Twelve are in
+Fourteen tests hand a file to another account, which an ordinary user may not do. Thirteen are in
 `hoardling` and one, `what_belongs_to_another_account_is_told_apart_and_can_be_taken_over`, is in
 `hoardling-sys`.
 
@@ -75,7 +75,7 @@ Thirteen tests hand a file to another account, which an ordinary user may not do
   off. If you are not, check that nothing else failed.
 - On Linux they need root. The checks on GitHub do that with
   `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E"` in front of the command for the tests.
-- On macOS they are left out. `.github/workflows/macos.yml` names all thirteen and runs them with
+- On macOS they are left out. `.github/workflows/ci.yml` names all fourteen and runs them with
   `sudo`.
 
 Three tests on Windows do their work only if the variable `CI` is set, since they would disturb your
