@@ -31,6 +31,14 @@ fn with(change: impl FnOnce(&mut Settings)) -> Settings {
     settings
 }
 
+/// The runners of GitHub are.
+fn is_elevated() -> bool {
+    #[cfg(windows)]
+    return hoardling_sys::windows::elevate::is_elevated();
+    #[cfg(not(windows))]
+    false
+}
+
 fn looking(look: Look) -> Settings {
     with(|settings| settings.look = look)
 }
@@ -611,8 +619,10 @@ fn a_script_for_pastes_sees_what_is_dragged() {
     fs::write(folder.join("a.rhai"), script).unwrap();
     say_yes(app.dir.path());
     let load = app.drag_row(0);
-    assert_eq!(text_of(&load.formats), "<one>");
-    assert_eq!(text_of(&load.instead), "<one>");
+    // It could go to a window with administrator rights.
+    let given = if is_elevated() { "one" } else { "<one>" };
+    assert_eq!(text_of(&load.formats), given);
+    assert_eq!(text_of(&load.instead), given);
 }
 
 #[test]
