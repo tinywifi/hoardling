@@ -173,10 +173,10 @@ password then, and turn it on again.
 
 Encryption covers the history and the backups that are made after you have turned it on. These stay
 readable: older backups, exports, your settings, files that another computer has sent you, and histories
-that were set aside before. The file of a picture that you pasted as a path is readable too. It goes when
-the history is locked and when you quit Hoardling, but a picture that you have changed there stays. When
-you turn it on, Hoardling offers to delete the readable backups in the folder of the regular ones. A
-readable backup cannot be restored in place of an encrypted history. Turn the encryption off first, or
+that were set aside before. The file of a picture that you pasted as a path or dragged is readable too. It
+goes when the history is locked and when you quit Hoardling, but a picture that you have changed there
+stays. When you turn it on, Hoardling offers to delete the readable backups in the folder of the regular
+ones. A readable backup cannot be restored in place of an encrypted history. Turn the encryption off first, or
 add the clips of the backup with "Import a Hoardling file".
 
 ## Sync

@@ -279,8 +279,8 @@ Accepting files is off for a new machine, and sending them is on. When accepting
 - Hoardling's own files are never sent: whatever is in its data folder, such as the scripts, the list of
   those that the user has said yes to, the settings with the programs for scripts, and the private key.
   Only the received files in there can go on to another machine. The files of
-  [pictures pasted as a path](data-folder.md#pictures-pasted-as-a-path) are never sent either. A second
-  name for such a file, made with a hard link, is not noticed.
+  [pictures pasted as a path or dragged](data-folder.md#pictures-pasted-as-a-path-or-dragged) are never
+  sent either. A second name for such a file, made with a hard link, is not noticed.
 
 An archive that holds a file of a refused kind is accepted, so unpacking one from an untrusted machine
 is still a risk.

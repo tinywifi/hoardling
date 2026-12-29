@@ -120,7 +120,7 @@ On Windows you can paste such a path into the address bar of the Explorer. On a 
 Folder" in the Finder's menu "Go". If you delete the folder, your clips and settings are gone.
 
 If Hoardling started with your Mac, also delete
-`~/Library/LaunchAgents/cc.tinywifi.hoardling.plist`. Pictures that you pasted as a path can still
-be in `~/Library/Caches/cc.tinywifi.hoardling`, or in `%USERPROFILE%\.hoardling` on Windows. Backups
-that Hoardling made for you stay in the folder that you chose for them.
+`~/Library/LaunchAgents/cc.tinywifi.hoardling.plist`. Pictures that you pasted as a path
+or dragged can still be in `~/Library/Caches/cc.tinywifi.hoardling`, or in `%USERPROFILE%\.hoardling`
+on Windows. Backups that Hoardling made for you stay in the folder that you chose for them.
 [The data folder](data-folder.md) says more about the files.
