@@ -1558,6 +1558,44 @@ fn private_formatting_may_not_leave_while_it_waits_to_be_removed() {
 }
 
 #[test]
+fn private_formatting_goes_at_the_end_although_the_history_is_locked_for_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let start = Instant::now();
+    let (worker, id) = older_with_formatting(&path, start);
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    worker.send(marked_by("Vault", start));
+    worker.send(Job::Stop);
+    // One try waits for two seconds.
+    thread::sleep(Duration::from_millis(2500));
+    other.execute_batch("COMMIT").unwrap();
+    while !matches!(worker.next(), Reply::Stopped) {}
+    let left = Store::open(&path).unwrap().store.formats(id).unwrap();
+    let left: Vec<String> = left.into_iter().map(|format| format.name).collect();
+    assert_eq!(left, ["text/plain"]);
+}
+
+#[test]
+fn private_formatting_that_is_left_at_the_end_is_noted_for_a_rescue() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let start = Instant::now();
+    let (worker, _) = older_with_formatting(&path, start);
+    let other = rusqlite::Connection::open(&path).unwrap();
+    // The lock keeps the worker from meeting the error before the end.
+    let locked = format!("BEGIN IMMEDIATE; {REFUSE_FORMATS}");
+    other.execute_batch(&locked).unwrap();
+    worker.send(marked_by("Vault", start));
+    worker.send(Job::Stop);
+    thread::sleep(Duration::from_millis(500));
+    other.execute_batch("COMMIT").unwrap();
+    while !matches!(worker.next(), Reply::Stopped) {}
+    let new = Store::open(&dir.path().join("new.db")).unwrap().store;
+    assert!(Rescue::open(&path, &new).unwrap().holds_private());
+}
+
+#[test]
 fn private_formatting_that_cannot_be_removed_is_told_of() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");

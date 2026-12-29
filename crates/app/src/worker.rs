@@ -1906,10 +1906,16 @@ impl<F: Fn(Reply)> Worker<F> {
                 let _ = store.note_private(&self.unwanted);
                 log::note("history", &format!("{left}: {e}"));
             }
-            if !self.overwritten.is_empty()
-                && let Err(e) = store.forget_copy(&self.overwritten)
-            {
-                log::note("history", &format!("{left}: {e}"));
+            if !self.overwritten.is_empty() {
+                let mut forgotten = store.forget_copy(&self.overwritten);
+                if forgotten.as_ref().is_err_and(Error::may_pass) {
+                    forgotten = store.forget_copy(&self.overwritten);
+                }
+                if let Err(e) = forgotten {
+                    let ids: Vec<ClipId> = self.overwritten.iter().map(|(id, _)| *id).collect();
+                    let _ = store.note_private(&ids);
+                    log::note("history", &format!("{left}: {e}"));
+                }
             }
         } else if !(self.unwanted.is_empty()
             && self.overwritten.is_empty()
