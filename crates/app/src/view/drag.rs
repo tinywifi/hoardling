@@ -34,6 +34,8 @@ pub(super) struct Drags {
     waits: RefCell<Option<Waits>>,
     /// The system has the mouse.
     goes_on: Cell<bool>,
+    /// The files that were made for that drag.
+    pictures: RefCell<Vec<PathBuf>>,
     /// The window still believes that the button of the last drag is down. While it does, it is not
     /// told that the mouse leaves it.
     seems_down: Cell<bool>,
@@ -105,11 +107,12 @@ impl View {
             file_name: carried.file_name,
             picture: picture_of(&window, &waits.seen, count),
         };
-        let pictures = carried.pictures.clone();
+        self.drags.pictures.replace(carried.pictures);
         let carried = Carried {
             formats: Vec::new(),
             instead: Vec::new(),
             file_name: None,
+            pictures: Vec::new(),
             ..carried
         };
         let view = Rc::downgrade(self);
@@ -130,7 +133,7 @@ impl View {
             }
             Err(e) => {
                 self.drags.goes_on.set(false);
-                self.not_taken(pictures);
+                self.end_pictures();
                 let why = self
                     .lang()
                     .say("paste.not-dragged", &[("why", &e.to_string())]);
@@ -160,14 +163,20 @@ impl View {
         }
     }
 
+    /// Nobody gets the files of the drag, or nobody could take them back later because Hoardling ends.
+    pub(super) fn end_pictures(&self) {
+        self.not_taken(self.drags.pictures.take());
+    }
+
     fn on_drag_ended(self: &Rc<Self>, how: Ended, waits: Waits, carried: Carried) {
         self.drags.goes_on.set(false);
         if let Some(window) = self.window() {
             release_keys(&window);
         }
         let Ended::Taken { .. } = how else {
-            return self.not_taken(carried.pictures);
+            return self.end_pictures();
         };
+        self.drags.pictures.take();
         self.end_notice(Cause::NotPasted);
         // In another history the numbers belong to other clips.
         let is_same_history = self.clipboard.gone_on(&waits.aim) != Some("other-history");

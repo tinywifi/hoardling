@@ -381,6 +381,38 @@ fn the_file_of_a_picture_stays_only_if_somebody_took_it() {
 }
 
 #[test]
+fn the_file_of_a_picture_goes_if_the_history_answers_too_late() {
+    let app = open(with(|s| s.stay_open = true), &["one"]);
+    app.copy_these(vec![format("image/png", "a picture")]);
+    let first = app.hold_history();
+    let to = app.pull(0);
+    // The clip has been asked for by then, and the file comes behind this.
+    std::thread::sleep(Duration::from_millis(300));
+    let second = app.hold_history();
+    drop(first);
+    // Nobody waits longer than two seconds.
+    std::thread::sleep(Duration::from_millis(2500));
+    drop(second);
+    app.wait();
+    app.let_go_at(to);
+    app.says("it took too long");
+    assert!(!app.fake.calls().contains(&"drag"));
+    assert_eq!(app.picture_files(), [] as [PathBuf; 0]);
+}
+
+#[test]
+fn the_file_of_a_picture_goes_if_the_program_ends_in_its_drag() {
+    let app = open(Settings::default(), &[]);
+    app.copy_these(vec![format("image/png", "a picture")]);
+    app.drag_row(0);
+    assert_eq!(app.picture_files().len(), 1);
+    app.view.quit();
+    app.until("the file is gone", |app| app.picture_files().is_empty());
+    app.fake.end_drag(Ended::Nowhere);
+    settle();
+}
+
+#[test]
 fn files_and_pictures_and_texts_go_together() {
     let app = open(Settings::default(), &["one"]);
     app.copy_these(vec![files("file:///home/a.txt\r\nfile:///home/b.txt")]);

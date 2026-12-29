@@ -2223,6 +2223,7 @@ impl View {
 
     fn end(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
+        self.end_pictures();
         self.sync.end();
         self.stop_reading();
         let wait = if self.images.under_way.is_empty() {

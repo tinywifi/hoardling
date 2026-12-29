@@ -23,7 +23,7 @@ use hoardling_core::{
 use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender};
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1138,7 +1138,14 @@ impl<F: Fn(Reply)> Worker<F> {
                     PictureFiles::write
                 };
                 let written = files.map(|files| make(files, png, SystemTime::now()));
-                let _ = to.send(written.unwrap_or_else(|| Err(io::ErrorKind::NotFound.into())));
+                let written = written.unwrap_or_else(|| Err(io::ErrorKind::NotFound.into()));
+                // Nobody waits for it any more, so no drag began that could give it back.
+                if let Err(SendError(Ok(path))) = to.send(written)
+                    && dragged
+                    && let Some(files) = &mut self.picture_files
+                {
+                    files.not_taken(&[path]);
+                }
                 Ok(())
             }
             Job::NotTaken(paths) => {
