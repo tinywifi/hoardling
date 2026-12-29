@@ -489,10 +489,11 @@ fn a_clip_for_one_paste_goes_once_it_was_taken_as_a_whole() {
     app.says("The clip stays in the history");
     app.wait();
     assert_eq!(app.stored().len(), 3);
-    // With Shift it gets the path, too.
+    // With Shift it would get the path, too. But some programs have taken the rest by then.
     app.drag_row(1);
     app.fake.end_drag(Ended::Taken { instead: true });
-    app.until("the clip is gone", |app| app.lines().len() == 2);
+    app.wait();
+    assert_eq!(app.stored().len(), 3);
 }
 
 #[test]

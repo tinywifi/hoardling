@@ -18,10 +18,9 @@ pub struct Carried {
     pub pictures: Vec<PathBuf>,
     /// For the clips in it that go after one paste.
     pub wipes: Vec<Wipe>,
-    /// Whether a program gets all of the clips, whatever it takes of `formats`.
+    /// Whether a program gets all of the clips, whatever it takes. It can take the other half than the
+    /// system says in the end.
     pub is_whole: bool,
-    /// The same for `instead`.
-    pub is_whole_instead: bool,
 }
 
 impl What {
@@ -124,7 +123,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
 
         let (mut instead, mut is_whole_instead) = self.in_their_place(short)?;
         if instead.is_empty() {
-            is_whole_instead = false;
+            is_whole_instead = files.is_empty();
             instead = formats.clone();
             instead.retain(|format| format.name != FILES);
         }
@@ -137,8 +136,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
             instead,
             pictures: Vec::new(),
             wipes: Vec::new(),
-            is_whole,
-            is_whole_instead,
+            is_whole: is_whole && is_whole_instead,
         })
     }
 

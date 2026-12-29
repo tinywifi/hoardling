@@ -164,16 +164,13 @@ impl View {
         if let Some(window) = self.window() {
             release_keys(&window);
         }
-        let Ended::Taken { instead } = how else {
+        let Ended::Taken { .. } = how else {
             return self.not_taken(carried.pictures);
         };
         self.end_notice(Cause::NotPasted);
         // In another history the numbers belong to other clips.
         let is_same_history = self.clipboard.gone_on(&waits.aim) != Some("other-history");
-        let is_whole = match instead {
-            true => carried.is_whole_instead,
-            false => carried.is_whole,
-        };
+        let is_whole = carried.is_whole;
         let has_wipes = !carried.wipes.is_empty();
         if is_same_history {
             if let Some(last) = waits.clips.last() {
