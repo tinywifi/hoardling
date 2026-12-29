@@ -12,7 +12,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
 };
-use objc2_foundation::{NSArray, NSData, NSDate, NSDictionary, NSRunLoop, NSString};
+use objc2_foundation::{NSArray, NSData, NSDate, NSDictionary, NSRunLoop, NSString, NSURL};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, mpsc};
@@ -317,6 +317,33 @@ fn files_round_trip() {
         .expect("utf8");
     let urls: Vec<&str> = list.lines().collect();
     assert_eq!(urls, ["file:///tmp/one.txt", "file:///tmp/two%20words.txt"]);
+}
+
+/// As Finder gives it.
+#[test]
+fn a_file_that_goes_by_its_number_is_read_with_its_path() {
+    let _guard = lock();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("two words.txt");
+    std::fs::write(&file, "mine").unwrap();
+    let url = NSURL::fileURLWithPath(&NSString::from_str(file.to_str().unwrap()));
+    let number = url.fileReferenceURL().and_then(|url| url.absoluteString());
+    let number = number.expect("a number").to_string();
+    assert!(number.starts_with("file:///.file/id="), "{number}");
+    let read = || {
+        copy_elsewhere(&[&[("public.file-url", number.as_bytes())]]);
+        let capture = read_capture();
+        let list = data(&capture, "text/uri-list").expect("uri list").to_vec();
+        String::from_utf8(list).expect("utf8")
+    };
+    let address = read();
+    let path = NSURL::URLWithString(&NSString::from_str(&address)).and_then(|url| url.path());
+    let path = std::fs::canonicalize(path.expect("a path").to_string()).unwrap();
+    assert_eq!(path, std::fs::canonicalize(&file).unwrap());
+    assert!(address.ends_with("/two%20words.txt"), "{address}");
+
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(read(), number, "nobody knows the path any more");
 }
 
 #[test]
