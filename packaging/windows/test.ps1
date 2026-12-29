@@ -211,12 +211,13 @@ function BuiltFor([string] $program) {
 
 function CheckRemoved {
     Check 'the program folder is gone' (-not (Test-Path $app))
-    Check 'the copy of the uninstaller is gone' (WaitUntil { -not (Test-Path "$env:TEMP\Hoardling-uninstall-*") })
     Check 'the Start menu entry is gone' (-not (Test-Path $menu))
     Check 'the uninstall entry is gone' (-not (Get-ChildItem "HKCU:\$entries" -ErrorAction Ignore | Where-Object { $_.GetValue('DisplayName') -like 'Hoardling*' }))
 }
 
 function CheckInstalled {
+    # An uninstall leaves its copy in the temporary folder; the next setup removes it.
+    Check 'no copy of an earlier uninstaller is left' (-not (Test-Path "$env:TEMP\Hoardling-uninstall-*"))
     Check 'exactly the four files are there' (((Get-ChildItem $app).Name | Sort-Object) -join ' ' -eq 'hoardling.exe LICENSE.txt THIRD-PARTY-NOTICES.txt uninstall.exe')
     Check "it is the $Arch program" ((BuiltFor $exe) -eq $Arch)
     Check 'the Start menu entry opens it' ((MenuTarget) -eq $exe)

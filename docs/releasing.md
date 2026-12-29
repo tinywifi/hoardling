@@ -337,6 +337,11 @@ folder. With `HOARDLING_DATA`, in a folder with a `portable` file, or when the
 usual folder is a link to another one, the uninstaller says where they are and
 leaves them.
 
+The uninstaller cannot delete itself while it runs, so a copy of it in the
+temporary folder removes `uninstall.exe` and the program folder once it has ended.
+That copy, `Hoardling-uninstall-<number>.exe`, stays in `%TEMP%` until the next
+run of Setup or of an uninstaller removes it, or Windows empties the folder.
+
 | Switch | What it does |
 | --- | --- |
 | `/S`, `/SILENT`, `/VERYSILENT` | No window and no questions. All three are the same |
