@@ -2088,6 +2088,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hoardling-setup"
+version = "0.2.0"
+dependencies = [
+ "slint",
+ "slint-build",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "hoardling-sync"
 version = "0.2.0"
 dependencies = [
