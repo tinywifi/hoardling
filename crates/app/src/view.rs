@@ -77,6 +77,7 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{io, mem, thread};
 use system::System;
 
+mod drag;
 mod images;
 mod line;
 mod system;
@@ -336,6 +337,7 @@ pub struct View {
     /// There are no clips to go back to: the history is locked or cannot be opened.
     pub(crate) no_history: Cell<bool>,
     pub(crate) lock: LockRun,
+    drags: drag::Drags,
     /// The commands used last in the command list, newest first.
     recent: RefCell<Vec<&'static str>>,
     /// The clips in the window.
@@ -517,6 +519,7 @@ impl View {
             way_back: RefCell::default(),
             no_history: Cell::new(no_history),
             lock: LockRun::default(),
+            drags: drag::Drags::default(),
             recent: RefCell::default(),
             rows: RefCell::default(),
             pictures,
@@ -1220,8 +1223,10 @@ impl View {
     }
 
     fn on_left(self: &Rc<Self>) {
-        // The question of the system has the keyboard, and the window has to be there after it.
-        if !self.loaded.borrow().settings.stay_open && !self.lock.is_asking() {
+        // The question of the system has the keyboard, and the window has to be there after it. What a
+        // drag comes to says what becomes of the window.
+        let is_away = self.lock.is_asking() || self.is_dragging();
+        if !self.loaded.borrow().settings.stay_open && !is_away {
             self.close();
         }
     }
@@ -1470,6 +1475,11 @@ impl View {
             }
         });
         window.global::<Clips>().on_backwards(shape::backwards);
+        let weak = Rc::downgrade(self);
+        window.global::<Clips>().on_drag(move |index, seen| {
+            let view = weak.upgrade();
+            view.is_some_and(|view| view.on_drag(index, seen))
+        });
         let weak = window.as_weak();
         window.global::<Clips>().on_name_of_place(move |id| {
             let places = weak.upgrade().map(|w| w.global::<Clips>().get_places());
@@ -1529,6 +1539,10 @@ impl View {
         window
             .global::<Clips>()
             .on_released(move || view(&|view| view.let_rows_move()));
+        let view = with.clone();
+        window
+            .global::<Clips>()
+            .on_let_go(move || view(&|view| view.on_let_go()));
         let view = with.clone();
         window.on_dismissed(move || view(&|view| view.close()));
         let view = with.clone();
@@ -3571,15 +3585,18 @@ impl View {
         };
     }
 
-    // One of the picked clips stands for all of them, as the button says.
     fn on_removed(&self, index: i32) {
+        self.delete(&self.with_picked(index));
+    }
+
+    /// One of the picked clips stands for all of them, as the button says that removes them.
+    fn with_picked(&self, index: i32) -> Here {
         let one = self.row_at(index);
         let picked = self.marked();
         let is_picked = |row: &Row| picked.clips.iter().any(|other| other.id == row.id);
-        if one.clips.first().is_some_and(is_picked) {
-            self.delete(&picked);
-        } else {
-            self.delete(&one);
+        match one.clips.first().is_some_and(is_picked) {
+            true => picked,
+            false => one,
         }
     }
 
@@ -3774,6 +3791,7 @@ impl View {
             self.later(|view| view.arrive());
         }
         self.pastes.forget();
+        self.on_let_go();
         self.clipboard.forget();
         self.ticket.set(self.ticket.get() + 1);
         self.rows.take();

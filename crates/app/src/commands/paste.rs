@@ -210,6 +210,15 @@ fn order(view: &View, clips: Vec<ClipId>, what: What) -> Order {
     }
 }
 
+/// Nobody knows yet where they go. If that can be a window with administrator rights, scripts do not
+/// change them, as in a paste.
+pub(crate) fn order_for_drag(view: &View, clips: Vec<ClipId>, what: What) -> Order {
+    Order {
+        own_keys: !crate::instance::elevated(),
+        ..order(view, clips, what)
+    }
+}
+
 /// `copy-only` for a click. The window stays, because a second click may follow.
 pub(crate) fn copy_and_stay(view: &Rc<View>, here: &Here) {
     if !here.clips.is_empty() {

@@ -34,7 +34,7 @@ import { UnlockScreen } from "unlock.slint";
 // Theme.wanted.
 export { Palette, Theme, LookName, Clips, ClipRow, KeyHint, PreviewData, PreviewKind, Span, WrappedCode }
 export { FileColours } from "theme.slint";
-export { KeysGoTo, Place, PreviewFile } from "clips.slint";
+export { KeysGoTo, Place, PreviewFile, Sight } from "clips.slint";
 export { Menu } from "menu.slint";
 export { SlipLine } from "marks.slint";
 export { Keys } from "parts.slint";
@@ -851,5 +851,27 @@ export component MainWindow inherits Window {
     Rectangle {
         border-width: 1px;
         border-color: Theme.mark;
+    }
+
+    // Only in the picture of a drag.
+    Rectangle {
+        visible: !Clips.carried.is-empty;
+        x: Clips.carried-to.x - self.width - 4px;
+        y: Clips.carried-to.y + 4px;
+        width: max(self.height, number.preferred-width + 12px);
+        height: number.preferred-height + 4px;
+        border-radius: self.height / 2;
+        // The row itself can have the colour of the accent.
+        border-width: 1px;
+        border-color: Theme.on-accent;
+        background: Theme.accent;
+
+        number := Text {
+            text: Clips.carried;
+            color: Theme.on-accent;
+            font-size: Theme.small;
+            font-weight: 600;
+            accessible-role: none;
+        }
     }
 }

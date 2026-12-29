@@ -18,10 +18,11 @@ use hoardling::settings::{CommandHotkey, Every, ScheduledBackup, Settings};
 use hoardling::startup::open_history;
 use hoardling::worker::Job;
 use hoardling::{
-    Commands, Condition, Editor, EditorAct, Frame, KeyList, Screen, Transfer, TransferAction,
-    TransferPage, Unlock, UnlockPage,
+    Clips, Commands, Condition, Editor, EditorAct, Frame, KeyList, Screen, Sight, Transfer,
+    TransferAction, TransferPage, Unlock, UnlockPage,
 };
 use hoardling_core::{Capture, ClipId, Format, HotkeyTarget, Origin, Rescue, Source, Store, lock};
+use hoardling_sys::drag::Ended;
 use hoardling_sys::fake::Fake;
 use hoardling_sys::presence::PresenceError;
 use hoardling_sys::{Event, Platform, notice};
@@ -2254,4 +2255,57 @@ fn lock_pictures() {
             }
         }
     }
+}
+
+impl App {
+    /// The button is down on the clip on top, and the mouse moves on. Gives whether that can be a drag.
+    fn pull(&self) -> bool {
+        // A click right after a page is for that page.
+        mock_elapsed_time(Duration::from_millis(501));
+        let window = self.window();
+        let clips = window.global::<Clips>();
+        clips.invoke_press(0);
+        clips.invoke_drag(0, Sight::default())
+    }
+}
+
+#[test]
+fn a_lock_ends_a_drag_that_has_not_begun_and_no_clip_counts_as_used_after_it() {
+    let app = start(encrypted(&["one", "two", "three"]));
+    assert_eq!(app.unlock(), ["three", "two", "one"]);
+    app.view.send(Job::With(Box::new(|store| {
+        store
+            .set_wipe_after_paste(&[ClipId(1), ClipId(3)], true)
+            .unwrap();
+        // The next drags take these.
+        store.touch(ClipId(1), i64::MAX / 2).unwrap();
+        Box::new(|_| {})
+    })));
+    app.catch_up();
+    app.view.follow(hoardling::screens::News::Clips);
+    app.lists(&["one", "three", "two"]);
+
+    let (go, wait) = mpsc::channel::<()>();
+    app.view.send(Job::Read(Box::new(move |_| {
+        let _ = wait.recv();
+        Box::new(|_| {})
+    })));
+    assert!(app.pull());
+    app.view.run("lock-history", false);
+    drop(go);
+    app.until("the lock", |app| app.fake.tray_lock().is_none());
+    app.wait();
+    assert!(!app.fake.calls().contains(&"drag"));
+
+    assert_eq!(app.unlock(), ["one", "three", "two"]);
+    assert!(app.pull());
+    app.until("the drag", |app| app.fake.dragged().is_some());
+    app.lock();
+    app.fake.end_drag(Ended::Taken { instead: false });
+    app.wait();
+    assert_eq!(
+        app.unlock(),
+        ["one", "three", "two"],
+        "the clip is still there"
+    );
 }
