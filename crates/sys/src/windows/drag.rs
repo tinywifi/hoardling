@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use hoardling_core::text_export::safe_name;
 use hoardling_core::windows_formats::NoPng;
@@ -19,7 +20,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
 use windows::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+    BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, ScreenToClient,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, COWAIT_DISPATCH_CALLS,
@@ -40,13 +41,16 @@ use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcessId, GetProcessIdOfThread, OpenThread, SetEvent,
     THREAD_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::{
     CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CLSID_DragDropHelper, FD_FILESIZE, FD_UNICODE,
     FILEGROUPDESCRIPTORW, IDragSourceHelper, IDropTargetHelper, SHCreateStdEnumFmtEtc, SHDRAGIMAGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_PARENT, GetAncestor, GetCursorPos, GetWindowThreadProcessId, WindowFromPoint,
+    GA_PARENT, GA_ROOT, GetAncestor, GetCursorPos, GetWindowThreadProcessId, PostMessageW,
+    WM_MOUSEMOVE, WindowFromPoint,
 };
 use windows::core::{BOOL, HRESULT, PCSTR, PCWSTR, Ref, Result as WinResult, implement_decl, w};
 
@@ -68,6 +72,9 @@ const CF_TEXT: u32 = 1;
 /// How long a program may take to hand over what it lets go of. It waits for us all that time, and
 /// our window goes on.
 const DEADLINE_MS: u32 = 3000;
+/// How long the program under the pointer may take to say that it wants what was let go of before it
+/// was asked.
+const PATIENCE: Duration = Duration::from_millis(500);
 
 thread_local! {
     /// Whether something of ours is dragged.
@@ -147,10 +154,15 @@ pub(super) fn start(load: Load, then: Box<dyn FnOnce(Ended)>) -> Result<(), Erro
 /// into which many programs turn Shift.
 fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) -> Ended {
     // SAFETY: plain query.
-    let is_held = |key: i32| unsafe { GetKeyState(key) } < 0;
-    let mut is_instead = [VK_SHIFT, VK_CONTROL]
-        .iter()
-        .any(|key| is_held(key.0.into()));
+    let is_held = |key: &VIRTUAL_KEY| unsafe { GetKeyState(key.0.into()) } < 0;
+    // The message that would end the drag has been here already.
+    if ![VK_LBUTTON, VK_RBUTTON].iter().any(is_held) {
+        return match is_ours(window_at_pointer()) {
+            true => Ended::Here,
+            false => Ended::Nowhere,
+        };
+    }
+    let mut is_instead = [VK_SHIFT, VK_CONTROL].iter().any(is_held);
     loop {
         let goods = if is_instead { instead } else { formats };
         let turn = Arc::new(Turn {
@@ -158,6 +170,7 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
             is_instead,
             has_file: goods.becomes_file_in(window_at_pointer()),
             next: OnceLock::new(),
+            can_drop: AtomicBool::new(false),
             let_go: OnceLock::new(),
         });
         let data: IDataObject = Data {
@@ -187,7 +200,7 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
             _ if is_dropped && effect != DROPEFFECT_NONE => Ended::Taken {
                 instead: is_instead,
             },
-            Some(window) if is_dropped && is_ours(HWND(*window as *mut _)) => Ended::Here,
+            Some((window, _)) if is_dropped && is_ours(HWND(*window as *mut _)) => Ended::Here,
             _ => Ended::Nowhere,
         };
     }
@@ -200,8 +213,11 @@ struct Turn {
     has_file: bool,
     /// The `is_instead` of the next one, once this one no longer offers the right thing.
     next: OnceLock<bool>,
-    /// The window under the pointer when the button was let go.
-    let_go: OnceLock<usize>,
+    /// Whether the program under the pointer has been asked. It gets nothing before that, and Explorer
+    /// wants nothing yet when the pointer has only just come.
+    can_drop: AtomicBool,
+    /// The window under the pointer when the button was up, and since when it is.
+    let_go: OnceLock<(usize, Instant)>,
 }
 
 fn window_at_pointer() -> HWND {
@@ -248,25 +264,59 @@ impl IDropSource_Impl for Button_Impl {
             return DRAGDROP_S_CANCEL;
         }
         let turn = &self.0;
-        let is_held = keys.contains(MK_LBUTTON);
+        let window = window_at_pointer();
+        let let_go = turn.let_go.get();
+        if let_go.is_some_and(|let_go| root(HWND(let_go.0 as *mut _)) != root(window)) {
+            return DRAGDROP_S_CANCEL;
+        }
+        let is_held = keys.contains(MK_LBUTTON) && let_go.is_none();
         let is_instead = match is_held {
             true => keys.0 & (MK_SHIFT | MK_CONTROL).0 != 0,
             false => turn.is_instead,
         };
-        let window = window_at_pointer();
         if is_instead != turn.is_instead || turn.goods.becomes_file_in(window) != turn.has_file {
             let _ = turn.next.set(is_instead);
             return DRAGDROP_S_CANCEL;
         }
         if is_held {
+            turn.can_drop.store(true, Ordering::Relaxed);
             return S_OK;
         }
-        let _ = turn.let_go.set(window.0 as usize);
-        DRAGDROP_S_DROP
+        let now = Instant::now();
+        let (_, since) = turn.let_go.get_or_init(|| (window.0 as usize, now));
+        let can_drop = turn.can_drop.load(Ordering::Relaxed);
+        if can_drop || is_ours(window) || now - *since > PATIENCE {
+            return DRAGDROP_S_DROP;
+        }
+        // This one began with the button up.
+        thread::sleep(Duration::from_millis(10));
+        ask_again();
+        S_OK
     }
 
-    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        if effect.0 & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0 != 0 {
+            self.0.can_drop.store(true, Ordering::Relaxed);
+        }
         DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+fn root(window: HWND) -> HWND {
+    // SAFETY: plain query, and a stale window is allowed.
+    unsafe { GetAncestor(window, GA_ROOT) }
+}
+
+/// Lets `DoDragDrop` see a movement. With the button up the real ones go to other programs.
+fn ask_again() {
+    let mut at = POINT::default();
+    // SAFETY: the point outlives the calls, and the window with the mouse is one of this thread.
+    unsafe {
+        let window = GetCapture();
+        let _ = GetCursorPos(&mut at);
+        let _ = ScreenToClient(window, &mut at);
+        let at = LPARAM((at.y << 16 | at.x & 0xffff) as isize);
+        let _ = PostMessageW(Some(window), WM_MOUSEMOVE, WPARAM(0), at);
     }
 }
 

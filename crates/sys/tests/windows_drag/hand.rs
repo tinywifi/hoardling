@@ -8,7 +8,7 @@ use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowHandle};
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader};
 use std::num::NonZeroIsize;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Stdio, exit, id};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -123,6 +123,18 @@ impl Drop for Released {
     }
 }
 
+/// Ends this program after a while, with all that it started: those would keep its output open.
+pub fn give_up_after(ms: u64) {
+    thread::spawn(move || {
+        rest(ms);
+        drop(Released);
+        println!("it took too long");
+        let all = ["/f", "/t", "/pid", &id().to_string()];
+        let _ = Command::new("taskkill").args(all).status();
+        exit(1);
+    });
+}
+
 thread_local! {
     static PLATFORM: RefCell<Option<Rc<dyn Platform>>> = const { RefCell::new(None) };
     static LOAD: RefCell<Option<Load>> = const { RefCell::new(None) };
@@ -192,6 +204,16 @@ impl Ours {
         pump_until(20, || ENDED.get().is_some() && hand.is_finished());
         LOAD.set(None);
         hand.join().unwrap();
+        ENDED.take().expect("the drag did not end")
+    }
+
+    /// Drags it although no button is down.
+    pub fn drag_too_late(&self, load: Load) -> Ended {
+        ENDED.set(None);
+        let then = Box::new(|ended| ENDED.set(Some(ended)));
+        let window = Some(handle(self.window));
+        self.platform.drag(window, load, then).unwrap();
+        pump_until(5, || ENDED.get().is_some());
         ENDED.take().expect("the drag did not end")
     }
 }

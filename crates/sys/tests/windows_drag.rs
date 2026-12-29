@@ -247,18 +247,13 @@ mod system {
 
     pub fn tests() {
         // A drag that never ends would keep the button, and this program, for ever.
-        thread::spawn(|| {
-            rest(110_000);
-            drop(Released);
-            println!("the tests took too long");
-            exit(1);
-        });
+        give_up_after(110_000);
         // SAFETY: plain query.
         let copies = || unsafe { GetClipboardSequenceNumber() };
         let before = copies();
         let ours = Ours::open();
         ours.listen();
-        let tests: [Test; 12] = [
+        let tests: [Test; 13] = [
             ("an_editor_gets_the_clip", &an_editor_gets_the_clip),
             (
                 "keys_that_change_on_the_way_count",
@@ -275,6 +270,10 @@ mod system {
                 &a_folder_makes_a_file_of_a_text,
             ),
             ("nobody_takes_it", &nobody_takes_it),
+            (
+                "a_drag_after_the_button_is_up_ends_at_once",
+                &a_drag_after_the_button_is_up_ends_at_once,
+            ),
             (
                 "our_own_window_takes_nothing",
                 &our_own_window_takes_nothing,
@@ -646,15 +645,22 @@ mod system {
             let_go();
             rest(100);
         });
-        let ended = [slow, quick, at_once, instead];
+        let shift_let_go = ours.drag(clip("shift let go"), move || {
+            key(VK_SHIFT, true);
+            go(place);
+            key(VK_SHIFT, false);
+            let_go();
+        });
+        let ended = [slow, quick, at_once, instead, shift_let_go];
         println!("  {ended:?}");
-        let files = folder.files(4);
-        assert_eq!(ended, [TAKEN, TAKEN, TAKEN, INSTEAD]);
+        let files = folder.files(5);
+        assert_eq!(ended, [TAKEN, TAKEN, TAKEN, INSTEAD, TAKEN]);
         let whole = "Grüße 🦀\n";
         let made = [
             ("at once.txt", whole),
             ("instead.txt", "alone"),
             ("quick.txt", whole),
+            ("shift let go.txt", whole),
             ("what_ now_.txt", whole),
         ];
         assert_eq!(
@@ -673,7 +679,7 @@ mod system {
         let said = log(&target);
         let last = said.iter().rfind(|line| line.starts_with("enter")).unwrap();
         assert_eq!(last, "enter allowed=7 13,1");
-        assert_eq!(folder.files(4).len(), 4);
+        assert_eq!(folder.files(5).len(), 5);
     }
 
     fn nobody_takes_it(ours: &Ours) {
@@ -691,6 +697,26 @@ mod system {
 
         let _bare = other("bare");
         assert_eq!(ours.drag(clip(), there_and_let_go), Ended::Nowhere);
+        let ended = ours.drag(clip(), || {
+            go(THERE);
+            key(VK_SHIFT, true);
+            let_go();
+            rest(100);
+        });
+        assert_eq!(ended, Ended::Nowhere);
+    }
+
+    fn a_drag_after_the_button_is_up_ends_at_once(ours: &Ours) {
+        let target = other("stand-in");
+        let clip = || load(vec![text("a text")], "a text");
+        for (place, expected) in [(THERE, Ended::Nowhere), (HERE, Ended::Here)] {
+            jump(place);
+            pump(100);
+            let started = Instant::now();
+            assert_eq!(ours.drag_too_late(clip()), expected);
+            println!("  ended after {} ms", started.elapsed().as_millis());
+        }
+        assert!(log(&target).is_empty());
     }
 
     fn our_own_window_takes_nothing(ours: &Ours) {
