@@ -1,6 +1,230 @@
-// TODO(ui): the pages in Hoardling's look.
+import { ScrollView } from "std-widgets.slint";
+import { LookName, Theme } from "../../ui/ui/theme.slint";
+import { Keys, Label } from "../../ui/ui/parts.slint";
+export { Theme }
+
+export enum Page { welcome, progress, question, done, failed }
+
+// The first-start screen's Action, with a box in place of its login switch.
+component Action inherits FocusScope {
+    in property <string> title;
+    in property <bool> primary;
+    in property <bool> checkbox;
+    in property <bool> checked;
+    callback invoke();
+    width: primary ? max(170px, caption.preferred-width + 104px)
+        : caption.preferred-width + (checkbox ? 28px : 0px);
+    height: primary ? 42px : 32px;
+    accessible-role: button;
+    accessible-label: title;
+    accessible-action-default => { root.invoke(); }
+    key-pressed(e) => {
+        if !Keys.press(e) || (root.checkbox && e.text == Key.Return) { return reject; }
+        if !e.repeat { root.invoke(); }
+        return accept;
+    }
+    if primary: Rectangle {
+        background: Theme.accent;
+        border-radius: 8px;
+        border-width: Theme.accent-border; border-color: Theme.outline-ink;
+        Rectangle {
+            x: parent.width - 62px; width: 50px; height: 24px;
+            border-radius: 4px; border-width: 1px;
+            border-color: Theme.on-accent.transparentize(30%);
+            Label {
+                accessible-role: none;
+                text: "Enter"; font-size: 13px; color: Theme.on-accent;
+                horizontal-alignment: center;
+            }
+        }
+    }
+    if self.has-focus: Rectangle {
+        width: parent.width + 10px; height: parent.height + 10px;
+        border-width: 2px; border-color: Theme.focus; border-radius: 12px;
+    }
+    if checkbox: Rectangle {
+        x: 0; width: 18px; height: 18px; border-radius: 4px;
+        background: root.checked ? Theme.accent : Theme.sheet;
+        border-width: 1px; border-color: root.checked ? Theme.outline-ink : Theme.control-line;
+        if root.checked: Path {
+            width: 12px; height: 9px;
+            commands: "M 1 4 L 5 8 L 12 1";
+            stroke: Theme.on-accent; stroke-width: 2px;
+        }
+    }
+    caption := Label {
+        accessible-role: none;
+        x: root.primary ? 18px : root.checkbox ? 28px : 0px;
+        width: parent.width - self.x - (root.primary ? 65px : 0px);
+        text: root.title; font-size: 15px; font-weight: root.checkbox ? 400 : 600;
+        color: root.primary ? Theme.on-accent : root.checkbox ? Theme.text : Theme.focus;
+    }
+    TouchArea { clicked => { root.focus(); root.invoke(); } }
+}
+
+component Center inherits HorizontalLayout {
+    alignment: center;
+    @children
+}
+
 export component SetupWindow inherits Window {
-    title: "Hoardling Setup";
-    preferred-width: 520px;
-    preferred-height: 380px;
+    in-out property <Page> page;
+    in property <string> version;
+    in property <string> previous;
+    in property <string> folder;
+    in property <bool> uninstall;
+    in property <bool> clips-deletable;
+    in property <string> message;
+    in property <float> progress;
+    in-out property <bool> start: true;
+    in-out property <bool> delete-clips;
+    callback change-folder();
+    callback begin();
+    callback answer(bool);
+    callback leave();
+
+    property <bool> fresh: previous.is-empty;
+    property <bool> update: !fresh && previous != version;
+    property <bool> welcome: page == Page.welcome;
+    property <bool> question: page == Page.question;
+    property <bool> busy: page == Page.progress;
+    property <bool> offer-start: page == Page.done && !uninstall;
+    property <string> heading: question ? "Hoardling is running."
+        : page == Page.failed ? (uninstall ? "Could not remove Hoardling" : "Could not install Hoardling")
+        : busy ? (uninstall ? "Removing Hoardling" : update ? "Updating Hoardling" : "Installing Hoardling")
+        : page == Page.done ? (uninstall ? "Hoardling is removed."
+            : update ? "Hoardling is updated to " + version + "." : "Hoardling is installed.")
+        : uninstall ? "Uninstall Hoardling?"
+        : update ? "Update Hoardling " + previous + " to " + version
+        : "Install Hoardling " + version + (fresh ? "" : " again");
+
+    title: uninstall ? "Uninstall Hoardling" : "Hoardling Setup";
+    icon: @image-url("../../../packaging/icon/hoardling.iconset/icon_256x256.png");
+    width: 520px;
+    height: 380px;
+    default-font-size: Theme.body;
+    background: Theme.sheet;
+
+    public function dismiss() {
+        if question {
+            page = Page.progress;
+            answer(false);
+        } else if !busy {
+            leave();
+        }
+    }
+
+    init => { Theme.look = LookName.menu; main.focus(); }
+    changed page => { if !busy { main.focus(); } }
+    FocusScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if !Keys.alone(e) { return reject; }
+            if e.text == Key.Escape {
+                if !e.repeat { root.dismiss(); }
+                return accept;
+            }
+            if e.text == Key.Return && !root.busy {
+                if !e.repeat { main.invoke(); }
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding-left: Theme.margin; padding-right: Theme.margin;
+            alignment: center; spacing: 12px;
+            Center {
+                Image { width: 65px; height: 65px; source: root.icon; }
+            }
+            Text {
+                text: root.heading;
+                font-size: 24px; font-weight: 600; color: Theme.text;
+                horizontal-alignment: center; wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if root.welcome || root.question || root.busy: Text {
+                text: root.question ? "Close it and continue?"
+                    : root.busy ? root.message
+                    : root.uninstall ? (root.clips-deletable
+                        ? "Your clips and settings stay on this computer unless you tick the box."
+                        : "Your clips and settings will stay where they are.")
+                    : root.fresh ? "Find and paste what you copied earlier."
+                    : "Your clips and settings stay as they are.";
+                color: Theme.quiet; font-size: 16px; wrap: word-wrap;
+                horizontal-alignment: center;
+                accessible-live-region: polite;
+            }
+            if root.welcome && !root.uninstall: VerticalLayout {
+                Label {
+                    text: root.folder; color: Theme.quiet; horizontal-alignment: center;
+                    accessible-label: "Install folder"; accessible-value: root.folder;
+                }
+                if root.fresh: Center {
+                    Action { title: "Change folder"; invoke => { root.change-folder(); } }
+                }
+            }
+            if root.busy: Rectangle {
+                height: Theme.space; border-radius: Theme.field-radius;
+                border-width: Theme.stroke; border-color: Theme.control-line;
+                background: Theme.sheet;
+                accessible-role: progress-indicator;
+                accessible-label: root.heading;
+                accessible-value: round(100 * root.progress);
+                accessible-value-minimum: 0; accessible-value-maximum: 100;
+                Rectangle {
+                    x: 0; width: parent.width * clamp(root.progress, 0, 1);
+                    border-radius: parent.border-radius;
+                    background: Theme.outline ? Theme.focus : Theme.accent;
+                }
+            }
+            if (root.page == Page.done || root.page == Page.failed) && !root.message.is-empty: ScrollView {
+                height: min(detail.preferred-height, root.offer-start ? 80px : 128px);
+                content-width: self.visible-width;
+                detail := Text {
+                    width: parent.width;
+                    text: root.message; wrap: word-wrap;
+                    color: root.page == Page.failed ? Theme.danger : Theme.quiet;
+                    font-size: 16px; horizontal-alignment: center;
+                    accessible-live-region: polite;
+                }
+            }
+            if root.offer-start || (root.welcome && root.uninstall && root.clips-deletable): Center {
+                Action {
+                    checkbox: true;
+                    accessible-role: checkbox;
+                    accessible-checked: self.checked;
+                    title: root.uninstall ? "Delete my clips and settings too" : "Start Hoardling";
+                    checked: root.uninstall ? root.delete-clips : root.start;
+                    invoke => {
+                        if root.uninstall { root.delete-clips = !root.delete-clips; }
+                        else { root.start = !root.start; }
+                    }
+                }
+            }
+            Center {
+                visible: !root.busy;
+                height: root.busy ? 0px : main.height + Theme.gap;
+                padding-top: root.busy ? 0px : Theme.gap;
+                main := Action {
+                    primary: true; enabled: !root.busy;
+                    title: root.question ? "Close and continue"
+                        : !root.welcome ? "Close" : root.uninstall ? "Uninstall"
+                        : root.fresh ? "Install" : root.update ? "Update" : "Install again";
+                    invoke => {
+                        if root.question {
+                            root.page = Page.progress;
+                            root.answer(true);
+                        } else if root.welcome {
+                            root.page = Page.progress;
+                            root.begin();
+                        } else { root.dismiss(); }
+                    }
+                }
+            }
+            if root.question || (root.welcome && root.uninstall): Center {
+                Action { title: "Cancel"; invoke => { root.dismiss(); } }
+            }
+        }
+    }
 }
