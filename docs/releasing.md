@@ -248,8 +248,12 @@ versions, so read its changes before approving.
 Certificate authorities now keep new Windows signing keys on a hardware token or
 in their own cloud service, so there may be no PFX file to upload. In that case
 replace the `signtool` options in `packaging/windows/package.ps1` with the ones
-the service gives. The program, the installer and the uninstaller all go through
-them.
+the service gives. The uninstaller, the programs and the setup file all go through
+them, the setup file last, because it holds the others.
+
+That is also why the setup is built in the signing step. The script takes both secrets
+out of the environment before it starts the compiler, but the certificate stays in the
+store of the machine until the setup file is signed.
 
 Without a Developer ID certificate the macOS app is signed ad hoc. macOS ties the
 Accessibility permission to the signature, so people have to grant it again after
@@ -291,6 +295,13 @@ chosen for them.
 | Login entry, if turned on | `Hoardling` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Uninstall entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{CBC0E224-E587-409B-9F73-76330F875D70}_is1` |
 
+The setup is a program of our own, `crates/setup`, and `packaging/windows/build-setup.ps1`
+builds it. The uninstaller, `uninstall.exe` in the program folder, is the same program
+without the files to install. 0.1.x used Inno Setup. The uninstall entry keeps the name
+that Inno Setup gave it, because copies of 0.1.x and the `ProductCode` for winget have
+it. Never change it. An update of 0.1.x stays in its folder, and the setup removes
+`unins000.exe` and `unins000.dat` there.
+
 The uninstall entry holds the version, the publisher (`Hoardling contributors`),
 the folder and the size, so Settings and deployment tools can show them.
 
@@ -306,28 +317,42 @@ for a folder given to Setup.
 
 If Hoardling is running, Setup and the uninstaller ask first and then close it
 with `hoardling quit-for-update`. That one leaves the history alone, also if the
-person wants it cleared when quitting. They never end it by force on their own.
+person wants it cleared when quitting. They never end it by force.
 
 Silent use:
 
 ```
-Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FORCECLOSEAPPLICATIONS
-Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="%LOCALAPPDATA%\Hoardling-second"
-"%LOCALAPPDATA%\Programs\Hoardling\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES
+Hoardling-<version>-setup.exe /S
+Hoardling-<version>-setup.exe /S /DIR="%LOCALAPPDATA%\Hoardling-second"
+"%LOCALAPPDATA%\Programs\Hoardling\uninstall.exe" /S
 ```
 
-The first installs or updates, and fails with an exit code other than 0 if
-Hoardling does not close. The second ends it by force in that case, and is meant
-for silent updates. Hoardling is not running after a silent update, so start
-`hoardling.exe` in the program folder afterwards, or it records nothing until the
-next login. The third installs into another folder, which later updates
-find again. `/LOG="<file>"` writes down what happened. The fourth uninstalls and
+The first installs or updates, and fails if Hoardling does not close. Hoardling is
+not running after a silent update, so start `hoardling.exe` in the program folder
+afterwards, or it records nothing until the next login. The second installs into
+another folder, which later updates find again. The third uninstalls and
 always keeps clips and settings. Only the box in the uninstaller's window, which
 starts empty, deletes them. The box is only there when they are in the usual
 folder. With `HOARDLING_DATA`, in a folder with a `portable` file, or when the
 usual folder is a link to another one, the uninstaller says where they are and
 leaves them.
+
+The uninstaller cannot delete itself while it runs, so a copy of it in the
+temporary folder removes `uninstall.exe` and the program folder once it has ended.
+That copy, `Hoardling-uninstall-<number>.exe`, stays in `%TEMP%` until the next
+run of Setup or of an uninstaller removes it, or Windows empties the folder.
+
+| Switch | What it does |
+| --- | --- |
+| `/S`, `/SILENT`, `/VERYSILENT` | No window and no questions. All three are the same |
+| `/DIR="<folder>"`, `/D=<folder>` | Installs into this folder, given with its drive. `/D=` needs no quotation marks |
+| `/LOG="<file>"` | Writes down what happened. Without a file name it goes to `%TEMP%\Hoardling-setup.log` |
+| `/UNINSTALL` | Uninstalls, as `uninstall.exe` does |
+| `/SUPPRESSMSGBOXES`, `/NORESTART`, `/FORCECLOSEAPPLICATIONS`, `/NOCANCEL`, `/SP-` | Nothing. They are for scripts that were written for 0.1.x. No switch ends Hoardling by force any more |
+
+Capital and small letters are the same, and `-` works in place of `/`. The exit code
+is 0 if all went well, 1 if something failed, 2 for a switch that is not in this table
+and 5 if the person cancelled.
 
 Before it removes the program, the uninstaller runs `hoardling give-back-win-v`,
 which returns Win+V to Windows if Hoardling had taken it.
@@ -336,6 +361,8 @@ which returns Win+V to Windows if Hoardling had taken it.
 
 The one installer holds the x64 and the ARM program and installs the one that
 fits the computer, so nobody has to choose. Only the portable zips are separate.
+The installer itself is a 32-bit program, because Windows 10 on ARM runs those and
+no x64 ones.
 
 The workflow builds the ARM program on an x64 machine and then installs, updates
 and removes it on a `windows-11-arm` machine, which costs the same per minute as
@@ -343,12 +370,13 @@ an x64 Windows one. If that fails, there is no draft.
 
 ## Imports
 
-Before packaging, `packaging/windows/check-imports.ps1` reads what each Windows
-program imports. It stops the release on `SetWindowsHookEx`, which antivirus and
-anti-cheat programs take for spying, and on any DLL that is not on its list of
-DLLs every Windows has. That covers a C runtime that was not linked in. When a
-new dependency brings in a DLL of Windows, add it to the list. The check does not
-see what a program loads by name while it runs.
+`packaging/windows/check-imports.ps1` reads what each Windows program imports,
+also the setup and the uninstaller as soon as they are built. It stops the
+release on `SetWindowsHookEx`, which antivirus and anti-cheat programs take for
+spying, and on any DLL that is not on its list of DLLs every Windows has. That
+covers a C runtime that was not linked in. When a new dependency brings in a DLL
+of Windows, add it to the list. The check does not see what a program loads by
+name while it runs.
 
 ## macOS
 
@@ -366,14 +394,12 @@ the folder that was chosen for them.
 
 ## Building the files locally
 
-On Windows, with Rust, the Windows SDK, the MSVC build tools for x64 and ARM64,
-Inno Setup 6.6 or later and PowerShell 7.4 or later:
+On Windows, with Rust, the Windows SDK, the MSVC build tools for x64 and ARM64 and
+PowerShell 7.4 or later:
 
 ```
 python packaging\notices.py THIRD-PARTY-NOTICES.txt
-rustup target add aarch64-pc-windows-msvc
-packaging\windows\build.ps1 -Version 0.1.0 -Arch x64
-packaging\windows\build.ps1 -Version 0.1.0 -Arch arm64
+rustup target add aarch64-pc-windows-msvc i686-pc-windows-msvc
 packaging\windows\package.ps1 -Version 0.1.0 -Notices THIRD-PARTY-NOTICES.txt
 ```
 
@@ -386,12 +412,13 @@ packaging/macos/package.sh 0.1.0 THIRD-PARTY-NOTICES.txt
 ```
 
 The files end up in `target/dist`. `packaging/windows/test.ps1` installs and
-removes Hoardling for real, so it refuses to start where Hoardling is in use.
+removes Hoardling for real, so it refuses to start where Hoardling is in use. It also
+downloads the setup file of 0.1.1, to update from it.
 
 ## Licences
 
 `packaging/notices.py` collects the licence texts of everything linked into the
-program. It fails if a dependency is under a licence that is not on its list. The
+program and the setup. It fails if a dependency is under a licence that is not on its list. The
 Rust standard library has a fixed entry, `packaging/licences/rust-std.txt`. Check
 it when a new Rust version changes what the library is built from. SQLCipher has one too,
 `packaging/licences/SQLCipher.txt`, because cargo counts its source as a build tool.

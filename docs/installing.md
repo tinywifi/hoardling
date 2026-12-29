@@ -11,7 +11,9 @@ on. You never have to switch off a protection.
 
 **With the installer.** Download the file that ends in `-setup.exe` from the
 [releases page](https://github.com/tinywifi/hoardling/releases/latest) and open it. It fits
-Intel, AMD and ARM processors.
+Intel, AMD and ARM processors. It installs Hoardling only for you, into
+`%LOCALAPPDATA%\Programs\Hoardling`, and you can choose another folder the first time. An update
+goes into the folder that you chose.
 
 **Without installing.** Download the file that ends in `-x64-portable.zip`, or in
 `-arm64-portable.zip` if your computer has an ARM processor. Unpack it into a folder of your
@@ -32,6 +34,15 @@ scoop install hoardling/hoardling
 ```
 
 After winget and Scoop, open Hoardling from the Start menu.
+
+**From a script.** With `/S` the installer shows no window and asks nothing, and it does not start
+Hoardling at the end. `/DIR="C:\My folder\Hoardling"` picks the folder and `/LOG="C:\log.txt"` writes
+down what happened. The exit code is 0 if all went well. The switches of the installer of 0.1,
+such as `/VERYSILENT`, still work.
+
+```
+Hoardling-<version>-setup.exe /S
+```
 
 ## macOS
 
@@ -104,8 +115,12 @@ Your clips and settings stay in every case.
 | Disk image | Quit Hoardling and move it to the Bin |
 | Homebrew | `brew uninstall --cask hoardling`. Your history stays. With `--zap` it goes to the Bin |
 
+The uninstaller closes Hoardling and removes the program, its folder, the entry in the Start menu
+and the start at login. Backups in a folder that you chose always stay. To uninstall without a
+window, run `uninstall.exe /S` in the folder of the program. That always keeps your history.
+
 If you let the portable copy have Win+V, take that back in the settings before you delete it.
-The installer and Scoop do that for you.
+The uninstaller and Scoop do that for you.
 
 ## Where your history is
 
