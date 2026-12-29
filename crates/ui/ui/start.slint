@@ -232,6 +232,7 @@ component Chooser inherits Rectangle {
     login := Action {
         x: root.pad; y: privacy.y - self.height - 5px - (root.compact && Start.ditto ? self.height + 6px : 0px);
         accessible-role: switch;
+        accessible-checkable: true;
         accessible-checked: Start.login;
         changed has-focus => { if self.has-focus { root.reveal(true); } }
         toggle: true; track: root.dim; title: Start.say("start-when-i-sign-in"); ink: root.ink;

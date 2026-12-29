@@ -1,6 +1,5 @@
-# Makes the installer and the two portable zips from what build.ps1 built for x64
-# and arm64.
-# Signs the program, the installer and the uninstaller if WINDOWS_CERTIFICATE
+# Makes the setup file and the two portable zips. Builds what is not built yet.
+# Signs the programs, the uninstaller and the setup file if WINDOWS_CERTIFICATE
 # (a base64 PFX file) and WINDOWS_CERTIFICATE_PASSWORD are set.
 param(
     [Parameter(Mandatory)] [string] $Version,
@@ -10,23 +9,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location "$PSScriptRoot\..\.."
 
-$dist = New-Item -ItemType Directory -Force 'target\dist'
-$targets = [ordered]@{ x64 = 'x86_64-pc-windows-msvc'; arm64 = 'aarch64-pc-windows-msvc' }
-$stages = [ordered]@{}
-foreach ($arch in $targets.Keys) {
-    $stage = "$PWD\target\packaging\$arch\Hoardling"
-    if (Test-Path $stage) { Remove-Item -Recurse $stage }
-    $null = New-Item -ItemType Directory $stage
-    Copy-Item "target\$($targets[$arch])\release\hoardling.exe" $stage
-    Copy-Item LICENSE "$stage\LICENSE.txt"
-    Copy-Item $Notices "$stage\THIRD-PARTY-NOTICES.txt"
-    $stages[$arch] = $stage
-}
-
-$iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-$options = '/Qp', "/DVersion=$Version", "/DStageX64=$($stages.x64)", "/DStageArm64=$($stages.arm64)", "/O$dist"
+$sign = {}
+$certificate = $null
 if ($env:WINDOWS_CERTIFICATE) {
     $pfx = "$PWD\target\packaging\signing.pfx"
+    $null = New-Item -ItemType Directory -Force (Split-Path $pfx)
     [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
     try {
         $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
@@ -34,24 +21,32 @@ if ($env:WINDOWS_CERTIFICATE) {
     } finally {
         Remove-Item $pfx
     }
+    # The build below runs code of the dependencies, which must not find them.
+    Remove-Item Env:WINDOWS_CERTIFICATE, Env:WINDOWS_CERTIFICATE_PASSWORD
     $signtool = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Select-Object -Last 1
     $how = 'sign', '/sha1', $certificate.Thumbprint, '/fd', 'sha256', '/td', 'sha256', '/tr', 'http://timestamp.digicert.com'
-    $options += '/DSign', "/Ssign=`$q$signtool`$q $how `$f"
+    $sign = { param([string] $file) & $signtool @how $file }.GetNewClosure()
 } else {
     'Not signed: there is no WINDOWS_CERTIFICATE secret.'
 }
 
 try {
-    if ($env:WINDOWS_CERTIFICATE) {
-        foreach ($stage in $stages.Values) { & $signtool @how "$stage\hoardling.exe" }
-    }
-    & $iscc @options packaging\windows\hoardling.iss
+    & "$PSScriptRoot\build-setup.ps1" -Version $Version -Notices $Notices -Sign $sign
 } finally {
-    if ($env:WINDOWS_CERTIFICATE) { Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -DeleteKey }
+    if ($certificate) { Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -DeleteKey }
 }
 
-# The settings code looks for this file. It must not reach the installer.
-foreach ($arch in $stages.Keys) {
-    Set-Content "$($stages[$arch])\portable" 'While this file is here, Hoardling keeps your clips in the data folder beside it. Put this folder inside your own user folder, not at the root of a drive, where other accounts of the computer can often read and change it.'
-    Compress-Archive $stages[$arch] "$dist\Hoardling-$Version-$arch-portable.zip" -Force
+# What build-setup.ps1 has put into the setup file, signed.
+$built = "$PWD\target\packaging\setup"
+$dist = "$PWD\target\dist"
+& "$PSScriptRoot\check-imports.ps1" "$dist\Hoardling-$Version-setup.exe", "$built\uninstall.exe"
+
+foreach ($arch in 'x64', 'arm64') {
+    $stage = "$PWD\target\packaging\$arch\Hoardling"
+    if (Test-Path $stage) { Remove-Item -Recurse $stage }
+    $null = New-Item -ItemType Directory $stage
+    foreach ($name in 'hoardling.exe', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt') { Copy-Item "$built\$arch\$name" $stage }
+    # The settings code looks for this file.
+    Set-Content "$stage\portable" 'While this file is here, Hoardling keeps your clips in the data folder beside it. Put this folder inside your own user folder, not at the root of a drive, where other accounts of the computer can often read and change it.'
+    Compress-Archive $stage "$dist\Hoardling-$Version-$arch-portable.zip" -Force
 }

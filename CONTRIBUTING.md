@@ -101,6 +101,7 @@ What no test can see is in [Checks by hand](docs/manual-checks.md).
 | `crates/sys` | Everything that asks the system: clipboard, hotkeys, pasting, tray, reading text in pictures. The trait `Platform` in `src/lib.rs` is implemented for Windows, for macOS and by the stand-in. |
 | `crates/ui` | The window, made with Slint. |
 | `crates/app` | The program `hoardling`: settings, commands, and what joins the others. |
+| `crates/setup` | The program `hoardling-setup`: the setup and uninstaller for Windows, with pages in Hoardling's look. It carries the program for both kinds of processor. |
 
 Code that can be written without the system belongs in `core`, where it is tested on every machine.
 [Hoardling design](docs/design.md) gives the reasons and says which thread does what.

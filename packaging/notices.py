@@ -1,4 +1,4 @@
-"""Writes the licences of everything linked into Hoardling to one text file.
+"""Writes the licences of everything linked into Hoardling and its setup to one text file.
 
 usage: python3 packaging/notices.py OUTPUT
 
@@ -16,6 +16,7 @@ ROOT = Path(__file__).parent.parent
 TARGETS = [
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",
+    "i686-pc-windows-msvc",
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
 ]
@@ -60,7 +61,8 @@ def linked_packages(target):
     data = json.loads(done.stdout)
     packages = {p["id"]: p for p in data["packages"]}
     nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
-    waiting = [p["id"] for p in data["packages"] if p["name"] == "hoardling" and not p["source"]]
+    programs = "hoardling", "hoardling-setup"
+    waiting = [p["id"] for p in data["packages"] if p["name"] in programs and not p["source"]]
     found = {}
     while waiting:
         this = waiting.pop()
