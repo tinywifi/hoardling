@@ -504,6 +504,21 @@ fn a_clip_that_was_taken_is_used_like_a_pasted_one() {
 }
 
 #[test]
+fn a_window_that_was_left_during_a_drag_goes_after_it_unless_it_is_in_front_again() {
+    for (comes_back, stay_open) in [(false, false), (true, false), (false, true)] {
+        let app = open(with(|s| s.stay_open = stay_open), &["one"]);
+        app.drag_row(0);
+        app.view.on_focus(false);
+        app.window().invoke_left();
+        assert!(app.view.is_open());
+        app.view.on_focus(comes_back);
+        app.fake.end_drag(Ended::Nowhere);
+        settle();
+        assert_eq!(app.view.is_open(), comes_back || stay_open);
+    }
+}
+
+#[test]
 fn a_clip_for_one_paste_goes_once_it_was_taken_as_a_whole() {
     let marked = || {
         let app = open(with(|s| s.stay_open = true), &["one", "secret"]);

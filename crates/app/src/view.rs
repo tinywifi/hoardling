@@ -1224,9 +1224,8 @@ impl View {
     }
 
     fn on_left(self: &Rc<Self>) {
-        // The question of the system has the keyboard, and the window has to be there after it. What a
-        // drag comes to says what becomes of the window.
-        let is_away = self.lock.is_asking() || self.is_dragging();
+        // The question of the system has the keyboard, and the window has to be there after it.
+        let is_away = self.is_left_in_a_drag() || self.lock.is_asking();
         if !self.loaded.borrow().settings.stay_open && !is_away {
             self.close();
         }

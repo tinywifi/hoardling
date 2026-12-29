@@ -34,6 +34,8 @@ pub(super) struct Drags {
     waits: RefCell<Option<Waits>>,
     /// The system has the mouse.
     goes_on: Cell<bool>,
+    /// The window lost the focus meanwhile.
+    was_left: Cell<bool>,
     /// The files that were made for that drag.
     pictures: RefCell<Vec<PathBuf>>,
     /// The window still believes that the button of the last drag is down. While it does, it is not
@@ -123,6 +125,7 @@ impl View {
         });
         // Before the system takes the mouse, which can take the front as well.
         self.drags.goes_on.set(true);
+        self.drags.was_left.set(false);
         let began = opening::with_handle(&window, |handle| self.platform.drag(handle, load, then));
         let gone = || Err(Error::Os("the window is gone".into()));
         match began.unwrap_or_else(gone) {
@@ -142,8 +145,11 @@ impl View {
         }
     }
 
-    pub(super) fn is_dragging(&self) -> bool {
-        self.drags.goes_on.get()
+    /// The window has lost the focus. Whether a drag goes on, whose end says what becomes of the window.
+    pub(super) fn is_left_in_a_drag(&self) -> bool {
+        let goes_on = self.drags.goes_on.get();
+        self.drags.was_left.set(goes_on);
+        goes_on
     }
 
     pub(crate) fn on_mouse_button(&self) {
@@ -174,7 +180,11 @@ impl View {
             release_keys(&window);
         }
         let Ended::Taken { .. } = how else {
-            return self.end_pictures();
+            self.end_pictures();
+            if self.drags.was_left.get() && self.behind.get() {
+                self.on_left();
+            }
+            return;
         };
         self.drags.pictures.take();
         self.end_notice(Cause::NotPasted);
