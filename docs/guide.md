@@ -29,9 +29,9 @@ into the app you came from. Escape closes the window without pasting.
   Hoardling.
 
 You can also drag a clip with the mouse into another app or a folder. If you have picked several and
-drag one of them, all go along. Hold Shift or Ctrl before the pointer is over the other app, and it
-gets the path of a file or picture, or only the text. In a folder, text becomes a .txt file, or a
-text clipping on a Mac.
+drag one of them, all go along, but an app that takes only text gets only the texts. Hold Shift or
+Ctrl before the pointer is over the other app, and it gets the path of a file or picture, or only the
+text. In a folder, text becomes a .txt file, or a text clipping on a Mac.
 
 Files, text and pictures that you drop on the window are added to the history. Turn on "Stay open"
 for that, or open the window with its hotkey while you drag.
@@ -78,8 +78,8 @@ rules, for example for all that comes from one app. A rule that fits goes before
 new clips, makes its group if there is none, and leaves a clip alone that is in a group already.
 
 Two commands do the opposite. "Expire at a set time" removes a clip at a time that you pick, and
-"Wipe after one paste" removes it once Hoardling has pasted it. Neither can be undone. The preview
-says of such a clip that it will go.
+"Wipe after one paste" removes it once Hoardling has pasted it or you have dragged it out. Neither can
+be undone. The preview says of such a clip that it will go.
 
 ## Several clips at once
 

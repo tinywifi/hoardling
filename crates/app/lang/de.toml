@@ -480,7 +480,7 @@ label = "Einfügen"
 text = "Fügt die ausgewählten Clips mit ihrer Formatierung in die App ein, in der Sie zuletzt gearbeitet haben. Sie können sie auch in jede App und jeden Ordner ziehen."
 [help.paste-plain]
 label = "Als reinen Text einfügen"
-text = "Fügt nur den Text ein, ohne Schriften, Farben und Links. Bei kopierten Dateien und bei Bildern wird der Pfad der Datei eingefügt. Halten Sie Umschalt gedrückt, um Clips so zu ziehen."
+text = "Fügt nur den Text ein, ohne Schriften, Farben und Links, und bei Dateien und Bildern den Pfad. Halten Sie Umschalt gedrückt, um Clips so zu ziehen."
 [help.paste-row]
 label = "Mit Nummer einfügen"
 text = "Fügt einen der ersten neun Clips ein, die zu sehen sind. Ihre Nummern erscheinen, solange Sie Strg halten (Cmd auf macOS)."
@@ -525,7 +525,7 @@ label = "Ablaufzeit festlegen"
 text = "Entfernt diesen Clip zum gewählten Zeitpunkt, auch wenn er behalten wird, angeheftet ist oder in einer Gruppe liegt. Danach lässt sich das nicht rückgängig machen."
 [help.wipe-after-paste]
 label = "Nach dem Einfügen löschen"
-text = "Entfernt den Clip endgültig aus dem Verlauf, sobald Hoardling ihn eingefügt hat. Er bleibt in der Zwischenablage des Systems, bis etwas anderes kopiert oder die Zwischenablage geleert wird."
+text = "Entfernt den Clip endgültig aus dem Verlauf, sobald Hoardling ihn eingefügt hat oder Sie ihn herausgezogen haben. Nach dem Einfügen bleibt er in der Zwischenablage, bis etwas anderes kopiert oder die Zwischenablage geleert wird."
 [help.make-template]
 label = "Als Vorlage verwenden"
 text = "Füllt beim Einfügen dieses Clips Platzhalter wie das Datum aus und fügt nur seinen Text ein. Der gespeicherte Clip bleibt, wie er ist."
