@@ -1819,6 +1819,8 @@ impl<F: Fn(Reply)> Worker<F> {
             }
             Err(e) => {
                 let left: Vec<ClipId> = clips.into_iter().map(|(id, _)| id).collect();
+                // As in `remove_unwanted`.
+                let _ = store.note_private(&left);
                 self.stuck.extend(left);
                 still_there(&e)
             }

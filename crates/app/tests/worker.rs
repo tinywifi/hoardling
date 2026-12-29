@@ -1523,6 +1523,30 @@ fn a_private_copy_leaves_no_formatting_in_a_clip_that_was_there_before() {
     assert_eq!(left, ["text/plain", "text/html"], "of the newer copy");
 }
 
+#[test]
+fn private_formatting_that_cannot_be_removed_is_told_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    let start = Instant::now();
+    let copied: [(&str, &[u8]); 2] = [("text/plain", b"iban"), ("text/html", b"of Ada")];
+    for (program, formats) in [("Notes", &copied[..1]), ("Vault", &copied[..])] {
+        worker.send(copy_by(&[program], formats, start));
+        assert!(matches!(worker.next(), Reply::Saved));
+    }
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON formats
+        BEGIN SELECT RAISE(ABORT, 'the disk is full'); END";
+    other.execute_batch(refuse).unwrap();
+    worker.send(marked_by("Vault", start));
+    let Reply::Problem(Cause::PrivateNotRemoved, _) = worker.next() else {
+        panic!("nothing was said");
+    };
+    // Another history that gets its clips after the next start says it too.
+    let new = Store::open(&dir.path().join("new.db")).unwrap().store;
+    assert!(Rescue::open(&path, &new).unwrap().holds_private());
+}
+
 /// Goes on with this history once the sender is gone.
 fn reopen_as(path: &Path) -> (Sender<()>, Job) {
     let (go_on, may_go_on) = mpsc::channel::<()>();
