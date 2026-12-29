@@ -2936,6 +2936,7 @@ paused = "Nicht aufgenommen, weil die Aufzeichnung angehalten ist."
 private = "Nicht aufgenommen, weil das Programm es als privat kennzeichnet."
 too-large = "Nicht aufgenommen, weil es größer ist, als „Maximale Clipgröße“ erlaubt."
 not-checked = "Nicht aufgenommen, weil der Text zu lang ist, um ihn mit Ihren Mustern zu prüfen."
+failed = "Nicht aufgenommen, weil es zu groß ist oder nicht gelesen werden konnte."
 
 [say.history]
 no-clip = "Es ist kein Clip ausgewählt. Wählen Sie zuerst einen Clip aus."

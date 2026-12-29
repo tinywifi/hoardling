@@ -708,7 +708,14 @@ fn what_may_not_be_kept_is_not_added_and_the_reason_is_said() {
     app.says("too long to check");
     assert_eq!(app.lines(), ["one"]);
 
+    app.drag_over(Over::Comes);
+    app.drag_over(Over::Failed);
+    assert!(!Clips::get(&app.window()).get_drop_comes());
+    app.says("Not added, because it could not be read or is too large.");
+
     app.view.pause(true);
+    app.drag_over(Over::Failed);
+    app.says("Not added, because recording is paused.");
     app.drag_over(Over::Comes);
     assert!(!Clips::get(&app.window()).get_drop_comes());
     app.drag_over(dropped(text("two")));

@@ -261,6 +261,12 @@ impl View {
                 self.end_drop();
                 self.on_dropped(dropped);
             }
+            Over::Failed => {
+                self.end_drop();
+                let failed = || self.lang().say("drop.failed", &[]);
+                let why = self.why_no_drop().unwrap_or_else(failed);
+                self.tell(Cause::NotDone, &why);
+            }
         }
     }
 

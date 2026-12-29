@@ -2277,6 +2277,7 @@ paused = "Not added, because recording is paused."
 private = "Not added, because its program marks it as private."
 too-large = "Not added, because it is larger than “Maximum clip size” allows."
 not-checked = "Not added, because its text is too long to check with your patterns."
+failed = "Not added, because it could not be read or is too large."
 
 [say.history]
 no-clip = "No clip is chosen. Choose a clip first."
