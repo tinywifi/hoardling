@@ -4,8 +4,8 @@ managers read them, and the update manifest.
 usage: python3 packaging/managers.py VERSION FOLDER
 
 FOLDER holds the files of the release with their SHA256SUMS. This changes the
-manifests in packaging/winget, bucket and Casks, and writes hoardling-update.toml
-into FOLDER. It commits and sends nothing. docs/releasing.md says when to run it.
+manifests in packaging/winget, packaging/chocolatey, bucket and Casks, and writes
+hoardling-update.toml into FOLDER. It commits and sends nothing. docs/releasing.md says when to run it.
 """
 
 import datetime
@@ -65,6 +65,15 @@ def main(version, folder, root=ROOT):
         InstallerSha256=hashes["setup"].upper(),
     )
     fill(winget / "tinywifi.Hoardling.locale.en-US.yaml", ReleaseNotesUrl=f"{RELEASES}/tag/v{version}")
+
+    path = root / "packaging/chocolatey/hoardling.nuspec"
+    text = re.sub(r"(?<=[>v])\d+\.\d+\.\d+(?=[</])", version, path.read_text("utf-8"))
+    path.write_text(text, "utf-8", newline="\n")
+    fill(
+        root / "packaging/chocolatey/tools/chocolateyinstall.ps1",
+        url64bit=f"= '{base}/{names['setup']}'",
+        checksum64=f"= '{hashes['setup']}'",
+    )
 
     path = root / "bucket/hoardling.json"
     scoop = json.loads(path.read_text("utf-8"))

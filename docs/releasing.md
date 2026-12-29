@@ -89,6 +89,7 @@ installed with them.
 | Scoop | `bucket/hoardling.json` | Everybody who added this repository as a bucket |
 | Homebrew | `Casks/hoardling.rb` | Everybody who added this repository as a tap |
 | winget | `packaging/winget` | Everybody, but only once Microsoft has taken over the copy in its own repository |
+| Chocolatey | `packaging/chocolatey` | Everybody, but only once a moderator of Chocolatey has approved the package |
 
 ### winget
 
@@ -136,6 +137,26 @@ that repository, read on 26 December 2026:
 
 An installed Hoardling is closed by an update with winget and not started again. The
 manifest says so after each installation.
+
+### Chocolatey
+
+The owner sends the package from their own account at
+[community.chocolatey.org](https://community.chocolatey.org/), whose page shows the API key.
+On Windows, after the release is published, in a terminal that runs as administrator:
+
+```
+cd packaging\chocolatey
+choco pack
+choco install hoardling --source . -y
+choco uninstall hoardling -y
+choco apikey add --source https://push.chocolatey.org/ --key <the key>
+choco push hoardling.0.2.0.nupkg --source https://push.chocolatey.org/
+```
+
+Every version is sent and looked at anew. Chocolatey asks VirusTotal about the package and
+the setup file. By its [rules](https://docs.chocolatey.org/en-us/community-repository/moderation/package-scanner/),
+read on 29 December 2026, up to 5 scanners that flag a file are only a note, 6 to 10 need an
+exemption by a moderator, and with 11 or more the package comes back.
 
 ### Scoop
 

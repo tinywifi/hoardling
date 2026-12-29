@@ -16,7 +16,7 @@ FILES = "setup.exe", "x64-portable.zip", "arm64-portable.zip", "macos.dmg"
 with tempfile.TemporaryDirectory() as temp:
     root, release = Path(temp, "root"), Path(temp, "release")
     release.mkdir()
-    for name in "packaging/winget", "bucket", "Casks":
+    for name in "packaging/winget", "packaging/chocolatey", "bucket", "Casks":
         shutil.copytree(managers.ROOT / name, root / name)
     digest = {}
     for name in FILES:
@@ -33,6 +33,9 @@ with tempfile.TemporaryDirectory() as temp:
     installer = texts["tinywifi.Hoardling.installer.yaml"]
     assert installer.count(f"InstallerSha256: {digest['setup.exe'].upper()}\n") == 2
     assert installer.count("/v7.8.9/Hoardling-7.8.9-setup.exe\n") == 2
+    assert texts["hoardling.nuspec"].count("7.8.9") == 3
+    choco = texts["chocolateyinstall.ps1"]
+    assert "/v7.8.9/Hoardling-7.8.9-setup.exe'\n" in choco and f"checksum64 = '{digest['setup.exe']}'\n" in choco
     scoop = json.loads(texts["hoardling.json"])["architecture"]
     for arch, name in ("64bit", "x64-portable.zip"), ("arm64", "arm64-portable.zip"):
         assert scoop[arch]["hash"] == digest[name] and scoop[arch]["url"].endswith(f"7.8.9-{name}")
