@@ -1045,22 +1045,31 @@ fn copy_format(data: &IDataObject, id: u32, limit: usize) -> Result<Vec<u8>, NoD
     if limit == 0 {
         return Err(NoData::TooLarge(None));
     }
-    // SAFETY: the format outlives the call, and the medium is ours until it is released. The tag says
-    // which part of the union counts.
-    unsafe {
+    // SAFETY: the format outlives the call, and the medium is ours.
+    let bytes = unsafe {
         let ask = |kind| data.GetData(&format_etc(id, kind)).ok();
         let medium = ask(TYMED_HGLOBAL).or_else(|| ask(TYMED_ISTREAM));
-        let mut medium = medium.ok_or(NoData::Missing)?;
+        bytes_of_medium(medium.ok_or(NoData::Missing)?, limit)?
+    };
+    (!bytes.is_empty()).then_some(bytes).ok_or(NoData::Missing)
+}
+
+/// # Safety
+/// The medium has to be a whole one, and nobody else releases it.
+unsafe fn bytes_of_medium(mut medium: STGMEDIUM, limit: usize) -> Result<Vec<u8>, NoData> {
+    // SAFETY: the tag says which part of the union counts.
+    unsafe {
         let bytes = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
             bytes_in(medium.u.hGlobal, limit)
         } else if medium.tymed == TYMED_ISTREAM.0 as u32 {
             let stream = medium.u.pstm.as_ref().ok_or(NoData::Missing);
             stream.and_then(|stream| bytes_of_stream(stream, limit))
         } else {
-            Err(NoData::Missing)
+            // Nobody asked for it, and to release a file would delete it.
+            return Err(NoData::Missing);
         };
         ReleaseStgMedium(&mut medium);
-        bytes.and_then(|bytes| (!bytes.is_empty()).then_some(bytes).ok_or(NoData::Missing))
+        bytes
     }
 }
 
@@ -1173,4 +1182,29 @@ impl IDropTarget_Impl for Target_Impl {
 
 fn point(at: &POINTL) -> POINT {
     POINT { x: at.x, y: at.y }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::TYMED_FILE;
+    use windows::Win32::UI::Shell::SHStrDupW;
+    use windows::core::HSTRING;
+
+    #[test]
+    fn a_file_that_nobody_asked_for_is_not_deleted() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        // SAFETY: the medium owns the copy of the name, as one from another program would.
+        let bytes = unsafe {
+            let name = SHStrDupW(&HSTRING::from(file.path())).unwrap();
+            let medium = STGMEDIUM {
+                tymed: TYMED_FILE.0 as u32,
+                u: STGMEDIUM_0 { lpszFileName: name },
+                pUnkForRelease: ManuallyDrop::new(None),
+            };
+            bytes_of_medium(medium, 100)
+        };
+        assert!(bytes.is_err());
+        assert!(file.path().exists());
+    }
 }
