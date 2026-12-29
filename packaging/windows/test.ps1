@@ -120,9 +120,12 @@ function Run([string] $program, [string[]] $options) {
 }
 
 # A program that does nothing also ends with 0, so what it says counts.
+# Leaves in $script:ended how it ended, with what it complained about.
 function Answer([string] $program, [string[]] $options) {
-    $process = Start-Process $program $options -PassThru -RedirectStandardOutput "$work\said.txt"
+    $process = Start-Process $program $options -PassThru -RedirectStandardOutput "$work\said.txt" -RedirectStandardError "$work\complaint.txt"
+    $null = $process.Handle
     if (-not $process.WaitForExit(180000)) { throw "$program did not finish" }
+    $script:ended = "ended with $($process.ExitCode) and said: $(Get-Content "$work\said.txt", "$work\complaint.txt")"
     "$(Get-Content "$work\said.txt")"
 }
 
@@ -292,11 +295,13 @@ Invoke-WebRequest https://github.com/tinywifi/hoardling/releases/download/v0.1.1
 if ((Get-FileHash $old).Hash -ne 'A2C6B8937F78459D65DD8E20CD6438BE7F2EF130F85E074AAA18C37EA8CB2E3A') { throw 'this is not the setup file of 0.1.1' }
 Check 'the old setup succeeds' ((Run $old '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$app`"") -eq 0)
 Check 'it is the old program' ((Answer $exe '--version') -eq 'hoardling 0.1.1')
-# Without this, Hoardling refuses clips from the command line.
+# Lets the new version list its clips. The old one has no command for clips, so it gets one from the
+# clipboard, and its files say when it has it.
 $null = New-Item -ItemType Directory $data
 Set-Content "$data\settings.toml" 'command_line = true'
 $process = StartHoardling
-Check 'it takes a clip' ((Run $exe 'add', 'kept-over-the-update') -eq 0)
+Set-Clipboard 'kept-over-the-update'
+Check 'it takes a clip' (WaitUntil { Get-ChildItem "$data\*" -Include hoardling.db, hoardling.db-wal | Select-String 'kept-over-the-update' -SimpleMatch -List -ErrorAction Ignore })
 Check 'setup succeeds' ((Install) -eq 0)
 Check 'the old program quit' ($process.WaitForExit(5000))
 Check 'nothing went into the usual folder' (-not (Test-Path $usual))
@@ -304,7 +309,8 @@ Check 'nothing went into the usual folder' (-not (Test-Path $usual))
 CheckInstalled
 Check 'the program was replaced' ((Get-FileHash $exe).Hash -eq $packaged)
 $process = StartHoardling
-Check 'the clip is still there' ((Answer $exe 'list').Contains('kept-over-the-update'))
+$list = Answer $exe 'list'
+Check "the clip is still there (list $ended)" ($list.Contains('kept-over-the-update'))
 Check 'the uninstaller closes Hoardling and succeeds' ((Uninstall) -eq 0)
 Check 'it has quit' ($process.WaitForExit(5000))
 CheckRemoved
