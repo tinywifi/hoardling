@@ -76,6 +76,11 @@ impl Work for Engine {
 
 fn main() -> ExitCode {
     only_system_libraries();
+    // The copy that removes the uninstaller starts while that one is still open, so this has to
+    // come before `is_alone`.
+    if uninstall::finish_if_asked() {
+        return ExitCode::SUCCESS;
+    }
     let args = env::args_os().skip(1).map(|arg| arg.into_string());
     let options = args.collect::<Result<Vec<_>, _>>();
     let options = options.map_err(|arg| format!("{} is not Unicode.", arg.display()));
@@ -83,7 +88,6 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(why) => return end(BAD_ARGUMENTS, &why),
     };
-    // A copy of this program that finishes the work of another one has to go its way before this.
     if !alone::is_alone() {
         let code = if options.silent { FAILED } else { CANCELLED };
         return end(code, "Another setup of Hoardling is open. Close it first.");
