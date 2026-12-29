@@ -123,8 +123,14 @@ function Install([string[]] $more = @()) {
 
 function Entry { Get-Item "HKCU:\$entries\$id" }
 
+# A copy of the uninstaller removes the uninstaller itself, and outlives it.
+function WaitForCopy { Get-Process 'Hoardling-uninstall-*' | Wait-Process -Timeout 60 }
+
 # As Settings, winget and Chocolatey do it. cmd takes the outer quotation marks away.
-function Uninstall { Run "$env:windir\System32\cmd.exe" "/d /c `"$((Entry).GetValue('QuietUninstallString'))`"" }
+function Uninstall {
+    Run "$env:windir\System32\cmd.exe" "/d /c `"$((Entry).GetValue('QuietUninstallString'))`""
+    WaitForCopy
+}
 
 function StartStandIn([string] $mood = 'patient') {
     Copy-Item "$work\stand-in.exe" $exe -Force
@@ -143,7 +149,7 @@ function StartStandIn([string] $mood = 'patient') {
 
 # Leaves in $script:said what the window said before and after the work.
 function UninstallByHand([bool] $tick) {
-    Start-Process "$app\uninstall.exe"
+    $process = Start-Process "$app\uninstall.exe" -PassThru
     $go = WaitFor Button $words.uninstall
     $script:said = Said
     $box = Find CheckBox $words.box
@@ -161,7 +167,8 @@ function UninstallByHand([bool] $tick) {
     $close = WaitFor Button $words.close
     $script:said += Said
     Press $close
-    $null = WaitUntil { -not (Test-Path "$app\uninstall.exe") }
+    Check 'the uninstaller ends' ($process.WaitForExit(30000))
+    WaitForCopy
 }
 
 # For clips the uninstaller must not delete: it says where they are, without a box.
@@ -203,8 +210,8 @@ function BuiltFor([string] $program) {
 }
 
 function CheckRemoved {
-    # The uninstaller is in this folder, so the folder can only go after it has ended.
-    Check 'the program folder is gone' (WaitUntil { -not (Test-Path $app) })
+    Check 'the program folder is gone' (-not (Test-Path $app))
+    Check 'the copy of the uninstaller is gone' (WaitUntil { -not (Test-Path "$env:TEMP\Hoardling-uninstall-*") })
     Check 'the Start menu entry is gone' (-not (Test-Path $menu))
     Check 'the uninstall entry is gone' (-not (Get-ChildItem "HKCU:\$entries" -ErrorAction Ignore | Where-Object { $_.GetValue('DisplayName') -like 'Hoardling*' }))
 }
