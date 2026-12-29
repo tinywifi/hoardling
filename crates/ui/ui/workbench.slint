@@ -175,7 +175,9 @@ component Entry inherits Rectangle {
         on-accent: root.lit;
         ink: Theme.match;
         hit-ink: Theme.on-match;
-        z: 1;
+        // Over several lines the second drawing stands one pixel higher, so that would change the picture.
+        text-ink: Clips.lines == 1 ? line.color : transparent;
+        z: self.in-front ? 1 : 0;
     }
     line := Label {
         accessible-role: none;

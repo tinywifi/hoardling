@@ -789,6 +789,31 @@ fn a_language_takes_no_memory() {
     assert!(taken < 4_000, "{taken} bytes");
 }
 
+#[test]
+fn workbench_draws_a_match_again_only_where_it_needs_another_ink() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    window.global::<Theme>().set_look(LookName::Workbench);
+    window.show().unwrap();
+    for (scheme, again) in [(ColorScheme::Light, 0), (ColorScheme::Dark, 2)] {
+        window.global::<Theme>().set_wanted(scheme);
+        let texts = |found: &[std::ops::Range<usize>]| {
+            let row = ClipRow {
+                line: "select customer_id".into(),
+                matches: spans("select", found),
+                ..Default::default()
+            };
+            let rows = vec![row, ClipRow::default()];
+            window.set_rows(ModelRc::new(VecModel::from(rows)));
+            window.set_selected(1);
+            screen.draw();
+            let texts = ElementQuery::from_root(&window).match_type_name("Text");
+            texts.find_all().len()
+        };
+        assert_eq!(texts(&[0..1, 2..4]) - texts(&[]), again, "{scheme:?}");
+    }
+}
+
 /// The middle one, in microseconds.
 fn middle(times: &mut [Duration]) -> u128 {
     times.sort();
