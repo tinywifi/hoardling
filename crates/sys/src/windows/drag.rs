@@ -166,19 +166,10 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
         };
     }
     let mut is_instead = is_held(VK_SHIFT) || is_held(VK_CONTROL);
+    let mut let_go = None;
     loop {
         let goods = if is_instead { instead } else { formats };
-        let turn = Arc::new(Turn {
-            goods: Arc::clone(goods),
-            is_instead,
-            has_file: goods.becomes_file_in(window_at_pointer()),
-            next: OnceLock::new(),
-            under: Mutex::default(),
-            let_go: Mutex::default(),
-            up: OnceLock::new(),
-            is_over: AtomicBool::new(false),
-            is_fetched: AtomicBool::new(false),
-        });
+        let turn = Arc::new(Turn::new(goods, is_instead, let_go));
         let data: IDataObject = Data {
             turn: Arc::clone(&turn),
             extras: Mutex::default(),
@@ -201,6 +192,7 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
         turn.is_over.store(true, Ordering::Relaxed);
         if let Some(next) = turn.next.get() {
             is_instead = *next;
+            let_go = *lock(&turn.let_go);
             continue;
         }
         let is_dropped = result == DRAGDROP_S_DROP;
@@ -368,6 +360,20 @@ impl IDropSource_Impl for Button_Impl {
 }
 
 impl Turn {
+    fn new(goods: &Arc<Goods>, is_instead: bool, let_go: Option<(usize, Instant)>) -> Turn {
+        Turn {
+            goods: Arc::clone(goods),
+            is_instead,
+            has_file: goods.becomes_file_in(window_at_pointer()),
+            next: OnceLock::new(),
+            under: Mutex::default(),
+            let_go: Mutex::new(let_go),
+            up: OnceLock::new(),
+            is_over: AtomicBool::new(false),
+            is_fetched: AtomicBool::new(false),
+        }
+    }
+
     fn answer(&self, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
         let window = window_at_pointer();
         let is_late = lock(&self.let_go).is_some_and(|let_go| let_go.1.elapsed() > PATIENCE);
