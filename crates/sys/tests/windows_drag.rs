@@ -17,6 +17,9 @@ fn main() {
         Some("hangs") => others::stand_in(20_000, false),
         Some("undecided") => others::stand_in(800, true),
         Some("bare") => others::bare(),
+        Some(needs) if needs.parse::<u64>().is_ok() => {
+            others::stand_in(needs.parse().unwrap(), false);
+        }
         _ => system::tests(),
     }
 }
@@ -269,13 +272,13 @@ mod system {
 
     pub fn tests() {
         // A drag that never ends would keep the button, and this program, for ever.
-        give_up_after(110_000);
+        give_up_after(150_000);
         // SAFETY: plain query.
         let copies = || unsafe { GetClipboardSequenceNumber() };
         let before = copies();
         let ours = Ours::open();
         ours.listen();
-        let tests: [Test; 19] = [
+        let tests: [Test; 20] = [
             // The first one, since what it does to OLE could show in the others.
             (
                 "a_target_that_hangs_does_not_keep_the_drag",
@@ -321,6 +324,10 @@ mod system {
             (
                 "a_slow_program_gets_what_is_let_go_of",
                 &a_slow_program_gets_what_is_let_go_of,
+            ),
+            (
+                "a_key_after_the_button_is_up_does_not_count",
+                &a_key_after_the_button_is_up_does_not_count,
             ),
             (
                 "what_is_refused_late_is_not_taken",
@@ -822,6 +829,44 @@ mod system {
             };
             assert!(said.last().unwrap().ends_with(got), "{said:?}");
         }
+    }
+
+    /// The program still answers when the button goes up, and then we hear of the keys before the button.
+    /// What was held when the button went up counts.
+    fn a_key_after_the_button_is_up_does_not_count(ours: &Ours) {
+        let mut wrong = Vec::new();
+        // It answers twice before we are asked again: once soon after the release, once long after it.
+        for needs in ["300", "700"] {
+            let target = other(needs);
+            for (on_the_way, at_the_end) in
+                [(true, true), (false, false), (false, true), (true, false)]
+            {
+                let ended = ours.drag(load(vec![text("whole")], "alone"), move || {
+                    if on_the_way {
+                        key(VK_SHIFT, true);
+                    }
+                    go(THERE);
+                    if on_the_way != at_the_end {
+                        key(VK_SHIFT, at_the_end);
+                        rest(150);
+                    }
+                    let_go();
+                    rest(100);
+                    key(VK_SHIFT, !at_the_end);
+                    rest(500);
+                });
+                println!("  {needs} ms, held {on_the_way}, then {at_the_end}: {ended:?}");
+                let (expected, got) = match at_the_end {
+                    true => (INSTEAD, "text=alone"),
+                    false => (TAKEN, "text=whole"),
+                };
+                let said = log(&target);
+                if ended != expected || !said.last().is_some_and(|line| line.ends_with(got)) {
+                    wrong.push((needs, on_the_way, at_the_end, ended));
+                }
+            }
+        }
+        assert_eq!(wrong, []);
     }
 
     /// The button is up long before it has answered for the first time.
