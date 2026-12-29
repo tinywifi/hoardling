@@ -121,7 +121,7 @@ mod macos {
         }
 
         fn go(&mut self, to: NSPoint) {
-            const STEPS: u32 = 12;
+            const STEPS: u32 = 8;
             let from = self.at;
             for step in 1..=STEPS {
                 let part = f64::from(step) / f64::from(STEPS);
@@ -249,10 +249,14 @@ mod macos {
 
     fn wait_for(app: &NSApplication, mut done: impl FnMut() -> bool) -> bool {
         let end = Instant::now() + Duration::from_secs(5);
-        while !done() && Instant::now() < end {
+        // After a yes it is not asked again, since `says` would take the next line and lose it.
+        while !done() {
+            if Instant::now() >= end {
+                return false;
+            }
             run(app, Duration::from_millis(10));
         }
-        done()
+        true
     }
 
     /// Runs in every mode of the loop until it is dropped.
@@ -648,7 +652,7 @@ mod macos {
         ])
     }
 
-    const START: [Do; 2] = [Press(IN_OURS), Rest(250)];
+    const START: [Do; 2] = [Press(IN_OURS), Rest(200)];
     const DROP: [Do; 5] = [
         Go(IN_THEIRS),
         Rest(150),
@@ -748,12 +752,10 @@ mod macos {
         assert_eq!(ours.drag(clip(), &after_start(&DROP)), Ended::Nowhere);
         drop(refuses);
         let _takes = Other::start(&["taker", "takes"]);
-        let esc = [Rest(150), Down(ESC), Up(ESC), Rest(700), LetGo];
+        let esc = [Rest(150), Down(ESC), Up(ESC), Rest(400), LetGo];
         for place in [IN_THEIRS, ALSO_IN_OURS] {
-            let started = Instant::now();
             let steps = [&START[..], &[Go(place)], &esc].concat();
             assert_eq!(ours.drag(clip(), &steps), Ended::Nowhere);
-            println!("Esc: ended {:?} after the press", started.elapsed());
         }
     }
 
@@ -873,7 +875,7 @@ mod macos {
     fn what_leaves_again_is_not_dropped(ours: &Ours) {
         let other = Other::start(&["giver", "text"]);
         let away = [&BRING[..], &[Go(IN_THEIRS), LetGo]].concat();
-        let esc = [&BRING[..], &[Down(ESC), Up(ESC), Rest(700), LetGo]].concat();
+        let esc = [&BRING[..], &[Down(ESC), Up(ESC), Rest(400), LetGo]].concat();
         for steps in [away, esc] {
             let (heard, ended) = ours.hears(&other, &steps);
             assert_eq!(heard, [Over::Comes, Over::Gone]);
