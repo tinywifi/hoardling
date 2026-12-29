@@ -19,7 +19,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSActivityOptions, NSArray, NSData, NSDictionary, NSProcessInfo, NSRunLoop,
-    NSRunLoopCommonModes, NSString, NSTimer,
+    NSRunLoopCommonModes, NSString, NSTimer, NSURL,
 };
 use std::cell::Cell;
 use std::ptr::NonNull;
@@ -815,10 +815,18 @@ fn read_data(
     }
     if ty == FILE_URL {
         let url = reads.ask(|| item.stringForType(&NSString::from_str(ty)));
-        return Ok(url.ok_or(NoData::Missing)?.to_string().into_bytes());
+        return Ok(by_path(&*url.ok_or(NoData::Missing)?).into_bytes());
     }
     let data = ask(item, ty, reads)?;
     bytes_within(limit, &data)
+}
+
+/// Finder names a file by a number, and only macOS can tell which path that is. The address stays as it
+/// is if the file is gone.
+fn by_path(address: &NSString) -> String {
+    let url = NSURL::URLWithString(address).filter(|url| url.isFileReferenceURL());
+    let path = url.and_then(|url| url.filePathURL()?.absoluteString());
+    path.as_deref().unwrap_or(address).to_string()
 }
 
 fn ask(item: &NSPasteboardItem, ty: &str, reads: &mut Reads) -> Result<Retained<NSData>, NoData> {
