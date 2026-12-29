@@ -761,7 +761,13 @@ fn unread_formats_are_never_requested() {
             ..Fields::default()
         };
         let copied = clipboard::read(&|_| wanted.clone(), with).unwrap();
-        (owner.asked(), copied)
+        let asked = owner.asked();
+        for id in &asked {
+            let mut name = [0; 64];
+            let len = unsafe { GetClipboardFormatNameW(*id, &mut name) } as usize;
+            println!("asked for {id} {}", String::from_utf16_lossy(&name[..len]));
+        }
+        (asked, copied)
     };
 
     let rule = String::new();
