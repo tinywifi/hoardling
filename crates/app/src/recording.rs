@@ -210,8 +210,17 @@ impl Recording {
     /// For text that was not copied: a tool made it, a picture was read, or it came from another
     /// computer. Only the patterns for text count. With the reason if it must not be saved.
     pub fn judge_text(&self, text: &str) -> Result<(), Option<String>> {
+        self.reason(self.rules.judge_text(text, &App::default()))
+    }
+
+    /// `judge_text` for what was dropped on the window, and the app that it comes from.
+    pub fn judge_made(&self, clip: &Capture, app: &App) -> Result<(), Option<String>> {
+        self.reason(self.rules.judge_made(clip.clone(), app))
+    }
+
+    fn reason(&self, outcome: Outcome) -> Result<(), Option<String>> {
         let why = |key, rule: &str| Some(self.because(key, rule));
-        match self.rules.judge_text(text, &App::default()) {
+        match outcome {
             Outcome::Save { .. } => Ok(()),
             Outcome::LeftOut { rule } => Err(why("copy.left-out", &rule)),
             Outcome::Stopped { rule } => Err(why("copy.slow", &rule)),

@@ -1269,12 +1269,17 @@ impl Rules {
             at: 0,
             origin: Origin::default(),
         };
+        self.allows_made(&c, app)
+    }
+
+    /// `allows_text` for a whole clip, such as one that was dropped on the window.
+    pub fn allows_made(&self, c: &Capture, app: &App) -> bool {
         let s = Source {
             program: app.program.clone(),
             path: app.path.clone(),
             ..Source::default()
         };
-        self.patterns_allow(&c, &s) == Verdict::Yes
+        self.patterns_allow(c, &s) == Verdict::Yes
     }
 
     fn patterns_allow(&self, c: &Capture, s: &Source) -> Verdict {
