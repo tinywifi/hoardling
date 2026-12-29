@@ -38,10 +38,10 @@ use crate::clipboard::{
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
 
-const CF_DIB: u32 = 8;
+pub(super) const CF_DIB: u32 = 8;
 pub(super) const CF_UNICODETEXT: u32 = 13;
-const CF_HDROP: u32 = 15;
-const CF_DIBV5: u32 = 17;
+pub(super) const CF_HDROP: u32 = 15;
+pub(super) const CF_DIBV5: u32 = 17;
 const REGISTERED: std::ops::RangeInclusive<u32> = 0xC000..=0xFFFF;
 
 const MAX_ADDRESS_BYTES: usize = 64 << 10;
@@ -98,13 +98,13 @@ const PICTURE_NAMES: &[&str] = &["JFIF", "GIF", "System.Drawing.Bitmap"];
 pub(super) struct Ids {
     html: u32,
     rtf: u32,
-    png: u32,
+    pub(super) png: u32,
     png_mime: u32,
     /// Where Chromium puts the address of the page as it is, with any password in it.
     page_address: u32,
     pub(super) own: u32,
     pub(super) exclude: u32,
-    viewer_ignore: u32,
+    pub(super) viewer_ignore: u32,
     pub(super) history: u32,
     pub(super) cloud: u32,
     /// `SKIPPED_NAMES` and the marks, but for `cloud`. A clip neither gets nor brings
@@ -149,7 +149,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-fn register(name: &str) -> u32 {
+pub(super) fn register(name: &str) -> u32 {
     let name = wide(name);
     // SAFETY: the name ends with a zero and outlives the call.
     unsafe { RegisterClipboardFormatW(PCWSTR(name.as_ptr())) }
@@ -348,7 +348,8 @@ pub(super) fn find(
         let arrived = Arc::new(Mutex::new(Arrived::default()));
         let (arriving, wants) = (Arc::clone(&arrived), wanted.clone());
         let taking = move |cancelled: &AtomicBool| {
-            take(ids, &wants, with, &arriving, cancelled);
+            let offers = offers(&list_formats(), ids);
+            take(ids, offers, copy_format, &wants, with, &arriving, cancelled);
         };
         let enough = || lock(&arrived).is_enough(&wanted).then_some(());
         if with_copy(sequence, taking, enough)?.is_none() {
@@ -358,43 +359,8 @@ pub(super) fn find(
         source.page_address = arrived.address;
         source.stays_here = stays_here;
         let mut too_large = arrived.too_large;
-        let mut formats = Vec::new();
-        let mut left = with.max_bytes;
-        for raw in arrived.formats {
-            let too_large_for = |bytes| TooLarge {
-                format: raw.name.clone(),
-                bytes,
-            };
-            if !is_bitmap(raw.id) {
-                let size = raw.data.len();
-                // What was read after a bitmap can be too much together with its PNG.
-                if size > left {
-                    too_large.push(too_large_for(Some(size)));
-                    continue;
-                }
-                left -= size;
-                formats.extend(convert_one(raw, ids));
-                continue;
-            }
-            let png = match convert::dib_to_png(&raw.data, left) {
-                Err(NoPng::Broken) if raw.id == CF_DIBV5 => older_bitmap(sequence, left),
-                made => made,
-            };
-            match png {
-                Ok(data) => {
-                    left -= data.len();
-                    formats.push(Format {
-                        name: raw.name,
-                        data,
-                    });
-                }
-                Err(NoPng::TooLarge(bytes)) => {
-                    let bytes = bytes.and_then(|bytes| usize::try_from(bytes).ok());
-                    too_large.push(too_large_for(bytes));
-                }
-                Err(NoPng::Broken) => {}
-            }
-        }
+        let older = |left| older_bitmap(sequence, left);
+        let formats = converted(arrived.formats, ids, with.max_bytes, older, &mut too_large);
         let taken = Taken {
             formats,
             reads: arrived.reads,
@@ -405,6 +371,54 @@ pub(super) fn find(
         return assemble(taken, with, source, Vec::new());
     }
     Ok(None)
+}
+
+/// What was read, as the formats of a clip that take at most `left` bytes together. `older` gives the
+/// picture again for programs that know no newer form, for when that one is broken.
+pub(super) fn converted(
+    raws: Vec<RawFormat>,
+    ids: &Ids,
+    mut left: usize,
+    older: impl Fn(usize) -> Result<Vec<u8>, NoPng>,
+    too_large: &mut Vec<TooLarge>,
+) -> Vec<Format> {
+    let mut formats = Vec::new();
+    for raw in raws {
+        let too_large_for = |bytes| TooLarge {
+            format: raw.name.clone(),
+            bytes,
+        };
+        if !is_bitmap(raw.id) {
+            let size = raw.data.len();
+            // What was read after a bitmap can be too much together with its PNG.
+            if size > left {
+                too_large.push(too_large_for(Some(size)));
+                continue;
+            }
+            left -= size;
+            formats.extend(convert_one(raw, ids));
+            continue;
+        }
+        let png = match convert::dib_to_png(&raw.data, left) {
+            Err(NoPng::Broken) if raw.id == CF_DIBV5 => older(left),
+            made => made,
+        };
+        match png {
+            Ok(data) => {
+                left -= data.len();
+                formats.push(Format {
+                    name: raw.name,
+                    data,
+                });
+            }
+            Err(NoPng::TooLarge(bytes)) => {
+                let bytes = bytes.and_then(|bytes| usize::try_from(bytes).ok());
+                too_large.push(too_large_for(bytes));
+            }
+            Err(NoPng::Broken) => {}
+        }
+    }
+    formats
 }
 
 /// See `Clipboard::marked_by`.
@@ -642,20 +656,20 @@ pub(super) struct Available {
 
 /// One format under our name, and the system's formats that can deliver it, the
 /// best first.
-struct Offer {
+pub(super) struct Offer {
     name: String,
     ids: Vec<u32>,
 }
 
-struct RawFormat {
+pub(super) struct RawFormat {
     id: u32,
     name: String,
     data: Vec<u8>,
 }
 
 #[derive(Default)]
-struct Arrived {
-    formats: Vec<RawFormat>,
+pub(super) struct Arrived {
+    pub(super) formats: Vec<RawFormat>,
     /// What was asked for, whether it could be delivered or not.
     reads: Vec<String>,
     too_large: Vec<TooLarge>,
@@ -664,7 +678,7 @@ struct Arrived {
 
 impl Arrived {
     /// Whether it is worth saving without the rest.
-    fn is_enough(&self, wanted: &Wanted) -> bool {
+    pub(super) fn is_enough(&self, wanted: &Wanted) -> bool {
         let is_one = |raw: &RawFormat| ["image/png", "text/uri-list"].contains(&&*raw.name);
         let mut kept = self.formats.iter().filter(|raw| wanted.keeps(&raw.name));
         kept.any(|raw| is_one(raw) || shows_text(raw))
@@ -677,16 +691,18 @@ fn shows_text(raw: &RawFormat) -> bool {
     raw.id == CF_UNICODETEXT && !is_blank_text(convert::utf16_text(start).as_bytes())
 }
 
-/// Puts every format into `arrived` at once, for when the next one takes too long.
-fn take(
+/// Puts every format into `arrived` at once, for when the next one takes too long. `copy` reads a
+/// format of at most so many bytes. Only the clipboard has the address of a page.
+pub(super) fn take(
     ids: &Ids,
+    offers: Vec<Offer>,
+    copy: impl Fn(u32, usize) -> Result<Vec<u8>, NoData>,
     wanted: &Wanted,
     with: Fields,
     arrived: &Mutex<Arrived>,
     cancelled: &AtomicBool,
 ) {
     let started = Instant::now();
-    let offers = offers(&list_formats(), ids);
     let names: Vec<&str> = offers.iter().map(|offer| &*offer.name).collect();
     let reads: Vec<String> = wanted.reads(&names).into_iter().map(String::from).collect();
     let address = match with.address {
@@ -717,7 +733,7 @@ fn take(
         if is_late && lock(arrived).is_enough(wanted) || cancelled.load(Ordering::SeqCst) {
             break;
         }
-        let found = first_usable(&ways, left, ids);
+        let found = first_usable(&ways, left, ids, &copy);
         let mut arrived = lock(arrived);
         if has_address && let Ok((_, data)) = &found {
             arrived.address = address_in_html(data);
@@ -744,14 +760,19 @@ fn is_bitmap(id: u32) -> bool {
     [CF_DIBV5, CF_DIB].contains(&id)
 }
 
-fn first_usable(ways: &[u32], left: usize, ids: &Ids) -> Result<(u32, Vec<u8>), NoData> {
+fn first_usable(
+    ways: &[u32],
+    left: usize,
+    ids: &Ids,
+    copy: impl Fn(u32, usize) -> Result<Vec<u8>, NoData>,
+) -> Result<(u32, Vec<u8>), NoData> {
     for id in ways {
         let limit = if is_bitmap(*id) && left > 0 {
             MAX_DIB_BYTES
         } else {
             left
         };
-        match copy_format(*id, limit) {
+        match copy(*id, limit) {
             Ok(data) if [ids.png, ids.png_mime].contains(id) && !convert::is_png(&data) => {}
             Ok(data) => return Ok((*id, data)),
             Err(NoData::Missing) => {}
@@ -808,7 +829,7 @@ fn format_name(id: u32) -> String {
 
 // What a copy has to offer, without what is of no use later. The byte budget runs
 // out on the last ones, so the useful ones go first.
-fn offers(available: &[Available], ids: &Ids) -> Vec<Offer> {
+pub(super) fn offers(available: &[Available], ids: &Ids) -> Vec<Offer> {
     let has = |id: &u32| available.iter().any(|f| f.id == *id);
     let known: [(&str, &[u32]); 5] = [
         ("text/plain", &[CF_UNICODETEXT]),
@@ -862,15 +883,22 @@ pub(super) fn bytes_of(id: u32, limit: usize) -> Result<Vec<u8>, NoData> {
     if limit == 0 {
         return Err(NoData::TooLarge(None));
     }
-    /// What `GlobalFlags` says of a handle that is no memory.
-    const INVALID_HANDLE: u32 = 0x8000;
-    // SAFETY: the memory belongs to the clipboard, which stays open on this thread
-    // until the bytes are copied, so nobody can free it. It is only read while it is
-    // locked, and only as much as the system says it has. A handle that is no memory
-    // has the size 0 and is not locked.
+    // SAFETY: the memory belongs to the clipboard, which stays open on this thread until the bytes are
+    // copied, so nobody can free it.
     unsafe {
         let handle = GetClipboardData(id).map_err(|_| NoData::Missing)?;
-        let global = HGLOBAL(handle.0);
+        bytes_in(HGLOBAL(handle.0), limit)
+    }
+}
+
+/// # Safety
+/// Nobody may free the memory meanwhile.
+pub(super) unsafe fn bytes_in(global: HGLOBAL, limit: usize) -> Result<Vec<u8>, NoData> {
+    /// What `GlobalFlags` says of a handle that is no memory.
+    const INVALID_HANDLE: u32 = 0x8000;
+    // SAFETY: it is only read while it is locked, and only as much as the system says it has. A handle
+    // that is no memory has the size 0 and is not locked.
+    unsafe {
         let size = GlobalSize(global);
         if size > limit {
             return Err(NoData::TooLarge(Some(size)));
@@ -1144,11 +1172,24 @@ fn prepare(format: &Format, ids: &Ids, items: &mut Items) {
 }
 
 pub(super) fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
+    let global = memory_with(data)?;
+    // SAFETY: the memory is ours until the clipboard takes it. Without the clipboard open the system
+    // refuses it, and we free it.
+    unsafe {
+        // On success the clipboard owns the memory; on failure it is still ours.
+        if let Err(err) = SetClipboardData(id, Some(HANDLE(global.0))) {
+            let _ = GlobalFree(Some(global));
+            return Err(os_error("cannot set clipboard data", err));
+        }
+    }
+    Ok(())
+}
+
+/// Memory of the system with these bytes, for somebody who frees it.
+pub(super) fn memory_with(data: &[u8]) -> Result<HGLOBAL, Error> {
     // The system has no memory without any bytes.
     let data: &[u8] = if data.is_empty() { &[0] } else { data };
-    // SAFETY: the memory is ours until the clipboard takes it, has at least the
-    // length of `data`, and is unlocked before that. Without the clipboard open the
-    // system refuses it, and we free it.
+    // SAFETY: the memory is ours, has at least the length of `data`, and is unlocked afterwards.
     unsafe {
         let global = GlobalAlloc(GMEM_MOVEABLE, data.len())
             .map_err(|e| os_error("cannot allocate clipboard memory", e))?;
@@ -1159,13 +1200,8 @@ pub(super) fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
         }
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
         let _ = GlobalUnlock(global);
-        // On success the clipboard owns the memory; on failure it is still ours.
-        if let Err(err) = SetClipboardData(id, Some(HANDLE(global.0))) {
-            let _ = GlobalFree(Some(global));
-            return Err(os_error("cannot set clipboard data", err));
-        }
+        Ok(global)
     }
-    Ok(())
 }
 
 /// Belongs to the main thread: the window is pumped by that thread's message
@@ -1285,7 +1321,7 @@ unsafe extern "system" fn window_proc(
 }
 
 // Pure data conversion, kept free of Win32 calls so it can be tested anywhere.
-mod convert {
+pub(super) mod convert {
     pub use hoardling_core::windows_formats::{
         MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, trim_nul, trim_png,
         utf16_text,
