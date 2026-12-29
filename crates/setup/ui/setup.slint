@@ -193,6 +193,7 @@ export component SetupWindow inherits Window {
                 Action {
                     checkbox: true;
                     accessible-role: checkbox;
+                    accessible-checkable: true;
                     accessible-checked: self.checked;
                     title: root.uninstall ? "Delete my clips and settings too" : "Start Hoardling";
                     checked: root.uninstall ? root.delete-clips : root.start;
