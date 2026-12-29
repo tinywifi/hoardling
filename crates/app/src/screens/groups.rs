@@ -21,6 +21,7 @@ use hoardling_core::{GroupId, Row};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::mem;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -87,6 +88,8 @@ enum Ask {
 /// What came out of it.
 struct Done {
     groups: gv::Groups,
+    /// As they were before a change.
+    before: Option<gv::Groups>,
     chosen: Chosen,
     /// The step to show, or why there is none. `None` after a change and after a plain read.
     step: Result<Option<Step>, Say>,
@@ -139,6 +142,7 @@ fn job(
                 deleted: None,
                 lost: None,
                 failed: None,
+                before: None,
                 groups: before,
             };
             if let Ok(Some(Step::Do(change))) = &done.step {
@@ -151,7 +155,8 @@ fn job(
                         done.deleted = done.groups.deleted(&change);
                         done.lost = gv::active_lost(&change, &done.chosen, &next);
                         *collects = next.collects;
-                        (done.chosen, done.groups) = (next, now);
+                        done.chosen = next;
+                        done.before = Some(mem::replace(&mut done.groups, now));
                         done.change = Some(change);
                     }
                     Err(hoardling_core::Error::Missing) => {
@@ -225,7 +230,14 @@ fn take_over(view: &Rc<View>, done: &Done) {
     let footer = footer.map_or_else(String::new, |say| say.text(&lang));
     shown.footer.replace(footer);
 
-    let mut settings = view.settings();
+    let old = view.settings();
+    let mut settings = old.clone();
+    for rule in &mut settings.file_rules {
+        let moved = |before: &gv::Groups| before.moved(&rule.group, &done.groups);
+        if let Some(path) = done.before.as_ref().and_then(moved) {
+            rule.group = path;
+        }
+    }
     let collects = done.chosen.collects;
     let path = collects.map_or_else(Vec::new, |id| done.groups.path(id));
     let mut missing = None;
@@ -235,8 +247,10 @@ fn take_over(view: &Rc<View>, done: &Done) {
     }
     // A path that still leads to a group is left to the worker: a job may be on its way.
     let forget = missing.is_some() || done.lost.is_some() || turned_off;
-    if (collects.is_some() || forget) && settings.active_group != path {
+    if collects.is_some() || forget {
         settings.active_group = path;
+    }
+    if settings != old {
         view.change_settings(settings);
     }
     if let Some(say) = &done.deleted {

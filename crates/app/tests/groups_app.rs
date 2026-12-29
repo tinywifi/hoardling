@@ -3,9 +3,9 @@
 mod desk;
 
 use desk::{App, HOTKEY, capture, settle};
-use hoardling::settings::Settings;
+use hoardling::settings::{FileRule, Settings};
 use hoardling::worker::Job;
-use hoardling::{Frame, Groups};
+use hoardling::{Frame, GroupStep, Groups};
 use hoardling_core::{Added, GroupId, Store};
 use i_slint_backend_testing::mock_elapsed_time;
 use slint::platform::{Key, WindowEvent};
@@ -211,6 +211,40 @@ fn an_active_group_that_is_gone_is_forgotten_and_takes_nothing() {
     app.copy("fresh note");
     app.until("the copy", |app| app.lines().len() == 4);
     assert_eq!(filed(&app)[0], ("fresh note".into(), String::new()));
+}
+
+/// Or the next copy would make the group with the old name again.
+#[test]
+fn a_rule_follows_its_group_to_another_name() {
+    let settings = Settings {
+        file_rules: vec![FileRule {
+            app: None,
+            pattern: Some("invoice".into()),
+            group: vec!["Work".into(), "Clients".into()],
+        }],
+        ..Settings::default()
+    };
+    let (app, _) = opened(settings);
+    mock_elapsed_time(PAUSE);
+    assert!(app.view.run("rename-group", false));
+    app.until("the groups", |app| {
+        app.window().global::<Groups>().get_rows().row_count() > 0
+    });
+    mock_elapsed_time(PAUSE);
+    app.type_text("Work");
+    app.press(Key::Return);
+    app.until("the name", |app| {
+        app.window().global::<Groups>().get_step() == GroupStep::Name
+    });
+    mock_elapsed_time(PAUSE);
+    app.window().global::<Groups>().invoke_named("Job".into());
+    app.until("the rule", |app| {
+        app.view.settings().file_rules[0].group == ["Job", "Clients"]
+    });
+    app.copy("an invoice");
+    app.until("the copy", |app| filed(app).len() == 4);
+    assert_eq!(filed(&app)[0], ("an invoice".into(), "Clients".into()));
+    assert_eq!(ask(&app, |store| store.groups().unwrap().len()), 2);
 }
 
 #[test]

@@ -378,6 +378,16 @@ impl Groups {
         at
     }
 
+    /// The new path of a group that a setting names, if it has another one in `now`. The last groups
+    /// of the path need not be there yet.
+    pub fn moved(&self, path: &[String], now: &Groups) -> Option<Vec<String>> {
+        let there = |n: usize| Some((self.find(&path[..n])?, &path[n..]));
+        let (id, rest) = (1..=path.len()).rev().find_map(there)?;
+        now.node(id)?;
+        let new = now.path(id);
+        (new != self.path(id)).then(|| [&new[..], rest].concat())
+    }
+
     /// The group for new clips from the stored path. The error is what to tell the person.
     pub fn at_start(&self, path: &[String]) -> Result<Option<GroupId>, Say> {
         if path.iter().all(|n| n.trim().is_empty()) {
@@ -1937,6 +1947,30 @@ mod tests {
         assert!(visible(&said.english()).contains("“Job › Invoices”"));
         // Looking for it does not make it again.
         assert_eq!(f.store.groups().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_path_in_the_settings_follows_its_group() {
+        let mut f = Fixture::new();
+        let work = f.group("Work");
+        let invoices = f.group("Work/Invoices");
+        let home = f.group("Home");
+        let path = |line: &str| line.split('/').map(String::from).collect::<Vec<_>>();
+        let before = f.groups();
+        f.store.rename_group(work, "Job").unwrap();
+        f.store.move_group(invoices, Some(home)).unwrap();
+        let now = f.groups();
+        let moved = |line: &str| Some(before.moved(&path(line), &now)?.join("/"));
+        assert_eq!(moved("Work").unwrap(), "Job");
+        assert_eq!(moved("Work/Invoices").unwrap(), "Home/Invoices");
+        // The first clip for them makes the last groups.
+        assert_eq!(moved("Work/Letters/Old").unwrap(), "Job/Letters/Old");
+        for stays in ["Home", "Garden", ""] {
+            assert_eq!(moved(stays), None, "{stays}");
+        }
+        // The rule makes it again.
+        f.store.remove_group(home, false).unwrap();
+        assert_eq!(now.moved(&path("Home/Invoices"), &f.groups()), None);
     }
 
     #[test]
