@@ -393,15 +393,17 @@ struct Worker<F> {
     /// Those that were here before such a copy, or in the history before this one. They stay, and only
     /// sync has to hear of a mark.
     older: Vec<(ClipId, Made)>,
-    /// Those of them that got something from the copy besides its text, which goes on a mark.
-    added_to: Vec<(ClipId, Made)>,
+    /// Those of them that got something from the copy besides its text, which goes on a mark, and
+    /// whether its text was cleaned.
+    added_to: Vec<(ClipId, Made, bool)>,
     /// Those that were, until they are removed.
     unwanted: Vec<ClipId>,
     /// Those that were, but that the person had deleted before the copy brought them back. They are
     /// deleted again, so an undo still finds them.
     returned: Vec<ClipId>,
-    /// Clips that stay, but still have something of a private copy with the same text.
-    overwritten: Vec<ClipId>,
+    /// Clips that stay, but still have something of a private copy with the same text, and whether
+    /// that was cleaned.
+    overwritten: Vec<(ClipId, bool)>,
     /// Private copies that could not be removed and are still stored.
     stuck: Vec<ClipId>,
     /// Those that go because they were pasted, until they are removed.
@@ -622,7 +624,9 @@ impl NewCopy {
     /// Whether the clip got more from it than the text, which another clip can have already.
     fn has_more(&self, added: Added) -> bool {
         !self.is_echo(added)
-            && (self.treated.cleaned.is_some() || self.clip.origin != Origin::default())
+            && (self.treated.cleaned.is_some()
+                || self.clip.formats.len() > 1
+                || self.clip.origin != Origin::default())
     }
 }
 
@@ -737,7 +741,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 && self.overwritten.is_empty()
                 && self.pasted.is_empty()
                 && self.fresh.iter().map(|one| &one.made).all(is_old)
-                && self.added_to.iter().map(|(_, made)| made).all(is_old);
+                && self.added_to.iter().map(|(_, made, _)| made).all(is_old);
         if self.at_work.is_none() && is_at_rest {
             return self.held.pop_front().map(|(job, _)| job);
         }
@@ -811,8 +815,8 @@ impl<F: Fn(Reply)> Worker<F> {
         // Those of another history are out of reach here, but sync may have sent them.
         let gone = self.fresh.extract_if(.., |one| !is_same(one.id));
         self.older.extend(gone.map(|one| (one.id, one.made)));
-        self.added_to.retain(|(id, _)| is_same(*id));
-        self.overwritten.retain(|id| is_same(*id));
+        self.added_to.retain(|(id, ..)| is_same(*id));
+        self.overwritten.retain(|(id, _)| is_same(*id));
         self.replaces.take_if(|one| !is_same(one.id));
         self.unwanted.retain(|id| is_same(*id));
         self.returned.retain(|id| is_same(*id));
@@ -907,13 +911,13 @@ impl<F: Fn(Reply)> Worker<F> {
             }
         };
         if let Some(store) = &self.store {
-            let added_to = self.added_to.iter().map(|(id, _)| *id);
+            let added_to = self.added_to.iter().map(|(id, ..)| *id);
             let new = self.fresh.iter().map(|one| one.id).chain(added_to);
             let marked = self
                 .unwanted
                 .iter()
                 .chain(&self.returned)
-                .chain(&self.overwritten)
+                .chain(self.overwritten.iter().map(|(id, _)| id))
                 .chain(&self.stuck)
                 .chain(self.pasted.iter().map(|wipe| &wipe.id));
             let marked = marked.copied();
@@ -1004,8 +1008,9 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         // A copy can still be marked as private, but that needs only its number and its program.
         let fresh = self.fresh.iter_mut().map(|one| &mut one.made);
-        let there = self.older.iter_mut().chain(&mut self.added_to);
-        for made in fresh.chain(there.map(|(_, made)| made)) {
+        let there = self.older.iter_mut().map(|(_, made)| made);
+        let there = there.chain(self.added_to.iter_mut().map(|(_, made, _)| made));
+        for made in fresh.chain(there) {
             (made.hash, made.cleaned) = ([0; 32], [0; 32]);
             for by in &mut made.by {
                 (by.window_title, by.page_address) = (Seen::Missing, Seen::Missing);
@@ -1058,10 +1063,10 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 let older = self.older.extract_if(.., |(_, made)| is_it(made));
                 marked.extend(older.map(|(id, made)| (id, made.since)));
-                let stays = |id: &ClipId| !self.unwanted.contains(id);
-                let added_to = self.added_to.extract_if(.., |(_, made)| is_it(made));
-                self.overwritten
-                    .extend(added_to.map(|(id, _)| id).filter(stays));
+                let stays = |(id, _): &(ClipId, bool)| !self.unwanted.contains(id);
+                let added_to = self.added_to.extract_if(.., |(_, made, _)| is_it(made));
+                let added_to = added_to.map(|(id, _, was_cleaned)| (id, was_cleaned));
+                self.overwritten.extend(added_to.filter(stays));
                 if self.synced && !marked.is_empty() {
                     // Before they are removed, which another program can hold up.
                     (self.reply)(Reply::Then(sync_run::taken_back(marked)));
@@ -1420,10 +1425,11 @@ impl<F: Fn(Reply)> Worker<F> {
             (self.reply)(Reply::Then(too_late));
         }
         let saved = self.fresh.iter_mut().map(|one| &mut one.made);
-        let there = self.older.iter_mut().chain(&mut self.added_to);
+        let there = self.older.iter_mut().map(|(_, made)| made);
+        let there = there.chain(self.added_to.iter_mut().map(|(_, made, _)| made));
         let waiting = self.unsaved.iter_mut();
         let waiting = waiting.filter_map(|one| Some(&mut one.what.copy_mut()?.made));
-        let earlier = saved.chain(there.map(|(_, made)| made)).chain(waiting);
+        let earlier = saved.chain(there).chain(waiting);
         let (hash, cleaned) = (made.hash, made.cleaned);
         made.follows(earlier.filter(|one| one.hash == hash || one.cleaned == cleaned));
         let last = self.replaced.as_ref();
@@ -1644,9 +1650,11 @@ impl<F: Fn(Reply)> Worker<F> {
                                 // Steps that differ can have the same cleaned text, or be that text.
                                 let fresh = self.fresh.iter_mut();
                                 let fresh = fresh.map(|one| (one.id, &mut one.made));
-                                let there = self.older.iter_mut().chain(&mut self.added_to);
-                                let there = there.map(|(id, made)| (*id, made));
-                                let earlier = fresh.chain(there).filter(|(of, _)| *of == id);
+                                let there = self.older.iter_mut().map(|(id, made)| (*id, made));
+                                let added_to = self.added_to.iter_mut();
+                                let added_to = added_to.map(|(id, made, _)| (*id, made));
+                                let earlier = fresh.chain(there).chain(added_to);
+                                let earlier = earlier.filter(|(of, _)| *of == id);
                                 copy.made.follows(earlier.map(|(_, made)| made));
                             }
                             let is_as_copied =
@@ -1671,9 +1679,17 @@ impl<F: Fn(Reply)> Worker<F> {
                                     made: made.clone(),
                                 });
                             }
+                            let was_cleaned = copy.treated.cleaned.is_some();
+                            if !was_cleaned && !copy.is_echo(added) {
+                                // It has replaced what one before it brought, and that can be all it has.
+                                self.added_to
+                                    .retain(|(of, _, cleaned)| *of != id || *cleaned);
+                                self.overwritten
+                                    .retain(|(of, cleaned)| *of != id || *cleaned);
+                            }
                             if !is_new && copy.has_more(added) {
-                                self.added_to.retain(|(_, other)| can_be_marked(other));
-                                self.added_to.push((id, made.clone()));
+                                self.added_to.retain(|(_, other, _)| can_be_marked(other));
+                                self.added_to.push((id, made.clone(), was_cleaned));
                             }
                             if copy.treated.everywhere
                                 && let Some(cleaned) = &copy.treated.cleaned
@@ -1802,7 +1818,8 @@ impl<F: Fn(Reply)> Worker<F> {
                 Reply::Changed
             }
             Err(e) => {
-                self.stuck.extend(clips);
+                let left: Vec<ClipId> = clips.into_iter().map(|(id, _)| id).collect();
+                self.stuck.extend(left);
                 still_there(&e)
             }
         });
@@ -2370,8 +2387,9 @@ mod tests {
         worker.end_work();
         assert!(worker.replaces.is_none() && worker.replaced.is_none());
         let fresh = worker.fresh.iter().map(|one| &one.made);
-        let there = worker.older.iter().chain(&worker.added_to);
-        let made: Vec<_> = fresh.chain(there.map(|(_, made)| made)).collect();
+        let there = worker.older.iter().map(|(_, made)| made);
+        let there = there.chain(worker.added_to.iter().map(|(_, made, _)| made));
+        let made: Vec<_> = fresh.chain(there).collect();
         assert_eq!(made.len(), 3);
         let mail = Source {
             program: Some("Mail".into()),

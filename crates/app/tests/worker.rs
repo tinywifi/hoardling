@@ -1492,6 +1492,37 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
     assert!(listing.rows.is_empty());
 }
 
+/// The clip was there before, so it stays, but only its text was not private.
+#[test]
+fn a_private_copy_leaves_no_formatting_in_a_clip_that_was_there_before() {
+    let worker = Worker::new(&Settings::default());
+    let start = Instant::now();
+    worker.send(copy_by(&["Notes"], &[("text/plain", b"iban")], start));
+    assert!(matches!(worker.next(), Reply::Saved));
+    let id = worker.list("")[0].id;
+    let html: (&str, &[u8]) = ("text/html", b"<p title='of Ada'>iban</p>");
+    let names = || -> Vec<String> {
+        let formats = worker.read(id).unwrap().formats.into_iter();
+        formats.map(|format| format.name).collect()
+    };
+    let copy = |program: &str, at| {
+        worker.send(copy_by(&[program], &[("text/plain", b"iban"), html], at));
+        assert!(matches!(worker.next(), Reply::Saved));
+        assert_eq!(names(), ["text/plain", "text/html"]);
+    };
+    copy("Vault", start);
+    worker.send(marked_by("Vault", start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(names(), ["text/plain"]);
+
+    // What another program copied after it is not private.
+    copy("Vault", start);
+    copy("Mail", start);
+    worker.send(marked_by("Vault", start));
+    let left = names();
+    assert_eq!(left, ["text/plain", "text/html"], "of the newer copy");
+}
+
 /// Goes on with this history once the sender is gone.
 fn reopen_as(path: &Path) -> (Sender<()>, Job) {
     let (go_on, may_go_on) = mpsc::channel::<()>();

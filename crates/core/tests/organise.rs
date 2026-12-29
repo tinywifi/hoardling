@@ -1,6 +1,6 @@
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Format, GroupId, HotkeyTarget, Limits, Origin, Pin,
-    Query, Row, Store,
+    Added, Capture, CleanUp, ClipId, Error, Format, GroupId, HotkeyTarget, Kind, Limits, Origin,
+    Pin, Query, Row, Store,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -1661,7 +1661,8 @@ fn a_private_copy_is_taken_out_of_a_clip_that_was_there_before() {
     store.add_cleaned(&rich_link(), CLEAN).unwrap();
 
     let gone = ClipId(999);
-    store.forget_copy(&[first, deleted, gone]).unwrap();
+    let clips = [first, deleted, gone].map(|id| (id, true));
+    store.forget_copy(&clips).unwrap();
     store.undo_delete().unwrap();
     for (id, text) in [(first, CLEAN), (deleted, "deleted")] {
         assert_eq!(store.formats(id).unwrap(), [format("text/plain", text)]);
@@ -1673,6 +1674,65 @@ fn a_private_copy_is_taken_out_of_a_clip_that_was_there_before() {
         assert_eq!(find(&store, text), [text]);
     }
     assert_eq!(store.original(other).unwrap(), text("other  ").formats);
+}
+
+/// It replaced all formats, so all go but the one that is the clip.
+#[test]
+fn a_private_copy_that_was_not_cleaned_leaves_no_format_beside_the_content() {
+    let html = format("text/html", "<b title='of Ada'>see x</b>");
+    let here = Format {
+        name: "win:canuploadtocloudclipboard".into(),
+        data: vec![0; 4],
+    };
+    let other = format("win:Shapes", "a circle");
+    let files = format("text/uri-list", "file:///a/plan.pdf");
+    // What identifies the clip, and what is beside it.
+    let cases = [
+        (vec![format("text/plain", CLEAN)], vec![html.clone()]),
+        (
+            vec![files],
+            vec![html.clone(), format("text/plain", "qjzxkwvq file")],
+        ),
+        (vec![format("image/png", "png")], vec![html.clone()]),
+        // Without a text, an image or files all of it is the clip.
+        (vec![html, other], vec![]),
+    ];
+    for (content, more) in cases {
+        let mut store = Store::in_memory().unwrap();
+        let clip = |formats: [&[Format]; 2]| Capture {
+            formats: formats.concat(),
+            ..from_page("", "Vault", "https://a.b/")
+        };
+        let older = clip([&content, &[]]);
+        let Added::New(id) = store.add(&older).unwrap() else {
+            panic!("not new")
+        };
+        let is_text = older.kind() == Kind::Text;
+        if is_text {
+            // The original of the clip was there before.
+            store.add_cleaned(&rich_link(), CLEAN).unwrap();
+        }
+        let marked = [&more[..], std::slice::from_ref(&here)].concat();
+        let is_other = older.kind() == Kind::Other;
+        let marked = if is_other { vec![] } else { marked };
+        let again = store.add(&clip([&content, &marked])).unwrap();
+        assert_eq!(again, Added::Moved(id));
+
+        store
+            .forget_copy(&[(id, false), (ClipId(999), false)])
+            .unwrap();
+        let mut left = content.clone();
+        left.extend((!is_other).then(|| here.clone()));
+        assert_eq!(store.formats(id).unwrap(), left);
+        assert_eq!(!store.original(id).unwrap().is_empty(), is_text);
+        let size = size_of(&left) + size_of(&store.original(id).unwrap());
+        assert_eq!(row(&store, id).size, size);
+        assert_eq!(
+            store.details(id).unwrap().unwrap().origin,
+            Origin::default()
+        );
+        assert!(find(&store, "qjzxkwvq").is_empty());
+    }
 }
 
 #[test]

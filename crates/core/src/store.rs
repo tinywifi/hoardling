@@ -24,6 +24,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // search.rs alike. The formats_long index in the schema repeats the number.
 pub(crate) const INDEXED_TEXT_BYTES: usize = 256 * 1024;
 const INDEXED_FORMATS: [&str; 2] = ["text/plain", "text/uri-list"];
+// For `delete_content`: all that `Capture::hash` leaves out, but for the mark that keeps a clip
+// off other devices.
+const BESIDE_CONTENT: &str = "formats WHERE original = 0
+    AND name <> (SELECT CASE kind WHEN 0 THEN 'text/plain' WHEN 1 THEN 'image/png'
+        WHEN 2 THEN 'text/uri-list' ELSE formats.name END FROM clips WHERE id = formats.clip_id)
+    AND name <> 'win:CanUploadToCloudClipboard' COLLATE NOCASE AND clip_id";
 const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const WAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
 // Set while deleted text can be in the search index, to the number of clips that
@@ -1049,18 +1055,26 @@ impl Store {
 
     /// For clips that were there before a copy with the same text, when that copy turns
     /// out to be private. The clips stay, also deleted ones, but without what only that
-    /// copy brought: the formats as copied beside a cleaned text, the window title and
-    /// the page address.
-    pub fn forget_copy(&mut self, ids: &[ClipId]) -> Result<(), Error> {
+    /// copy brought: the window title, the page address and, if its text was cleaned
+    /// (`true`), the formats as copied beside that. One that was not cleaned has replaced
+    /// all formats of the clip, so only those stay that make it the same clip.
+    pub fn forget_copy(&mut self, clips: &[(ClipId, bool)]) -> Result<(), Error> {
         self.write(|tx| {
-            for id in ids {
-                delete_content(tx, "formats WHERE original = 1 AND clip_id", id.0)?;
+            for &(id, was_cleaned) in clips {
+                if was_cleaned {
+                    delete_content(tx, "formats WHERE original = 1 AND clip_id", id.0)?;
+                    count_replaced(tx)?;
+                } else {
+                    delete_content(tx, BESIDE_CONTENT, id.0)?;
+                    // A text beside an image or files is in the search index.
+                    index_clip(tx, id.0).optional()?;
+                    count_deleted(tx, 1)?;
+                }
                 tx.prepare_cached(
                     "UPDATE clips SET window_title = NULL, page_address = NULL WHERE id = ?1",
                 )?
                 .execute([id.0])?;
                 correct_size(tx, id.0)?;
-                count_replaced(tx)?;
             }
             Ok(())
         })
