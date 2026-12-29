@@ -1,5 +1,5 @@
 # Builds small programs that check-imports.ps1 has to refuse, and one it has to
-# pass, for both processors.
+# pass, for both processors and for the 32-bit setup.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location "$PSScriptRoot\..\.."
@@ -43,7 +43,7 @@ $cases = @(
     @{ name = 'delayed-hook'; source = $hook.Replace('HOOK', 'SetWindowsHookExW'); static = $true; refusal = 'imports SetWindowsHookExW'; more = Delayed 'user32.dll' }
 )
 
-foreach ($target in 'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc') {
+foreach ($target in 'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc', 'i686-pc-windows-msvc') {
     foreach ($case in $cases) {
         $program = "$work\$($case.name)-$target.exe"
         Set-Content "$work\$($case.name).rs" $case.source
