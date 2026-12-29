@@ -1,6 +1,7 @@
 use super::paste::{self, Target};
 use super::window::raise;
-use super::{autostart, choose, clipboard, keep, memory, place, win_v};
+use super::{autostart, choose, clipboard, drag, keep, memory, place, win_v};
+use crate::drag::{Ended, Load, OnOver};
 use crate::keep::{Taken, Whole};
 use crate::keystroke::{self, Keystroke};
 use crate::place::{Monitor, Native, Point, Rect};
@@ -141,6 +142,19 @@ impl Platform for Windows {
 
     fn choose_folder(&self, then: Chosen) -> Result<(), Error> {
         choose::folder(then)
+    }
+
+    fn drag(
+        &self,
+        _: Option<WindowHandle<'_>>,
+        load: Load,
+        then: Box<dyn FnOnce(Ended)>,
+    ) -> Result<(), Error> {
+        drag::start(load, then)
+    }
+
+    fn take_drops(&self, window: Option<WindowHandle<'_>>, on: OnOver) -> Result<(), Error> {
+        window.map_or(Ok(()), |window| drag::take_drops(window, on))
     }
 
     fn release_memory(&self) {

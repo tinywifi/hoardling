@@ -61,6 +61,7 @@ windows = { workspace = true, features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
@@ -119,4 +120,9 @@ harness = false
 # Starts itself a second time as the app that is in front.
 [[test]]
 name = "window"
+harness = false
+
+# Drags with the mouse between its own windows and those of other programs.
+[[test]]
+name = "windows_drag"
 harness = false
