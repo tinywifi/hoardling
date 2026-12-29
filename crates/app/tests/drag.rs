@@ -815,7 +815,14 @@ fn a_drag_has_a_picture_of_its_row() {
         (Look::Still, 492, 426),
         (Look::Inset, 380, 368),
     ];
-    let texts = ["Meeting notes", "https://slint.dev", "Thursday at 3 pm"];
+    let hebrew =
+        "פגישה עם הצוות ביום חמישי בשעה שלוש אחר הצהריים בחדר הישיבות הגדול בקומה השנייה של הבניין";
+    let texts = [
+        hebrew,
+        "Meeting notes",
+        "https://slint.dev",
+        "Thursday at 3 pm",
+    ];
     for (look, width, height) in sizes {
         for theme in [Theme::Light, Theme::Dark] {
             if theme == Theme::Dark && pictures.is_none() {
@@ -829,9 +836,13 @@ fn a_drag_has_a_picture_of_its_row() {
                 let app = open(settings, &texts);
                 clip_screens::set_size(&screen, width, height, scale);
                 let name = format!("{look:?}-{theme:?}-{scale}");
-                let picture = app.drag_row(1).picture.expect("a picture");
-                app.fake.end_drag(Ended::Nowhere);
+                let of_row = |row| {
+                    let picture = app.drag_row(row).picture.expect("a picture");
+                    app.fake.end_drag(Ended::Nowhere);
+                    picture
+                };
                 let most = (300.0 * scale) as u32;
+                let picture = of_row(1);
                 assert!(picture.width > most / 3 && picture.width <= most, "{name}");
                 assert!(picture.height as f32 >= 16.0 * scale, "{name}");
                 let bytes = picture.width * picture.height * 4;
@@ -856,8 +867,7 @@ fn a_drag_has_a_picture_of_its_row() {
                 save(&format!("row-{name}"), &picture);
 
                 app.pick(&[0, 1, 2]);
-                let several = app.drag_row(1).picture.expect("a picture");
-                app.fake.end_drag(Ended::Nowhere);
+                let several = of_row(1);
                 assert_ne!(several.rgba, picture.rgba, "{name}: the number of clips");
                 assert!(
                     several.width <= picture.width,
@@ -865,6 +875,21 @@ fn a_drag_has_a_picture_of_its_row() {
                 );
                 assert_eq!(Clips::get(&app.window()).get_carried(), "");
                 save(&format!("rows-{name}"), &several);
+
+                // Its beginning is on the right.
+                app.pick(&[3]);
+                let from_right = of_row(3);
+                assert!(
+                    from_right.width > most / 3 && from_right.width <= most,
+                    "{name}"
+                );
+                if [Look::Glide, Look::Still].contains(&look) {
+                    // The pointer is left of the part that is shown.
+                    assert!(from_right.pointer.0 < picture.pointer.0, "{name}");
+                }
+                save(&format!("from-right-{name}"), &from_right);
+                app.pick(&[2, 3]);
+                save(&format!("rows-from-right-{name}"), &of_row(3));
 
                 app.pick(&[0]);
                 app.move_to(LogicalPosition::new(1.0, 1.0));
