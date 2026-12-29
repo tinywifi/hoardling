@@ -62,6 +62,11 @@ impl Worker {
         answer.recv_timeout(PATIENCE).expect("an answer")
     }
 
+    fn formats(&self, id: ClipId) -> Vec<String> {
+        let formats = self.read(id).unwrap().formats.into_iter();
+        formats.map(|format| format.name).collect()
+    }
+
     /// Whether the clip may be sent to another computer, for which the person has just picked it.
     fn may_leave(&self, id: ClipId) -> bool {
         let (tell, told) = mpsc::channel();
@@ -1501,43 +1506,65 @@ fn a_private_copy_leaves_no_formatting_in_a_clip_that_was_there_before() {
     assert!(matches!(worker.next(), Reply::Saved));
     let id = worker.list("")[0].id;
     let html: (&str, &[u8]) = ("text/html", b"<p title='of Ada'>iban</p>");
-    let names = || -> Vec<String> {
-        let formats = worker.read(id).unwrap().formats.into_iter();
-        formats.map(|format| format.name).collect()
-    };
     let copy = |program: &str, at| {
         worker.send(copy_by(&[program], &[("text/plain", b"iban"), html], at));
         assert!(matches!(worker.next(), Reply::Saved));
-        assert_eq!(names(), ["text/plain", "text/html"]);
+        assert_eq!(worker.formats(id), ["text/plain", "text/html"]);
     };
     copy("Vault", start);
     worker.send(marked_by("Vault", start));
     assert!(matches!(worker.next(), Reply::Changed));
-    assert_eq!(names(), ["text/plain"]);
+    assert_eq!(worker.formats(id), ["text/plain"]);
 
     // What another program copied after it is not private.
     copy("Vault", start);
     copy("Mail", start);
     worker.send(marked_by("Vault", start));
-    let left = names();
+    let left = worker.formats(id);
     assert_eq!(left, ["text/plain", "text/html"], "of the newer copy");
+}
+
+/// A clip that was there before, after a copy of the same text from Vault that had formatting.
+fn older_with_formatting(path: &Path, start: Instant) -> (Worker, ClipId) {
+    let worker = Worker::with(Store::open(path).unwrap().store, &Settings::default());
+    let copied: [(&str, &[u8]); 2] = [("text/plain", b"iban"), ("text/html", b"of Ada")];
+    for (program, formats) in [("Notes", &copied[..1]), ("Vault", &copied[..])] {
+        worker.send(copy_by(&[program], formats, start));
+        assert!(matches!(worker.next(), Reply::Saved));
+    }
+    let id = worker.list("")[0].id;
+    (worker, id)
+}
+
+/// Stands in for an error that does not pass, like a full disk.
+const REFUSE_FORMATS: &str = "CREATE TRIGGER refuse BEFORE DELETE ON formats
+    BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;";
+
+#[test]
+fn private_formatting_may_not_leave_while_it_waits_to_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let start = Instant::now();
+    let (worker, id) = older_with_formatting(&path, start);
+    assert!(worker.may_leave(id));
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    worker.send(marked_by("Vault", start));
+    assert!(!worker.may_leave(id));
+    other.execute_batch("COMMIT").unwrap();
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.formats(id), ["text/plain"]);
+    assert!(worker.may_leave(id));
 }
 
 #[test]
 fn private_formatting_that_cannot_be_removed_is_told_of() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
-    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
     let start = Instant::now();
-    let copied: [(&str, &[u8]); 2] = [("text/plain", b"iban"), ("text/html", b"of Ada")];
-    for (program, formats) in [("Notes", &copied[..1]), ("Vault", &copied[..])] {
-        worker.send(copy_by(&[program], formats, start));
-        assert!(matches!(worker.next(), Reply::Saved));
-    }
+    let (worker, _) = older_with_formatting(&path, start);
     let other = rusqlite::Connection::open(&path).unwrap();
-    let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON formats
-        BEGIN SELECT RAISE(ABORT, 'the disk is full'); END";
-    other.execute_batch(refuse).unwrap();
+    other.execute_batch(REFUSE_FORMATS).unwrap();
     worker.send(marked_by("Vault", start));
     let Reply::Problem(Cause::PrivateNotRemoved, _) = worker.next() else {
         panic!("nothing was said");

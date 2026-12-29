@@ -1228,6 +1228,7 @@ impl<F: Fn(Reply)> Worker<F> {
                     .unwanted
                     .iter()
                     .chain(&self.returned)
+                    .chain(self.overwritten.iter().map(|(id, _)| id))
                     .chain(&self.stuck);
                 let stays = marked.any(|one| *one == id) || self.has_a_step_waiting(id);
                 let store = self.store.as_ref().filter(|_| !stays);
