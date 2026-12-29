@@ -14,6 +14,7 @@ fn main() {
         Some("editor") => others::editor(),
         Some("stand-in") => others::stand_in(0, false),
         Some("slow") => others::stand_in(120, false),
+        Some("hangs") => others::stand_in(20_000, false),
         Some("undecided") => others::stand_in(800, true),
         Some("bare") => others::bare(),
         _ => system::tests(),
@@ -274,7 +275,12 @@ mod system {
         let before = copies();
         let ours = Ours::open();
         ours.listen();
-        let tests: [Test; 18] = [
+        let tests: [Test; 19] = [
+            // The first one, since what it does to OLE could show in the others.
+            (
+                "a_target_that_hangs_does_not_keep_the_drag",
+                &a_target_that_hangs_does_not_keep_the_drag,
+            ),
             ("an_editor_gets_the_clip", &an_editor_gets_the_clip),
             (
                 "keys_that_change_on_the_way_count",
@@ -842,6 +848,21 @@ mod system {
             there_and_let_go();
         });
         assert_eq!(ended, TAKEN);
+        assert_eq!(log(&target).last().unwrap(), "drop effect=1 text=a text");
+    }
+
+    fn a_target_that_hangs_does_not_keep_the_drag(ours: &Ours) {
+        let target = other("hangs");
+        let clip = || load(vec![text("a text")], "a text");
+        let started = Instant::now();
+        let ended = ours.drag(clip(), there_and_let_go);
+        println!("  {ended:?} after {} ms", started.elapsed().as_millis());
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(ended, Ended::Nowhere);
+        drop(target);
+
+        let target = other("stand-in");
+        assert_eq!(ours.drag(clip(), there_and_let_go), TAKEN);
         assert_eq!(log(&target).last().unwrap(), "drop effect=1 text=a text");
     }
 

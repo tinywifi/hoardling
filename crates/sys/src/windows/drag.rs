@@ -24,10 +24,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, COWAIT_DISPATCH_CALLS,
-    COWAIT_DISPATCH_WINDOW_MESSAGES, CoCreateInstance, CoGetCallerTID, CoInitializeEx,
-    CoTaskMemFree, CoUninitialize, CoWaitForMultipleHandles, DATADIR_GET, DVASPECT_CONTENT,
-    FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, IStream,
-    STGMEDIUM, STGMEDIUM_0, STREAM_SEEK_SET, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM,
+    COWAIT_DISPATCH_WINDOW_MESSAGES, CoCancelCall, CoCreateInstance, CoDisableCallCancellation,
+    CoEnableCallCancellation, CoGetCallerTID, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    CoWaitForMultipleHandles, DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject,
+    IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, IStream, STGMEDIUM, STGMEDIUM_0,
+    STREAM_SEEK_SET, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop,
@@ -50,8 +51,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_PARENT, GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, PostThreadMessageW, WM_MOUSEMOVE,
-    WindowFromPoint,
+    GetGUIThreadInfo, GetWindowThreadProcessId, IsHungAppWindow, PostMessageW, PostThreadMessageW,
+    WM_MOUSEMOVE, WindowFromPoint,
 };
 use windows::core::{
     BOOL, HRESULT, IUnknownImpl, PCSTR, PCWSTR, Ref, Result as WinResult, implement_decl, w,
@@ -78,8 +79,8 @@ const DEADLINE_MS: u32 = 3000;
 /// How long the program under the pointer may take to say that it wants what was let go of before it
 /// was asked.
 const PATIENCE: Duration = Duration::from_millis(500);
-/// How long it may leave open what it wants after it was asked. Then the drag ends without it. If it does
-/// not even return, nothing here ends the drag: `DoDragDrop` waits for as long as that program hangs.
+/// How long it may leave open what it wants after it was asked. Then the drag ends without it. This does
+/// not end a call that never returns: `watch` does that.
 const LIMIT: Duration = Duration::from_secs(3);
 /// How long the message that the button is up may take.
 const LATE: Duration = Duration::from_millis(100);
@@ -191,14 +192,23 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
         let mut effect = DROPEFFECT_NONE;
         watch(&turn);
         // SAFETY: OLE is set up on this thread, and both objects and the effect outlive the call.
-        let result = unsafe { DoDragDrop(&data, &source, allowed, &mut effect) };
+        let result = unsafe {
+            // It counts for the calls that begin after it, and makes all of them slower.
+            let can_cancel = CoEnableCallCancellation(None).is_ok();
+            let result = DoDragDrop(&data, &source, allowed, &mut effect);
+            if can_cancel {
+                let _ = CoDisableCallCancellation(None);
+            }
+            result
+        };
         turn.is_over.store(true, Ordering::Relaxed);
         if let Some(next) = turn.next.get() {
             is_instead = *next;
             let_go = *lock(&turn.let_go);
             continue;
         }
-        let is_dropped = result == DRAGDROP_S_DROP;
+        // Nobody knows what a program did with it that was given up.
+        let is_dropped = result == DRAGDROP_S_DROP && !turn.is_hung.load(Ordering::Relaxed);
         let is_taken = kinds(effect) != 0 || turn.is_moved();
         return match *lock(&turn.let_go) {
             _ if is_dropped && is_taken => Ended::Taken {
@@ -222,6 +232,10 @@ struct Turn {
     let_go: Mutex<Option<(usize, Instant)>>,
     /// Since when `DoDragDrop` knows of it.
     up: OnceLock<Instant>,
+    /// `DoDragDrop` has heard that it is to drop or to end, and asks no more.
+    is_answered: AtomicBool,
+    /// Set by `watch`: the program under the pointer hangs.
+    is_hung: AtomicBool,
     is_over: AtomicBool,
     /// Whether what is in the file was asked for after the button was let go.
     is_fetched: AtomicBool,
@@ -231,6 +245,8 @@ struct Turn {
 #[derive(Default)]
 struct Under {
     window: usize,
+    /// The one before it, whose program hears now that the pointer has left.
+    before: usize,
     /// Whether the pointer came there with the button down.
     was_held: bool,
     /// How often its program has said what it would do, and what it said last.
@@ -241,6 +257,9 @@ struct Under {
 /// Once the button is up `DoDragDrop` can wait for ever for the next message of the mouse. Those go to
 /// other programs then, and that of the release gets lost while a slow program answers. So this looks
 /// at the button itself.
+///
+/// It also gives up a program that hangs, or the drag would last for as long as that. A program that only
+/// takes long, or asks something as Explorer does, does not count as one.
 fn watch(turn: &Arc<Turn>) {
     let turn = Arc::clone(turn);
     // SAFETY: plain query.
@@ -249,8 +268,14 @@ fn watch(turn: &Arc<Turn>) {
     let _ = spawn("drag-watch", move || {
         while !turn.is_over.load(Ordering::Relaxed) {
             if is_let_go() {
-                if turn.let_go().1.elapsed() > LATE {
+                let is_late = turn.let_go().1.elapsed() > LATE;
+                if is_late && !turn.is_answered.load(Ordering::Relaxed) {
                     move_by_nothing(thread);
+                }
+                if turn.hangs() {
+                    turn.is_hung.store(true, Ordering::Relaxed);
+                    // SAFETY: takes no pointer. Without such a call it only fails.
+                    let _ = unsafe { CoCancelCall(thread, 0) };
                 }
             } else if turn.up.get().is_none() {
                 *lock(&turn.let_go) = None;
@@ -354,7 +379,7 @@ impl IDropSource_Impl for Button_Impl {
             true => DRAGDROP_S_CANCEL,
             false => turn.answer(keys),
         };
-        turn.is_over.store(answer != S_OK, Ordering::Relaxed);
+        turn.is_answered.store(answer != S_OK, Ordering::Relaxed);
         answer
     }
 
@@ -376,12 +401,17 @@ impl Turn {
             under: Mutex::default(),
             let_go: Mutex::new(let_go),
             up: OnceLock::new(),
+            is_answered: AtomicBool::new(false),
+            is_hung: AtomicBool::new(false),
             is_over: AtomicBool::new(false),
             is_fetched: AtomicBool::new(false),
         }
     }
 
     fn answer(&self, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if self.is_hung.load(Ordering::Relaxed) {
+            return DRAGDROP_S_CANCEL;
+        }
         let window = window_at_pointer();
         let is_late = lock(&self.let_go).is_some_and(|let_go| let_go.1.elapsed() > PATIENCE);
         let is_held = keys.contains(MK_LBUTTON) && self.up.get().is_none() && !is_late;
@@ -403,6 +433,7 @@ impl Turn {
         if under.window != window.0 as usize {
             *under = Under {
                 window: window.0 as usize,
+                before: under.window,
                 ..Default::default()
             };
         }
@@ -424,6 +455,13 @@ impl Turn {
         } else {
             S_OK
         }
+    }
+
+    fn hangs(&self) -> bool {
+        let under = lock(&self.under);
+        // SAFETY: plain query, and a stale window is allowed.
+        let hangs = |window| unsafe { IsHungAppWindow(HWND(window as *mut _)) }.as_bool();
+        hangs(under.window) || hangs(under.before)
     }
 
     /// With Shift Explorer moves the file, and then answers that it did nothing, so that nobody deletes
