@@ -250,6 +250,30 @@ fn a_start_with_a_locked_history_shows_its_page_and_records_nothing() {
     assert_eq!(app.fake.reads(), 0);
 }
 
+/// Also while the icon is hidden and no hotkey works.
+#[test]
+fn opening_the_app_again_shows_the_window_and_a_locked_history_asks_for_its_password() {
+    let settings = Settings {
+        tray_icon: false,
+        hotkey: String::new(),
+        ..sheet()
+    };
+    let app = start_with(encrypted(&["one"]), settings, Arc::default());
+    app.view.on_event(Event::OpenedAgain);
+    app.comes_to(UnlockPage::Locked);
+    app.enter(PASSWORD);
+    app.press(Key::Escape);
+    assert!(!app.view.is_open());
+
+    app.view.on_event(Event::OpenedAgain);
+    app.arrives(Screen::Clips);
+    app.lists(&["one"]);
+    // It shows the window and never closes it.
+    app.view.on_event(Event::OpenedAgain);
+    app.wait();
+    assert!(app.view.is_open());
+}
+
 #[test]
 fn no_way_leads_past_the_page_to_a_screen_with_clips() {
     let app = start(encrypted(&["one"]));

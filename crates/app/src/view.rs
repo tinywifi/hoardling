@@ -1150,7 +1150,7 @@ impl View {
                 }
                 self.go(Screen::Status, "");
             }
-            Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
+            Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen | Event::OpenedAgain => self.open(),
             Event::Hotkey(id) => self.on_hotkey(id),
             Event::TrayPause => self.switch_pause(),
             Event::TrayLock => lock_run::lock(self),

@@ -15,6 +15,7 @@ pub mod paste;
 pub mod place;
 pub(crate) mod platform;
 pub(crate) mod presence;
+mod reopen;
 pub mod session_end;
 pub mod system_keys;
 pub mod type_text;

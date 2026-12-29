@@ -20,7 +20,7 @@ mod macos {
     };
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-    use objc2::{AnyThread, MainThreadMarker, define_class, msg_send};
+    use objc2::{AnyThread, ClassType, MainThreadMarker, define_class, msg_send};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification,
         NSEventMask, NSEventTrackingRunLoopMode, NSPasteboard, NSPasteboardItem,
@@ -30,8 +30,8 @@ mod macos {
         NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidWakeNotification,
     };
     use objc2_foundation::{
-        NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotificationCenter,
-        NSRunLoopMode, NSString,
+        NSAppleEventDescriptor, NSAppleEventSendOptions, NSArray, NSData, NSDate,
+        NSDefaultRunLoopMode, NSDictionary, NSNotificationCenter, NSRunLoopMode, NSString,
     };
     use std::cell::{Cell, RefCell};
     use std::io::{self, BufRead, BufReader, Write};
@@ -70,7 +70,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 17] = [
+        let tests: [(&str, Test); 18] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -136,6 +136,10 @@ mod macos {
                 "a_change_during_a_pause_is_not_reported_after_it",
                 a_change_during_a_pause_is_not_reported_after_it,
             ),
+            (
+                "opening_the_app_again_is_reported_until_the_platform_is_dropped",
+                opening_the_app_again_is_reported_until_the_platform_is_dropped,
+            ),
         ];
         let mut failed = false;
         for (name, test) in tests {
@@ -172,6 +176,41 @@ mod macos {
         copy("later");
         run(app, Duration::from_secs(1));
         assert!(count.get() > 0, "no change was reported");
+    }
+
+    /// `crates/app/tests/start.rs` lets the system send it.
+    fn opening_the_app_again_is_reported_until_the_platform_is_dropped(app: &NSApplication) {
+        let count = Rc::new(Cell::new(0));
+        let seen = count.clone();
+        let platform = hoardling_sys::start(move |event| {
+            if event == Event::OpenedAgain {
+                seen.set(seen.get() + 1);
+            }
+        })
+        .unwrap();
+        let open_again = || {
+            let [class, id] = [*b"aevt", *b"rapp"].map(u32::from_be_bytes);
+            let us = NSAppleEventDescriptor::currentProcessDescriptor();
+            // SAFETY: codes, a descriptor and the numbers for "any" have the types of this method.
+            let event: Retained<NSAppleEventDescriptor> = unsafe {
+                msg_send![
+                    NSAppleEventDescriptor::class(),
+                    appleEventWithEventClass: class,
+                    eventID: id,
+                    targetDescriptor: &*us,
+                    returnID: -1i16,
+                    transactionID: 0i32,
+                ]
+            };
+            let how = NSAppleEventSendOptions::NoReply;
+            let _ = event.sendEventWithOptions_timeout_error(how, 5.0);
+            run(app, Duration::from_millis(300));
+        };
+        open_again();
+        assert_eq!(count.get(), 1);
+        drop(platform);
+        open_again();
+        assert_eq!(count.get(), 1);
     }
 
     fn run(app: &NSApplication, time: Duration) {

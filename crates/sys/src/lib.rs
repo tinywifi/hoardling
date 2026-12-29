@@ -66,6 +66,9 @@ pub enum Event {
     TrayPause,
     TrayLock,
     TrayQuit,
+    /// Somebody has opened the app while it runs. Only a Mac tells it so: elsewhere a second copy starts and
+    /// sends `show`.
+    OpenedAgain,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

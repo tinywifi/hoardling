@@ -1105,8 +1105,8 @@ pub(crate) fn held_limit(questions: &[Question], lang: &Lang) -> Option<(&'stati
     Some((held.id, text))
 }
 
-/// Whether nothing but the icon opens the window. On a Mac, starting Hoardling again does not. A hotkey
-/// that does not work is as good as none.
+/// Whether nothing on the screen but the icon opens the window. On a Mac, whoever does not see Hoardling
+/// may not think of starting it again. A hotkey that does not work is as good as none.
 fn icon_is_only_way_in(settings: &Settings, state: State) -> bool {
     let works = !settings.hotkey.is_empty() && state.faults.iter().all(|f| f.id != "hotkey");
     state.macos && settings.tray_icon && !works

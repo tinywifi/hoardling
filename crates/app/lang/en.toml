@@ -866,7 +866,7 @@ note-app-only = "The path of the app and the app in front are not known, so rule
 [say.keys]
 no-key-since = "Has no key since {keys} went to “{command}”."
 window-other = "Open Hoardling with its icon in the tray, or start it again."
-window-other-mac = "Open Hoardling with its icon in the menu bar."
+window-other-mac = "Open Hoardling with its icon in the menu bar, or start it again."
 used-here = "{keys} is used for {holder}, so it does nothing here."
 replace = "Replace"
 clips = "Clips and groups"

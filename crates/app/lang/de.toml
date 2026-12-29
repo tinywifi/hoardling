@@ -1062,7 +1062,7 @@ label = "Beim Anmelden starten"
 text = "Startet Hoardling beim Anmelden im Hintergrund. Es geht kein Fenster auf."
 [help.tray-icon]
 label = "Programmsymbol anzeigen"
-text = "Zeigt das Symbol im Infobereich der Taskleiste oder, auf einem Mac, in der Menüleiste. Ist es ausgeblendet, öffnet das Tastenkürzel weiterhin das Fenster, unter Windows auch ein erneuter Start von Hoardling."
+text = "Zeigt das Symbol im Infobereich der Taskleiste oder, auf einem Mac, in der Menüleiste. Ist es ausgeblendet, öffnet das Tastenkürzel weiterhin das Fenster, ebenso ein erneuter Start von Hoardling."
 [help.ocr]
 label = "Text in Bildern lesen"
 text = "Stellt einen Befehl bereit, der mit der in Windows oder macOS eingebauten Texterkennung Wörter in einem Bild findet. Es wird nichts gesendet."
@@ -1530,7 +1530,7 @@ note-app-only = "Der Pfad der App und die App im Vordergrund sind nicht bekannt,
 [say.keys]
 no-key-since = "Ohne Tastenkürzel, seit {keys} an „{command}“ ging."
 window-other = "Öffnen Sie Hoardling über das Symbol im Infobereich, oder starten Sie es erneut."
-window-other-mac = "Öffnen Sie Hoardling über das Symbol in der Menüleiste."
+window-other-mac = "Öffnen Sie Hoardling über das Symbol in der Menüleiste, oder starten Sie es erneut."
 used-here = "{keys} ist für {holder} vergeben und bewirkt hier daher nichts."
 replace = "Ersetzen"
 clips = "Clips und Gruppen"

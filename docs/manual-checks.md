@@ -430,6 +430,9 @@ Do this with a data folder that you do not need any more.
   works.
 - [ ] Set a hotkey, including one the system already uses. **Expected:** the one
   in use is refused with a reason.
+- [ ] Hide the menu bar icon, then open Hoardling from the Finder, Spotlight and the Applications
+  folder in the Dock. **Expected:** the window opens each time with the keyboard, and a clip goes
+  into the app that was in front before.
 - [ ] In the recorder press Command+Q and the hotkey that opens the window, then
   hold Escape. **Expected:** Hoardling keeps running with its window open, and
   Escape closes only the recorder.

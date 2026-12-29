@@ -2,6 +2,7 @@ mod desk;
 use desk::*;
 use hoardling::settings::{Look, Settings};
 use hoardling::{Screen, Start, hotkeys::Press};
+use hoardling_sys::Event;
 use slint::{ComponentHandle, platform::Key};
 
 fn setup() -> App {
@@ -191,6 +192,18 @@ fn until_start_no_other_screen_opens() {
     app.until("the first page", |a| {
         a.view.is_open() && a.view.shown() == Screen::Start
     });
+}
+
+#[test]
+fn opening_the_app_again_leads_to_the_first_page_until_start() {
+    let app = setup();
+    import(&app);
+    app.view.close();
+    app.view.on_event(Event::OpenedAgain);
+    app.until("the first page", |a| {
+        a.view.is_open() && a.view.shown() == Screen::Start
+    });
+    assert!(!is_saved(&app));
 }
 
 fn chord(app: &App, win: bool) {
