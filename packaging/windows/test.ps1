@@ -295,13 +295,15 @@ Invoke-WebRequest https://github.com/tinywifi/hoardling/releases/download/v0.1.1
 if ((Get-FileHash $old).Hash -ne 'A2C6B8937F78459D65DD8E20CD6438BE7F2EF130F85E074AAA18C37EA8CB2E3A') { throw 'this is not the setup file of 0.1.1' }
 Check 'the old setup succeeds' ((Run $old '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$app`"") -eq 0)
 Check 'it is the old program' ((Answer $exe '--version') -eq 'hoardling 0.1.1')
-# Lets the new version list its clips. The old one has no command for clips, so it gets one from the
-# clipboard, and its files say when it has it.
-$null = New-Item -ItemType Directory $data
-Set-Content "$data\settings.toml" 'command_line = true'
+# The old version has no command for clips, so it gets one from the clipboard, and its files say
+# when it has it. The new one has the command, but not with the administrator rights of the runner,
+# so its files are read too.
+function HistoryHas([string] $text) {
+    WaitUntil { Get-ChildItem "$data\*" -Include hoardling.db, hoardling.db-wal | Select-String $text -SimpleMatch -List -ErrorAction Ignore }
+}
 $process = StartHoardling
 Set-Clipboard 'kept-over-the-update'
-Check 'it takes a clip' (WaitUntil { Get-ChildItem "$data\*" -Include hoardling.db, hoardling.db-wal | Select-String 'kept-over-the-update' -SimpleMatch -List -ErrorAction Ignore })
+Check 'it takes a clip' (HistoryHas 'kept-over-the-update')
 Check 'setup succeeds' ((Install) -eq 0)
 Check 'the old program quit' ($process.WaitForExit(5000))
 Check 'nothing went into the usual folder' (-not (Test-Path $usual))
@@ -309,8 +311,7 @@ Check 'nothing went into the usual folder' (-not (Test-Path $usual))
 CheckInstalled
 Check 'the program was replaced' ((Get-FileHash $exe).Hash -eq $packaged)
 $process = StartHoardling
-$list = Answer $exe 'list'
-Check "the clip is still there (list $ended)" ($list.Contains('kept-over-the-update'))
+Check 'the clip is still there' (HistoryHas 'kept-over-the-update')
 Check 'the uninstaller closes Hoardling and succeeds' ((Uninstall) -eq 0)
 Check 'it has quit' ($process.WaitForExit(5000))
 CheckRemoved
