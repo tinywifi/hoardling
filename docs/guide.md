@@ -29,10 +29,12 @@ into the app you came from. Escape closes the window without pasting.
   Hoardling.
 
 You can also drag a clip with the mouse into another app or a folder. If you have picked several and
-drag one of them, all go along. Hold Shift or Ctrl while you drag, and the app gets the path of a
-file or picture, or only the text. Press the key before you reach the other app. Files, text and
-pictures that you drop on the window are added to the history. Turn on "Stay open" for that, or open
-the window with its hotkey while you drag.
+drag one of them, all go along. Hold Shift or Ctrl before the pointer is over the other app, and it
+gets the path of a file or picture, or only the text. In a folder, text becomes a .txt file, or a
+text clipping on a Mac.
+
+Files, text and pictures that you drop on the window are added to the history. Turn on "Stay open"
+for that, or open the window with its hotkey while you drag.
 
 If you want a clip on the clipboard and paste it yourself, use "Copy without pasting". Some places
 refuse a paste, such as the window of a remote computer. "Type the clip" types the text there as if
