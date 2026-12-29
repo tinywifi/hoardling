@@ -400,6 +400,11 @@ impl Drop for Other {
     }
 }
 
+pub fn class_at((x, y): Place) -> String {
+    // SAFETY: plain query.
+    class_of(unsafe { WindowFromPoint(POINT { x, y }) })
+}
+
 pub fn class_of(window: HWND) -> String {
     let mut name = [0; 100];
     // SAFETY: the slice is valid for the call.

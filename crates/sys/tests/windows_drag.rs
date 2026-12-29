@@ -647,7 +647,9 @@ mod system {
             let_go();
             rest(100);
         });
-        assert_eq!(ended, Ended::Nowhere);
+        // It was once called taken, by something that nobody saw.
+        let there = || (class_at(place), folder.files(0));
+        assert_eq!(ended, Ended::Nowhere, "{:?}", there());
         assert!(folder.files(0).is_empty());
         assert!(path.exists());
 
