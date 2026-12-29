@@ -11,7 +11,13 @@ publish = false
 name = "hoardling-setup"
 path = "src/main.rs"
 
+[features]
+default = ["packed"]
+# Keeps the payload compressed. Without it the files are in the setup as they are.
+packed = ["dep:miniz_oxide"]
+
 [dependencies]
+miniz_oxide = { workspace = true, optional = true }
 slint.workspace = true
 
 # One feature on each line, so that work on different parts merges without trouble.
@@ -34,8 +40,9 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[build-dependencies]
+miniz_oxide = { workspace = true, optional = true }
+slint-build.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
-
-[build-dependencies]
-slint-build.workspace = true
