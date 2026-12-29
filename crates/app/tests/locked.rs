@@ -10,6 +10,7 @@ use hoardling::cli::Command;
 use hoardling::cli_output::{self, LOCKED};
 use hoardling::commands::Here;
 use hoardling::data_folder::HISTORY;
+use hoardling::health::Problem;
 use hoardling::keeper::Keeper;
 use hoardling::lock_run;
 use hoardling::lock_work::{LockWork, Tried};
@@ -1024,6 +1025,54 @@ fn a_lock_that_comes_during_other_work_on_the_encryption_is_done_after_it() {
     app.page(|data| data.invoke_change("not this one".into(), ANOTHER.into()));
     app.locks_after(go);
     assert_eq!(app.unlock(), ["one"]);
+}
+
+/// What is copied in that moment cannot get into the history any more.
+#[test]
+fn nothing_ends_the_pause_while_the_history_is_being_locked() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    let go = app.held_up();
+    app.view.on_event(Event::TrayLock);
+    let reads = app.fake.reads();
+    app.view.on_event(Event::TrayPause);
+    app.wait();
+    assert_eq!(app.answer(Command::Resume), Err(LOCKED.into()));
+    app.copy("two");
+    app.wait();
+    assert!(app.view.is_paused());
+    assert_eq!(app.fake.reads(), reads);
+    drop(go);
+    app.until("the lock", |app| app.fake.tray_lock().is_none());
+    app.opens();
+    let lang = app.view.lang();
+    let why = Problem::NoHistory;
+    let said = format!("{} {}", why.sentence(&lang), why.todo(&lang));
+    assert_eq!(app.window().get_notice(), said);
+    assert_eq!(app.unlock(), ["one"]);
+    app.copy("three");
+    app.lists(&["three", "one"]);
+}
+
+#[test]
+fn a_pause_that_ends_during_a_lock_that_fails_is_over_and_what_was_copied_in_it_stays_out() {
+    let app = start(encrypted(&["one"]));
+    app.unlock();
+    app.view.pause(true);
+    app.copy("secret");
+    let key = app.dir.path().join(format!("{HISTORY}.key"));
+    fs::rename(key, app.dir.path().join("elsewhere")).unwrap();
+    let go = app.held_up();
+    app.view.on_event(Event::TrayLock);
+    app.view.on_event(Event::TrayPause);
+    app.wait();
+    assert!(app.view.is_paused());
+    drop(go);
+    app.comes_to(UnlockPage::KeyLost);
+    assert!(!app.view.is_paused());
+    app.copy("two");
+    app.view.go(Screen::Clips, "");
+    app.lists(&["two", "one"]);
 }
 
 /// The person has asked for both, and there is nothing to lock after the first.

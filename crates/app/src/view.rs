@@ -171,7 +171,8 @@ pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
                 view.pause(false);
                 // Behind the call that ends the pause.
                 (view.post)(Box::new(move |view| {
-                    let _ = tell.send(if view.lock.waits_for_password() {
+                    let is_locked = view.lock.waits_for_password() || view.lock.is_locking();
+                    let _ = tell.send(if is_locked {
                         Err(cli_output::LOCKED.into())
                     } else if view.is_paused() {
                         Err("Hoardling still records nothing, and its window says why".into())
@@ -2107,7 +2108,9 @@ impl View {
         if !self.resuming.take() || !self.paused.get() {
             return;
         }
-        self.held.borrow_mut().paused = false;
+        let was_paused = mem::take(&mut self.held.borrow_mut().paused);
+        let number = self.platform.clipboard().number();
+        self.lock.resume(number, was_paused);
         self.record_since(None);
     }
 
@@ -2147,7 +2150,8 @@ impl View {
             let why = self.lang().say("screens.unread-settings", &[]);
             return Err((Cause::UnreadSettings, why));
         }
-        if self.no_history.get() {
+        // What is copied while it is being locked cannot get into it any more.
+        if self.no_history.get() || self.lock.is_locking() {
             let (problem, lang) = (Problem::NoHistory, self.lang());
             let why = format!("{} {}", problem.sentence(&lang), problem.todo(&lang));
             return Err((Cause::RecordingNotResumed, why));
