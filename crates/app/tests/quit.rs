@@ -63,9 +63,12 @@ fn wait_for(file: &Path) {
 fn quit_ends_when_the_old_one_has_ended() {
     let dir = tempfile::tempdir().unwrap();
     let mut old = start_old_one(dir.path());
+    let start = Instant::now();
     assert_eq!(send(dir.path(), &QUIT), Ok(Vec::new()));
-    assert!(matches!(claim(dir.path()), Ok((Claim::First(_), ..))));
+    assert!(start.elapsed() >= TAKES);
+    // The system can free its place a moment after it has closed the channel.
     old.wait().unwrap();
+    assert!(matches!(claim(dir.path()), Ok((Claim::First(_), ..))));
 
     // A start that comes before the end takes the place itself.
     let mut old = start_old_one(dir.path());
