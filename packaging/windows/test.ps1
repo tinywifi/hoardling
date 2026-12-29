@@ -167,7 +167,8 @@ function UninstallByHand([bool] $tick) {
 # For clips the uninstaller must not delete: it says where they are, without a box.
 function UninstallWithoutBox([string] $folder) {
     UninstallByHand $true
-    Check 'it says where the clips are and shows no box' ($said.Contains($folder) -and $said.Contains('(no box)'))
+    Check 'it says where the clips are' ($said.Contains($folder))
+    Check 'it shows no box' ($said.Contains('(no box)'))
 }
 
 function MakeClips([string] $folder) {
@@ -240,11 +241,12 @@ function CheckInstalled {
 $today = Get-Date -Format yyyyMMdd
 '== a first install by hand'
 Check 'the setup has its version details' ((Get-Item $setup).VersionInfo.ProductVersion -eq $Version)
-Start-Process $setup
+$process = Start-Process $setup -PassThru
 Press (WaitFor Button $words.install)
 $close = WaitFor Button $words.close
 CheckInstalled
 Press $close
+Check 'the setup ends' ($process.WaitForExit(30000))
 Check 'Hoardling was started' (WaitUntil { (Get-Process hoardling -ErrorAction Ignore).Path -eq $exe })
 Check 'the program has its version details' ((Get-Item $exe).VersionInfo.ProductVersion -eq $Version)
 Check 'the program needs no separate C runtime' (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).ToLower().Contains('vcruntime140'))
