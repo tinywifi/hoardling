@@ -871,7 +871,7 @@ impl Target {
     }
 
     /// Reads on a thread of its own, since the other program can let us wait. `Over::Dropped` comes
-    /// later, when a bitmap has become a PNG.
+    /// later, when a bitmap has become a PNG, or `Over::Failed` if nothing came of it.
     fn take(&self, data: &IDataObject) -> Result<bool, Error> {
         let ids = ids()?;
         let from = source_app();
@@ -913,9 +913,7 @@ impl Target {
         let (send, dropped) = mpsc::channel();
         let on = self.on.clone();
         let window = later(move || {
-            if let Ok(dropped) = dropped.try_recv() {
-                on(Over::Dropped(dropped));
-            }
+            on(dropped.try_recv().map_or(Over::Failed, Over::Dropped));
         })?;
         let window = window.0 as usize;
         let spawned = spawn("drop-convert", move || {
@@ -939,7 +937,7 @@ impl Target {
         if spawned.is_err() {
             post_woke(HWND(window as *mut _));
         }
-        spawned.map(|()| true)
+        Ok(true)
     }
 }
 
@@ -1194,6 +1192,7 @@ impl IDropTarget_Impl for Target_Impl {
             if !is_taken {
                 // SAFETY: as above.
                 unsafe { *effect = DROPEFFECT_NONE };
+                self.tell(Over::Failed);
             }
         }
         Ok(())

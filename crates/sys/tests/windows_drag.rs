@@ -1049,7 +1049,7 @@ mod system {
         let mark = format("win:CanUploadToCloudClipboard", "\0\0\0\0");
         assert_eq!(dropped().formats, [text("stays here"), mark]);
 
-        let refused = vec![Over::Comes, Over::Gone];
+        let refused = vec![Over::Comes, Over::Gone, Over::Failed];
         assert_eq!(bring(&source), (refused, "None".to_string()));
     }
 
@@ -1111,7 +1111,7 @@ mod system {
         println!("  {ticks} ticks and {paints} paintings in 3.5 s");
         assert!(ticks > 100 && paints > 100, "{ticks} and {paints}");
         assert_eq!(source.next(10).as_deref(), Some("None"));
-        assert_eq!(overs(), [Over::Comes, Over::Gone]);
+        assert_eq!(overs(), [Over::Comes, Over::Gone, Over::Failed]);
     }
 
     fn there_to_here() {

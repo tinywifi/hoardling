@@ -56,6 +56,8 @@ pub enum Over {
     /// It has left, or was let go of.
     Gone,
     Dropped(Dropped),
+    /// It was let go of, but it could not be read, or it is larger than we take.
+    Failed,
 }
 
 /// Hears of all that is dragged over our window, but for our own clips. Runs on the UI thread.
