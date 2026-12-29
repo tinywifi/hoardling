@@ -171,8 +171,6 @@ jobs:
       - name: Scan the files with Microsoft Defender
         shell: pwsh
         run: |
-          Set-Service WinDefend -StartupType Automatic
-          Start-Service WinDefend
           Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent NeverSend
           $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
           & $defender -SignatureUpdate | Select-Object -Last 2
