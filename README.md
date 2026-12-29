@@ -1,7 +1,25 @@
-<p align="center"><img src="packaging/icon/hoardling.iconset/icon_128x128.png" width="72" alt="A spotted cloth bundle tied at the top"></p>
-<h1 align="center">Hoardling</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/banner-dark.svg">
+    <img src="docs/pictures/banner.svg" alt="Hoardling">
+  </picture>
+</h1>
 
-<p align="center">Hoardling remembers what you copy on Windows and macOS so you can paste it again.</p>
+<p align="center">Hoardling remembers what you copy on Windows and macOS so you can find it and paste it again.</p>
+
+<p align="center">
+  <a href="https://hoardling.tinywifi.cc/">Website</a> &nbsp;
+  <a href="https://github.com/tinywifi/hoardling/releases"><strong>Download</strong></a> &nbsp;
+  <a href="https://hoardling.tinywifi.cc/install/">Install</a> &nbsp;
+  <a href="https://hoardling.tinywifi.cc/performance/">Performance</a>&nbsp;&nbsp;&nbsp;<a href="https://hoardling.tinywifi.cc/changelog/">Changelog</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/tinywifi/hoardling/releases/latest"><img src="https://img.shields.io/github/v/release/tinywifi/hoardling?label=release&amp;labelColor=182e43&amp;color=315778" height="24" alt="Latest release"></a>
+  <a href="#get-hoardling"><img src="https://img.shields.io/badge/Windows%20%26%20macOS-456380" height="24" alt="Windows and macOS"></a>
+  <a href="https://github.com/tinywifi/hoardling/actions/workflows/ci.yml"><img src="https://github.com/tinywifi/hoardling/actions/workflows/ci.yml/badge.svg" height="24" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-315778?labelColor=182e43" height="24" alt="MIT licence"></a>
+</p>
 
 <p align="center">
   <picture>
@@ -10,47 +28,67 @@
   </picture>
 </p>
 
-Find a clip by typing a few letters, paste several clips one after another, and sort the ones you need
-into groups. Drag a clip into another app or a folder, or drop files on the window to keep them. You can
-also edit or compare clips, and read the text in a picture.
-
 ## Get Hoardling
 
-[Download Hoardling](https://github.com/tinywifi/hoardling/releases/latest) for Windows 10 and 11
-(installer or portable ZIP, x64 and ARM64) or for macOS 11 and later (one disk image for Intel and
-Apple silicon). Or let a package manager do it:
+[Download Hoardling](https://github.com/tinywifi/hoardling/releases/latest) or use a package manager.
+The downloads have no paid certificate, so Windows and macOS warn you before the first start.
+[Installing Hoardling](docs/installing.md) explains how to check a download and get past the warning.
 
-| | |
-|---|---|
-| Scoop | `scoop bucket add hoardling https://github.com/tinywifi/hoardling`<br>`scoop install hoardling/hoardling` |
-| Homebrew | `brew tap tinywifi/hoardling https://github.com/tinywifi/hoardling`<br>`brew install --cask tinywifi/hoardling/hoardling` |
+### Windows 10 and 11
 
-winget follows as soon as Microsoft has taken Hoardling into its list. The downloads have no paid
-certificate, so Windows and macOS warn you before the first start.
-[Installing Hoardling](docs/installing.md) says which click goes on and how to check a download.
+Choose the installer or portable ZIP for x64 or ARM64. You can also install with Scoop.
+
+```powershell
+scoop bucket add hoardling https://github.com/tinywifi/hoardling
+scoop install hoardling/hoardling
+```
+
+winget will be available once Microsoft lists Hoardling.
+
+### macOS 11 and later
+
+One disk image works on both Apple silicon and Intel. You can also install with Homebrew.
+
+```sh
+brew tap tinywifi/hoardling https://github.com/tinywifi/hoardling
+brew install --cask tinywifi/hoardling/hoardling
+```
 
 To paste directly into other apps on a Mac, allow Hoardling under System Settings →
 Privacy & Security → Accessibility.
 
-## Finding last week’s email
+### Coming from Ditto
+
+Type `>import from ditto` in the search box. Hoardling reads a copy of the database.
+Your groups and titles come across, and “Never Auto Delete” becomes “Keep”.
+
+## Using Hoardling
+
+Find a clip by typing a few letters, paste several clips one after another, and sort the ones you need
+into groups. Drag a clip into another app or a folder, or drop files on the window to keep them. You can
+also edit or compare clips, and read the text in a picture.
+
+### Finding last week’s email
 
 Choose a shortcut the first time you open Hoardling. To paste last week’s message about the hall,
-press that shortcut in Mail, type `rehearsal` and press Enter. To narrow the list to the last two weeks
-in Mail, [filter it](docs/search.md) with `app:mail since:2w`.
+press that shortcut in Mail, type `rehearsal` and press <kbd>Enter</kbd>. To narrow the list to the
+last two weeks in Mail, [filter it](docs/search.md) with `app:mail since:2w`.
 
-Keep the hall address with Ctrl+K (Cmd+K on a Mac). It stays even when old clips drop out of
-history. Put the address, directions and poster in a group for the next concert.
+Keep the hall address with <kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>Cmd</kbd>+<kbd>K</kbd> on a Mac).
+It stays even when old clips drop out of history. Put the address, directions and poster in a group
+for the next concert.
 
-## Filling in a form
+### Filling in a form
 
-For a form with separate fields for the hall, street and town, give “Paste the next clip” a shortcut. Select the clips with Shift and the
-arrow keys, then choose “Paste one after another”. Move through the form and press your shortcut
-once per field. [The guide](docs/guide.md#several-clips-at-once) also covers joining clips into one paste.
+For a form with separate fields for the hall, street and town, give “Paste the next clip” a shortcut.
+Select the clips with <kbd>Shift</kbd> and the arrow keys, then choose “Paste one after another”.
+Move through the form and press your shortcut once per field.
+[The guide](docs/guide.md#several-clips-at-once) also covers joining clips into one paste.
 
 If the times are only on a photo of the poster, turn on “Read text in images” and choose “Read text in this image”.
 The words become a separate clip you can search.
 
-## Your own scripts
+### Your own scripts
 
 A small script can change, file or leave out a clip when you copy it, paste it or ask for it.
 Scripts are off until you turn them on. They cannot reach files or the network, unless you let them
@@ -59,16 +97,16 @@ start programs from a list that you make. [How to write one](docs/scripts.md)
 Other programs can use your history through [commands](docs/guide.md#from-the-command-line) such as
 `hoardling search`, once you allow that.
 
-## Coming from Ditto
-
-Type `>import from ditto` in the search box. Hoardling reads a copy of the database.
-Your groups and titles come across, and “Never Auto Delete” becomes “Keep”.
-
-## Six looks
+### Six looks
 
 Choose a look the first time you open Hoardling. You can change it and the accent colour in Settings.
 
+<details>
+<summary>Compare all six looks</summary>
+
 ![The same rehearsal email in Sheet and Workbench with side previews, Menu and Inset with numbered rows, Glide with a roomier list and Still with search at the bottom](docs/pictures/looks.png)
+
+</details>
 
 ## What stays on your computer
 
@@ -85,23 +123,25 @@ Add yours to “Apps to leave out” and [test the rule](docs/guide.md#what-is-n
 
 ## Size and speed
 
-Measured on 29 December 2026 on a GitHub runner with Windows Server 2025. Lower is better.
+Hoardling 0.2.0, Ditto 3.25.113.0 and SparkClip 0.2.0 ran on the same GitHub runner with
+Windows Server 2025 on 29 December 2026. Lower is better in every row.
+[Compare the charts](https://hoardling.tinywifi.cc/performance/) or read
+[all the figures and the method](docs/performance.md).
 
-| | Hoardling 0.2.0 | Ditto 3.25.113.0 | SparkClip 0.2.0 |
-|---|---|---|---|
-| Plain text copied until recorded | 3.1 ms | 113.3 ms | 2.0 ms |
-| Plain picture copied until recorded | 14.3 ms | 119.5 ms | 16.4 ms |
-| Window, first opening | 26.26 ms | 64.72 ms | 8.60 ms |
-| Window, next openings | 3.14 ms | 2.73 ms | 4.60 ms |
-| Memory after the start | 2.46 MB | 2.25 MB | 2.88 MB |
+| Test | Hoardling | Ditto | SparkClip |
+|:---|---:|---:|---:|
+| Plain text to history | 3.1 ms | 113.3 ms | 2.0 ms |
+| Plain picture to history | 14.3 ms | 119.5 ms | 16.4 ms |
+| First time the window opens | 26.26 ms | 64.72 ms | 8.60 ms |
+| Reopen the window | 3.14 ms | 2.73 ms | 4.60 ms |
+| Memory at start | 2.46 MB | 2.25 MB | 2.88 MB |
 | Memory with the window open | 12.87 MB | 11.61 MB | 14.24 MB |
 | Memory 65 s after closing the window | 1.14 MB | 11.10 MB | 13.29 MB |
-| Program on disk | 25.29 MB | 12.95 MB | 12.47 MB |
+| App on disk | 25.29 MB | 12.95 MB | 12.47 MB |
 
 These are medians, except for the size on disk. Memory is the private working set. SparkClip also
-needs less processor time for a text, and is much sooner with text that a program only promises
-through OLE (3.0 ms against 54.2 ms). [All figures and the method](docs/performance.md) are on a
-page of their own.
+uses less processor time per text copy and records text promised through OLE sooner than Hoardling
+(3.0 ms against 54.2 ms).
 
 Version 0.1.0 was tried by hand on one Windows PC, but not with every point of the
 [list](docs/manual-checks.md). Nobody has used it by hand on a Mac yet.
@@ -114,7 +154,9 @@ With [Rust and the platform tools](CONTRIBUTING.md#what-you-need) installed, run
 cargo build --release --locked -p hoardling
 ```
 
-[MIT licence](LICENSE)
+## Licence
+
+Hoardling is available under the [MIT licence](LICENSE).
 
 Ditto and SparkClip belong to their owners, and Hoardling has no connection with them.
 
