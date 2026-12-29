@@ -198,7 +198,7 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
             continue;
         }
         let is_dropped = result == DRAGDROP_S_DROP;
-        let is_taken = effect != DROPEFFECT_NONE || turn.is_moved();
+        let is_taken = kinds(effect) != 0 || turn.is_moved();
         return match *lock(&turn.let_go) {
             _ if is_dropped && is_taken => Ended::Taken {
                 instead: is_instead,
@@ -335,6 +335,11 @@ fn is_folder(window: HWND) -> bool {
         })
 }
 
+/// The effect without the sign that the target scrolls.
+fn kinds(effect: DROPEFFECT) -> u32 {
+    effect.0 & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0
+}
+
 struct Button(Arc<Turn>);
 
 implement_decl! {
@@ -353,10 +358,9 @@ impl IDropSource_Impl for Button_Impl {
     }
 
     fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
-        let effect = effect.0 & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0;
         let mut under = lock(&self.0.under);
         under.answers += 1;
-        under.effect = effect;
+        under.effect = kinds(effect);
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
