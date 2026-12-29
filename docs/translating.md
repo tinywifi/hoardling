@@ -54,8 +54,8 @@ In the file:
 ### Adding a language
 
 1. Put the file in `crates/app/lang/<code>.toml`.
-2. Add one line for it to `LANGUAGES` in `crates/app/src/lang.rs`, with the name the language
-   has for itself, such as `Français`.
+2. Add an entry for it to `LANGUAGES` in `crates/app/src/lang.rs`, with the name the language
+   has for itself, such as `Français`, and one to `FILES` in the tests of that file.
 3. For a language other than English or German, add its plural rule to `plural` in the same
    file, from the
    [Unicode plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html).

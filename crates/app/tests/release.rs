@@ -778,6 +778,17 @@ fn a_preview_that_is_there_first_starts_at_its_match_too() {
     }
 }
 
+/// Every start picks one, so what it needed would stay for as long as Hoardling runs.
+#[test]
+fn a_language_takes_no_memory() {
+    let _alone = ALONE.lock();
+    let before = IN_USE.load(Ordering::Relaxed);
+    let languages: Vec<Lang> = Lang::codes().map(|code| Lang::new(code, &[])).collect();
+    let taken = IN_USE.load(Ordering::Relaxed).saturating_sub(before);
+    assert!(languages.len() > 1);
+    assert!(taken < 4_000, "{taken} bytes");
+}
+
 /// The middle one, in microseconds.
 fn middle(times: &mut [Duration]) -> u128 {
     times.sort();
