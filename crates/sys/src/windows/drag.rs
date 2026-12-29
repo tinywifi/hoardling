@@ -39,8 +39,9 @@ use windows::Win32::System::SystemServices::{
     MK_CONTROL, MK_LBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcessId, GetCurrentThreadId, GetProcessIdOfThread, OpenThread,
-    SetEvent, THREAD_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, GetProcessIdOfThread,
+    OpenThread, SetEvent, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    THREAD_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_SHIFT,
@@ -84,6 +85,8 @@ const PATIENCE: Duration = Duration::from_millis(500);
 const LIMIT: Duration = Duration::from_secs(3);
 /// How long the message that the button is up may take.
 const LATE: Duration = Duration::from_millis(100);
+/// How often `watch` looks at the keys while the button is down.
+const LOOK: Duration = Duration::from_millis(10);
 
 thread_local! {
     /// Whether something of ours is dragged.
@@ -214,7 +217,7 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
             _ if is_dropped && is_taken => Ended::Taken {
                 instead: is_instead,
             },
-            Some((window, _)) if is_dropped && is_ours(HWND(window as *mut _)) => Ended::Here,
+            Some(let_go) if is_dropped && is_ours(HWND(let_go.window as *mut _)) => Ended::Here,
             _ => Ended::Nowhere,
         };
     }
@@ -228,8 +231,9 @@ struct Turn {
     /// The `is_instead` of the next one, once this one no longer offers the right thing.
     next: OnceLock<bool>,
     under: Mutex<Under>,
-    /// The window under the pointer when the button was let go, and since when it is.
-    let_go: Mutex<Option<(usize, Instant)>>,
+    let_go: Mutex<Option<LetGo>>,
+    /// Whether Shift or Control was down when the button was last seen down, and when that was.
+    seen: Mutex<(bool, Instant)>,
     /// Since when `DoDragDrop` knows of it.
     up: OnceLock<Instant>,
     /// `DoDragDrop` has heard that it is to drop or to end, and asks no more.
@@ -239,6 +243,16 @@ struct Turn {
     is_over: AtomicBool,
     /// Whether what is in the file was asked for after the button was let go.
     is_fetched: AtomicBool,
+}
+
+/// How it was when the button was let go.
+#[derive(Clone, Copy)]
+struct LetGo {
+    /// The window under the pointer.
+    window: usize,
+    at: Instant,
+    /// Whether Shift or Control was down.
+    is_instead: bool,
 }
 
 /// What is known of the window under the pointer.
@@ -258,6 +272,10 @@ struct Under {
 /// other programs then, and that of the release gets lost while a slow program answers. So this looks
 /// at the button itself.
 ///
+/// It looks at the keys too. `DoDragDrop` hears of nothing while the program under the pointer answers,
+/// and then of the keys before the button. So a key that changed after the release seems to have
+/// changed before it. Explorer takes that long with the first drag after the start.
+///
 /// It also gives up a program that hangs, or the drag would last for as long as that. A program that only
 /// takes long, or asks something as Explorer does, does not count as one.
 fn watch(turn: &Arc<Turn>) {
@@ -266,9 +284,13 @@ fn watch(turn: &Arc<Turn>) {
     let thread = unsafe { GetCurrentThreadId() };
     // Without it the drag is as it would be for any program.
     let _ = spawn("drag-watch", move || {
+        // A busy computer must not make it miss the moment of the release.
+        // SAFETY: takes no pointer.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
         while !turn.is_over.load(Ordering::Relaxed) {
-            if is_let_go() {
-                let is_late = turn.let_go().1.elapsed() > LATE;
+            let is_button_down = turn.look();
+            if !is_button_down && is_let_go() {
+                let is_late = turn.let_go().at.elapsed() > LATE;
                 if is_late && !turn.is_answered.load(Ordering::Relaxed) {
                     move_by_nothing(thread);
                 }
@@ -280,7 +302,7 @@ fn watch(turn: &Arc<Turn>) {
             } else if turn.up.get().is_none() {
                 *lock(&turn.let_go) = None;
             }
-            thread::sleep(LATE / 2);
+            thread::sleep(if is_button_down { LOOK } else { LATE / 2 });
         }
     });
 }
@@ -321,6 +343,11 @@ fn move_by_nothing(thread: u32) {
             let _ = PostMessageW(Some(info.hwndCapture), WM_MOUSEMOVE, keys, point(at));
         }
     }
+}
+
+/// Whether what Shift and Control give is wanted.
+fn is_instead_down() -> bool {
+    is_down(VK_SHIFT) || is_down(VK_CONTROL)
 }
 
 /// Whether the key or button is down as far as the messages of this thread have said.
@@ -392,7 +419,7 @@ impl IDropSource_Impl for Button_Impl {
 }
 
 impl Turn {
-    fn new(goods: &Arc<Goods>, is_instead: bool, let_go: Option<(usize, Instant)>) -> Turn {
+    fn new(goods: &Arc<Goods>, is_instead: bool, let_go: Option<LetGo>) -> Turn {
         Turn {
             goods: Arc::clone(goods),
             is_instead,
@@ -400,6 +427,7 @@ impl Turn {
             next: OnceLock::new(),
             under: Mutex::default(),
             let_go: Mutex::new(let_go),
+            seen: Mutex::new((is_instead, Instant::now())),
             up: OnceLock::new(),
             is_answered: AtomicBool::new(false),
             is_hung: AtomicBool::new(false),
@@ -413,17 +441,17 @@ impl Turn {
             return DRAGDROP_S_CANCEL;
         }
         let window = window_at_pointer();
-        let is_late = lock(&self.let_go).is_some_and(|let_go| let_go.1.elapsed() > PATIENCE);
+        let is_late = lock(&self.let_go).is_some_and(|let_go| let_go.at.elapsed() > PATIENCE);
         let is_held = keys.contains(MK_LBUTTON) && self.up.get().is_none() && !is_late;
         if !is_held {
             self.up.get_or_init(Instant::now);
-            if root(HWND(self.let_go().0 as *mut _)) != root(window) {
+            if root(HWND(self.let_go().window as *mut _)) != root(window) {
                 return DRAGDROP_S_CANCEL;
             }
         }
-        let is_instead = match is_held {
+        let is_instead = match is_held && !is_let_go() {
             true => keys.0 & (MK_SHIFT | MK_CONTROL).0 != 0,
-            false => self.is_instead,
+            false => self.let_go().is_instead,
         };
         if is_instead != self.is_instead || self.goods.becomes_file_in(window) != self.has_file {
             let _ = self.next.set(is_instead);
@@ -470,8 +498,27 @@ impl Turn {
         lock(&self.under).effect == DROPEFFECT_MOVE.0 && self.is_fetched.load(Ordering::Relaxed)
     }
 
-    fn let_go(&self) -> (usize, Instant) {
-        let here = || (window_at_pointer().0 as usize, Instant::now());
+    /// Remembers the keys if the button is down, and says whether it is.
+    fn look(&self) -> bool {
+        // The button comes last, so that the keys are from before the release.
+        let is_instead = is_instead_down();
+        let is_button_down = is_down(VK_LBUTTON) || is_down(VK_RBUTTON);
+        if is_button_down {
+            *lock(&self.seen) = (is_instead, Instant::now());
+        }
+        is_button_down
+    }
+
+    fn let_go(&self) -> LetGo {
+        let here = || {
+            let (was_instead, seen) = *lock(&self.seen);
+            LetGo {
+                window: window_at_pointer().0 as usize,
+                at: Instant::now(),
+                // A key that went down since the last look came together with the release.
+                is_instead: was_instead || (seen.elapsed() < LOOK * 2 && is_instead_down()),
+            }
+        };
         *lock(&self.let_go).get_or_insert_with(here)
     }
 }
