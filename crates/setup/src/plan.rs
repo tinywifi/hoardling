@@ -14,6 +14,9 @@ pub struct Facts {
     pub default_folder: PathBuf,
     /// Hoardling runs now.
     pub running: bool,
+    /// The uninstaller can delete the clips and settings. Not if they are in a folder that
+    /// `HOARDLING_DATA` names, beside a portable copy, or behind a link. The box is not shown then.
+    pub clips_deletable: bool,
 }
 
 #[derive(Clone, Debug)]

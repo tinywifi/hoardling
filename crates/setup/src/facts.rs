@@ -34,6 +34,7 @@ fn find_at(version: &str, entry: &str) -> Facts {
         installed,
         default_folder,
         running,
+        clips_deletable: crate::uninstall::clips_deletable(),
     }
 }
 

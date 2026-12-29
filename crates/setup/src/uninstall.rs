@@ -1,6 +1,8 @@
 //! Removes Hoardling, and its clips and settings only when asked to. The rules are the ones that
 //! the Inno Setup file of 0.1.x had.
 
+use crate::facts::ENTRY;
+use crate::install::{INNO, PROGRAM};
 use crate::plan::{Answer, Event, Outcome, Question, Uninstall};
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -13,19 +15,9 @@ use std::{env, fs, thread};
 #[path = "windows/uninstall.rs"]
 mod system;
 
-const PROGRAM: &str = "hoardling.exe";
 const UNINSTALLER: &str = "uninstall.exe";
-/// What else a setup put into the folder, this one or Inno Setup.
-const OTHER_FILES: [&str; 5] = [
-    "LICENSE.txt",
-    "THIRD-PARTY-NOTICES.txt",
-    "unins000.exe",
-    "unins000.dat",
-    "unins000.msg",
-];
+const TEXTS: [&str; 2] = ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"];
 const LOGIN_VALUE: &str = "Hoardling";
-/// The key under `Uninstall`, named by Inno Setup.
-const ENTRY: &str = "{CBC0E224-E587-409B-9F73-76330F875D70}_is1";
 /// The first argument of the copy that removes the uninstaller itself.
 const FINISH: &str = "finish_uninstall";
 
@@ -39,9 +31,9 @@ pub fn run(job: &Uninstall, tell: &dyn Fn(Event), ask: &dyn Fn(Question) -> Answ
     }
 }
 
-/// Where the clips are when they must not be deleted. The window then says so and has no box.
-pub fn clips_elsewhere() -> Option<PathBuf> {
-    Place::here()?.clips_elsewhere()
+/// Whether the window may offer to delete the clips and settings.
+pub fn clips_deletable() -> bool {
+    Place::here().is_some_and(|place| place.clips_deletable())
 }
 
 /// Has to come first in `main`, before the command line is read and any window is made. If it
@@ -68,15 +60,16 @@ struct Place {
     home: Option<PathBuf>,
     /// The Start menu's folder with programs.
     menu: Option<PathBuf>,
-    /// The key of the current user that holds `Run` and `Uninstall`.
+    /// The uninstall entry, a key of the current user as the next one.
+    entry: String,
+    /// The key that holds `Run`.
     keys: String,
 }
 
 impl Place {
     fn here() -> Option<Self> {
-        let keys = r"Software\Microsoft\Windows\CurrentVersion".to_string();
         let own = env::current_exe().ok()?;
-        let folder = own_folder(&own).or_else(|| installed_at(&keys))?;
+        let folder = own_folder(&own).or_else(|| installed_at(ENTRY))?;
         let var = |name| {
             let path = env::var_os(name).map(PathBuf::from);
             path.filter(|path| path.is_absolute())
@@ -87,7 +80,8 @@ impl Place {
             app_data: var("APPDATA"),
             home: var("USERPROFILE"),
             menu: system::menu_folder(),
-            keys,
+            entry: ENTRY.into(),
+            keys: r"Software\Microsoft\Windows\CurrentVersion".into(),
         })
     }
 
@@ -108,6 +102,10 @@ impl Place {
         let usual = self.usual_clips()?;
         let about = fs::symlink_metadata(&usual).ok()?;
         is_link(system::attributes(&about)).then_some(usual)
+    }
+
+    fn clips_deletable(&self) -> bool {
+        self.usual_clips().is_some() && self.clips_elsewhere().is_none()
     }
 
     /// What to tell the person about files that are still there.
@@ -188,21 +186,21 @@ fn remove(
     if !delete_patiently(&program) {
         return Outcome::Failed(in_use(&program));
     }
-    for name in OTHER_FILES {
+    for name in other_files() {
         let file = place.folder.join(name);
         if delete_file(&file).is_err() {
             notes.push(in_use(&file));
         }
     }
     // Another copy that was installed later has taken over the entry and the shortcut.
-    if !installed_at(&place.keys).is_some_and(|folder| folder.join(PROGRAM).is_file()) {
+    if !installed_at(&place.entry).is_some_and(|folder| folder.join(PROGRAM).is_file()) {
         if let Some(menu) = &place.menu {
             let shortcut = menu.join("Hoardling.lnk");
             if delete_file(&shortcut).is_err() {
                 notes.push(in_use(&shortcut));
             }
         }
-        if !system::delete_key(&format!(r"{}\Uninstall\{ENTRY}", place.keys)) {
+        if !system::delete_key(&place.entry) {
             notes.push("Windows may still list Hoardling under its installed apps.".into());
         }
     }
@@ -241,9 +239,14 @@ fn own_folder(own: &Path) -> Option<PathBuf> {
 }
 
 /// The folder that the uninstall entry names.
-fn installed_at(keys: &str) -> Option<PathBuf> {
-    let folder = system::text(&format!(r"{keys}\Uninstall\{ENTRY}"), "InstallLocation");
-    folder.map(PathBuf::from).filter(|path| path.is_absolute())
+fn installed_at(entry: &str) -> Option<PathBuf> {
+    let folder = system::text(entry, "InstallLocation").map(PathBuf::from);
+    folder.filter(|path| path.is_absolute())
+}
+
+/// What else a setup put into the folder, this one or Inno Setup.
+fn other_files() -> impl Iterator<Item = String> {
+    TEXTS.into_iter().chain(INNO).map(String::from)
 }
 
 /// Windows never opens a running program for writing.
@@ -439,7 +442,7 @@ mod tests {
             let place = Self::place(&root, &name);
             write(&place.folder.join(PROGRAM), "not a real program");
             write(&place.folder.join(UNINSTALLER), "not a real program");
-            for file in OTHER_FILES {
+            for file in other_files() {
                 write(&place.folder.join(file), "text");
             }
             write(&root.join("menu/Hoardling.lnk"), "shortcut");
@@ -465,6 +468,7 @@ mod tests {
                 app_data: Some(root.join("roaming")),
                 home: Some(root.join("home")),
                 menu: Some(root.join("menu")),
+                entry: format!(r"Software\Hoardling setup tests\{name}\Uninstall\Hoardling"),
                 keys: format!(r"Software\Hoardling setup tests\{name}"),
             }
         }
@@ -557,6 +561,7 @@ mod tests {
     #[test]
     fn the_clips_go_when_asked_to() {
         let stage = Stage::new();
+        assert!(stage.place.clips_deletable());
         assert_eq!(stage.remove(true), done(&[]));
         assert!(!stage.has("roaming/Hoardling"));
         assert!(!stage.has("home/.hoardling"));
@@ -611,6 +616,7 @@ mod tests {
 
     fn assert_kept(stage: &Stage, folder: &Path) {
         assert_eq!(stage.place.clips_elsewhere().as_deref(), Some(folder));
+        assert!(!stage.place.clips_deletable());
         let note = format!(
             "Your clips and settings are in {} and stay there.",
             folder.display()

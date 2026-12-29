@@ -1,6 +1,7 @@
 //! What the uninstaller asks of Windows. Every key is one of the current user.
 
 use super::FINISH;
+use crate::install::system::read_text;
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::os::windows::ffi::OsStringExt;
@@ -13,10 +14,7 @@ use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE, FILE_SHARE_READ,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW,
-    RegDeleteTreeW, RegGetValueW,
-};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyValueW, RegDeleteTreeW};
 use windows::Win32::UI::Shell::{FOLDERID_Programs, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::core::HSTRING;
 
@@ -24,34 +22,8 @@ pub fn attributes(about: &Metadata) -> u32 {
     about.file_attributes()
 }
 
-/// A text as it is in the registry, with the names of variables in it.
 pub fn text(key: &str, name: &str) -> Option<String> {
-    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
-    let kind = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
-    // More than any path or command line can have.
-    let mut data = vec![0u16; 33_000];
-    let mut size = (data.len() * 2) as u32;
-    // SAFETY: the names outlive the call, and `data` has room for `size` bytes.
-    unsafe {
-        let data = Some(data.as_mut_ptr().cast());
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            &key,
-            &name,
-            kind,
-            None,
-            data,
-            Some(&mut size),
-        )
-        .ok()
-        .ok()?;
-    }
-    data.truncate(size as usize / 2);
-    let end = data
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(data.len());
-    Some(String::from_utf16_lossy(&data[..end]))
+    Some(read_text(key, name)?.to_string_lossy().into_owned())
 }
 
 pub fn delete_value(key: &str, name: &str) {
@@ -115,7 +87,7 @@ pub fn finish_later(folder: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{Stage, write};
-    use super::super::{ENTRY, LOGIN_VALUE, PROGRAM, Place, UNINSTALLER, finish_if_asked, remove};
+    use super::super::{LOGIN_VALUE, PROGRAM, Place, UNINSTALLER, finish_if_asked, remove};
     use super::*;
     use crate::plan::{Answer, Outcome};
     use std::thread;
@@ -147,7 +119,7 @@ mod tests {
         let keys = Keys {
             run: format!(r"{}\Run", place.keys),
             approved: format!(r"{}\Explorer\StartupApproved\Run", place.keys),
-            entry: format!(r"{}\Uninstall\{ENTRY}", place.keys),
+            entry: place.entry.clone(),
         };
         let command = format!("\"{}\" --hidden", folder.join(PROGRAM).display());
         set(&keys.run, LOGIN_VALUE, &command);
