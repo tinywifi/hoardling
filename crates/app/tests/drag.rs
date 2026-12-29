@@ -413,6 +413,20 @@ fn the_file_of_a_picture_goes_if_the_program_ends_in_its_drag() {
 }
 
 #[test]
+fn a_deletion_while_the_button_is_down_never_puts_another_clip_into_the_drag() {
+    let app = open(with(|s| s.stay_open = true), &["one", "two", "three"]);
+    let at = app.on_row(1);
+    app.press_on(at, PointerEventButton::Left);
+    app.select(0);
+    app.view.run("delete", false);
+    app.until("two rows", |app| app.lines().len() == 2);
+    app.move_to(LogicalPosition::new(at.x + 12.0, at.y));
+    app.wait();
+    let text = app.fake.dragged().map(|load| text_of(&load.formats));
+    assert!(text.is_none_or(|text| text == "two"));
+}
+
+#[test]
 fn files_and_pictures_and_texts_go_together() {
     let app = open(Settings::default(), &["one"]);
     app.copy_these(vec![files("file:///home/a.txt\r\nfile:///home/b.txt")]);
@@ -726,6 +740,20 @@ fn what_may_not_be_kept_is_not_added_and_the_reason_is_said() {
     assert_eq!(app.stored().len(), 1);
     app.drag_over(dropped(text("two")));
     app.until("the clip", |app| app.lines() == ["two", "one"]);
+}
+
+#[test]
+fn while_the_rules_cannot_be_used_nothing_is_offered_or_taken() {
+    let pattern = PatternRule {
+        pattern: "(".into(),
+        app: None,
+    };
+    let app = open(with(|s| s.skip_patterns = vec![pattern]), &[]);
+    app.drag_over(Over::Comes);
+    assert!(!Clips::get(&app.window()).get_drop_comes());
+    app.drag_over(dropped(vec![format("text/plain", "two")]));
+    app.wait();
+    assert_eq!(app.stored().len(), 0);
 }
 
 #[test]
