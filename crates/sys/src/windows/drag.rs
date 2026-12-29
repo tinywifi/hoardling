@@ -265,12 +265,15 @@ fn watch(turn: &Arc<Turn>) {
     });
 }
 
-/// The system says of every key that it is up while a program with more rights is in front.
+/// The system says of every key that it is up while a program with more rights is in front, and while
+/// it shows another desktop, as when it asks for a password. There it does not tell the pointer either.
 fn is_let_go() -> bool {
     // SAFETY: takes nothing.
     let front = unsafe { GetForegroundWindow() };
     let is_hidden = || !front.is_invalid() && is_elevated_relative_to_us(front);
-    !is_down(VK_LBUTTON) && !is_down(VK_RBUTTON) && !is_hidden()
+    // SAFETY: the point outlives the call.
+    let is_here = || unsafe { GetCursorPos(&mut POINT::default()) }.is_ok();
+    !is_down(VK_LBUTTON) && !is_down(VK_RBUTTON) && is_here() && !is_hidden()
 }
 
 /// Tells the thread that the pointer is where it is, with the button up.

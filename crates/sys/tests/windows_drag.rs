@@ -274,7 +274,7 @@ mod system {
         let before = copies();
         let ours = Ours::open();
         ours.listen();
-        let tests: [Test; 17] = [
+        let tests: [Test; 18] = [
             ("an_editor_gets_the_clip", &an_editor_gets_the_clip),
             (
                 "keys_that_change_on_the_way_count",
@@ -323,6 +323,10 @@ mod system {
             (
                 "another_window_comes_to_the_front",
                 &another_window_comes_to_the_front,
+            ),
+            (
+                "another_desktop_is_no_release",
+                &another_desktop_is_no_release,
             ),
             // The last one, since this thread never hears that the button is up.
             (
@@ -839,6 +843,54 @@ mod system {
         });
         assert_eq!(ended, TAKEN);
         assert_eq!(log(&target).last().unwrap(), "drop effect=1 text=a text");
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> isize;
+        fn CreateDesktopW(
+            name: *const u16,
+            device: usize,
+            mode: usize,
+            flags: u32,
+            access: u32,
+            security: usize,
+        ) -> isize;
+        fn SwitchDesktop(desktop: isize) -> i32;
+        fn CloseDesktop(desktop: isize) -> i32;
+    }
+
+    /// As when Windows asks for administrator rights, or locks the computer.
+    fn on_another_desktop(ms: u64) {
+        const ALL: u32 = 0x1000_01FF;
+        let name = windows::core::w!("HoardlingDragTest");
+        // SAFETY: the name is static, and the desktops are closed once.
+        unsafe {
+            let usual = OpenInputDesktop(0, 0, ALL);
+            let other = CreateDesktopW(name.0, 0, 0, 0, ALL, 0);
+            assert!(usual != 0 && other != 0, "no desktop");
+            let there = SwitchDesktop(other);
+            rest(ms);
+            let back = SwitchDesktop(usual);
+            CloseDesktop(other);
+            CloseDesktop(usual);
+            assert!(there != 0 && back != 0, "switched {there}, back {back}");
+        }
+    }
+
+    /// There every button seems to be up. Esc comes at once after it, before a release would count.
+    fn another_desktop_is_no_release(ours: &Ours) {
+        let target = other("stand-in");
+        let ended = ours.drag(load(vec![text("a text")], "a text"), || {
+            go(THERE);
+            on_another_desktop(1500);
+            key(VK_ESCAPE, true);
+            key(VK_ESCAPE, false);
+            rest(300);
+        });
+        let said = log(&target);
+        assert_eq!(ended, Ended::Nowhere);
+        assert!(!said.iter().any(|line| line.starts_with("drop")));
     }
 
     fn a_release_that_nobody_tells_us_ends_the_drag(ours: &Ours) {
