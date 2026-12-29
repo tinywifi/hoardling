@@ -2962,3 +2962,39 @@ fn one_click_changes_section_after_a_harmless_limit_is_counted() {
     assert_eq!(f.settings().max_clips, Some(55));
     assert_eq!(f.section(), "privacy");
 }
+
+/// Slint takes a field for hidden, and Shift+Tab leaves it out, if its lower edge is exactly where the
+/// page begins.
+#[test]
+fn a_field_that_ends_where_the_page_begins_is_not_left_out() {
+    let fixture = Fixture::new();
+    let mut height = 440.0;
+    let mut below = 0.0;
+    for round in 0..2 {
+        fixture.resize(720.0, height);
+        fixture.go_to("privacy");
+        while fixture.focus().0 != "clear-clipboard-after" {
+            fixture.press(Key::Tab);
+        }
+        let row = fixture.spot();
+        let fields = fixture.by_type("TextInput");
+        let ends = fields.iter().map(|field| {
+            let field = area(field);
+            field.y + field.height
+        });
+        let inside = ends.filter(|end| (row.y..=row.y + row.height).contains(end));
+        let field: Vec<_> = inside.collect();
+        assert_eq!(field.len(), 1, "{field:?}");
+        fixture.press(Key::Tab);
+        assert_eq!(fixture.focus().0, "encrypted-database");
+        // The rows follow each other without a gap.
+        let end = fixture.spot().y - row.height + (field[0] - row.y);
+        below = fixture.page().y - end;
+        if round == 0 {
+            height += below;
+        }
+    }
+    assert!(below.abs() < 0.1, "the field ends {below} above the page");
+    fixture.press(Key::Backtab);
+    assert_eq!(fixture.focus().0, "clear-clipboard-after");
+}

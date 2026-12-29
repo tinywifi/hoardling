@@ -800,7 +800,10 @@ component Field inherits Rectangle {
                 // Room for the mark that says there is more.
                 x: self.has-focus ? self.slid.clamp(parent.width - self.width, 0) : 0;
                 width: max(parent.width, self.preferred-width + self.text-cursor-width);
-                height: parent.height;
+                // As high as `view`, it would count as hidden, and Shift+Tab would leave it out, when it
+                // ends exactly where a page that scrolls begins.
+                y: 0.01px;
+                height: parent.height - 0.02px;
                 accessible-role: none;
                 read-only: root.locked;
                 // Slint cannot elide a field, so a label stands in for it.
