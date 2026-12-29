@@ -105,7 +105,16 @@ enum Ask {
     Keep(u32, Option<u64>),
     /// Nobody could open the present history again once this backup has its place.
     LoseKey(PathBuf, Option<Zeroizing<String>>),
+    /// Nor if it did not open again after this work, which waits for the answer.
+    RiskKey(Doing, Work),
 }
+
+type Work = Box<
+    dyn FnOnce(&LockWork, &mut Vault, Option<DbKey>, &mut GoesOn<'_>) -> (Went, Vec<String>) + Send,
+>;
+/// The question that comes instead of work that could give up the last key to the history, or why
+/// that is not even begun.
+type Instead = Box<dyn FnOnce(Work) -> Result<Ask, String> + Send>;
 
 struct Running {
     doing: Doing,
@@ -170,6 +179,11 @@ impl Transfer {
 
     fn enter(&self, view: &Rc<View>, step: Step) {
         self.turn.set(self.turn.get() + 1);
+        self.go_on(view, step);
+    }
+
+    /// The same page with more on it, so what was asked for on it still gets its answer.
+    fn go_on(&self, view: &Rc<View>, step: Step) {
         self.step.replace(step);
         let Some(window) = shown(view) else { return };
         self.draw(view, &window);
@@ -507,7 +521,8 @@ impl Transfer {
                 if let Some(failure) = failure {
                     found.why = failure.sentence(&view.lang());
                 }
-                page.enter(view, Step::Restore(Some(found)));
+                // Another file can have been picked meanwhile.
+                page.go_on(view, Step::Restore(Some(found)));
             });
         });
     }
@@ -611,8 +626,8 @@ impl Transfer {
         self.reopen(
             view,
             cancelled,
-            ask,
-            move |lock, vault, mut key, goes_on| {
+            ask.map(|ask| Box::new(|_| Ok(ask)) as Instead),
+            Box::new(move |lock, vault, mut key, goes_on| {
                 let password = password.as_ref().map(|password| password.as_str());
                 let ways = lock.lines();
                 let done = work::restore(&backup, password, &lock.history, goes_on);
@@ -659,7 +674,7 @@ impl Transfer {
                     None => {}
                 }
                 (went, lines)
-            },
+            }),
         );
     }
 
@@ -672,14 +687,13 @@ impl Transfer {
         doing: Doing,
         work: impl FnOnce(&mut Store, &mut GoesOn<'_>, &Lang) -> Vec<String> + Send + 'static,
     ) {
-        self.enter(view, Running::step(doing));
-        let cancelled = match doing {
-            Doing::Look | Doing::Import => "transfer.cancelled",
-            Doing::Export => "transfer.screen.export-cancelled",
-            Doing::BackUp => "transfer.screen.backup-cancelled",
-        };
         let (lang, most) = (view.lang(), max_clip_bytes(&view.settings()));
-        self.reopen(view, cancelled, None, move |lock, vault, key, goes_on| {
+        let no_password = Failure::NoPassword.sentence(&lang);
+        let instead: Instead = Box::new(move |work| match doing {
+            Doing::BackUp => Err(no_password),
+            _ => Ok(Ask::RiskKey(doing, work)),
+        });
+        let work: Work = Box::new(move |lock, vault, key, goes_on| {
             let went = lock.reopen(vault, key, KEEP_TRYING);
             let Some(store) = &mut vault.store else {
                 return (went, vec![lang.say("transfer.not-open", &[])]);
@@ -692,19 +706,27 @@ impl Transfer {
             };
             (went, lines)
         });
+        self.run(view, doing, Some(instead), work);
+    }
+
+    fn run(&self, view: &Rc<View>, doing: Doing, instead: Option<Instead>, work: Work) {
+        self.enter(view, Running::step(doing));
+        let cancelled = match doing {
+            Doing::Look | Doing::Import => "transfer.cancelled",
+            Doing::Export => "transfer.screen.export-cancelled",
+            Doing::BackUp => "transfer.screen.backup-cancelled",
+        };
+        self.reopen(view, cancelled, instead, work);
     }
 
     /// Nothing that a program marks as private a moment after its copy may get into another file.
-    /// `cancelled` is said of work that was stopped before it began. `ask` comes instead of work that would
-    /// give up the last key to the history.
+    /// `cancelled` is said of work that was stopped before it began.
     fn reopen(
         &self,
         view: &Rc<View>,
         cancelled: &'static str,
-        ask: Option<Ask>,
-        work: impl FnOnce(&LockWork, &mut Vault, Option<DbKey>, &mut GoesOn<'_>) -> (Went, Vec<String>)
-        + Send
-        + 'static,
+        instead: Option<Instead>,
+        work: Work,
     ) {
         let Some(serial) = view.serial(self) else {
             return;
@@ -738,16 +760,22 @@ impl Transfer {
             let loses_key = |store: &&Store| {
                 own_key(Some(store), &lock.history).is_some() && lock.has_last_key(store, true)
             };
-            if let Some(ask) = ask
+            if let Some(instead) = instead
                 && let Some(store) = vault.store.as_ref().filter(loses_key)
             {
                 let went = lock.home(store);
                 let was_stopped = stop.load(Ordering::SeqCst);
-                let said = vec![ask.lines(&lang).0.concat(), lang.say(cancelled, &[])];
+                let (ask, said) = match instead(work) {
+                    Ok(ask) => {
+                        let said = vec![ask.lines(&lang).0.concat(), lang.say(cancelled, &[])];
+                        ((!was_stopped).then_some(ask), said)
+                    }
+                    Err(why) => (None, vec![why]),
+                };
                 let then: Call = Box::new(move |view| {
                     lock_run::came(view, went, began);
-                    match view.still_open::<Transfer>(serial) {
-                        Some(page) if shown(view).is_some() => {
+                    match (ask, view.still_open::<Transfer>(serial)) {
+                        (Some(ask), Some(page)) if shown(view).is_some() => {
                             page.enter(view, Step::Ask(ask));
                         }
                         _ => ended(view, serial, Some(said), was_stopped),
@@ -833,6 +861,7 @@ impl Transfer {
                 self.enter(view, Step::restoring(backup.clone()));
                 self.put_back(view, backup, password, true);
             }
+            Step::Ask(Ask::RiskKey(doing, work)) => self.run(view, doing, None, work),
             _ => {
                 self.enter(view, Step::Home);
                 self.import_ditto(view);
@@ -843,7 +872,7 @@ impl Transfer {
     fn no(&self, view: &Rc<View>) {
         let (step, loses_key) = match &*self.step.borrow() {
             Step::Ask(Ask::Keep(..)) => (Step::Regular, false),
-            Step::Ask(Ask::LoseKey(..)) => (Step::Home, true),
+            Step::Ask(Ask::LoseKey(..) | Ask::RiskKey(..)) => (Step::Home, true),
             _ => (Step::Home, false),
         };
         self.enter(view, step);
@@ -1216,6 +1245,10 @@ impl Ask {
             Ask::LoseKey(..) => {
                 let line = lang.say("transfer.screen.lose-key", &[]);
                 (vec![line], "lose-key-yes")
+            }
+            Ask::RiskKey(..) => {
+                let line = lang.say("transfer.screen.risk-key", &[]);
+                (vec![line], "risk-key-yes")
             }
         }
     }

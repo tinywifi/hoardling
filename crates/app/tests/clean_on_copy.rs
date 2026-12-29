@@ -479,7 +479,12 @@ fn a_mark_on_a_clean_last_step_finds_what_the_first_one_left_in_an_older_clip() 
     pass(&app, 300);
     app.mark("notepad.exe");
     app.until("it is gone", |app| clips(app)[0].original.is_none());
-    assert_eq!(clips(&app), [untouched(CLEAN)]);
+    // The formatting is that of the last step.
+    let left = Clip {
+        formats: vec![PLAIN.into()],
+        ..untouched(CLEAN)
+    };
+    assert_eq!(clips(&app), [left]);
 }
 
 /// The clip was there before, so it stays, but without anything that only the private copy had.

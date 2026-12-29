@@ -410,6 +410,29 @@ fn restore_keeps_the_present_history() {
     assert_eq!(kept.clips().unwrap(), 2);
 }
 
+/// The folder of the backups can be on a slow drive.
+#[test]
+fn a_backup_picked_while_the_folder_is_looked_at_is_asked_about() {
+    let app = app_on(&["old"], Settings::default());
+    let folder = tempfile::tempdir().unwrap();
+    app.fake.choose(Some(folder.path().join("mine.db")));
+    begin(&app, TransferAction::BackupNow);
+    assert_eq!(outcome(&app), ["The backup was made."]);
+    with(&app, |data| data.invoke_back());
+
+    let (go, wait) = mpsc::channel::<()>();
+    app.view.send(Job::With(Box::new(move |_| {
+        let _ = wait.recv();
+        Box::new(|_| {})
+    })));
+    begin(&app, TransferAction::Restore);
+    arrive(&app, TransferPage::Restore);
+    with(&app, |data| data.invoke_other_file());
+    drop(go);
+    arrive(&app, TransferPage::Confirm);
+    assert!(said(&app)[0].contains("mine.db"));
+}
+
 #[test]
 fn the_footer_names_the_keys_of_each_step() {
     let folder = tempfile::tempdir().unwrap();

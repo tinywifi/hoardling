@@ -62,6 +62,11 @@ impl Worker {
         answer.recv_timeout(PATIENCE).expect("an answer")
     }
 
+    fn formats(&self, id: ClipId) -> Vec<String> {
+        let formats = self.read(id).unwrap().formats.into_iter();
+        formats.map(|format| format.name).collect()
+    }
+
     /// Whether the clip may be sent to another computer, for which the person has just picked it.
     fn may_leave(&self, id: ClipId) -> bool {
         let (tell, told) = mpsc::channel();
@@ -1490,6 +1495,159 @@ fn a_private_clip_that_cannot_be_removed_is_told_of() {
         panic!("another answer");
     };
     assert!(listing.rows.is_empty());
+}
+
+/// The clip was there before, so it stays, but only its text was not private.
+#[test]
+fn a_private_copy_leaves_no_formatting_in_a_clip_that_was_there_before() {
+    let worker = Worker::new(&Settings::default());
+    let start = Instant::now();
+    worker.send(copy_by(&["Notes"], &[("text/plain", b"iban")], start));
+    assert!(matches!(worker.next(), Reply::Saved));
+    let id = worker.list("")[0].id;
+    let html: (&str, &[u8]) = ("text/html", b"<p title='of Ada'>iban</p>");
+    let copy = |program: &str, at| {
+        worker.send(copy_by(&[program], &[("text/plain", b"iban"), html], at));
+        assert!(matches!(worker.next(), Reply::Saved));
+        assert_eq!(worker.formats(id), ["text/plain", "text/html"]);
+    };
+    copy("Vault", start);
+    worker.send(marked_by("Vault", start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.formats(id), ["text/plain"]);
+
+    // What another program copied after it is not private.
+    copy("Vault", start);
+    copy("Mail", start);
+    worker.send(marked_by("Vault", start));
+    let left = worker.formats(id);
+    assert_eq!(left, ["text/plain", "text/html"], "of the newer copy");
+}
+
+/// A clip that was there before, after a copy of the same text from Vault that had formatting.
+fn older_with_formatting(path: &Path, start: Instant) -> (Worker, ClipId) {
+    let worker = Worker::with(Store::open(path).unwrap().store, &Settings::default());
+    let copied: [(&str, &[u8]); 2] = [("text/plain", b"iban"), ("text/html", b"of Ada")];
+    for (program, formats) in [("Notes", &copied[..1]), ("Vault", &copied[..])] {
+        worker.send(copy_by(&[program], formats, start));
+        assert!(matches!(worker.next(), Reply::Saved));
+    }
+    let id = worker.list("")[0].id;
+    (worker, id)
+}
+
+/// Stands in for an error that does not pass, like a full disk.
+const REFUSE_FORMATS: &str = "CREATE TRIGGER refuse BEFORE DELETE ON formats
+    BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;";
+
+#[test]
+fn private_formatting_may_not_leave_while_it_waits_to_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let start = Instant::now();
+    let (worker, id) = older_with_formatting(&path, start);
+    assert!(worker.may_leave(id));
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    worker.send(marked_by("Vault", start));
+    assert!(!worker.may_leave(id));
+    other.execute_batch("COMMIT").unwrap();
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.formats(id), ["text/plain"]);
+    assert!(worker.may_leave(id));
+}
+
+#[test]
+fn private_formatting_goes_at_the_end_although_the_history_is_locked_for_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let start = Instant::now();
+    let (worker, id) = older_with_formatting(&path, start);
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    worker.send(marked_by("Vault", start));
+    worker.send(Job::Stop);
+    // One try waits for two seconds.
+    thread::sleep(Duration::from_millis(2500));
+    other.execute_batch("COMMIT").unwrap();
+    while !matches!(worker.next(), Reply::Stopped) {}
+    let left = Store::open(&path).unwrap().store.formats(id).unwrap();
+    let left: Vec<String> = left.into_iter().map(|format| format.name).collect();
+    assert_eq!(left, ["text/plain"]);
+}
+
+#[test]
+fn private_formatting_that_is_left_at_the_end_is_noted_for_a_rescue() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let start = Instant::now();
+    let (worker, _) = older_with_formatting(&path, start);
+    let other = rusqlite::Connection::open(&path).unwrap();
+    // The lock keeps the worker from meeting the error before the end.
+    let locked = format!("BEGIN IMMEDIATE; {REFUSE_FORMATS}");
+    other.execute_batch(&locked).unwrap();
+    worker.send(marked_by("Vault", start));
+    worker.send(Job::Stop);
+    thread::sleep(Duration::from_millis(500));
+    other.execute_batch("COMMIT").unwrap();
+    while !matches!(worker.next(), Reply::Stopped) {}
+    let new = Store::open(&dir.path().join("new.db")).unwrap().store;
+    assert!(Rescue::open(&path, &new).unwrap().holds_private());
+}
+
+/// A cleaned copy replaces the original of the one before it, and any other leaves it there.
+#[test]
+fn a_mark_takes_the_original_of_its_own_copy_and_no_other() {
+    let settings = Settings {
+        clean_replace: vec![CleanReplace {
+            pattern: "x+$".into(),
+            replace: String::new(),
+            app: None,
+        }],
+        ..Settings::default()
+    };
+    let start = Instant::now();
+    let cases: [(&str, &str, &[&str]); 2] = [("onexx", "onexx", &["onexx"]), ("one", "onex", &[])];
+    for (last, before, after) in cases {
+        let worker = Worker::new(&settings);
+        for (program, text) in [("Notes", "one"), ("Vault", "onex"), ("Mail", last)] {
+            let formats = [("text/plain", text.as_bytes())];
+            worker.send(copy_with(settings.clone(), &[program], &formats, start));
+            assert!(matches!(worker.next(), Reply::Saved));
+        }
+        let id = worker.list("")[0].id;
+        let original = || -> Vec<String> {
+            let (tell, told) = mpsc::channel();
+            worker.send(Job::With(Box::new(move |store| {
+                tell.send(store.original(id).unwrap()).unwrap();
+                nothing()
+            })));
+            while !matches!(worker.next(), Reply::Then(_)) {}
+            let formats = told.recv().unwrap().into_iter();
+            let texts = formats.map(|format| String::from_utf8(format.data).unwrap());
+            texts.collect()
+        };
+        assert_eq!(original(), [before]);
+        worker.send(marked_by("Vault", start));
+        assert_eq!(original(), after, "after {last}");
+    }
+}
+
+#[test]
+fn private_formatting_that_cannot_be_removed_is_told_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let start = Instant::now();
+    let (worker, _) = older_with_formatting(&path, start);
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch(REFUSE_FORMATS).unwrap();
+    worker.send(marked_by("Vault", start));
+    let Reply::Problem(Cause::PrivateNotRemoved, _) = worker.next() else {
+        panic!("nothing was said");
+    };
+    // Another history that gets its clips after the next start says it too.
+    let new = Store::open(&dir.path().join("new.db")).unwrap().store;
+    assert!(Rescue::open(&path, &new).unwrap().holds_private());
 }
 
 /// Goes on with this history once the sender is gone.
