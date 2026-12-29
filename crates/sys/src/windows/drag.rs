@@ -886,7 +886,8 @@ impl Target {
             true => !arrived.formats.is_empty(),
             false => arrived.is_enough(&Wanted::All),
         };
-        if !is_enough {
+        // Without its text a copy is not saved either.
+        if !is_enough || arrived.lacks_text() {
             return Ok(false);
         }
         let private = reading.is_private.load(Ordering::SeqCst);

@@ -949,7 +949,10 @@ mod system {
              Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition '\
              public class Slow : System.Windows.Forms.DataObject {{ \
              public override object GetData(string format, bool convert) {{ \
-             System.Threading.Thread.Sleep(5000); return base.GetData(format, convert); }} }}'; \
+             System.Threading.Thread.Sleep(5000); return base.GetData(format, convert); }} }} \
+             public class Textless : System.Windows.Forms.DataObject {{ \
+             public override object GetData(string format, bool convert) {{ \
+             return format.EndsWith(\"Text\") ? null : base.GetData(format, convert); }} }}'; \
              $file = '{}'; $script:step = 0; \
              $form = New-Object System.Windows.Forms.Form; \
              $form.StartPosition = 'Manual'; $form.Location = '500,60'; $form.Size = '300,300'; \
@@ -981,6 +984,8 @@ mod system {
     const A_PICTURE: &str = "$data.SetData('DeviceIndependentBitmap', \
          (New-Object IO.MemoryStream (,[byte[]](40,0,0,0, 1,0,0,0, 1,0,0,0, 1,0, 24,0, 0,0,0,0, \
          4,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,255,0))))";
+    const TEXTLESS: &str = "$data = New-Object Textless; $data.SetText('nobody can read it'); \
+         $data.SetText('<html><body><!--StartFragment-->left<!--EndFragment--></body></html>', 'Html')";
     const SLOW: &str = "$data = New-Object Slow; $data.SetText('late')";
 
     /// From the source into our window, and what we heard and what the source heard.
@@ -1000,8 +1005,17 @@ mod system {
     fn what_others_drag_comes_in(_: &Ours) {
         let dir = tempfile::tempdir().unwrap();
         let (path, file) = a_file(dir.path());
-        let steps = [A_TEXT, A_FILE, A_SECRET, A_PICTURE, NOT_FOR_THE_CLOUD];
-        let source = source(&steps, &path);
+        let source = source(
+            &[
+                A_TEXT,
+                A_FILE,
+                A_SECRET,
+                A_PICTURE,
+                NOT_FOR_THE_CLOUD,
+                TEXTLESS,
+            ],
+            &path,
+        );
         let dropped = || -> Dropped {
             let (overs, effect) = bring(&source);
             assert_eq!(effect, "Copy");
@@ -1034,6 +1048,9 @@ mod system {
 
         let mark = format("win:CanUploadToCloudClipboard", "\0\0\0\0");
         assert_eq!(dropped().formats, [text("stays here"), mark]);
+
+        let refused = vec![Over::Comes, Over::Gone];
+        assert_eq!(bring(&source), (refused, "None".to_string()));
     }
 
     fn the_hotkey_during_a_foreign_drag(ours: &Ours) {

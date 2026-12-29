@@ -683,6 +683,13 @@ impl Arrived {
         let mut kept = self.formats.iter().filter(|raw| wanted.keeps(&raw.name));
         kept.any(|raw| is_one(raw) || shows_text(raw))
     }
+
+    /// Whether there is a plain text that could not be read, or is too large.
+    pub(super) fn lacks_text(&self) -> bool {
+        let is_text = |name: &str| name == "text/plain";
+        self.reads.iter().any(|name| is_text(name))
+            && !self.formats.iter().any(|raw| is_text(&raw.name))
+    }
 }
 
 fn shows_text(raw: &RawFormat) -> bool {
