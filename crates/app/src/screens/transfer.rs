@@ -170,6 +170,11 @@ impl Transfer {
 
     fn enter(&self, view: &Rc<View>, step: Step) {
         self.turn.set(self.turn.get() + 1);
+        self.go_on(view, step);
+    }
+
+    /// The same page with more on it, so what was asked for on it still gets its answer.
+    fn go_on(&self, view: &Rc<View>, step: Step) {
         self.step.replace(step);
         let Some(window) = shown(view) else { return };
         self.draw(view, &window);
@@ -507,7 +512,8 @@ impl Transfer {
                 if let Some(failure) = failure {
                     found.why = failure.sentence(&view.lang());
                 }
-                page.enter(view, Step::Restore(Some(found)));
+                // Another file can have been picked meanwhile.
+                page.go_on(view, Step::Restore(Some(found)));
             });
         });
     }
