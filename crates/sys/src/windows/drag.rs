@@ -140,10 +140,11 @@ pub(super) fn start(load: Load, then: Box<dyn FnOnce(Ended)>) -> Result<(), Erro
     Ok(())
 }
 
-/// Each `DoDragDrop` offers either the clip or what Shift and Control give instead. When these keys
-/// change it ends and the next one begins at once, with the button still down. So a program that reads
-/// everything as soon as the pointer comes gets the right thing too, and a drag with files in it can
-/// never allow the move into which many programs turn Shift.
+/// Each `DoDragDrop` offers one thing: the clip or what Shift and Control give instead, and with a text
+/// also the file that it becomes, while the pointer is over a folder. When that changes it ends and the
+/// next one begins at once, with the button still down. So a program that reads everything as soon as
+/// the pointer comes gets the right thing too, and a drag with files in it can never allow the move
+/// into which many programs turn Shift.
 fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) -> Ended {
     // SAFETY: plain query.
     let is_held = |key: i32| unsafe { GetKeyState(key) } < 0;
@@ -153,12 +154,13 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
     loop {
         let goods = if is_instead { instead } else { formats };
         let turn = Arc::new(Turn {
+            goods: Arc::clone(goods),
             is_instead,
-            has_changed: AtomicBool::new(false),
+            has_file: goods.becomes_file_in(window_at_pointer()),
+            next: OnceLock::new(),
             let_go: OnceLock::new(),
         });
         let data: IDataObject = Data {
-            goods: Arc::clone(goods),
             turn: Arc::clone(&turn),
             extras: Mutex::default(),
         }
@@ -176,8 +178,8 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
         let mut effect = DROPEFFECT_NONE;
         // SAFETY: OLE is set up on this thread, and both objects and the effect outlive the call.
         let result = unsafe { DoDragDrop(&data, &source, allowed, &mut effect) };
-        if turn.has_changed.load(Ordering::Relaxed) {
-            is_instead = !is_instead;
+        if let Some(next) = turn.next.get() {
+            is_instead = *next;
             continue;
         }
         let is_dropped = result == DRAGDROP_S_DROP;
@@ -193,21 +195,13 @@ fn run(formats: &Arc<Goods>, instead: &Arc<Goods>, picture: Option<&Picture>) ->
 
 /// What the source and the data know about one `DoDragDrop`.
 struct Turn {
+    goods: Arc<Goods>,
     is_instead: bool,
-    /// The keys are no longer those that it began with.
-    has_changed: AtomicBool,
-    /// The window under the pointer when the button was let go. Programs ask for data afterwards too,
-    /// and by then the pointer can be elsewhere.
+    has_file: bool,
+    /// The `is_instead` of the next one, once this one no longer offers the right thing.
+    next: OnceLock<bool>,
+    /// The window under the pointer when the button was let go.
     let_go: OnceLock<usize>,
-}
-
-impl Turn {
-    fn window(&self) -> HWND {
-        match self.let_go.get() {
-            Some(window) => HWND(*window as *mut _),
-            None => window_at_pointer(),
-        }
-    }
 }
 
 fn window_at_pointer() -> HWND {
@@ -253,16 +247,22 @@ impl IDropSource_Impl for Button_Impl {
         if escaped.as_bool() {
             return DRAGDROP_S_CANCEL;
         }
-        if !keys.contains(MK_LBUTTON) {
-            let _ = self.0.let_go.set(window_at_pointer().0 as usize);
-            return DRAGDROP_S_DROP;
-        }
-        let is_instead = keys.0 & (MK_SHIFT | MK_CONTROL).0 != 0;
-        if is_instead != self.0.is_instead {
-            self.0.has_changed.store(true, Ordering::Relaxed);
+        let turn = &self.0;
+        let is_held = keys.contains(MK_LBUTTON);
+        let is_instead = match is_held {
+            true => keys.0 & (MK_SHIFT | MK_CONTROL).0 != 0,
+            false => turn.is_instead,
+        };
+        let window = window_at_pointer();
+        if is_instead != turn.is_instead || turn.goods.becomes_file_in(window) != turn.has_file {
+            let _ = turn.next.set(is_instead);
             return DRAGDROP_S_CANCEL;
         }
-        S_OK
+        if is_held {
+            return S_OK;
+        }
+        let _ = turn.let_go.set(window.0 as usize);
+        DRAGDROP_S_DROP
     }
 
     fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
@@ -339,15 +339,18 @@ impl Goods {
         self.item(CF_HDROP).is_some()
     }
 
+    fn becomes_file_in(&self, window: HWND) -> bool {
+        self.file.is_some() && is_folder(window)
+    }
+
     fn bitmap(&self) -> Option<&[u8]> {
         let picture = self.picture.as_ref()?;
         let bitmap = || convert::png_to_dibv5(&picture.data);
         picture.bitmap.get_or_init(bitmap).as_deref()
     }
 
-    /// Whether it has this format, where the pointer is over a folder or not. The system makes the
-    /// older text and the older bitmap by itself only for the clipboard.
-    fn offers(&self, ids: &Ids, is_folder: bool) -> Vec<u32> {
+    /// The system makes the older text and the older bitmap by itself only for the clipboard.
+    fn offers(&self, ids: &Ids, has_file: bool) -> Vec<u32> {
         let mut all: Vec<u32> = self.items.iter().map(|item| item.0).collect();
         if all.contains(&CF_UNICODETEXT) {
             all.push(CF_TEXT);
@@ -355,7 +358,7 @@ impl Goods {
         if self.picture.is_some() {
             all.extend([ids.png, CF_DIBV5, CF_DIB]);
         }
-        if self.file.is_some() && is_folder {
+        if has_file {
             all.extend([file_ids().descriptor, file_ids().contents]);
         }
         all
@@ -426,7 +429,6 @@ fn older_bitmap(newer: &[u8]) -> Vec<u8> {
 }
 
 struct Data {
-    goods: Arc<Goods>,
     turn: Arc<Turn>,
     /// What the shell keeps here for the picture at the pointer.
     extras: Mutex<Vec<(u16, Extra)>>,
@@ -448,8 +450,8 @@ implement_decl! {
 impl Data {
     fn offers(&self) -> Vec<u32> {
         // Without the ids there are no goods either.
-        let is_folder = || self.goods.file.is_some() && is_folder(self.turn.window());
-        ids().map_or(Vec::new(), |ids| self.goods.offers(ids, is_folder()))
+        let turn = &self.turn;
+        ids().map_or(Vec::new(), |ids| turn.goods.offers(ids, turn.has_file))
     }
 
     fn find(&self, wanted: &FORMATETC) -> WinResult<STGMEDIUM> {
@@ -474,7 +476,7 @@ impl Data {
         if !self.has(wanted) {
             return Err(DV_E_FORMATETC.into());
         }
-        let data = ids().ok().and_then(|ids| self.goods.data(ids, id));
+        let data = ids().ok().and_then(|ids| self.turn.goods.data(ids, id));
         in_memory(&data.ok_or(DV_E_FORMATETC)?)
     }
 

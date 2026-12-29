@@ -334,6 +334,15 @@ mod system {
         (path, format("text/uri-list", &format!("file:///{uri}")))
     }
 
+    fn a_picture() -> Picture {
+        Picture {
+            width: 40,
+            height: 20,
+            rgba: [200, 30, 30, 200].repeat(800),
+            pointer: (5, 5),
+        }
+    }
+
     fn there_and_let_go() {
         go(THERE);
         let_go();
@@ -407,19 +416,36 @@ mod system {
         assert_eq!(log(&target).last().unwrap(), "drop effect=1 text=whole");
 
         // The key and the button in the same moment. Whichever counts, both sides say the same.
-        let ended = ours.drag(clip(), || {
-            go(THERE);
-            key(VK_SHIFT, true);
-            let_go();
-            rest(100);
-        });
-        println!("  in the same moment: {ended:?}");
-        let said = log(&target);
-        match ended {
-            TAKEN => assert!(said.last().unwrap().ends_with("text=whole"), "{said:?}"),
-            INSTEAD => assert!(said.last().unwrap().ends_with("text=alone"), "{said:?}"),
-            _ => panic!("it was lost"),
+        for (held, down) in [
+            (VK_SHIFT, true),
+            (VK_SHIFT, false),
+            (VK_CONTROL, true),
+            (VK_CONTROL, false),
+        ] {
+            let ended = ours.drag(clip(), move || {
+                if !down {
+                    key(held, true);
+                }
+                go(THERE);
+                key(held, down);
+                let_go();
+                rest(100);
+            });
+            println!("  {held:?} down {down} in the same moment: {ended:?}");
+            let said = log(&target);
+            match ended {
+                TAKEN => assert!(said.last().unwrap().ends_with("text=whole"), "{said:?}"),
+                INSTEAD => assert!(said.last().unwrap().ends_with("text=alone"), "{said:?}"),
+                _ => panic!("it was lost"),
+            }
         }
+
+        let ended = ours.drag(clip(), || {
+            jump(THERE);
+            let_go();
+        });
+        assert_eq!(ended, TAKEN);
+        assert_eq!(log(&target).last().unwrap(), "drop effect=1 text=whole");
     }
 
     fn a_file_can_only_be_copied(ours: &Ours) {
@@ -467,12 +493,7 @@ mod system {
             data: png,
         };
         let clip = Load {
-            picture: Some(Picture {
-                width: 40,
-                height: 20,
-                rgba: [200, 30, 30, 200].repeat(800),
-                pointer: (5, 5),
-            }),
+            picture: Some(a_picture()),
             file_name: Some("never offered here".into()),
             ..load(vec![picture, file], "the path")
         };
@@ -498,6 +519,7 @@ mod system {
 
     impl Folder {
         fn open() -> Folder {
+            let started_at = Instant::now();
             let dir = tempfile::Builder::new()
                 .prefix("hoardling-drag-")
                 .tempdir()
@@ -533,6 +555,7 @@ mod system {
             );
             put_there(window);
             let place = middle_of(view().unwrap());
+            println!("  open after {} ms", started_at.elapsed().as_millis());
             Folder { dir, window, place }
         }
 
@@ -548,7 +571,9 @@ mod system {
                 all.sort();
                 all
             };
+            let started_at = Instant::now();
             pump_until(5, || files().len() >= many);
+            println!("  waited {} ms", started_at.elapsed().as_millis());
             pump(300);
             println!("  in the folder: {:?}", files());
             files()
@@ -594,18 +619,61 @@ mod system {
     fn a_folder_makes_a_file_of_a_text(ours: &Ours) {
         let folder = Folder::open();
         let place = folder.place;
-        let clip = Load {
-            file_name: Some("what: now? ".into()),
+        let clip = |name: &str| Load {
+            file_name: Some(name.into()),
+            picture: Some(a_picture()),
             ..load(vec![text("Grüße 🦀\n")], "alone")
         };
-        let ended = ours.drag(clip, move || {
+        let slow = ours.drag(clip("what: now? "), move || {
             go(place);
             rest(300);
             let_go();
         });
+        // The button goes up in the moment in which the pointer comes.
+        let quick = ours.drag(clip("quick"), move || {
+            go((HERE.0 + 60, HERE.1 + 60));
+            jump(place);
+            let_go();
+        });
+        let at_once = ours.drag(clip("at once"), move || {
+            jump(place);
+            let_go();
+        });
+        let instead = ours.drag(clip("instead"), move || {
+            key(VK_SHIFT, true);
+            go((HERE.0 + 60, HERE.1 + 60));
+            jump(place);
+            let_go();
+            rest(100);
+        });
+        let ended = [slow, quick, at_once, instead];
+        println!("  {ended:?}");
+        let files = folder.files(4);
+        assert_eq!(ended, [TAKEN, TAKEN, TAKEN, INSTEAD]);
+        let whole = "Grüße 🦀\n";
+        let made = [
+            ("at once.txt", whole),
+            ("instead.txt", "alone"),
+            ("quick.txt", whole),
+            ("what_ now_.txt", whole),
+        ];
+        assert_eq!(
+            files,
+            made.map(|(name, text)| (name.into(), text.to_string()))
+        );
+
+        // A mail program would attach it.
+        let target = other("stand-in");
+        let ended = ours.drag(clip("not here"), move || {
+            go((place.0 + 150, place.1 + 150));
+            rest(200);
+            there_and_let_go();
+        });
         assert_eq!(ended, TAKEN);
-        let made = ("what_ now_.txt".to_string(), "Grüße 🦀\n".to_string());
-        assert_eq!(folder.files(1), [made]);
+        let said = log(&target);
+        let last = said.iter().rfind(|line| line.starts_with("enter")).unwrap();
+        assert_eq!(last, "enter allowed=7 13,1");
+        assert_eq!(folder.files(4).len(), 4);
     }
 
     fn nobody_takes_it(ours: &Ours) {

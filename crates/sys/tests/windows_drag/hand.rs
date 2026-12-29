@@ -49,7 +49,7 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, (dx, dy): Place) {
     });
 }
 
-fn jump((x, y): Place) {
+pub fn jump((x, y): Place) {
     // SAFETY: plain queries.
     let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let part = |at: i32, all: i32| ((i64::from(at) << 16) as u64).div_ceil(all as u64) as i32;
