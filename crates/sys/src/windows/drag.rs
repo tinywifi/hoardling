@@ -53,7 +53,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, PostThreadMessageW, WM_MOUSEMOVE,
     WindowFromPoint,
 };
-use windows::core::{BOOL, HRESULT, PCSTR, PCWSTR, Ref, Result as WinResult, implement_decl, w};
+use windows::core::{
+    BOOL, HRESULT, IUnknownImpl, PCSTR, PCWSTR, Ref, Result as WinResult, implement_decl, w,
+};
 
 use super::clipboard::{
     Arrived, Available, CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, Ids, Items, MAX_FORMATS,
@@ -1170,6 +1172,8 @@ impl IDropTarget_Impl for Target_Impl {
         at: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> WinResult<()> {
+        // The window, and with it this target, can go while `take` waits.
+        let _until_the_end = self.to_object();
         // SAFETY: as above.
         unsafe {
             *effect = self.effect();
