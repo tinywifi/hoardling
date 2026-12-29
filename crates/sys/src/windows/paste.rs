@@ -471,7 +471,7 @@ fn is_usable(hwnd: HWND, own_pid: u32) -> bool {
     !is_shell_class(&class_name(hwnd))
 }
 
-fn class_name(hwnd: HWND) -> String {
+pub(super) fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
     // SAFETY: the slice is valid for the call.
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };
@@ -498,7 +498,7 @@ fn is_taskbar_class(class: &str) -> bool {
     )
 }
 
-fn is_shell_class(class: &str) -> bool {
+pub(super) fn is_shell_class(class: &str) -> bool {
     is_taskbar_class(class) || matches!(class, "Progman" | "WorkerW")
 }
 

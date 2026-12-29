@@ -131,7 +131,7 @@ impl Look {
     }
 }
 
-fn app_of(pid: u32) -> App {
+pub(super) fn app_of(pid: u32) -> App {
     let path = executable(pid);
     App {
         program: path.as_deref().and_then(file_name),

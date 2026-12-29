@@ -103,7 +103,7 @@ fn is_under(hwnd: HWND, other: HWND) -> bool {
         .any(|window| window == other)
 }
 
-fn own_window(window: WindowHandle<'_>) -> Result<HWND, Error> {
+pub(super) fn own_window(window: WindowHandle<'_>) -> Result<HWND, Error> {
     let RawWindowHandle::Win32(handle) = window.as_raw() else {
         return Err(Error::Os("this is not a window of Windows".into()));
     };

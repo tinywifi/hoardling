@@ -231,7 +231,11 @@ pub trait Platform {
     }
     /// Lets other programs drop something on our window, for as long as the window lives. Comes after it
     /// is shown for the first time.
-    fn take_drops(&self, _window: Option<WindowHandle<'_>>, _on: drag::OnOver) -> Result<(), Error> {
+    fn take_drops(
+        &self,
+        _window: Option<WindowHandle<'_>>,
+        _on: drag::OnOver,
+    ) -> Result<(), Error> {
         Ok(())
     }
     /// Gives memory back that the program has let go of. Comes after the window is gone, and does
