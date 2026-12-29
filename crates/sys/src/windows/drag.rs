@@ -863,6 +863,7 @@ impl Target {
         let reading = Arc::new(Reading {
             arrived: Mutex::default(),
             is_private: AtomicBool::new(true),
+            stays_here: AtomicBool::new(true),
             is_whole: AtomicBool::new(false),
             is_cancelled: AtomicBool::new(false),
             done,
@@ -886,6 +887,7 @@ impl Target {
             return Ok(false);
         }
         let private = reading.is_private.load(Ordering::SeqCst);
+        let stays_here = reading.stays_here.load(Ordering::SeqCst);
         let (send, dropped) = mpsc::channel();
         let on = self.on.clone();
         let window = later(move || {
@@ -898,8 +900,12 @@ impl Target {
             let most = Fields::default().max_bytes;
             // The other program is no longer asked for the older bitmap.
             let older = |_| Err(NoPng::Broken);
-            let formats = converted(arrived.formats, ids, most, older, &mut Vec::new());
+            let mut formats = converted(arrived.formats, ids, most, older, &mut Vec::new());
             if !formats.is_empty() {
+                formats.extend(stays_here.then(|| Format {
+                    name: "win:CanUploadToCloudClipboard".into(),
+                    data: vec![0; 4],
+                }));
                 let _ = send.send(Dropped {
                     formats,
                     private,
@@ -940,6 +946,8 @@ fn source_app() -> Option<App> {
 struct Reading {
     arrived: Mutex<Arrived>,
     is_private: AtomicBool,
+    /// Whether its program keeps it out of the cloud.
+    stays_here: AtomicBool,
     is_whole: AtomicBool,
     is_cancelled: AtomicBool,
     done: OwnedHandle,
@@ -964,6 +972,9 @@ impl Reading {
     fn read(&self, ids: &Ids, data: &IDataObject) {
         let available = formats_of(data);
         let copy = |id, limit| copy_format(data, id, limit);
+        self.stays_here
+            .store(forbids(&available, ids.cloud, copy), Ordering::SeqCst);
+        // It is the last mark. As long as it is not read, what is dropped counts as private.
         self.is_private
             .store(is_private(&available, ids, copy), Ordering::SeqCst);
         let offers = offers(&available, ids);
@@ -989,11 +1000,17 @@ fn is_private(
     copy: impl Fn(u32, usize) -> Result<Vec<u8>, NoData>,
 ) -> bool {
     let has = |id: u32| available.iter().any(|format| format.id == id);
-    // An unreadable one counts, as on the clipboard.
+    has(ids.exclude) || has(ids.viewer_ignore) || forbids(available, ids.history, copy)
+}
+
+/// Has it this mark, with a zero in it? An unreadable one counts, as on the clipboard.
+fn forbids(
+    available: &[Available],
+    id: u32,
+    copy: impl Fn(u32, usize) -> Result<Vec<u8>, NoData>,
+) -> bool {
     let allows = |mark: Vec<u8>| mark.first_chunk::<4>().is_some_and(|mark| *mark != [0; 4]);
-    has(ids.exclude)
-        || has(ids.viewer_ignore)
-        || has(ids.history) && !copy(ids.history, 64).is_ok_and(allows)
+    available.iter().any(|format| format.id == id) && !copy(id, 64).is_ok_and(allows)
 }
 
 /// Without the names, so that `offers` finds only the texts, files and pictures. What else there is

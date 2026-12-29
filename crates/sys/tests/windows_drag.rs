@@ -922,6 +922,9 @@ mod system {
     const A_SECRET: &str = "$data.SetText('secret'); \
          $data.SetData('ExcludeClipboardContentFromMonitorProcessing', \
          (New-Object IO.MemoryStream (,[byte[]](1,0,0,0))))";
+    const NOT_FOR_THE_CLOUD: &str = "$data.SetText('stays here'); \
+         $data.SetData('CanUploadToCloudClipboard', \
+         (New-Object IO.MemoryStream (,[byte[]](0,0,0,0))))";
     // One red pixel.
     const A_PICTURE: &str = "$data.SetData('DeviceIndependentBitmap', \
          (New-Object IO.MemoryStream (,[byte[]](40,0,0,0, 1,0,0,0, 1,0,0,0, 1,0, 24,0, 0,0,0,0, \
@@ -945,7 +948,8 @@ mod system {
     fn what_others_drag_comes_in(_: &Ours) {
         let dir = tempfile::tempdir().unwrap();
         let (path, file) = a_file(dir.path());
-        let source = source(&[A_TEXT, A_FILE, A_SECRET, A_PICTURE], &path);
+        let steps = [A_TEXT, A_FILE, A_SECRET, A_PICTURE, NOT_FOR_THE_CLOUD];
+        let source = source(&steps, &path);
         let dropped = || -> Dropped {
             let (overs, effect) = bring(&source);
             assert_eq!(effect, "Copy");
@@ -975,6 +979,9 @@ mod system {
         assert_eq!(picture.len(), 1);
         assert_eq!(picture[0].name, "image/png");
         assert!(picture[0].data.starts_with(b"\x89PNG"));
+
+        let mark = format("win:CanUploadToCloudClipboard", "\0\0\0\0");
+        assert_eq!(dropped().formats, [text("stays here"), mark]);
     }
 
     fn the_hotkey_during_a_foreign_drag(ours: &Ours) {
