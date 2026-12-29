@@ -5,6 +5,7 @@ use crate::Target;
 use crate::clipboard::{
     NotSaved, Taken, assemble, of_private, reads_for_all, tell_private, too_much_text,
 };
+use crate::drag::{self, Load, OnOver, Over};
 use crate::keep::{self, Content, Whole};
 use crate::keystroke::{self, Keystroke};
 use crate::place::{Monitor, Native, Point, Rect};
@@ -16,12 +17,20 @@ use crate::{
 };
 use hoardling_core::{App, Capture, Format, Seen, Source, Wanted};
 use raw_window_handle::WindowHandle;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+
+type OnEnd = Box<dyn FnOnce(drag::Ended)>;
+
+thread_local! {
+    // Both belong to the UI thread, and the clipboard goes to another one with the rest.
+    static DRAG: RefCell<Option<OnEnd>> = const { RefCell::new(None) };
+    static ON_OVER: RefCell<Option<OnOver>> = const { RefCell::new(None) };
+}
 
 /// What was in front, as a number.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -121,6 +130,8 @@ struct State {
     /// The answer to the question for administrator rights, if this account can have them.
     accepts: Option<bool>,
     new_copy_ended: bool,
+    dragged: Option<Load>,
+    takes_drops: u32,
 }
 
 impl State {
@@ -355,6 +366,29 @@ impl Fake {
 
     pub fn hotkeys(&self) -> BTreeMap<u32, String> {
         self.state().hotkeys.clone()
+    }
+
+    /// What the last drag offers. Gives it only once.
+    pub fn dragged(&self) -> Option<Load> {
+        self.state().dragged.take()
+    }
+
+    /// Stands in for the end of the drag that goes on. Belongs to the thread that has begun it.
+    pub fn end_drag(&self, how: drag::Ended) {
+        let then = DRAG.take().expect("a drag goes on");
+        then(how);
+    }
+
+    /// Stands in for another program that drags something over the window that asked last. Belongs to
+    /// the thread of the window.
+    pub fn drag_over(&self, what: Over) {
+        let on_over = ON_OVER.with_borrow(Clone::clone);
+        on_over.expect("a window takes drops")(what);
+    }
+
+    /// How many windows have asked for drops.
+    pub fn takes_drops(&self) -> u32 {
+        self.state().takes_drops
     }
 
     /// The calls so far that change something outside, in order.
@@ -631,6 +665,19 @@ impl Platform for Fake {
 
     fn release_memory(&self) {
         self.note("release_memory");
+    }
+
+    fn drag(&self, _: Option<WindowHandle<'_>>, load: Load, then: OnEnd) -> Result<(), Error> {
+        self.try_to("drag")?;
+        self.state().dragged = Some(load);
+        DRAG.set(Some(then));
+        Ok(())
+    }
+
+    fn take_drops(&self, _: Option<WindowHandle<'_>>, on_over: OnOver) -> Result<(), Error> {
+        self.state().takes_drops += 1;
+        ON_OVER.set(Some(on_over));
+        Ok(())
     }
 }
 

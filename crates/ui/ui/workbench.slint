@@ -221,6 +221,7 @@ component BenchList inherits Rectangle {
         step: Workbench.pitch + Clips.more-lines;
 
         for clip[index] in Clips.rows: slot := Slot {
+            edge: Theme.gap + 2px;
             place: index;
             data: clip;
             list: clips.room;

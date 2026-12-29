@@ -477,10 +477,10 @@ other = "Zeilen"
 
 [help.paste]
 label = "Einfügen"
-text = "Fügt die ausgewählten Clips mit ihrer Formatierung in die App ein, in der Sie zuletzt gearbeitet haben."
+text = "Fügt die ausgewählten Clips mit ihrer Formatierung in die App ein, in der Sie zuletzt gearbeitet haben. Sie können sie auch in jede App und jeden Ordner ziehen."
 [help.paste-plain]
 label = "Als reinen Text einfügen"
-text = "Fügt nur den Text ein, ohne Schriften, Farben und Links. Bei kopierten Dateien und bei Bildern wird der Pfad der Datei eingefügt."
+text = "Fügt nur den Text ein, ohne Schriften, Farben und Links. Bei kopierten Dateien und bei Bildern wird der Pfad der Datei eingefügt. Halten Sie Umschalt gedrückt, um Clips so zu ziehen."
 [help.paste-row]
 label = "Mit Nummer einfügen"
 text = "Fügt einen der ersten neun Clips ein, die zu sehen sind. Ihre Nummern erscheinen, solange Sie Strg halten (Cmd auf macOS)."
@@ -936,7 +936,7 @@ label = "Fenster zurücksetzen"
 text = "Setzt das Fenster in normaler Größe zurück in die Mitte dieses Bildschirms."
 [help.stay-open]
 label = "Geöffnet bleiben"
-text = "Lässt das Fenster geöffnet, nachdem Sie eingefügt haben und wenn Sie anderswohin klicken. Esc schließt es trotzdem."
+text = "Lässt das Fenster geöffnet, nachdem Sie eingefügt haben und wenn Sie anderswohin klicken, etwa um Dateien darauf abzulegen. Esc schließt es trotzdem."
 [help.on-top]
 label = "Immer im Vordergrund"
 text = "Hält das Fenster vor anderen Fenstern, solange es offen ist."
@@ -2850,6 +2850,7 @@ gone = "Dieser Clip ist nicht mehr da."
 nothing = "Nicht eingefügt, denn darin ist nichts zum Einfügen."
 replaced = "Nicht eingefügt, denn ein anderes Programm hat inzwischen die Zwischenablage geändert."
 not-pasted = "Nicht eingefügt: {why}."
+not-dragged = "Nicht gezogen: {why}."
 not-copied = "Nicht kopiert: {why}."
 not-changed = "Nicht geändert: {why}."
 only-copied = "Kopiert, aber nicht eingefügt: {why}."
@@ -2907,6 +2908,7 @@ moved = "inzwischen wurde ein anderes Fenster gewählt. Versuchen Sie es noch ei
 closed = "das Fenster von Hoardling wurde inzwischen geschlossen. Versuchen Sie es noch einmal"
 other-history = "inzwischen wurde ein anderer Verlauf geöffnet"
 empty = "darin ist nichts"
+template-asks = "die Vorlage fragt erst nach etwas. Fügen Sie sie stattdessen ein"
 template-changed = "die Vorlage fragt inzwischen nach etwas anderem. Versuchen Sie es noch einmal"
 clipboard-not-read = "die Vorlage braucht den Text aus der Zwischenablage, und der ist zu groß oder war nicht zu lesen"
 needs-permission = "Hoardling hat die Berechtigung „Bedienungshilfen“ nicht"
@@ -2926,6 +2928,14 @@ no-room = "auf dem Datenträger ist kein Platz für eine Datei mit dem Bild"
 not-private = "auf dem Laufwerk des Datenordners lässt sich eine Datei mit dem Bild nicht vor anderen schützen"
 rules = "Ihre Regeln lassen sich gerade nicht verwenden, deshalb weiß Hoardling nicht, was sie auslassen"
 no-copy-keys = "für diese App sind keine Kopiertasten bekannt"
+
+[say.drop]
+let-go = "Lassen Sie los, um dies in den Verlauf aufzunehmen."
+added = "In den Verlauf aufgenommen."
+paused = "Nicht aufgenommen, weil die Aufzeichnung angehalten ist."
+private = "Nicht aufgenommen, weil das Programm es als privat kennzeichnet."
+too-large = "Nicht aufgenommen, weil es größer ist, als „Maximale Clipgröße“ erlaubt."
+not-checked = "Nicht aufgenommen, weil der Text zu lang ist, um ihn mit Ihren Mustern zu prüfen."
 
 [say.history]
 no-clip = "Es ist kein Clip ausgewählt. Wählen Sie zuerst einen Clip aus."

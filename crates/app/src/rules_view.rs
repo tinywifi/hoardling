@@ -447,9 +447,6 @@ impl Compiled {
     /// the text read from a picture that `app` copied. Only the text patterns count.
     /// The capture of `Save` holds just this text.
     pub fn judge_text(&self, text: &str, app: &App) -> Outcome {
-        if self.paused() {
-            return Outcome::Paused;
-        }
         let capture = Capture {
             formats: vec![Format {
                 name: PLAIN.into(),
@@ -459,7 +456,15 @@ impl Compiled {
             at: 0,
             origin: Origin::default(),
         };
-        if !self.rules.allows_text(text, app) {
+        self.judge_made(capture, app)
+    }
+
+    /// The same for a whole clip that `app` gave us, but not as a copy.
+    pub fn judge_made(&self, capture: Capture, app: &App) -> Outcome {
+        if self.paused() {
+            return Outcome::Paused;
+        }
+        if !self.rules.allows_made(&capture, app) {
             return self.held_back(&capture, app);
         }
         Outcome::Save {

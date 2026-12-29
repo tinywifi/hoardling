@@ -147,8 +147,8 @@ pub fn offered() -> impl Iterator<Item = &'static Entry> + Clone {
 pub(crate) const NO_LIMIT: u32 = i32::MAX as u32;
 
 pub const ALL: &[Entry] = &[
-    command(Area::Clips, "paste", "Paste", "Pastes the selected clips into the app you came from, with their formatting."),
-    command(Area::Clips, "paste-plain", "Paste as plain text", "Pastes only the text, without fonts, colours or links. For copied files and for pictures it pastes the path of the file."),
+    command(Area::Clips, "paste", "Paste", "Pastes the selected clips into the app you came from, with their formatting. You can also drag them into any app or folder."),
+    command(Area::Clips, "paste-plain", "Paste as plain text", "Pastes only the text, without fonts, colours or links, and the path for files and pictures. Hold Shift to drag clips this way."),
     command(Area::Clips, "paste-enter", "Paste and press Enter", "Pastes the clip and then presses Enter. That can send a message or run a command in a terminal."),
     command(Area::Clips, "paste-row", "Paste by number", "Pastes one of the first nine clips on screen. Their numbers show while you hold Ctrl (Cmd on macOS)."),
     command(Area::Clips, "copy-only", "Copy without pasting", "Puts the clip on the system clipboard and leaves the other app alone."),
@@ -300,7 +300,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Window, "open-at", "Where the window opens", "Next to the text cursor, at the mouse pointer, in the middle of the screen, or where it was last on this screen. If an app does not report its text cursor, the mouse pointer is used.", Control::Choice(OpenAt::NAMES)),
     setting(Area::Window, "open-on", "What is selected first", "Starts on the newest clip, or on the clip you used last. Quitting Hoardling forgets which one that was.", Control::Choice(OpenOn::NAMES)),
     command(Area::Window, "reset-place", "Reset window size and place", "Puts the window back in the middle of this screen at its normal size."),
-    setting(Area::Window, "stay-open", "Stay open", "Keeps the window open after a paste and when you click elsewhere. Esc still closes it.", Control::Switch).not_measured(),
+    setting(Area::Window, "stay-open", "Stay open", "Keeps the window open after a paste and when you click elsewhere, for example to drop files on it. Esc still closes it.", Control::Switch).not_measured(),
     setting(Area::Window, "on-top", "Stay above other windows", "Keeps the window in front of other windows while it is open.", Control::Switch),
     setting(Area::Window, "enter-does", "Enter", "Choose if Enter pastes, pastes plain text, pastes and presses Enter, or only copies.", Control::Choice(EnterDoes::NAMES)),
     setting(Area::Window, "click-does", "Click", "Choose if a click selects, copies or pastes a clip.", Control::Choice(ClickDoes::NAMES)),

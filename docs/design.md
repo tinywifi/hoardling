@@ -200,6 +200,8 @@ Settings show where the database is, how large it is, and a button that compacts
    with a separator chosen at the time, or several clips one per key press. Type a
    clip as keystrokes where paste is refused. Templates with date, time, cursor
    position and a prompt. Copied files as paths or names, or open their folder.
+   Drag clips into other programs and folders, and drop files, text and pictures on
+   the window.
 5. **Text tools.** Case changes, trim, line-break cleanup, joining wrapped lines,
    splitting into clips, duplicate lines, slug, ASCII only, path slashes, Windows
    and POSIX paths, JSON, base64 and URL encoding, timestamp, GUID, and chains of
@@ -229,8 +231,6 @@ Settings show where the database is, how large it is, and a button that compacts
   sorting clips needs its own place in the interface.
 - Converting or resizing an image while pasting. It needs encoders for more formats,
   and image export covers the most common need.
-- Dragging clips in and out. It needs separate code on each system, and everything
-  it would do has a key.
 
 ### Moving from Ditto
 

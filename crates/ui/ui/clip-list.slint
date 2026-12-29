@@ -124,6 +124,8 @@ export component Slot inherits Rectangle {
     in property <length> side;
     // At the right, where a click is for the scroll mark behind the row.
     in property <length> gutter;
+    // So much of the window's own ground the look leaves at the left of the row that it draws.
+    in property <length> edge;
     in property <string> label: Clips.label-of(root.data);
     in property <string> note;
     callback folded(by: length);
@@ -200,6 +202,9 @@ export component Slot inherits Rectangle {
         // Below what the look draws, whose buttons come first.
         touch := TouchArea {
             property <KeyboardModifiers> held;
+            // Only a press with the left button of a mouse can become a drag, and only once.
+            property <bool> may-drag;
+            property <bool> drags;
 
             x: 0;
             width: parent.width - root.gutter;
@@ -208,14 +213,34 @@ export component Slot inherits Rectangle {
                 if event.kind == PointerEventKind.down {
                     self.held = event.modifiers;
                     Clips.press(root.index);
+                    self.may-drag = event.button == PointerEventButton.left && event.touch-finger-id == 0;
+                    self.drags = false;
                     if event.button == PointerEventButton.right {
                         Clips.open-actions(root.index);
                     }
                 } else if event.kind != PointerEventKind.move {
-                    Clips.pointer-down = false;
+                    Clips.release();
+                }
+            }
+            moved => {
+                // As far as the second half of a double click may be from the first.
+                if self.may-drag && (abs(self.mouse-x - self.pressed-x) >= 5px || abs(self.mouse-y - self.pressed-y) >= 5px) {
+                    self.may-drag = false;
+                    let over = max(0px, root.list.over - root.top - entry.y);
+                    let under = max(0px, root.bottom - (root.list.height - root.list.under));
+                    self.drags = Clips.drag-from(root.index, {
+                        x: entry.absolute-position.x + root.edge,
+                        y: entry.absolute-position.y + over,
+                        width: entry.width - root.edge,
+                        height: max(0px, entry.height - over - under),
+                        pointer: { x: self.mouse-x - root.edge, y: self.mouse-y - over },
+                    });
                 }
             }
             clicked => {
+                if self.drags {
+                    return;
+                }
                 let extra = root.list.extra;
                 let under = Clips.newest-at-bottom ? root.index < Clips.selected : root.index > Clips.selected;
                 Clips.click(root.index, self.held, { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y });

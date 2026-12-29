@@ -22,7 +22,7 @@ pub fn notice(cause: Cause, text: &str) -> Notice {
         | WinVNotChanged | EditedFile | LoginNotChecked | SearchFailed | Backup | Sync => {
             Kind::FailedOperation
         }
-        SearchCutShort | Reading | ThemeFile => Kind::Standing,
+        SearchCutShort | Reading | ThemeFile | DropComes => Kind::Standing,
         _ => Kind::News,
     };
     let action = match cause {

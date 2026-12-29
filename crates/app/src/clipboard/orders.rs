@@ -23,12 +23,15 @@ use hoardling_sys::keystroke::Keystroke;
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Fields, Pasted, Target, utc_offset_minutes};
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{io, mem};
+
+pub mod carry;
 
 /// So long a paste waits for the scripts. After that the person may be somewhere else in the same window,
 /// and nobody could see that.
@@ -78,6 +81,13 @@ pub enum What {
     Type {
         agreed: bool,
     },
+    /// The mouse takes them along, for whatever program it lets go of them over.
+    Drag {
+        /// The button is still down since the same press.
+        is_down: Arc<AtomicBool>,
+        /// That of the only clip.
+        title: Option<String>,
+    },
 }
 
 impl Order {
@@ -86,6 +96,7 @@ impl Order {
         let key = match self.what {
             What::Copy | What::CopyTo(_) => "not-copied",
             What::Type { .. } => "not-typed",
+            What::Drag { .. } => "not-dragged",
             _ => "not-pasted",
         };
         self.lang.say(&format!("paste.{key}"), &[("why", why)])
@@ -249,6 +260,9 @@ impl<F: Fn(Done)> Turn<F> {
 // An error is what there is to say when something did not go as it should.
 impl<F: Fn(Done)> Desk<'_, F> {
     fn run(&self) -> Result<Done, Done> {
+        if let What::Drag { is_down, title } = &self.order.what {
+            return self.carry(is_down, title.as_deref());
+        }
         if let Some(why) = self.is_over() {
             return Err(self.given_up(why));
         }
@@ -272,14 +286,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
             What::Copy => self.copy(),
             What::Joined => {
                 let clips = self.order.clips.iter().map(|id| self.formats(*id));
-                let joined = paste_run::join(clips, &self.order.settings.paste_separator);
-                let joined = joined.map_err(|e| match e {
-                    JoinError::Read(done) => done,
-                    JoinError::TooLarge => {
-                        let e: JoinError<Error> = JoinError::TooLarge;
-                        self.not_done(&e.to_string())
-                    }
-                })?;
+                let joined = self.joined(clips, &self.order.settings.paste_separator)?;
                 self.paste_together(joined, &target)
             }
             What::Paths => {
@@ -301,7 +308,7 @@ impl<F: Fn(Done)> Desk<'_, F> {
                 self.paste_no_clip(formats, &target)
             }
             // Done before.
-            What::CopyTo(_) => Ok(self.pasted(0)),
+            What::CopyTo(_) | What::Drag { .. } => Ok(self.pasted(0)),
             What::Next(line) => self.paste_next(&mut lock(line), &target),
             What::Type { agreed } => self.type_out(*agreed, &target),
         }
@@ -357,6 +364,20 @@ impl<F: Fn(Done)> Desk<'_, F> {
             self.remark(self.say("cursor-stays", &[]));
         }
         Ok(self.pasted(left_out))
+    }
+
+    fn joined(
+        &self,
+        clips: impl IntoIterator<Item = Result<Vec<Format>, Done>>,
+        separator: &str,
+    ) -> Result<paste_run::Combined, Done> {
+        paste_run::join(clips, separator).map_err(|e| match e {
+            JoinError::Read(done) => done,
+            JoinError::TooLarge => {
+                let e: JoinError<Error> = JoinError::TooLarge;
+                self.not_done(&e.to_string())
+            }
+        })
     }
 
     fn paste_together(
@@ -598,7 +619,9 @@ impl<F: Fn(Done)> Desk<'_, F> {
             over.set(self.is_over().or_else(|| self.is_replaced()));
             self.until.set(until);
             let is_long = before_it + start.elapsed() >= SCRIPTS_TOLD;
-            if over.get().is_none() && is_long && !self.is_told.replace(true) {
+            // Nothing can be told while the button is down on a row, so it comes with the end of a drag.
+            let is_new = is_long && !self.is_told.replace(true) && !self.order.what.drags();
+            if over.get().is_none() && is_new {
                 let still = Report(vec![Said::StillAtWork]);
                 (self.turn.done)(Done::Then(told(still)));
             }
@@ -657,7 +680,10 @@ impl<F: Fn(Done)> Desk<'_, F> {
         };
         let answers: Option<Vec<String>> = questions(&clip.formats).iter().map(answer_to).collect();
         let Some(answers) = answers else {
-            let why = self.order.why("template-changed");
+            let why = self.order.why(match self.order.what.drags() {
+                true => "template-asks",
+                false => "template-changed",
+            });
             return Ok(Err(self.order.not_done(&why)));
         };
         let mut clipboard = String::new();
@@ -704,12 +730,16 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let Some(png) = take_picture(&mut clip) else {
             return Ok(clip);
         };
-        let path = self.ask(|to| Job::PictureFile { png, to })?;
+        let path = self.picture_file(png, false)?;
         let path = path.map_err(|e| self.not_done(&self.no_file(&e)))?;
         Ok(vec![Format {
             name: "text/uri-list".into(),
             data: to_uri(&path).into(),
         }])
+    }
+
+    fn picture_file(&self, png: Vec<u8>, dragged: bool) -> Result<io::Result<PathBuf>, Done> {
+        self.ask(|to| Job::PictureFile { png, dragged, to })
     }
 
     fn no_file(&self, e: &io::Error) -> String {
@@ -763,21 +793,26 @@ impl<F: Fn(Done)> Desk<'_, F> {
         if self.until.get().is_some_and(|until| Instant::now() > until) {
             return Some("late");
         }
-        let copies = matches!(self.order.what, What::Copy);
-        let is_moved = !copies && self.turn.clipboard.target() != self.aim.target;
+        if self.order.what.is_let_go() {
+            // Only said to a person who has held it for as long as that.
+            return Some("scripts-late");
+        }
+        let anywhere = self.order.what.goes_anywhere();
+        let is_moved = !anywhere && self.turn.clipboard.target() != self.aim.target;
         self.gone_on().or(is_moved.then_some("moved"))
     }
 
     /// The key of the reason if there is another copy since the command. A private one would be nowhere
     /// else.
     fn is_replaced(&self) -> Option<&'static str> {
-        let is_replaced = self.turn.is_replaced(self.aim.number);
+        // A drag leaves the clipboard alone.
+        let is_replaced = !self.order.what.drags() && self.turn.is_replaced(self.aim.number);
         is_replaced.then_some("replaced")
     }
 
     fn gone_on(&self) -> Option<&'static str> {
-        let copies = matches!(self.order.what, What::Copy);
-        self.turn.shared.gone_on(self.aim, copies)
+        let anywhere = self.order.what.goes_anywhere();
+        self.turn.shared.gone_on(self.aim, anywhere)
     }
 
     /// Told without our window, which would take the keyboard from whatever the person does now.
@@ -2233,6 +2268,52 @@ mod tests {
         assert!(asked.answer(PATIENCE).is_some());
         assert!(thread.said().is_empty());
         assert!(thread.sent().is_empty() && thread.fake.written().is_empty());
+    }
+
+    #[test]
+    fn a_drag_ends_with_the_button_and_says_why_only_to_a_person_who_has_waited() {
+        let soon = SCRIPTS_TOLD / 4;
+        let long = SCRIPTS_TOLD + soon;
+        let on = [
+            (Duration::ZERO, false),
+            (soon, false),
+            (long, true),
+            (PATIENCE, true),
+        ];
+        thread::scope(|scope| {
+            for (held, is_said) in on {
+                scope.spawn(move || {
+                    let (_dir, scripts) = scripts(&[MARKS]);
+                    let thread = Thread::new(vec![text("one")]);
+                    let busy = busy(&scripts);
+                    let is_down = Arc::new(AtomicBool::new(!held.is_zero()));
+                    let what = What::Drag {
+                        is_down: is_down.clone(),
+                        title: None,
+                    };
+                    let start = Instant::now();
+                    thread.begin(scripted(what, &[1], &scripts));
+                    // Neither of these is a reason to end it.
+                    thread.copy("theirs");
+                    thread.fake.put_in_front(Some(2));
+                    thread::sleep(held.min(2 * SCRIPTS_TOLD));
+                    is_down.store(held > SCRIPTS_WITHIN, Ordering::SeqCst);
+                    let done = loop {
+                        match thread.done.recv_timeout(PATIENCE).expect("an answer") {
+                            Done::Failed(text, _) => break Some(text),
+                            Done::Then(_) => break None,
+                            _ => {}
+                        }
+                    };
+                    let late = "Not dragged: your scripts take too long. Try again.";
+                    assert_eq!(done.as_deref(), is_said.then_some(late), "{held:?}");
+                    assert_eq!(held > SCRIPTS_WITHIN, start.elapsed() >= SCRIPTS_WITHIN);
+                    drop(busy);
+                    assert!(thread.said().is_empty());
+                    assert!(thread.fake.written().is_empty());
+                });
+            }
+        });
     }
 
     const LATE: &str = "Not pasted: your scripts take too long. Try again.";

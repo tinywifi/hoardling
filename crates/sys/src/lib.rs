@@ -223,7 +223,8 @@ pub trait Platform {
     fn choose_folder(&self, then: Chosen) -> Result<(), Error>;
     /// Starts to drag out of our window. Comes while the left button is held that was pressed there, and
     /// returns at once. `then` runs on the UI thread when it is over. The release of the button never
-    /// reaches the window then. When this fails, nothing is dragged and `then` never runs.
+    /// reaches the window then. The window can go away meanwhile, as when the history is locked: the drag
+    /// goes on, and `then` runs. When this fails, nothing is dragged and `then` never runs.
     fn drag(
         &self,
         _window: Option<WindowHandle<'_>>,

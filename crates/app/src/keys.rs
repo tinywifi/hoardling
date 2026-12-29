@@ -146,6 +146,14 @@ pub(crate) fn listen(view: &Rc<View>, window: &slint::Window) {
                 }
                 false
             }
+            WindowEvent::MouseInput { .. } => {
+                view.on_mouse_button();
+                false
+            }
+            WindowEvent::CursorLeft { .. } => {
+                view.on_mouse_gone();
+                false
+            }
             // The synthetic ones are for keys that were down before the window had the focus.
             WindowEvent::KeyboardInput {
                 event,

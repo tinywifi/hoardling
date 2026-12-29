@@ -69,6 +69,15 @@ export struct Place {
     group: bool,
 }
 
+// The part of a row that can be seen, in the window, and where in it the pointer is.
+export struct Sight {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    pointer: Point,
+}
+
 // What the arrow keys move in.
 export enum KeysGoTo { clips, places, preview, actions }
 
@@ -208,6 +217,17 @@ export global Clips {
     // Rows keep their places while a hand is on them. The app holds new rows and sentences back.
     out property <bool> held: root.control-held || root.picking || root.pointer-down;
     callback released();
+    // The mouse has moved on from a row with the button down. The app says whether that becomes a drag.
+    // Otherwise it can still be a click.
+    callback drag(index: int, seen: Sight) -> bool;
+    // The button that went down on a row is up again, or nobody can tell any more.
+    callback let-go();
+    // How many clips a drag takes, and where its picture ends at the upper right. They are there only
+    // while the picture is made.
+    in-out property <string> carried;
+    in-out property <Point> carried-to;
+    // Another program holds something over the window that would become a clip.
+    in-out property <bool> drop-comes;
     changed held => {
         if !root.held {
             root.released();
@@ -271,8 +291,18 @@ export global Clips {
     }
 
     public function press(index: int) {
+        root.let-go();
         root.pointer-down = true;
         root.pressed-id = root.rows[index].id;
+    }
+
+    public function release() {
+        root.pointer-down = false;
+        root.let-go();
+    }
+
+    public function drag-from(index: int, seen: Sight) -> bool {
+        return root.rows[index].id == root.pressed-id && root.drag(index, seen);
     }
 
     // `at` is in the window.
@@ -368,7 +398,7 @@ export global Clips {
         root.go-to(KeysGoTo.clips);
         root.control-held = false;
         root.picking = false;
-        root.pointer-down = false;
+        root.release();
         root.clicked-id = "";
         root.held-id = "";
     }

@@ -1,6 +1,7 @@
 mod buffers;
 mod orders;
 
+pub use orders::carry::Carried;
 pub use orders::{Line, Order, Stored, What};
 
 use crate::buffers::Buffers;
@@ -156,6 +157,8 @@ struct Shared {
     /// The number of the last copy that a rule or a pause has left out.
     left_out: AtomicI64,
     skip: Mutex<Option<Skip>>,
+    /// How many orders wait or are under way, without those of drags.
+    pasting: AtomicU64,
 }
 
 /// The person does not want the next copy.
@@ -293,7 +296,15 @@ impl Requests {
     }
 
     pub fn paste(&self, order: Order, aim: Aim) {
+        if !order.what.drags() {
+            self.shared.pasting.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = self.queue.send(Request::Paste(Box::new(order), aim));
+    }
+
+    /// Whether a paste, or another order for clips, is not over yet.
+    pub fn is_pasting(&self) -> bool {
+        self.shared.pasting.load(Ordering::SeqCst) > 0
     }
 
     /// `text` is called on this thread, so it may ask the drive.
@@ -417,6 +428,7 @@ impl<F: Fn(Done)> Turn<F> {
             handled: Mutex::default(),
             left_out: AtomicI64::default(),
             skip: Mutex::default(),
+            pasting: AtomicU64::default(),
         });
         Turn {
             clipboard,
@@ -452,6 +464,9 @@ impl<F: Fn(Done)> Turn<F> {
                 Request::LookForAMark(looked, asked) => self.begin_looks(looked, asked),
                 Request::Paste(order, aim) => {
                     let done = self.carry_out(&order, &aim);
+                    if !order.what.drags() {
+                        self.shared.pasting.fetch_sub(1, Ordering::SeqCst);
+                    }
                     order.tell_command_line(&done);
                     (self.done)(done);
                 }
