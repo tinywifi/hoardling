@@ -18,10 +18,35 @@ pub fn show(
     work: Arc<dyn Work>,
 ) -> Result<Option<Outcome>, PlatformError> {
     let window = SetupWindow::new()?;
+    let result = connect(&window, facts, uninstall, work);
+    window.show()?;
+    window.window().with_winit_window(|w| {
+        if let Some(monitor) = w.current_monitor() {
+            let origin = monitor.position();
+            let screen = monitor.size();
+            let size = w.outer_size();
+            w.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(
+                origin.x + screen.width.saturating_sub(size.width) as i32 / 2,
+                origin.y + screen.height.saturating_sub(size.height) as i32 / 2,
+            ));
+        }
+    });
+    slint::run_event_loop()?;
+    window.hide()?;
+    Ok(result.lock().unwrap().take())
+}
+
+fn connect(
+    window: &SetupWindow,
+    facts: Facts,
+    uninstall: bool,
+    work: Arc<dyn Work>,
+) -> Arc<Mutex<Option<Outcome>>> {
     window.set_version(facts.version.into());
     window.set_uninstall(uninstall);
     window.set_clips_deletable(facts.clips_deletable);
     let folder = if let Some(copy) = facts.installed {
+        window.set_installed(true);
         window.set_previous(copy.version.into());
         copy.folder
     } else {
@@ -101,10 +126,9 @@ pub fn show(
                 {
                     Ok(_) => *started = true,
                     Err(e) => {
-                        let note = format!("Could not start Hoardling. {e}");
                         window.set_start(false);
-                        window.set_message(note.clone().into());
-                        notes.push(note);
+                        notes.push(format!("Could not start Hoardling. {e}"));
+                        window.set_message(notes.join("\n").into());
                         return;
                     }
                 }
@@ -117,21 +141,7 @@ pub fn show(
         weak.unwrap().invoke_dismiss();
         CloseRequestResponse::KeepWindowShown
     });
-    window.show()?;
-    window.window().with_winit_window(|w| {
-        if let Some(monitor) = w.current_monitor() {
-            let origin = monitor.position();
-            let screen = monitor.size();
-            let size = w.outer_size();
-            w.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(
-                origin.x + screen.width.saturating_sub(size.width) as i32 / 2,
-                origin.y + screen.height.saturating_sub(size.height) as i32 / 2,
-            ));
-        }
-    });
-    slint::run_event_loop()?;
-    window.hide()?;
-    Ok(result.lock().unwrap().take())
+    result
 }
 
 fn run(work: &dyn Work, job: &Job, window: &slint::Weak<SetupWindow>) -> Outcome {
@@ -239,4 +249,83 @@ fn chosen_folder_is_used_only_for_hoardling() {
     );
     let app = PathBuf::from("apps").join("hoardling");
     assert_eq!(own_folder(app.clone()), app);
+}
+
+#[test]
+fn update_waits_for_the_answer_and_shows_the_notes() {
+    use crate::plan::Installed;
+    use slint::platform::{Key, WindowEvent};
+    use std::time::Duration;
+
+    struct Update(std::thread::ThreadId);
+    impl Work for Update {
+        fn facts(&self) -> Facts {
+            Facts {
+                version: "0.2.0".into(),
+                installed: Some(Installed {
+                    version: "0.1.1".into(),
+                    folder: "existing".into(),
+                    by_inno: true,
+                }),
+                ..Facts::default()
+            }
+        }
+
+        fn run(
+            &self,
+            job: &Job,
+            tell: &dyn Fn(Event),
+            ask: &dyn Fn(Question) -> Answer,
+        ) -> Outcome {
+            assert_ne!(std::thread::current().id(), self.0);
+            let Job::Install(job) = job else { panic!() };
+            assert_eq!(job.folder, PathBuf::from("existing"));
+            assert!(!job.start);
+            tell(Event::Step("Closing Hoardling".into()));
+            tell(Event::Progress(0.25));
+            assert_eq!(ask(Question::CloseHoardling), Answer::Yes);
+            Outcome::Done {
+                started: false,
+                notes: vec!["One".into(), "Two".into()],
+            }
+        }
+    }
+
+    i_slint_backend_testing::init_integration_test_with_system_time();
+    let window = SetupWindow::new().unwrap();
+    let work = Arc::new(Update(std::thread::current().id()));
+    let result = connect(&window, work.facts(), false, work);
+    window.show().unwrap();
+    let weak = window.as_weak();
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(5),
+        move || {
+            let window = weak.unwrap();
+            match window.get_page() {
+                Page::Progress => return,
+                Page::Question => {
+                    assert_eq!(window.get_message(), "Closing Hoardling");
+                    assert_eq!(window.get_progress(), 0.25);
+                }
+                Page::Done => window.set_start(false),
+                Page::Welcome | Page::Failed => {}
+            }
+            window.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Return.into(),
+            });
+            window.window().dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Return.into(),
+            });
+        },
+    );
+    slint::Timer::single_shot(Duration::from_secs(5), || slint::quit_event_loop().unwrap());
+    slint::run_event_loop().unwrap();
+    assert_eq!(window.get_page(), Page::Done);
+    assert_eq!(window.get_message(), "One\nTwo");
+    assert!(matches!(
+        *result.lock().unwrap(),
+        Some(Outcome::Done { started: false, .. })
+    ));
 }

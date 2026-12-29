@@ -2091,6 +2091,7 @@ dependencies = [
 name = "hoardling-setup"
 version = "0.2.0"
 dependencies = [
+ "i-slint-backend-testing",
  "png",
  "slint",
  "slint-build",

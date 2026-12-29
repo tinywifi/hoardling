@@ -70,6 +70,7 @@ component Center inherits HorizontalLayout {
 export component SetupWindow inherits Window {
     in-out property <Page> page;
     in property <string> version;
+    in property <bool> installed;
     in property <string> previous;
     in property <string> folder;
     in property <bool> uninstall;
@@ -83,8 +84,7 @@ export component SetupWindow inherits Window {
     callback answer(bool);
     callback leave();
 
-    property <bool> fresh: previous.is-empty;
-    property <bool> update: !fresh && previous != version;
+    property <bool> update: installed && previous != version;
     property <bool> welcome: page == Page.welcome;
     property <bool> question: page == Page.question;
     property <bool> busy: page == Page.progress;
@@ -95,8 +95,8 @@ export component SetupWindow inherits Window {
         : page == Page.done ? (uninstall ? "Hoardling is removed."
             : update ? "Hoardling is updated to " + version + "." : "Hoardling is installed.")
         : uninstall ? "Uninstall Hoardling?"
-        : update ? "Update Hoardling " + previous + " to " + version
-        : "Install Hoardling " + version + (fresh ? "" : " again");
+        : update ? "Update Hoardling " + (previous.is-empty ? "" : previous + " ") + "to " + version
+        : "Install Hoardling " + version + (installed ? " again" : "");
 
     title: uninstall ? "Uninstall Hoardling" : "Hoardling Setup";
     icon: @image-url("../../../packaging/icon/hoardling.iconset/icon_256x256.png");
@@ -149,7 +149,7 @@ export component SetupWindow inherits Window {
                     : root.uninstall ? (root.clips-deletable
                         ? "Your clips and settings stay on this computer unless you tick the box."
                         : "Your clips and settings will stay where they are.")
-                    : root.fresh ? "Find and paste what you copied earlier."
+                    : !root.installed ? "Find and paste what you copied earlier."
                     : "Your clips and settings stay as they are.";
                 color: Theme.quiet; font-size: 16px; wrap: word-wrap;
                 horizontal-alignment: center;
@@ -160,7 +160,7 @@ export component SetupWindow inherits Window {
                     text: root.folder; color: Theme.quiet; horizontal-alignment: center;
                     accessible-label: "Install folder"; accessible-value: root.folder;
                 }
-                if root.fresh: Center {
+                if !root.installed: Center {
                     Action { title: "Change folder"; invoke => { root.change-folder(); } }
                 }
             }
@@ -210,7 +210,7 @@ export component SetupWindow inherits Window {
                     primary: true; enabled: !root.busy;
                     title: root.question ? "Close and continue"
                         : !root.welcome ? "Close" : root.uninstall ? "Uninstall"
-                        : root.fresh ? "Install" : root.update ? "Update" : "Install again";
+                        : !root.installed ? "Install" : root.update ? "Update" : "Install again";
                     invoke => {
                         if root.question {
                             root.page = Page.progress;

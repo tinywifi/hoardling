@@ -61,6 +61,7 @@ fn pages() {
             }
         };
         window.set_uninstall(false);
+        window.set_installed(false);
         window.set_previous("".into());
         window.set_message("".into());
         draw(Page::Welcome, "welcome");
@@ -79,6 +80,7 @@ fn pages() {
         press(&window, " ");
         assert!(!window.get_start());
         window.set_start(true);
+        window.set_installed(true);
         window.set_previous("0.1.3".into());
         draw(Page::Welcome, "update");
         draw(Page::Done, "updated");
@@ -101,5 +103,7 @@ fn pages() {
         draw(Page::Progress, "removing");
         window.set_message("".into());
         draw(Page::Done, "removed");
+        window.set_message("Your clips and settings are still in C:\\Users\\Alex\\Documents\\Clips.\nWindows will remove the program after a restart.".into());
+        draw(Page::Done, "notes");
     }
 }
