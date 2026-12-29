@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: tinywifi.Hoardling
-PackageVersion: 0.1.1
+PackageVersion: 0.2.0
 PackageLocale: en-US
 # As the installer writes it into the list of installed apps, where winget looks for it.
 Publisher: Hoardling contributors
@@ -25,7 +25,7 @@ Tags:
 - clipboard-manager
 - copy
 - paste
-ReleaseNotesUrl: https://github.com/tinywifi/hoardling/releases/tag/v0.1.1
+ReleaseNotesUrl: https://github.com/tinywifi/hoardling/releases/tag/v0.2.0
 InstallationNotes: Open Hoardling from the Start menu. It records only while it runs, and neither an installation nor an update with winget starts it.
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0

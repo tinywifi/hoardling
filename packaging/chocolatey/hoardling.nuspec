@@ -2,13 +2,13 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>hoardling</id>
-    <version>0.1.1</version>
+    <version>0.2.0</version>
     <packageSourceUrl>https://github.com/tinywifi/hoardling/tree/main/packaging/chocolatey</packageSourceUrl>
     <owners>tinywifi</owners>
     <title>Hoardling</title>
     <authors>Hoardling contributors</authors>
     <projectUrl>https://github.com/tinywifi/hoardling</projectUrl>
-    <iconUrl>https://cdn.jsdelivr.net/gh/tinywifi/hoardling@v0.1.1/packaging/icon/hoardling.iconset/icon_128x128.png</iconUrl>
+    <iconUrl>https://cdn.jsdelivr.net/gh/tinywifi/hoardling@v0.2.0/packaging/icon/hoardling.iconset/icon_128x128.png</iconUrl>
     <licenseUrl>https://github.com/tinywifi/hoardling/blob/main/LICENSE</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
     <projectSourceUrl>https://github.com/tinywifi/hoardling</projectSourceUrl>
@@ -26,7 +26,7 @@ You open it with a hotkey, type a part of what you remember and paste one clip o
 - Open it from the Start menu. It records only while it runs, and neither an installation nor an upgrade starts it. An upgrade closes a running Hoardling.
 - The installer has no paid certificate. The package checks its SHA-256.
 - An uninstall keeps your clips and settings in `%APPDATA%\Hoardling`.</description>
-    <releaseNotes>https://github.com/tinywifi/hoardling/releases/tag/v0.1.1</releaseNotes>
+    <releaseNotes>https://github.com/tinywifi/hoardling/releases/tag/v0.2.0</releaseNotes>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />

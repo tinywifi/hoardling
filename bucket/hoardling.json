@@ -1,5 +1,5 @@
 {
-    "version": "0.1.1",
+    "version": "0.2.0",
     "description": "Keeps a history of what you copy, so that you can find it again and paste it.",
     "homepage": "https://github.com/tinywifi/hoardling",
     "license": "MIT",
@@ -10,12 +10,12 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/tinywifi/hoardling/releases/download/v0.1.1/Hoardling-0.1.1-x64-portable.zip",
-            "hash": "a7e8f0378433ce68380de485dcea7b310c8cf9f98b1a0f91e0b7d665254a649a"
+            "url": "https://github.com/tinywifi/hoardling/releases/download/v0.2.0/Hoardling-0.2.0-x64-portable.zip",
+            "hash": "72ebb78dbeceab70a07aec536bce6805e591b77e425a075bcfd3233ec4802b0f"
         },
         "arm64": {
-            "url": "https://github.com/tinywifi/hoardling/releases/download/v0.1.1/Hoardling-0.1.1-arm64-portable.zip",
-            "hash": "ebbaebba646b51e4c46fd717d25eed6af8d24be4fd607b5c8cbb7ddb4dc8bed3"
+            "url": "https://github.com/tinywifi/hoardling/releases/download/v0.2.0/Hoardling-0.2.0-arm64-portable.zip",
+            "hash": "cb5f6ff202efb0b8e198257aaf52ac8052aad233ed6811aee67e625275d72636"
         }
     },
     "extract_dir": "Hoardling",
