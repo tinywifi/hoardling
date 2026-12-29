@@ -713,6 +713,11 @@ impl IDataObject_Impl for Data_Impl {
         // SAFETY: the caller passes both, and with `ours` it leaves the medium to us once this works.
         unsafe {
             let (format, medium) = (&*format, &*medium);
+            let id = format.cfFormat.into();
+            // Or a program that the pointer only crosses could change what the next one gets.
+            if ids().is_ok_and(|ids| self.turn.goods.offers(ids, true).contains(&id)) {
+                return Err(DV_E_FORMATETC.into());
+            }
             let extra = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
                 let bytes = bytes_in(medium.u.hGlobal, usize::MAX);
                 Extra::Bytes(bytes.map_err(|_| E_OUTOFMEMORY)?)
@@ -1212,5 +1217,38 @@ mod tests {
         };
         assert!(bytes.is_err());
         assert!(file.path().exists());
+    }
+
+    #[test]
+    fn a_program_adds_to_what_is_dragged_and_changes_nothing() {
+        let text = Format {
+            name: "text/plain".into(),
+            data: b"ours".into(),
+        };
+        let goods = Arc::new(Goods::new(vec![text], None).unwrap());
+        let data: IDataObject = Data {
+            turn: Arc::new(Turn::new(&goods, false, None)),
+            extras: Mutex::default(),
+        }
+        .into();
+        let set = |id| {
+            let mut medium = in_memory(b"theirs\0\0").unwrap();
+            // SAFETY: both outlive the call, and it leaves the medium to us.
+            unsafe {
+                let set = data.SetData(&format_etc(id, TYMED_HGLOBAL), &medium, false);
+                ReleaseStgMedium(&mut medium);
+                set
+            }
+        };
+        assert!(set(CF_UNICODETEXT).is_err());
+        assert!(set(CF_TEXT).is_err());
+        let starts = |id, with: &[u8]| {
+            copy_format(&data, id, 100).is_ok_and(|bytes| bytes.starts_with(with))
+        };
+        assert!(starts(CF_UNICODETEXT, b"o\0u\0r\0s\0\0\0"));
+
+        let theirs = register("Hoardling Test");
+        set(theirs).unwrap();
+        assert!(starts(theirs, b"theirs"));
     }
 }
