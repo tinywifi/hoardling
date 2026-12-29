@@ -4,7 +4,6 @@ use super::*;
 use hoardling_core::text_export::safe_name;
 use std::sync::atomic::Ordering;
 
-const TEXT: &str = "text/plain";
 const FILES: &str = "text/uri-list";
 /// So many letters of a text become the name of its file.
 const MOST_NAMED: usize = 50;
@@ -108,7 +107,10 @@ impl<F: Fn(Done)> Desk<'_, F> {
             let clip = clips.pop().unwrap_or_default();
             (as_chosen(clip, false, settings).formats, all)
         } else {
-            let joined = self.joined(clips.into_iter().map(Ok), &settings.paste_separator)?;
+            let clips = clips
+                .into_iter()
+                .map(|clip| Ok(as_chosen(clip, false, settings).formats));
+            let joined = self.joined(clips, &settings.paste_separator)?;
             (joined.formats, all - joined.left_out)
         };
         let is_none_or_all = |clips: usize| clips == 0 || clips == all;
@@ -152,9 +154,8 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let formats = if is_only {
             parts.next().unwrap_or_default()
         } else {
-            let mut joined = self.joined(parts.map(Ok), separator)?;
+            let joined = self.joined(parts.map(Ok), separator)?;
             left_out += joined.left_out;
-            joined.formats.retain(|format| format.name == TEXT);
             joined.formats
         };
         Ok((formats, left_out == 0))

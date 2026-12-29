@@ -424,6 +424,20 @@ fn with_plain_text_by_default_shift_gives_the_formatting() {
     let load = app.drag_row(0);
     assert_eq!(load.formats, copied[..1]);
     assert_eq!(load.instead, copied);
+    app.fake.end_drag(Ended::Nowhere);
+
+    // The same for several.
+    app.copy_these(vec![
+        format("text/plain", "two"),
+        format("text/html", "<b>two</b>"),
+    ]);
+    app.pick(&[0, 1]);
+    let load = app.drag_row(0);
+    let names = |formats: &[Format]| -> Vec<String> {
+        formats.iter().map(|format| format.name.clone()).collect()
+    };
+    assert_eq!(names(&load.formats), ["text/plain"]);
+    assert_eq!(names(&load.instead), ["text/plain", "text/html"]);
 }
 
 #[test]
