@@ -4,6 +4,7 @@
 // shortcut: the parts are stubs for now, remove this once they are joined.
 #![allow(dead_code)]
 
+mod alone;
 mod args;
 mod facts;
 mod install;
@@ -82,6 +83,11 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(why) => return end(BAD_ARGUMENTS, &why),
     };
+    // A copy of this program that finishes the work of another one has to go its way before this.
+    if !alone::is_alone() {
+        let code = if options.silent { FAILED } else { CANCELLED };
+        return end(code, "Another setup of Hoardling is open. Close it first.");
+    }
     let engine = Engine {
         folder: options.folder.as_ref().map(|folder| {
             // The entries in Windows need the whole path.
