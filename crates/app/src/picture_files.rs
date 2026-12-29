@@ -36,6 +36,8 @@ struct File {
     pasted: SystemTime,
     /// The clip went with the paste.
     wiped: bool,
+    /// It was made for a drag, and nobody has asked for it again.
+    only_dragged: bool,
 }
 
 /// Where they lie for a Hoardling that has its history in `data`. What we choose of the path has no
@@ -72,6 +74,15 @@ impl PictureFiles {
 
     /// The file with this picture. One that is there already is used again.
     pub fn write(&mut self, png: Vec<u8>, now: SystemTime) -> io::Result<PathBuf> {
+        self.file_with(png, now, false)
+    }
+
+    /// `write` for a drag. `not_taken` follows if nobody gets the file.
+    pub fn lend(&mut self, png: Vec<u8>, now: SystemTime) -> io::Result<PathBuf> {
+        self.file_with(png, now, true)
+    }
+
+    fn file_with(&mut self, png: Vec<u8>, now: SystemTime, dragged: bool) -> io::Result<PathBuf> {
         let clip = picture(png);
         let mark = mark_of(&clip.hash());
         let png = &clip.formats[0].data;
@@ -86,6 +97,8 @@ impl PictureFiles {
             let path = self.folder.join(&file.name);
             file.pasted = now;
             file.wiped = false;
+            // Whoever got it before may still read it.
+            file.only_dragged = false;
             // For the next start. Without it the file goes earlier.
             let _ = set_time(&path, now);
             return Ok(path);
@@ -113,8 +126,15 @@ impl PictureFiles {
             mark,
             pasted: now,
             wiped: false,
+            only_dragged: dragged,
         });
         Ok(path)
+    }
+
+    /// The drag that these were for came to nothing, so those that were made for it go.
+    pub fn not_taken(&mut self, paths: &[PathBuf]) {
+        let folder = self.folder.clone();
+        self.remove(|file| file.only_dragged && paths.contains(&folder.join(&file.name)));
     }
 
     /// The clip with this hash went with its paste.
@@ -234,6 +254,7 @@ fn find(folder: &Path, now: SystemTime) -> Vec<File> {
             mark,
             pasted: meta.modified().unwrap_or(now),
             wiped: false,
+            only_dragged: false,
         })
     };
     let found = found.flatten().filter(|_| is_folder);
@@ -359,6 +380,29 @@ mod tests {
         assert_eq!(fs::read(&first).unwrap(), b"six");
         fs::remove_file(&next).unwrap();
         assert!(files.write(b"one".to_vec(), now).unwrap().exists());
+    }
+
+    #[test]
+    fn a_drag_that_came_to_nothing_takes_only_the_files_that_were_made_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pasted");
+        let mut files = PictureFiles::new(folder.clone());
+        let now = SystemTime::now();
+        let pasted = files.write(b"pasted".to_vec(), now).unwrap();
+        let lent = ["pasted", "one", "two"].map(|png| files.lend(png.into(), now).unwrap());
+        assert_eq!(lent[0], pasted);
+        files.not_taken(&lent[..2]);
+        assert!(pasted.exists());
+        assert!(!lent[1].exists());
+        assert!(lent[2].exists(), "it was in another drag");
+
+        // A program took it, and the next drag came to nothing.
+        assert_eq!(files.lend(b"two".to_vec(), now).unwrap(), lent[2]);
+        files.not_taken(&lent);
+        assert!(lent[2].exists());
+        fs::write(&lent[2], "changed").unwrap();
+        files.not_taken(&lent);
+        assert_eq!(names(&folder).len(), 2);
     }
 
     #[test]

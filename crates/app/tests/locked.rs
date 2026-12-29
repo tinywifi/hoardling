@@ -1523,6 +1523,7 @@ impl App {
         let (to, made) = mpsc::channel();
         self.view.send(Job::PictureFile {
             png: png.into(),
+            dragged: false,
             to,
         });
         made.recv_timeout(PATIENCE).unwrap()

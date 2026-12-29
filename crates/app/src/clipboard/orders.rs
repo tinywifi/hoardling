@@ -704,7 +704,11 @@ impl<F: Fn(Done)> Desk<'_, F> {
         let Some(png) = take_picture(&mut clip) else {
             return Ok(clip);
         };
-        let path = self.ask(|to| Job::PictureFile { png, to })?;
+        let path = self.ask(|to| Job::PictureFile {
+            png,
+            dragged: false,
+            to,
+        })?;
         let path = path.map_err(|e| self.not_done(&self.no_file(&e)))?;
         Ok(vec![Format {
             name: "text/uri-list".into(),

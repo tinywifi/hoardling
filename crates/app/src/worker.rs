@@ -128,8 +128,12 @@ pub enum Job {
     /// The same thread waits for a file with this PNG, whose path it pastes.
     PictureFile {
         png: Vec<u8>,
+        /// It is for a drag, which `NotTaken` can follow.
+        dragged: bool,
         to: Sender<io::Result<PathBuf>>,
     },
+    /// The drag that these files were for came to nothing.
+    NotTaken(Vec<PathBuf>),
     /// Where those files go. Sent once, before the first of them.
     PictureFolder(PathBuf),
     /// What this copy buffer holds, for the same thread.
@@ -1119,12 +1123,23 @@ impl<F: Fn(Reply)> Worker<F> {
                 let _ = to.send(self.read(id));
                 Ok(())
             }
-            Job::PictureFile { png, to } => {
+            Job::PictureFile { png, dragged, to } => {
                 // A paste can have fetched its picture just before the history was locked.
                 let is_locked = self.store.is_none() && self.vault.was_encrypted.is_so();
                 let files = self.picture_files.as_mut().filter(|_| !is_locked);
-                let written = files.map(|files| files.write(png, SystemTime::now()));
+                let make = if dragged {
+                    PictureFiles::lend
+                } else {
+                    PictureFiles::write
+                };
+                let written = files.map(|files| make(files, png, SystemTime::now()));
                 let _ = to.send(written.unwrap_or_else(|| Err(io::ErrorKind::NotFound.into())));
+                Ok(())
+            }
+            Job::NotTaken(paths) => {
+                if let Some(files) = &mut self.picture_files {
+                    files.not_taken(&paths);
+                }
                 Ok(())
             }
             Job::PictureFolder(folder) => {
@@ -3368,6 +3383,7 @@ mod tests {
         let (to, path) = mpsc::channel();
         jobs.send(Job::PictureFile {
             png: png.into(),
+            dragged: false,
             to,
         })
         .unwrap();
