@@ -1681,12 +1681,14 @@ impl<F: Fn(Reply)> Worker<F> {
                                 });
                             }
                             let was_cleaned = copy.treated.cleaned.is_some();
-                            if !was_cleaned && !copy.is_echo(added) {
-                                // It has replaced what one before it brought, and that can be all it has.
+                            if !copy.is_echo(added) {
+                                // It has replaced what one before it brought, and that can be all it has. A
+                                // cleaned one replaces only the original, and any other leaves that there.
+                                let is_gone = |of, cleaned| of == id && cleaned == was_cleaned;
                                 self.added_to
-                                    .retain(|(of, _, cleaned)| *of != id || *cleaned);
+                                    .retain(|(of, _, cleaned)| !is_gone(*of, *cleaned));
                                 self.overwritten
-                                    .retain(|(of, cleaned)| *of != id || *cleaned);
+                                    .retain(|(of, cleaned)| !is_gone(*of, *cleaned));
                             }
                             if !is_new && copy.has_more(added) {
                                 self.added_to.retain(|(_, other, _)| can_be_marked(other));

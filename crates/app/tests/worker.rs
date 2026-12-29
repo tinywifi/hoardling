@@ -1595,6 +1595,44 @@ fn private_formatting_that_is_left_at_the_end_is_noted_for_a_rescue() {
     assert!(Rescue::open(&path, &new).unwrap().holds_private());
 }
 
+/// A cleaned copy replaces the original of the one before it, and any other leaves it there.
+#[test]
+fn a_mark_takes_the_original_of_its_own_copy_and_no_other() {
+    let settings = Settings {
+        clean_replace: vec![CleanReplace {
+            pattern: "x+$".into(),
+            replace: String::new(),
+            app: None,
+        }],
+        ..Settings::default()
+    };
+    let start = Instant::now();
+    let cases: [(&str, &str, &[&str]); 2] = [("onexx", "onexx", &["onexx"]), ("one", "onex", &[])];
+    for (last, before, after) in cases {
+        let worker = Worker::new(&settings);
+        for (program, text) in [("Notes", "one"), ("Vault", "onex"), ("Mail", last)] {
+            let formats = [("text/plain", text.as_bytes())];
+            worker.send(copy_with(settings.clone(), &[program], &formats, start));
+            assert!(matches!(worker.next(), Reply::Saved));
+        }
+        let id = worker.list("")[0].id;
+        let original = || -> Vec<String> {
+            let (tell, told) = mpsc::channel();
+            worker.send(Job::With(Box::new(move |store| {
+                tell.send(store.original(id).unwrap()).unwrap();
+                nothing()
+            })));
+            while !matches!(worker.next(), Reply::Then(_)) {}
+            let formats = told.recv().unwrap().into_iter();
+            let texts = formats.map(|format| String::from_utf8(format.data).unwrap());
+            texts.collect()
+        };
+        assert_eq!(original(), [before]);
+        worker.send(marked_by("Vault", start));
+        assert_eq!(original(), after, "after {last}");
+    }
+}
+
 #[test]
 fn private_formatting_that_cannot_be_removed_is_told_of() {
     let dir = tempfile::tempdir().unwrap();
