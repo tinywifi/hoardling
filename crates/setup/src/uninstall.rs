@@ -244,9 +244,11 @@ fn installed_at(entry: &str) -> Option<PathBuf> {
     folder.filter(|path| path.is_absolute())
 }
 
-/// What else a setup put into the folder, this one or Inno Setup.
+/// What else a setup put into the folder: this one, Inno Setup, or an update that was cut off.
 fn other_files() -> impl Iterator<Item = String> {
-    TEXTS.into_iter().chain(INNO).map(String::from)
+    let new = [PROGRAM, UNINSTALLER].into_iter().chain(TEXTS);
+    let new = new.map(|name| format!("{name}.new"));
+    TEXTS.into_iter().chain(INNO).map(String::from).chain(new)
 }
 
 /// Windows never opens a running program for writing.
