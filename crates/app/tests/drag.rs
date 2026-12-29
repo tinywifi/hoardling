@@ -743,12 +743,30 @@ fn a_drag_has_a_picture_of_its_row() {
                 let (x, y) = picture.pointer;
                 assert!((0..picture.width as i32).contains(&x), "{name}");
                 assert!((0..picture.height as i32).contains(&y), "{name}");
+                // Nothing of the window beside the row, and no word that is cut.
+                let pixel = |x: u32, y: u32| {
+                    let at = 4 * (y * picture.width + x) as usize;
+                    &picture.rgba[at..at + 4]
+                };
+                let ground = pixel(1, picture.height / 2);
+                // Between the round corners.
+                for y in picture.height / 3..picture.height * 2 / 3 {
+                    for x in [0, picture.width - 1] {
+                        let mut colours = pixel(x, y).iter().zip(ground);
+                        let is_ground = colours.all(|(one, other)| one.abs_diff(*other) <= 2);
+                        assert!(is_ground, "{name}: at {x}, {y}");
+                    }
+                }
                 save(&format!("row-{name}"), &picture);
 
                 app.pick(&[0, 1, 2]);
                 let several = app.drag_row(1).picture.expect("a picture");
                 app.fake.end_drag(Ended::Nowhere);
                 assert_ne!(several.rgba, picture.rgba, "{name}: the number of clips");
+                assert!(
+                    several.width <= picture.width,
+                    "{name}: the number has a gap"
+                );
                 assert_eq!(Clips::get(&app.window()).get_carried(), "");
                 save(&format!("rows-{name}"), &several);
 

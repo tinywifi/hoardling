@@ -124,6 +124,8 @@ export component Slot inherits Rectangle {
     in property <length> side;
     // At the right, where a click is for the scroll mark behind the row.
     in property <length> gutter;
+    // So much of the window's own ground the look leaves at the left of the row that it draws.
+    in property <length> edge;
     in property <string> label: Clips.label-of(root.data);
     in property <string> note;
     callback folded(by: length);
@@ -227,11 +229,11 @@ export component Slot inherits Rectangle {
                     let over = max(0px, root.list.over - root.top - entry.y);
                     let under = max(0px, root.bottom - (root.list.height - root.list.under));
                     self.drags = Clips.drag-from(root.index, {
-                        x: entry.absolute-position.x,
+                        x: entry.absolute-position.x + root.edge,
                         y: entry.absolute-position.y + over,
-                        width: entry.width,
+                        width: entry.width - root.edge,
                         height: max(0px, entry.height - over - under),
-                        pointer: { x: self.mouse-x, y: self.mouse-y - over },
+                        pointer: { x: self.mouse-x - root.edge, y: self.mouse-y - over },
                     });
                 }
             }

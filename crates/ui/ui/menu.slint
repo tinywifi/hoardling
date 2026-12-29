@@ -424,6 +424,7 @@ component MenuList inherits Rectangle {
         overlap: 0;
 
         for clip[index] in Clips.rows: slot := Slot {
+            edge: 1px;
             place: index;
             data: clip;
             list: clips.room;

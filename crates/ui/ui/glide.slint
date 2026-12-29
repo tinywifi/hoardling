@@ -222,6 +222,7 @@ component History inherits Rectangle {
             + max(1, floor((parent.height - 2 * self.y - self.extra - root.gap) / self.step)) * self.step);
 
         for clip[index] in Clips.rows: slot := Slot {
+            edge: 10px * Theme.scale;
             place: index;
             data: clip;
             list: clips.room;

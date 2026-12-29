@@ -212,6 +212,7 @@ component SheetList inherits Rectangle {
         extra: 16px * Theme.scale;
 
         for clip[index] in Clips.rows: slot := Slot {
+            edge: Theme.gap;
             property <length> heading: !clip.starts-section ? 0px : clip.pinned ? 28px * Theme.scale + 2px : Theme.double-gap - 2px;
             place: index;
             data: clip;
