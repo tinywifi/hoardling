@@ -2093,6 +2093,7 @@ version = "0.2.0"
 dependencies = [
  "slint",
  "slint-build",
+ "tempfile",
  "windows 0.101.0",
 ]
 
