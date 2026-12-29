@@ -936,7 +936,7 @@ label = "Fenster zurücksetzen"
 text = "Setzt das Fenster in normaler Größe zurück in die Mitte dieses Bildschirms."
 [help.stay-open]
 label = "Geöffnet bleiben"
-text = "Lässt das Fenster geöffnet, nachdem Sie eingefügt haben und wenn Sie anderswohin klicken. Esc schließt es trotzdem."
+text = "Lässt das Fenster geöffnet, nachdem Sie eingefügt haben und wenn Sie anderswohin klicken, etwa um Dateien darauf abzulegen. Esc schließt es trotzdem."
 [help.on-top]
 label = "Immer im Vordergrund"
 text = "Hält das Fenster vor anderen Fenstern, solange es offen ist."
@@ -2926,6 +2926,14 @@ no-room = "auf dem Datenträger ist kein Platz für eine Datei mit dem Bild"
 not-private = "auf dem Laufwerk des Datenordners lässt sich eine Datei mit dem Bild nicht vor anderen schützen"
 rules = "Ihre Regeln lassen sich gerade nicht verwenden, deshalb weiß Hoardling nicht, was sie auslassen"
 no-copy-keys = "für diese App sind keine Kopiertasten bekannt"
+
+[say.drop]
+let-go = "Lassen Sie los, um dies in den Verlauf aufzunehmen."
+added = "In den Verlauf aufgenommen."
+paused = "Nicht aufgenommen, weil die Aufzeichnung angehalten ist."
+private = "Nicht aufgenommen, weil das Programm es als privat kennzeichnet."
+too-large = "Nicht aufgenommen, weil es größer ist, als „Maximale Clipgröße“ erlaubt."
+not-checked = "Nicht aufgenommen, weil der Text zu lang ist, um ihn mit Ihren Mustern zu prüfen."
 
 [say.history]
 no-clip = "Es ist kein Clip ausgewählt. Wählen Sie zuerst einen Clip aus."

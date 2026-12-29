@@ -849,8 +849,8 @@ export component MainWindow inherits Window {
 
     // With no frame, this is all that separates the window from a white page behind it.
     Rectangle {
-        border-width: 1px;
-        border-color: Theme.mark;
+        border-width: Clips.drop-comes ? 2px : 1px;
+        border-color: Clips.drop-comes ? Theme.focus : Theme.mark;
     }
 
     // Only in the picture of a drag.

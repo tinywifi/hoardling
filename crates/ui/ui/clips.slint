@@ -226,6 +226,8 @@ export global Clips {
     // while the picture is made.
     in-out property <string> carried;
     in-out property <Point> carried-to;
+    // Another program holds something over the window that would become a clip.
+    in-out property <bool> drop-comes;
     changed held => {
         if !root.held {
             root.released();

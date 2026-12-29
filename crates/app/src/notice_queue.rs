@@ -54,6 +54,8 @@ pub enum Cause {
     NotDone,
     /// The text of a picture is being read.
     Reading,
+    /// Another program holds something over the window. Ends when it is gone.
+    DropComes,
     /// Something about the groups that nobody asked for.
     Groups,
     SearchCutShort,

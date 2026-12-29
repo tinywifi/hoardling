@@ -300,7 +300,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Window, "open-at", "Where the window opens", "Next to the text cursor, at the mouse pointer, in the middle of the screen, or where it was last on this screen. If an app does not report its text cursor, the mouse pointer is used.", Control::Choice(OpenAt::NAMES)),
     setting(Area::Window, "open-on", "What is selected first", "Starts on the newest clip, or on the clip you used last. Quitting Hoardling forgets which one that was.", Control::Choice(OpenOn::NAMES)),
     command(Area::Window, "reset-place", "Reset window size and place", "Puts the window back in the middle of this screen at its normal size."),
-    setting(Area::Window, "stay-open", "Stay open", "Keeps the window open after a paste and when you click elsewhere. Esc still closes it.", Control::Switch).not_measured(),
+    setting(Area::Window, "stay-open", "Stay open", "Keeps the window open after a paste and when you click elsewhere, for example to drop files on it. Esc still closes it.", Control::Switch).not_measured(),
     setting(Area::Window, "on-top", "Stay above other windows", "Keeps the window in front of other windows while it is open.", Control::Switch),
     setting(Area::Window, "enter-does", "Enter", "Choose if Enter pastes, pastes plain text, pastes and presses Enter, or only copies.", Control::Choice(EnterDoes::NAMES)),
     setting(Area::Window, "click-does", "Click", "Choose if a click selects, copies or pastes a clip.", Control::Choice(ClickDoes::NAMES)),

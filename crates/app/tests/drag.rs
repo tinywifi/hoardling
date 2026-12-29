@@ -1,26 +1,28 @@
-//! Clips that are dragged out of the window, on a system that only notes it.
+//! Clips that are dragged out of the window, and what is dropped on it, on a system that only notes both.
 
 mod clip_screens;
 mod desk;
 
 use desk::*;
-use hoardling::settings::{ClickDoes, Look, Settings, Theme};
+use hoardling::settings::{ClickDoes, Look, PatternRule, Settings, Theme};
 use hoardling::worker::Job;
 use hoardling::{Clips, Screen};
-use hoardling_core::{Capture, ClipId, Format, Store};
+use hoardling_core::{Capture, ClipId, Format, GroupId, Store};
 use hoardling_sys::Event;
-use hoardling_sys::drag::{Ended, Load};
+use hoardling_sys::drag::{Dropped, Ended, Load, Over};
 use i_slint_backend_testing::{AccessibleRole, ElementQuery, mock_elapsed_time};
 use slint::language::KeyboardModifiers;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Global, LogicalPosition, Model};
 use std::cell::RefCell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 const LINE_END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+const LET_GO: &str = "Let go to add this to the history.";
+const ADDED: &str = "Added to the history.";
 const TAKEN: Ended = Ended::Taken { instead: false };
 
 fn with(change: impl FnOnce(&mut Settings)) -> Settings {
@@ -51,6 +53,14 @@ fn text_of(formats: &[Format]) -> String {
 
 fn files(addresses: &str) -> Format {
     format("text/uri-list", addresses)
+}
+
+fn dropped(formats: Vec<Format>) -> Over {
+    Over::Dropped(Dropped {
+        formats,
+        private: false,
+        from: None,
+    })
 }
 
 impl App {
@@ -189,6 +199,13 @@ impl App {
             Box::new(|_| {})
         })));
         held
+    }
+
+    /// Another program drags something over the window. It hears of that from a moment after its opening.
+    fn drag_over(&self, what: Over) {
+        mock_elapsed_time(Duration::from_millis(60));
+        self.fake.drag_over(what);
+        settle();
     }
 }
 
@@ -551,7 +568,135 @@ fn a_key_that_went_up_over_the_other_program_is_not_held_after_the_drag() {
     assert_eq!(app.picked(), 0);
 }
 
-/// Also draws what hangs at the pointer. With `PICTURES` set to a folder it goes there.
+#[test]
+fn what_is_dropped_becomes_a_clip_and_the_clipboard_stays_as_it_is() {
+    let app = open(Settings::default(), &["one"]);
+    let calls = app.fake.calls();
+    let own = vec![files("file:///home/a.txt")];
+    let formatted = vec![
+        format("text/plain", "two"),
+        format("text/html", "<i>two</i>"),
+    ];
+    for (n, formats) in [own, formatted, vec![format("image/png", "a picture")]]
+        .into_iter()
+        .enumerate()
+    {
+        app.drag_over(Over::Comes);
+        assert!(Clips::get(&app.window()).get_drop_comes());
+        assert_eq!(app.window().get_notice(), LET_GO);
+        app.drag_over(dropped(formats.clone()));
+        assert!(!Clips::get(&app.window()).get_drop_comes());
+        app.says(ADDED);
+        app.until("the clip", |app| app.lines().len() == n + 2);
+        assert_eq!(app.stored()[0], formats);
+    }
+    assert_eq!(app.fake.calls(), calls);
+    assert_eq!(app.fake.written(), []);
+
+    app.drag_over(Over::Comes);
+    app.drag_over(Over::Gone);
+    assert!(!Clips::get(&app.window()).get_drop_comes());
+    assert_ne!(app.window().get_notice(), LET_GO);
+
+    // Nobody says that it is gone if the window closes under it.
+    app.drag_over(Over::Comes);
+    app.view.close();
+    app.view.on_event(HOTKEY);
+    app.until("the rows", |app| app.lines().len() == 4);
+    assert!(!Clips::get(&app.window()).get_drop_comes());
+    assert_ne!(app.window().get_notice(), LET_GO);
+}
+
+#[test]
+fn a_drop_goes_into_the_group_that_is_open() {
+    let app = open(Settings::default(), &["one"]);
+    let group = app.change(|store| store.add_group(None, "Work").unwrap());
+    Clips::get(&app.window()).invoke_visit(group.0.to_string().into());
+    app.until("the empty group", |app| app.lines().is_empty());
+    app.drag_over(dropped(vec![format("text/plain", "two")]));
+    app.until("the clip", |app| app.lines() == ["two"]);
+    let groups = |app: &App| -> Vec<Option<GroupId>> {
+        app.change(|store| {
+            let rows = store.recent(100, None).unwrap();
+            rows.iter().map(|row| row.group).collect()
+        })
+    };
+    assert_eq!(groups(&app), [Some(group), None]);
+}
+
+#[test]
+fn what_may_not_be_kept_is_not_added_and_the_reason_is_said() {
+    let pattern = PatternRule {
+        pattern: "hunter\\d".into(),
+        app: None,
+    };
+    let app = open(with(|s| s.skip_patterns = vec![pattern]), &["one"]);
+    let text = |text: &str| vec![format("text/plain", text)];
+    app.drag_over(Over::Dropped(Dropped {
+        formats: text("a password"),
+        private: true,
+        from: None,
+    }));
+    app.says("Not added, because its program marks it as private.");
+    app.drag_over(dropped(text("my hunter2")));
+    app.says("hunter\\d");
+    app.drag_over(dropped(vec![format("text/html", "<b>my hunter2</b>")]));
+    app.wait();
+    app.drag_over(dropped(text(&"long ".repeat(100_000))));
+    app.says("too long to check");
+    assert_eq!(app.lines(), ["one"]);
+
+    app.view.pause(true);
+    app.drag_over(Over::Comes);
+    assert!(!Clips::get(&app.window()).get_drop_comes());
+    app.drag_over(dropped(text("two")));
+    app.says("Not added, because recording is paused.");
+    app.resume();
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
+    assert_eq!(app.stored().len(), 1);
+    app.drag_over(dropped(text("two")));
+    app.until("the clip", |app| app.lines() == ["two", "one"]);
+}
+
+#[test]
+fn before_the_first_setup_is_done_nothing_is_taken() {
+    let app = App::new();
+    app.view.first_start();
+    app.view.open();
+    app.wait();
+    app.drag_over(Over::Comes);
+    assert!(!Clips::get(&app.window()).get_drop_comes());
+    app.drag_over(dropped(vec![format("text/plain", "two")]));
+    app.wait();
+    assert_eq!(app.stored().len(), 0);
+}
+
+#[test]
+fn a_window_asks_for_drops_once_and_only_after_it_is_there() {
+    let app = App::new();
+    app.wait();
+    mock_elapsed_time(Duration::from_millis(60));
+    assert_eq!(app.fake.takes_drops(), 0, "at the start");
+    app.view.on_event(HOTKEY);
+    assert_eq!(app.fake.takes_drops(), 0, "not on the way");
+    mock_elapsed_time(Duration::from_millis(60));
+    assert_eq!(app.fake.takes_drops(), 1);
+    app.view.close();
+    app.view.on_event(HOTKEY);
+    mock_elapsed_time(Duration::from_millis(60));
+    assert_eq!(app.fake.takes_drops(), 1, "the same window");
+
+    app.view.close();
+    mock_elapsed_time(Duration::from_secs(61));
+    app.wait();
+    app.view.on_event(HOTKEY);
+    mock_elapsed_time(Duration::from_millis(60));
+    assert_eq!(app.fake.takes_drops(), 2, "a new one");
+}
+
+/// Also draws the hint in every look, light and dark, and what hangs at the pointer. With `PICTURES` set
+/// to a folder they go there.
 #[test]
 fn a_drag_has_a_picture_of_its_row() {
     let pictures = std::env::var_os("PICTURES").map(PathBuf::from);
@@ -605,6 +750,16 @@ fn a_drag_has_a_picture_of_its_row() {
                 assert_ne!(several.rgba, picture.rgba, "{name}: the number of clips");
                 assert_eq!(Clips::get(&app.window()).get_carried(), "");
                 save(&format!("rows-{name}"), &several);
+
+                app.pick(&[0]);
+                app.move_to(LogicalPosition::new(1.0, 1.0));
+                app.drag_over(Over::Comes);
+                clip_screens::wait(500);
+                app.wait();
+                if let Some(folder) = &pictures {
+                    let path: &Path = &folder.join(format!("hint-{name}.png"));
+                    clip_screens::save(&screen, path);
+                }
             }
         }
     }

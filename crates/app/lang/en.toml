@@ -2268,6 +2268,14 @@ not-private = "the drive with the data folder cannot keep a file with the pictur
 rules = "your rules cannot be used right now, so Hoardling cannot tell what they leave out"
 no-copy-keys = "no keys for copying are known for this app"
 
+[say.drop]
+let-go = "Let go to add this to the history."
+added = "Added to the history."
+paused = "Not added, because recording is paused."
+private = "Not added, because its program marks it as private."
+too-large = "Not added, because it is larger than “Maximum clip size” allows."
+not-checked = "Not added, because its text is too long to check with your patterns."
+
 [say.history]
 no-clip = "No clip is chosen. Choose a clip first."
 undo-off = "Undo is off, so deleted clips cannot be brought back."

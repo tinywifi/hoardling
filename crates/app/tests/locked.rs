@@ -22,7 +22,7 @@ use hoardling::{
     TransferAction, TransferPage, Unlock, UnlockPage,
 };
 use hoardling_core::{Capture, ClipId, Format, HotkeyTarget, Origin, Rescue, Source, Store, lock};
-use hoardling_sys::drag::Ended;
+use hoardling_sys::drag::{Dropped, Ended, Over};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::presence::PresenceError;
 use hoardling_sys::{Event, Platform, notice};
@@ -2267,6 +2267,30 @@ impl App {
         clips.invoke_press(0);
         clips.invoke_drag(0, Sight::default())
     }
+
+    fn drops(&self, text: &str) {
+        mock_elapsed_time(Duration::from_millis(60));
+        self.fake.drag_over(Over::Comes);
+        self.fake.drag_over(Over::Dropped(Dropped {
+            formats: capture(text).formats,
+            private: false,
+            from: None,
+        }));
+        settle();
+    }
+}
+
+#[test]
+fn nothing_is_dropped_into_a_locked_history() {
+    let app = start(encrypted(&["one"]));
+    app.opens();
+    app.drops("two");
+    assert!(!app.window().global::<Clips>().get_drop_comes());
+    let why = "The history is locked. Nothing is recorded until you unlock it.";
+    assert_eq!(app.window().get_notice(), why);
+    assert_eq!(app.unlock(), ["one"]);
+    app.drops("two");
+    app.lists(&["two", "one"]);
 }
 
 #[test]

@@ -1,26 +1,31 @@
-//! Clips that the mouse takes out of the window.
+//! Clips that the mouse takes out of the window, and what other programs let go of over it.
 
-use super::View;
+use super::{Call, View, note_window};
 use crate::clipboard::{Aim, Carried, What};
 use crate::commands::{Here, paste};
 use crate::notice_queue::Cause;
 use crate::opening;
+use crate::recording::Recording;
+use crate::screens::News;
 use crate::shape;
-use crate::worker::Job;
+use crate::worker::{Job, now_ms};
 use crate::{Clips, MainWindow, Sight};
-use hoardling_core::ClipId;
-use hoardling_sys::Error;
-use hoardling_sys::drag::{Ended, Load, Picture};
+use hoardling_core::{Added, App, Capture, ClipId, GroupId, Source, Store};
+use hoardling_sys::drag::{Dropped, Ended, Load, Over, Picture};
+use hoardling_sys::{Error, source_app};
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, SharedString};
+use slint::{ComponentHandle, LogicalPosition, SharedString, Timer};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// A wider row would hide the place where the clip is to go.
 const MOST_WIDE: f32 = 300.0;
+/// The window is drawn first.
+const SOON: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
 pub(super) struct Drags {
@@ -31,6 +36,8 @@ pub(super) struct Drags {
     /// The window still believes that the button of the last drag is down. While it does, it is not
     /// told that the mouse leaves it.
     seems_down: Cell<bool>,
+    /// The window that is there now takes what is dropped on it.
+    takes_drops: Cell<bool>,
 }
 
 struct Waits {
@@ -184,6 +191,155 @@ impl View {
             self.remark(&self.lang().say("privacy.stays", &[]));
         }
     }
+
+    /// Comes with every opening, a moment after the window can be seen.
+    pub(super) fn take_drops_soon(self: &Rc<Self>) {
+        if self.drags.takes_drops.get() {
+            return;
+        }
+        let view = Rc::downgrade(self);
+        Timer::single_shot(SOON, move || {
+            if let Some(view) = view.upgrade() {
+                view.take_drops();
+            }
+        });
+    }
+
+    /// The window is a new one.
+    pub(super) fn takes_no_drops(&self) {
+        self.drags.takes_drops.set(false);
+    }
+
+    fn take_drops(self: &Rc<Self>) {
+        let window = self.window.borrow().as_ref().map(MainWindow::clone_strong);
+        let Some(window) = window.filter(|_| !self.drags.takes_drops.replace(true)) else {
+            return;
+        };
+        let view = Rc::downgrade(self);
+        let on_over = Rc::new(move |over| {
+            if let Some(view) = view.upgrade() {
+                view.on_over(over);
+            }
+        });
+        note_window(opening::with_handle(&window, |handle| {
+            self.platform.take_drops(handle, on_over)
+        }));
+    }
+
+    fn on_over(self: &Rc<Self>, over: Over) {
+        // Before its settings are chosen, Hoardling keeps nothing.
+        if self.first.get() {
+            return;
+        }
+        match over {
+            Over::Comes if self.why_no_drop().is_none() => {
+                if let Some(window) = self.window() {
+                    window.global::<Clips>().set_drop_comes(true);
+                    self.tell(Cause::DropComes, &self.lang().say("drop.let-go", &[]));
+                }
+            }
+            Over::Comes => {}
+            Over::Gone => self.end_drop(),
+            Over::Dropped(dropped) => {
+                self.end_drop();
+                self.on_dropped(dropped);
+            }
+        }
+    }
+
+    pub(super) fn end_drop(&self) {
+        if let Some(window) = self.window() {
+            window.global::<Clips>().set_drop_comes(false);
+        }
+        self.end_notice(Cause::DropComes);
+    }
+
+    fn why_no_drop(&self) -> Option<String> {
+        if self.no_history.get() || self.lock.is_locking() {
+            Some(self.why_not_recording())
+        } else if self.is_paused() {
+            Some(self.lang().say("drop.paused", &[]))
+        } else {
+            None
+        }
+    }
+
+    fn on_dropped(self: &Rc<Self>, dropped: Dropped) {
+        let private = || self.lang().say("drop.private", &[]);
+        let why = self.why_no_drop().or_else(|| dropped.private.then(private));
+        if let Some(why) = why {
+            return self.tell(Cause::NotDone, &why);
+        }
+        let recording = Recording::new(&self.loaded.borrow(), self.lang());
+        let (lang, group) = (self.lang(), self.open_group());
+        self.send(Job::With(Box::new(move |store| {
+            let added = add(store, &recording, dropped, group);
+            Box::new(move |view: &Rc<View>| {
+                match added {
+                    Ok(()) => view.tell(Cause::Done, &lang.say("drop.added", &[])),
+                    Err(Refused::Because(why)) => view.tell(Cause::NotDone, &why),
+                    Err(Refused::Key(key)) => view.tell(Cause::NotDone, &lang.say(key, &[])),
+                }
+                view.follow(News::Clips);
+            }) as Call
+        })));
+    }
+}
+
+enum Refused {
+    Because(String),
+    /// Of a sentence.
+    Key(&'static str),
+}
+
+/// As `hoardling add` does it.
+fn add(
+    store: &mut Store,
+    recording: &Recording,
+    dropped: Dropped,
+    group: Option<GroupId>,
+) -> Result<(), Refused> {
+    let from = dropped.from.unwrap_or_default();
+    let clip = Capture {
+        formats: dropped.formats,
+        source_app: stored_name(&from),
+        at: now_ms(),
+        origin: Default::default(),
+    };
+    if let Err(why) = recording.judge_made(&clip, &from) {
+        return Err(why.map_or(Refused::Key("drop.not-checked"), Refused::Because));
+    }
+    let not_saved =
+        |e: hoardling_core::Error| Refused::Because(recording.not_saved(&e.to_string()));
+    let id = match store.add_made(&clip).map_err(not_saved)? {
+        Added::New(id) | Added::Moved(id) | Added::Restored(id) => id,
+        Added::TooLarge => return Err(Refused::Key("drop.too-large")),
+    };
+    if let (Some(app), Some(name)) = (&clip.source_app, &from.program)
+        && app != name
+    {
+        // The next copy from there brings the name again.
+        let _ = store.set_app_name(app, name);
+    }
+    if group.is_some() {
+        match store.set_group(&[id], group) {
+            // It was deleted a moment ago.
+            Err(hoardling_core::Error::Missing) => {}
+            moved => {
+                moved.map_err(not_saved)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stored_name(from: &App) -> Option<String> {
+    let source = Source {
+        program: from.program.clone(),
+        path: from.path.clone(),
+        ..Source::default()
+    };
+    source_app(&source, cfg!(target_os = "macos"))
 }
 
 /// The other program can have got the release of a key that was held for the path.

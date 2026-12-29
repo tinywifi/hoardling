@@ -1430,7 +1430,7 @@ impl View {
     }
 
     /// The system has made the window. It can have been closed again since it was asked for.
-    fn come(&self, window: &MainWindow) {
+    fn come(self: &Rc<Self>, window: &MainWindow) {
         let is_ours = |ours: MainWindow| std::ptr::eq(ours.window(), window.window());
         if !self.window().is_some_and(is_ours) {
             return;
@@ -1453,11 +1453,13 @@ impl View {
         note_window(came);
         if comes {
             self.desk.settle(window);
+            self.take_drops_soon();
         }
     }
 
     fn build(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
         let window = MainWindow::new()?;
+        self.takes_no_drops();
         let fault = dress(&window, &self.settings(), &self.lang());
         self.theme_fault(fault);
         // Without an answer a preview of code stays empty.
@@ -1563,6 +1565,7 @@ impl View {
             return;
         };
         self.coming.set(false);
+        self.end_drop();
         shape::fold(&window);
         let _ = window.hide();
         self.desk.keep(&*self.platform);
@@ -2289,7 +2292,12 @@ impl View {
         // The person has just asked for it.
         if matches!(
             cause,
-            Cause::Done | Cause::NotDone | Cause::Reading | Cause::CommandRefused | Cause::Skipping
+            Cause::Done
+                | Cause::NotDone
+                | Cause::Reading
+                | Cause::CommandRefused
+                | Cause::Skipping
+                | Cause::DropComes
         ) {
             self.notices.bring(cause);
         }
