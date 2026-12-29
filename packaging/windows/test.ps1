@@ -61,12 +61,29 @@ function WaitFor([string] $kind, [string] $name) {
         if ($found) { return $found }
         Start-Sleep -Milliseconds 200
     }
-    throw "no $kind '$name' in the window, which says: $(Said)"
+    GiveUp "$kind '$name'"
+}
+
+# Says what was wanted and what the window has in its place.
+function GiveUp([string] $wanted) {
+    "no $wanted in the window, which has:" | Out-Host
+    foreach ($one in Shown) {
+        $does = try { $one.Part.GetSupportedPatterns().ProgrammaticName -replace 'PatternIdentifiers.Pattern' } catch { 'gone' }
+        "  $($one.Kind) '$($one.Name)' ($does)" | Out-Host
+    }
+    throw "no $wanted in the window"
+}
+
+# What a control can do, such as Invoke or Toggle.
+function Able($part, $pattern) {
+    $able = $null
+    if (-not $part.TryGetCurrentPattern($pattern, [ref] $able)) { GiveUp "$($pattern.ProgrammaticName) of '$($part.Current.Name)'" }
+    $able
 }
 
 function Said { (Shown).Name -join ' ' }
 
-function Press($button) { $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+function Press($button) { (Able $button ([Windows.Automation.InvokePattern]::Pattern)).Invoke() }
 
 # Stands in for a running Hoardling. It quits when told to, unless it is stubborn.
 # It writes down what it was asked and refuses commands it does not know.
@@ -154,7 +171,7 @@ function UninstallByHand([bool] $tick) {
     $script:said = Said
     $box = Find CheckBox $words.box
     if ($box) {
-        $mark = $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        $mark = Able $box ([Windows.Automation.TogglePattern]::Pattern)
         Check 'the box starts empty' ($mark.Current.ToggleState -eq 'Off')
         if ($tick) {
             $mark.Toggle()
@@ -275,6 +292,9 @@ Invoke-WebRequest https://github.com/tinywifi/hoardling/releases/download/v0.1.1
 if ((Get-FileHash $old).Hash -ne 'A2C6B8937F78459D65DD8E20CD6438BE7F2EF130F85E074AAA18C37EA8CB2E3A') { throw 'this is not the setup file of 0.1.1' }
 Check 'the old setup succeeds' ((Run $old '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$app`"") -eq 0)
 Check 'it is the old program' ((Answer $exe '--version') -eq 'hoardling 0.1.1')
+# Without this, Hoardling refuses clips from the command line.
+$null = New-Item -ItemType Directory $data
+Set-Content "$data\settings.toml" 'command_line = true'
 $process = StartHoardling
 Check 'it takes a clip' ((Run $exe 'add', 'kept-over-the-update') -eq 0)
 Check 'setup succeeds' ((Install) -eq 0)
