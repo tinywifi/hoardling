@@ -2091,8 +2091,10 @@ dependencies = [
 name = "hoardling-setup"
 version = "0.2.0"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "slint",
  "slint-build",
+ "tempfile",
  "windows 0.101.0",
 ]
 
