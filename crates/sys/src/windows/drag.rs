@@ -78,7 +78,8 @@ const DEADLINE_MS: u32 = 3000;
 /// How long the program under the pointer may take to say that it wants what was let go of before it
 /// was asked.
 const PATIENCE: Duration = Duration::from_millis(500);
-/// How long it may leave open what it wants after it was asked. Then the drag ends without it.
+/// How long it may leave open what it wants after it was asked. Then the drag ends without it. If it does
+/// not even return, nothing here ends the drag: `DoDragDrop` waits for as long as that program hangs.
 const LIMIT: Duration = Duration::from_secs(3);
 /// How long the message that the button is up may take.
 const LATE: Duration = Duration::from_millis(100);
@@ -611,8 +612,9 @@ enum Extra {
     Stream(IStream),
 }
 
-// SAFETY: the stream comes from the shell in our own process, and OLE calls the object on the thread
-// that it was made on.
+// SAFETY: the stream comes from the shell in our own process. Other programs reach the object on the
+// thread that it was made on. A target on another thread of our own would call it there, but only the
+// file dialog has one, and while that is open our window takes no clicks that could begin a drag.
 unsafe impl Send for Extra {}
 
 implement_decl! {
