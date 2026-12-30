@@ -43,6 +43,12 @@ scoop bucket add hoardling https://github.com/tinywifi/hoardling
 scoop install hoardling/hoardling
 ```
 
+Or with Chocolatey, in a terminal that runs as administrator:
+
+```powershell
+choco install hoardling
+```
+
 winget will be available once Microsoft lists Hoardling.
 
 ### macOS 11 and later

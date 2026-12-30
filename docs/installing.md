@@ -33,7 +33,15 @@ scoop bucket add hoardling https://github.com/tinywifi/hoardling
 scoop install hoardling/hoardling
 ```
 
-After winget and Scoop, open Hoardling from the Start menu.
+**With [Chocolatey](https://chocolatey.org).** Type this in a terminal that runs as
+administrator. Hoardling is installed for the user who runs Chocolatey, not for all users of the
+computer.
+
+```
+choco install hoardling
+```
+
+After winget, Scoop and Chocolatey, open Hoardling from the Start menu.
 
 **From a script.** With `/S` the installer shows no window and asks nothing, and it does not start
 Hoardling at the end. `/DIR="C:\My folder\Hoardling"` picks the folder and `/LOG="C:\log.txt"` writes
@@ -102,6 +110,7 @@ Your clips and settings stay in every case.
 | Portable zip | Quit Hoardling and unpack the new zip over the old folder |
 | winget | `winget upgrade tinywifi.Hoardling`, then open Hoardling again |
 | Scoop | `hoardling quit-for-update`, then `scoop update`, `scoop update hoardling`, and open Hoardling again |
+| Chocolatey | `choco upgrade hoardling` as administrator, then open Hoardling again |
 | Disk image | Quit Hoardling and drag the new one to Applications |
 | Homebrew | `brew update`, then `brew upgrade --cask tinywifi/hoardling/hoardling` |
 
@@ -112,6 +121,7 @@ Your clips and settings stay in every case.
 | Installer or winget | Settings, Apps, Hoardling, Uninstall. Your history stays unless you tick the box that deletes it |
 | Portable zip | Turn off "Start at login" in Hoardling's settings if you use it, quit Hoardling and delete the folder. Your history is in there too |
 | Scoop | `scoop uninstall hoardling`. Your history stays. With `-p` at the end it is deleted |
+| Chocolatey | `choco uninstall hoardling` as administrator. Your history stays |
 | Disk image | Quit Hoardling and move it to the Bin |
 | Homebrew | `brew uninstall --cask hoardling`. Your history stays. With `--zap` it goes to the Bin |
 
@@ -126,7 +136,7 @@ The uninstaller and Scoop do that for you.
 
 | Installed with | Folder |
 | --- | --- |
-| Installer or winget | `%APPDATA%\Hoardling` |
+| Installer, winget or Chocolatey | `%APPDATA%\Hoardling` |
 | Portable zip | `data`, beside `hoardling.exe` |
 | Scoop | `%USERPROFILE%\scoop\persist\hoardling\data` |
 | Disk image or Homebrew | `~/Library/Application Support/Hoardling` |
