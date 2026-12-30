@@ -41,10 +41,10 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Hoardling contributors"
+      VALUE "CompanyName", "tinywifi"
       VALUE "FileDescription", "$description"
       VALUE "FileVersion", "$Version"
-      VALUE "LegalCopyright", "Hoardling contributors, MIT License"
+      VALUE "LegalCopyright", "tinywifi, MIT License"
       VALUE "OriginalFilename", "$name"
       VALUE "ProductName", "Hoardling"
       VALUE "ProductVersion", "$Version"

@@ -21,7 +21,7 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Hoardling contributors"
+      VALUE "CompanyName", "tinywifi"
       VALUE "FileDescription", "Hoardling"
       VALUE "FileVersion", "$Version"
       VALUE "ProductName", "Hoardling"

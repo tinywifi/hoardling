@@ -248,7 +248,7 @@ function CheckInstalled {
     $wanted = [ordered]@{
         DisplayName = { $_ -eq 'Hoardling' }
         DisplayVersion = { $_ -eq $Version }
-        Publisher = { $_ -eq 'Hoardling contributors' }
+        Publisher = { $_ -eq 'tinywifi' }
         InstallLocation = { "$_".TrimEnd('\') -eq $app }
         DisplayIcon = { "$_".Contains($exe) }
         EstimatedSize = { [math]::Abs($_ - $kilobytes) -lt 100 }

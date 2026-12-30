@@ -242,7 +242,7 @@ fn entry(folder: &Path, files: &[File], today: String) -> Vec<(&'static str, Val
     vec![
         ("DisplayName", text("Hoardling")),
         ("DisplayVersion", text(env!("CARGO_PKG_VERSION"))),
-        ("Publisher", text("Hoardling contributors")),
+        ("Publisher", text("tinywifi")),
         ("InstallLocation", Value::Text(folder.into())),
         ("DisplayIcon", Value::Text(folder.join(PROGRAM).into())),
         ("EstimatedSize", Value::Number(bytes.div_ceil(1024) as u32)),
@@ -629,7 +629,7 @@ mod tests {
             [
                 ("DisplayName", text("Hoardling")),
                 ("DisplayVersion", text(env!("CARGO_PKG_VERSION"))),
-                ("Publisher", text("Hoardling contributors")),
+                ("Publisher", text("tinywifi")),
                 ("InstallLocation", text(folder.to_str().unwrap())),
                 ("DisplayIcon", text(&path(PROGRAM))),
                 ("EstimatedSize", Value::Number(3)),

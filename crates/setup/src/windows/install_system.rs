@@ -362,7 +362,7 @@ mod tests {
             let texts = [
                 ("DisplayName", "Hoardling".to_owned()),
                 ("DisplayVersion", env!("CARGO_PKG_VERSION").to_owned()),
-                ("Publisher", "Hoardling contributors".to_owned()),
+                ("Publisher", "tinywifi".to_owned()),
                 ("InstallLocation", folder.to_owned()),
                 ("DisplayIcon", format!(r"{folder}\hoardling.exe")),
                 ("UninstallString", format!(r#""{folder}\uninstall.exe""#)),

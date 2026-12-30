@@ -4,7 +4,7 @@ PackageIdentifier: tinywifi.Hoardling
 PackageVersion: 0.2.0
 PackageLocale: en-US
 # As the installer writes it into the list of installed apps, where winget looks for it.
-Publisher: Hoardling contributors
+Publisher: tinywifi
 PublisherUrl: https://github.com/tinywifi
 PublisherSupportUrl: https://github.com/tinywifi/hoardling/issues
 Author: tinywifi

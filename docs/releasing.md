@@ -302,7 +302,7 @@ that Inno Setup gave it, because copies of 0.1.x and the `ProductCode` for winge
 it. Never change it. An update of 0.1.x stays in its folder, and the setup removes
 `unins000.exe` and `unins000.dat` there.
 
-The uninstall entry holds the version, the publisher (`Hoardling contributors`),
+The uninstall entry holds the version, the publisher (`tinywifi`),
 the folder and the size, so Settings and deployment tools can show them.
 
 If the environment variable `HOARDLING_DATA` is set, clips and settings are in the

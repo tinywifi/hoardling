@@ -6,7 +6,7 @@
     <packageSourceUrl>https://github.com/tinywifi/hoardling/tree/main/packaging/chocolatey</packageSourceUrl>
     <owners>tinywifi</owners>
     <title>Hoardling</title>
-    <authors>Hoardling contributors</authors>
+    <authors>tinywifi</authors>
     <projectUrl>https://hoardling.tinywifi.cc</projectUrl>
     <iconUrl>https://cdn.jsdelivr.net/gh/tinywifi/hoardling@v0.2.0/packaging/icon/hoardling.iconset/icon_128x128.png</iconUrl>
     <licenseUrl>https://github.com/tinywifi/hoardling/blob/main/LICENSE</licenseUrl>
