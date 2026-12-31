@@ -24,6 +24,7 @@ use crate::{
     SettingsSection, help,
 };
 use hoardling_sys::volume;
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -444,7 +445,48 @@ impl Settings {
         });
         on!(on_noticed, |page, view, _window| page.follow_notice(&view));
         on!(on_moved, |_page, view, _window| view.keys_changed());
+        on!(on_step, |_page, view, window, down| step(
+            &view, &window, down
+        ));
     }
+}
+
+/// Goes on as Tab or Shift+Tab would, but never out of the rows. What stands beside them is a Tab away.
+fn step(view: &Rc<View>, window: &MainWindow, down: bool) {
+    let screen = window.global::<crate::Settings>();
+    let focused = screen.get_focused();
+    let mut stops = Vec::new();
+    for row in screen.get_rows().iter() {
+        if row.line.kind != SettingKind::Table {
+            stops.push((row.line.id.clone(), row.line.part.clone()));
+        }
+        stops.extend(row.parts.iter().map(|part| (part.id, part.part)));
+    }
+    let at = stops
+        .iter()
+        .position(|(id, part)| *id == focused.id && *part == focused.part);
+    let goes = match (focused.kind, at) {
+        (SettingKind::Notice, _) => down,
+        // Shift+Tab goes from an answer to the other one or to its number.
+        (SettingKind::Answer, Some(at)) => !down || at + 1 < stops.len(),
+        (_, Some(at)) if down => at + 1 < stops.len(),
+        (_, Some(at)) => at > 0 || !screen.get_notice().text.is_empty(),
+        (_, None) => false,
+    };
+    if !goes {
+        return;
+    }
+    let text = SharedString::from(if down { Key::Tab } else { Key::Backtab });
+    // The arrow key is still on its way through the window.
+    view.later(move |view| {
+        if let Some(window) = view.window() {
+            let press = WindowEvent::KeyPressed { text: text.clone() };
+            window.window().dispatch_event(press);
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
+    });
 }
 
 impl Page for Settings {

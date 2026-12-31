@@ -587,6 +587,57 @@ fn the_keyboard_reaches_every_control_and_keeps_it_in_view() {
 }
 
 #[test]
+fn the_arrow_keys_go_from_setting_to_setting_and_stay_in_the_rows() {
+    let fixture = Fixture::new();
+    // A number keeps the arrows for itself, and a list goes through its entries first.
+    let arrow = |key: Key, tab: Key, to: &(String, String)| {
+        if fixture.kind() == SettingKind::Number {
+            fixture.press(tab);
+        }
+        for _ in 0..42 {
+            if fixture.focus() == *to {
+                return;
+            }
+            fixture.press(key);
+        }
+        panic!("no {to:?}");
+    };
+    let all = fixture.all();
+    for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
+        fixture.resize(width, height);
+        for section in &all {
+            fixture.go_to(section.id);
+            if width == 480.0 {
+                fixture.press(Key::Return);
+                fixture.settle();
+            }
+            let stops = stops(section);
+            fixture.press(Key::Tab);
+            assert_eq!(fixture.focus(), stops[0]);
+            for stop in &stops[1..] {
+                arrow(Key::DownArrow, Key::Tab, stop);
+            }
+            if fixture.kind() != SettingKind::Number {
+                fixture.press(Key::DownArrow);
+                assert_eq!(fixture.focus(), stops[stops.len() - 1], "{}", section.id);
+            }
+            for stop in stops.iter().rev().skip(1) {
+                arrow(Key::UpArrow, Key::Backtab, stop);
+            }
+            if fixture.kind() != SettingKind::Number {
+                fixture.press(Key::UpArrow);
+                let first = fixture.focus() == stops[0];
+                assert!(
+                    first || fixture.kind() == SettingKind::Notice,
+                    "{}",
+                    section.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn every_kind_of_control_is_worked_by_keyboard_and_keeps_the_focus() {
     let fixture = Fixture::new();
     let stays = |id: &str, part: &str| {
