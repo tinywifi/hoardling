@@ -143,6 +143,8 @@ export global Settings {
     callback noticed();
     // The focus is on another control or line, or Esc does something else there now.
     callback moved();
+    // An arrow key that the control in focus has no use for goes on to the one above or below, as Tab does.
+    callback step(down: bool);
 
     // The rest is between the components below.
     // The line that the keys work on in the list in focus.
@@ -587,6 +589,14 @@ component Control inherits VerticalLayout {
         value: root.line.text;
         hint: root.line.hint;
         refusal: Settings.refusal;
+        // A field of one line has no use for them, but would keep them.
+        key-pressed(event) => {
+            if (event.text != Key.UpArrow && event.text != Key.DownArrow) || !Keys.alone(event) {
+                return reject;
+            }
+            Settings.step(event.text == Key.DownArrow);
+            return accept;
+        }
         edited(text) => {
             let taken = Settings.written(root.id, root.part, text);
             if !taken {
@@ -1252,6 +1262,13 @@ export component SettingsScreen inherits Rectangle {
                 root.reveal-focus();
             }
             return reject;
+        }
+        key-pressed(event) => {
+            if (event.text != Key.UpArrow && event.text != Key.DownArrow) || !Keys.alone(event) {
+                return reject;
+            }
+            Settings.step(event.text == Key.DownArrow);
+            return accept;
         }
 
         Calm {

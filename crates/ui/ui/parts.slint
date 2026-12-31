@@ -1032,6 +1032,8 @@ export component TextLine inherits Part {
     callback edited(text: string) -> bool;
     // Enter was pressed and the text is taken, or was not changed.
     callback accepted();
+    // Comes before the keys of the field itself.
+    callback key-pressed(event: KeyEvent) -> EventResult;
 
     // The refusal of the text that stands there. Others may share the property.
     property <string> said;
@@ -1088,6 +1090,7 @@ export component TextLine inherits Part {
             preselected: root.preselected;
             code: root.code;
             keeps: true;
+            key-pressed(event) => { return root.key-pressed(event); }
             offered(text) => {
                 let taken = root.edited(text);
                 if !taken {
