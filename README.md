@@ -36,7 +36,13 @@ The downloads have no paid certificate, so Windows and macOS warn you before the
 
 ### Windows 10 and 11
 
-Choose the installer or portable ZIP for x64 or ARM64. You can also install with Scoop.
+Choose the installer or portable ZIP for x64 or ARM64. You can also install with winget.
+
+```powershell
+winget install tinywifi.Hoardling
+```
+
+Or with Scoop:
 
 ```powershell
 scoop bucket add hoardling https://github.com/tinywifi/hoardling
@@ -48,8 +54,6 @@ Or with Chocolatey, in a terminal that runs as administrator:
 ```powershell
 choco install hoardling
 ```
-
-winget will be available once Microsoft lists Hoardling.
 
 ### macOS 11 and later
 

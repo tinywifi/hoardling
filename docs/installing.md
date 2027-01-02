@@ -19,8 +19,7 @@ goes into the folder that you chose.
 `-arm64-portable.zip` if your computer has an ARM processor. Unpack it into a folder of your
 own, such as `Documents\Hoardling`, and open `hoardling.exe` there.
 
-**With winget.** Open the Terminal and type the line below. This works as soon as Microsoft
-has taken Hoardling into its list. Until then winget says that it found no package.
+**With winget.** Open the Terminal and type the line below.
 
 ```
 winget install tinywifi.Hoardling
