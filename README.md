@@ -19,6 +19,7 @@
   <a href="#get-hoardling"><img src="https://img.shields.io/badge/Windows%20%26%20macOS-456380" height="24" alt="Windows and macOS"></a>
   <a href="https://github.com/tinywifi/hoardling/actions/workflows/ci.yml"><img src="https://github.com/tinywifi/hoardling/actions/workflows/ci.yml/badge.svg" height="24" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-315778?labelColor=182e43" height="24" alt="MIT licence"></a>
+  <a href="https://rustyard.store/apps/hoardling/"><img src="https://rustyard.store/badge.svg" height="24" alt="Listed on Rustyard"></a>
 </p>
 
 <p align="center">
